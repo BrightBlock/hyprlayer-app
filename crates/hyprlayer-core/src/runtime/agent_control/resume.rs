@@ -13,6 +13,7 @@ use tokio::time::Instant;
 use super::links::AgentLinks;
 use super::spawn::{SPAWN_COLS, SPAWN_ROWS};
 use super::{blocking, denied, AgentControlService};
+use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::runtime::goals::OVERLAY_WAIT;
 use crate::runtime::terminals::{LaunchAgentRequest, PtyLineage, SessionExistsRequest};
@@ -186,13 +187,20 @@ impl AgentControlService<'_> {
             .terminals
             .agent_fit()
             .unwrap_or((SPAWN_COLS, SPAWN_ROWS));
+        let mode = row.mode.unwrap_or(match row.launch.bypass {
+            true => PermissionMode::BypassPermissions,
+            false => PermissionMode::Default,
+        });
         let lineage = row.spawned_by.clone().map(|parent| PtyLineage {
             parent,
             depth: row.depth,
-            mode: row.mode.unwrap_or(match row.launch.bypass {
-                true => PermissionMode::BypassPermissions,
-                false => PermissionMode::Default,
-            }),
+            mode,
+        });
+        // A child stored before every spawn named its mode.
+        let permission_mode = row.launch.permission_mode.clone().or_else(|| {
+            row.spawned_by
+                .is_some()
+                .then(|| permission_mode_flag(mode).to_string())
         });
         let (_, launched) = self
             .runtime
@@ -203,6 +211,7 @@ impl AgentControlService<'_> {
                 session: PtyLaunchSession {
                     session_id: Some(sid),
                     resume: true,
+                    permission_mode,
                     ..row.launch.clone()
                 },
                 cols,

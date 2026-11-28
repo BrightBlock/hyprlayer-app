@@ -1,0 +1,48 @@
+{
+  "scenario": "pty_child_mode",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "idle": true,
+            "permissionMode": "default"
+          },
+          "guard": "its claude launches with --permission-mode default, so the user's defaultMode can't outrank the lead",
+          "ok": true
+        }
+      ],
+      "step": "a default lead spawns a stageless claude child"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "permissionMode": "default",
+            "relaunched": true,
+            "resumesItsSession": true,
+            "working": true
+          },
+          "guard": "the resume launches on --resume of its conversation with --permission-mode default",
+          "ok": true
+        }
+      ],
+      "step": "a restart resumes the busy child in place"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "busy": true,
+            "permissionMode": "default",
+            "relaunched": true,
+            "rowsCleared": 1
+          },
+          "guard": "with no mode stored, the resume still passes --permission-mode default",
+          "ok": true
+        }
+      ],
+      "step": "a child stored before launches named their mode resumes with its spawn mode"
+    }
+  ]
+}
