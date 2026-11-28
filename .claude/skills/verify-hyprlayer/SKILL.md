@@ -118,7 +118,7 @@ It kills only the process tree under the recorded pnpm pid. For isolated and att
 
 ## The GPUI client (`hyprlayer-native`)
 
-A debug build serves a drive bridge: newline JSON on a Unix socket, with the ops in ADR-0013 ("Drive bridge"). There is no MCP server and no `verify.sh` mode for it.
+A debug build serves a drive bridge: newline JSON on a Unix socket, or a named pipe on Windows, with the ops in ADR-0013 ("Drive bridge"). A release build serves it only with the `drive-bridge` feature. There is no MCP server and no `verify.sh` mode for it. Windows is [below](#windows-nexus-win).
 
 Never run it bare. Its default profile is `.dev`, and its supervisor replaces a `.dev` server built from another tree. Always pass `--profile-dir`, and `--attach` to a server you started. The binary ignores `HYPRLAYER_APP_*_DIR`, but a server you start by hand reads them, so set all three. Keep the run dir under `$TMPDIR`: a socket path over ~104 bytes fails to bind.
 
@@ -171,6 +171,32 @@ drive '{"op":"state"}' '{"op":"ids"}'
   ```
 - Linux (Hyprland): a throwaway identifier's window class is `Hyprlayer-Debug`, so the `hlverify` rule above routes it. `.dev` is `Hyprlayer-Dev` and the release is `Hyprlayer`. `capture` runs `grim -g` on the geometry `hyprctl clients -j` gives for the app's pid. A copy check needs `{"op":"key","keystroke":"ctrl-c","mode":"compositor","focus":true}`, because an in-app key has no input serial. `focus` moves keyboard focus, and may switch the visible workspace, to the app's window; the G1 probe focused first. Only a single modifier is proven. Both need `HYPRLAND_INSTANCE_SIGNATURE` and `WAYLAND_DISPLAY` in the app's environment.
 - The repeatable version of these checks is `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`.
+
+### Windows (`nexus-win`)
+
+A debug cross-build compiles its shaders at run time from the build machine's path, so a Windows check runs a release exe with the bridge, cross-built in the windows builder image. Use fresh named volumes and remove them afterwards:
+
+```bash
+docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v hl-verify-target:/target -v hl-verify-cargo:/usr/local/cargo/registry \
+  --entrypoint bash hyprlayer-builder/windows -c 'cd /src && export CARGO_TARGET_DIR=/target \
+  && eval "$(cargo xwin env --target x86_64-pc-windows-msvc)" && cargo build --locked --release --target x86_64-pc-windows-msvc \
+  -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server --bin hyprlayer-native --bin hyprlayer-server'
+```
+
+- Check that `nexus-win` is idle first: its user runs live agents there. Leave their apps and the Codex process alone.
+- A GUI started over SSH never reaches the console desktop. Start the server and the client through an interactive scheduled task (`schtasks /Create /IT /TN <name> /TR "powershell -File <dir>\runner.ps1"`, then `schtasks /Run`) whose action is a file you rewrite per step. Give the server all three `HYPRLAYER_APP_*_DIR` under the run dir and a `settings.json` whose `worktreeRoot` and `reposRoot` sit inside it; it still reads the real home's CLI `config.json` and thoughts. Kill it by pid with `taskkill /PID <pid> /F`.
+- The pipe is reachable from SSH as the same user. `<data dir>\native-drive-socket` holds `\\.\pipe\hl-native-<hash>-drive`; this sends one op per stdin line (`printf '%s\n' '{"op":"state"}' | ssh nexus-win 'powershell -NoProfile -File drive.ps1 -Data <client data dir>'`):
+  ```powershell
+  param([string]$Data)
+  $name = (Get-Content "$Data\native-drive-socket" -Raw).Trim() -replace '^\\\\\.\\pipe\\'
+  $pipe = New-Object IO.Pipes.NamedPipeClientStream '.', $name, 'InOut'; $pipe.Connect(30000)
+  $w = New-Object IO.StreamWriter $pipe; $w.AutoFlush = $true; $r = New-Object IO.StreamReader $pipe
+  while ($null -ne ($op = [Console]::In.ReadLine())) { if ($op) { $w.WriteLine($op); $r.ReadLine() } }
+  ```
+- `capture` runs PowerShell's `CopyFromScreen` over the window's DWM frame, so it grabs what the screen shows there. A sleeping display returns its last frame to every capture and holds toasts until it wakes. Keep it on from the interactive session (a process holding `SetThreadExecutionState(0x80000002)`), wake it with a zero-distance `SendInput` mouse move, and check the taskbar clock in the PNG. Use forward slashes in the `path`.
+- `key` is in-app only. `notify` posts under PowerShell's AUMID, labelled "Windows PowerShell", until `HKCR\AppUserModelId\<identifier>` exists: Windows drops a toast whose AUMID nothing registered. A temporary `HKCU\Software\Classes\AppUserModelId\<identifier>` key tests the other branch; the shell keeps the label from an id's first toast, so register before posting. Delete it, its `HKCU\…\Notifications\Settings\<identifier>` key, and the run's toasts afterwards.
+- Second-launch focus: minimise the window (`ShowWindow(hwnd, 6)`), launch the same command again, then read `IsIconic` and `GetForegroundWindow` from the interactive session. The first instance logs `a later launch asked this window to come forward`.
+- Cleanup: the task, the run dir, the registry keys above and the Docker volumes. No `hyprlayer-*` process or `hl-native-*` pipe should be left.
 
 ## Gotchas
 

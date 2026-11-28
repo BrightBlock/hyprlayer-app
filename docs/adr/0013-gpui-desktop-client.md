@@ -52,7 +52,8 @@ lost link never presents stale rows.
   (`replaces_own_build`).
 - Its own files never collide with the Tauri app's: `hyprlayer-native.log` (5 MB, five kept),
   `native-window.json`, `native-instance.lock` and the `native.sock` single-instance socket,
-  which sits beside `drive.sock`.
+  which sits beside `drive.sock`. On Windows both are named pipes,
+  `hl-native-<profile hash>-native` and `-drive`, apart from the server's `hyprlayer-<hash>`.
 - The window class is `Hyprlayer` for the release identifier, `Hyprlayer-Dev` for `.dev`, and
   `Hyprlayer-Debug` for any other identifier, so a verify profile's window matches the verify
   skill's Hyprland rule and never the user's.
@@ -67,11 +68,17 @@ merges.
 
 ### Drive bridge
 
-Debug builds on Unix serve newline JSON on `hl-native-<profile hash>/drive.sock` under
+Debug builds serve newline JSON. On Unix it is `hl-native-<profile hash>/drive.sock` under
 `$TMPDIR` (macOS) or `$XDG_RUNTIME_DIR/hyprlayer` (Linux), short enough for `sun_path`. It is
 not the server's `socket::runtime_dir`, because a server starting on the same profile deletes
-every socket there. The path is logged and written to `<data dir>/native-drive-socket`. Every
-answer is one line with `"ok"`.
+every socket there. On Windows it is the named pipe `\\.\pipe\hl-native-<profile hash>-drive`.
+The path is logged and written to `<data dir>/native-drive-socket`. Every answer is one line
+with `"ok"`.
+
+A release build serves it only with the `drive-bridge` feature, which no shipped build turns on.
+It is for Windows live checks: a debug cross-build compiles its shaders at run time from the
+build machine's path, so the portable exe is a release one, built in the cargo-xwin container
+with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
@@ -81,7 +88,7 @@ answer is one line with `"ok"`.
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
 | `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids) and whether the window is `visible` |
-| `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland |
+| `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `quit` | quits after answering |
 
@@ -102,6 +109,14 @@ One blocking `notify::send`: `UNUserNotificationCenter` on macOS, `notify-rust` 
 macOS the client first checks for a bundle identifier, because the center raises in an
 unbundled binary. Its delegate presents banners while the app is frontmost, which the system
 otherwise silences.
+
+On Windows the toast's AUMID is the identifier when `HKCR\AppUserModelId\<identifier>` exists,
+and PowerShell's (`notify-rust`'s default) otherwise. Windows shows nothing at all for an AUMID
+nothing registered, while PowerShell's toast shows, labelled "Windows PowerShell". Registering
+belongs to G13's installer: it writes `HKCU\Software\Classes\AppUserModelId\<identifier>`
+(`DisplayName`, `IconUri`), which this check reads, and a Start-menu shortcut carrying the same
+AUMID so a click reaches the app. A shortcut alone, as Tauri's installer makes, isn't seen. The
+shell keeps the label an AUMID's first toast showed, so the key must exist before that toast.
 
 ### The release gate
 
@@ -151,6 +166,7 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   and the client cannot answer ssh prompts yet (batch only).
 - The Tauri app's quit confirmation (`settings.quit.confirm`) is not built yet.
 - Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
-  after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon.
+  after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows
+  toasts read "Windows PowerShell" until G13's installer registers the AUMID.
 - On Wayland, `visible` stays true while the output is off, so `painted` can be stale.
 - The fonts above.
