@@ -70,9 +70,9 @@ pub fn run(config: Config, io: Io, instance: Guard) {
                 }
             };
             follow_focus_requests(focus_requests, window, cx);
-            #[cfg(all(debug_assertions, unix))]
-            crate::drive::serve(&config.paths.data, window.into(), desktop, &io, cx);
-            #[cfg(not(all(debug_assertions, unix)))]
+            #[cfg(debug_assertions)]
+            crate::drive::serve(&config, window.into(), desktop, &io, cx);
+            #[cfg(not(debug_assertions))]
             drop(desktop);
             cx.activate(true);
         });
@@ -122,6 +122,7 @@ fn follow_focus_requests(
 ) {
     cx.spawn(async move |cx| {
         while requests.recv().await.is_some() {
+            log::info!("a later launch asked this window to come forward");
             let _ = cx.update(|cx| {
                 cx.activate(true);
                 window.update(cx, |_, window, _| window.activate_window())

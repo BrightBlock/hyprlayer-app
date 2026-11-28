@@ -1,9 +1,9 @@
-//! The debug-only drive bridge: newline JSON over a Unix socket so a script can find, click and
-//! key tracked elements, read the state dump, capture the window and post a notification.
-//! Each line is `{"op": …}`; each answer is one line with `"ok"`. Ops are listed in `answer`.
+//! The debug-only drive bridge: newline JSON over a Unix socket or a named pipe so a script can
+//! find, click and key tracked elements, read the state dump, capture the window and post a
+//! notification. Each line is `{"op": …}`; each answer is one line with `"ok"`. Ops are listed in
+//! `answer`.
 
 use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -17,11 +17,12 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::sync::oneshot;
 
+use crate::config::Config;
 use crate::desktop::Desktop;
+use crate::endpoint;
 use crate::io::Io;
-use crate::single_instance::socket_dir;
 
-/// Holds the socket's path, for a script that knows only the profile.
+/// Holds the endpoint's path, for a script that knows only the profile.
 pub const POINTER: &str = "native-drive-socket";
 
 type Later = Pin<Box<dyn Future<Output = Value> + Send>>;
@@ -34,23 +35,20 @@ enum Answer {
 
 type Ask = (Value, oneshot::Sender<Answer>);
 
-pub fn socket_path(data: &Path) -> PathBuf {
-    socket_dir(data).join("drive.sock")
-}
-
 pub fn serve(
-    data: &Path,
+    config: &Config,
     window: AnyWindowHandle,
     desktop: Entity<Desktop>,
     io: &Io,
     cx: &mut App,
 ) {
-    let path = socket_path(data);
-    // A quit skips destructors, so the last run's socket may still be there.
-    let _ = std::fs::remove_file(&path);
-    let listener = match std::os::unix::net::UnixListener::bind(&path)
-        .and_then(|l| l.set_nonblocking(true).map(|()| l))
-    {
+    let data = &config.paths.data;
+    let path = endpoint::path(data, "drive");
+    let bound = {
+        let _runtime = io.handle().enter();
+        endpoint::Listener::bind(&path)
+    };
+    let mut listener = match bound {
         Ok(listener) => listener,
         Err(e) => {
             log::error!("the drive bridge cannot listen on {}: {e}", path.display());
@@ -61,10 +59,7 @@ pub fn serve(
     log::info!("drive bridge listening on {}", path.display());
     let (tx, mut rx) = unbounded_channel::<Ask>();
     io.handle().spawn(async move {
-        let Ok(listener) = tokio::net::UnixListener::from_std(listener) else {
-            return;
-        };
-        while let Ok((stream, _)) = listener.accept().await {
+        while let Ok(stream) = listener.accept().await {
             tokio::spawn(converse(stream, tx.clone()));
         }
     });
@@ -77,8 +72,8 @@ pub fn serve(
     .detach();
 }
 
-async fn converse(stream: tokio::net::UnixStream, asks: UnboundedSender<Ask>) {
-    let (read, mut write) = stream.into_split();
+async fn converse(stream: endpoint::Stream, asks: UnboundedSender<Ask>) {
+    let (read, mut write) = tokio::io::split(stream);
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let reply = match serde_json::from_str::<Value>(&line) {
@@ -154,6 +149,8 @@ fn answer(
             }
             let os = if cfg!(target_os = "macos") {
                 OperatingSystem::Mac
+            } else if cfg!(windows) {
+                OperatingSystem::Windows
             } else {
                 OperatingSystem::Linux
             };
@@ -252,11 +249,12 @@ pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
 }
 
 async fn run(program: &str, args: &[String]) -> Value {
+    let mut command = tokio::process::Command::new(program);
+    // CREATE_NO_WINDOW: a console child of a GUI process would open a console over the capture.
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     // grim blocks while its output is off (DPMS), so no op waits on a tool forever.
-    let output = tokio::process::Command::new(program)
-        .args(args)
-        .kill_on_drop(true)
-        .output();
+    let output = command.args(args).kill_on_drop(true).output();
     let Ok(output) = tokio::time::timeout(std::time::Duration::from_secs(10), output).await else {
         return failed(&format!("{program} did not finish within 10 s"));
     };
@@ -312,8 +310,54 @@ fn window_number(window: &Window) -> Option<isize> {
     Some(view.window()?.windowNumber())
 }
 
+/// What the screen shows in the window's frame: a covered window captures its cover, and a
+/// display that is off captures its last frame.
+#[cfg(windows)]
+fn capture(path: String, window: AnyWindowHandle, cx: &mut App) -> Later {
+    let hwnd = window
+        .update(cx, |_, window, _| hwnd(window))
+        .ok()
+        .flatten();
+    Box::pin(async move {
+        let Some(hwnd) = hwnd else {
+            return failed("no Win32 window behind this GPUI window");
+        };
+        let script = CAPTURE_PS
+            .replace("{hwnd}", &hwnd.to_string())
+            .replace("{path}", &path.replace('\'', "''"));
+        let args = ["-NoProfile", "-NonInteractive", "-Command", &script].map(String::from);
+        let mut done = run("powershell.exe", &args).await;
+        done["path"] = json!(path);
+        done["window"] = json!(hwnd);
+        done
+    })
+}
+
+/// DWM's frame bounds are physical pixels, so the script opts into per-monitor DPI first.
+#[cfg(windows)]
+const CAPTURE_PS: &str = r#"$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type 'using System; using System.Runtime.InteropServices; public static class Hl { public struct R { public int L, T, Rt, B; } [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v); [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int s); }'
+[Hl]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
+$r = New-Object Hl+R
+if ([Hl]::DwmGetWindowAttribute([IntPtr]{hwnd}, 9, [ref]$r, 16)) { throw 'no frame bounds' }
+$b = New-Object System.Drawing.Bitmap ($r.Rt - $r.L), ($r.B - $r.T)
+[System.Drawing.Graphics]::FromImage($b).CopyFromScreen($r.L, $r.T, 0, 0, $b.Size)
+$b.Save('{path}', [System.Drawing.Imaging.ImageFormat]::Png)
+"$($r.L),$($r.T) $($r.Rt - $r.L)x$($r.B - $r.T)""#;
+
+#[cfg(windows)]
+fn hwnd(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return None;
+    };
+    Some(win32.hwnd.get())
+}
+
 /// Wayland under Hyprland only: the compositor knows where the window is.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn capture(path: String, _window: AnyWindowHandle, _cx: &mut App) -> Later {
     Box::pin(async move {
         let geometry = match hyprland_geometry().await {
@@ -326,7 +370,7 @@ fn capture(path: String, _window: AnyWindowHandle, _cx: &mut App) -> Later {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 async fn hyprland_geometry() -> Result<String, String> {
     let clients = run("hyprctl", &["clients".into(), "-j".into()]).await;
     if clients["ok"] != json!(true) {

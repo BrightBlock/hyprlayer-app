@@ -3,8 +3,9 @@
 pub mod config;
 pub mod connection;
 pub mod desktop;
-#[cfg(all(debug_assertions, unix))]
+#[cfg(debug_assertions)]
 pub mod drive;
+pub mod endpoint;
 pub mod error;
 pub mod events;
 pub mod io;
