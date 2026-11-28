@@ -41,6 +41,7 @@ strip = true
 
 [patch.crates-io]
 portable-pty = { path = "vendor/portable-pty" }
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
 # The writer base64s an attachment as it sends it; unoptimized, that and not the link paces a debug read.
 [profile.dev.package.base64]
