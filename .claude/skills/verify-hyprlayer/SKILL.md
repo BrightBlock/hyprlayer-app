@@ -174,13 +174,16 @@ drive '{"op":"state"}' '{"op":"ids"}'
 
 ### Windows (`nexus-win`)
 
-A debug cross-build compiles its shaders at run time from the build machine's path, so a Windows check runs a release exe with the bridge, cross-built in the windows builder image. Use fresh named volumes and remove them afterwards:
+A debug cross-build compiles its shaders at run time from the build machine's path, so a Windows check runs a release exe with the bridge, cross-built in the windows builder image into `target/win-live/`. Use fresh named volumes and remove them afterwards:
 
 ```bash
-docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v hl-verify-target:/target -v hl-verify-cargo:/usr/local/cargo/registry \
+mkdir -p target/win-live
+docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v "$PWD/target/win-live":/out \
+  -v hl-verify-target:/target -v hl-verify-cargo:/usr/local/cargo/registry \
   --entrypoint bash hyprlayer-builder/windows -c 'cd /src && export CARGO_TARGET_DIR=/target \
   && eval "$(cargo xwin env --target x86_64-pc-windows-msvc)" && cargo build --locked --release --target x86_64-pc-windows-msvc \
-  -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server --bin hyprlayer-native --bin hyprlayer-server'
+  -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server --bin hyprlayer-native --bin hyprlayer-server \
+  && cp /target/x86_64-pc-windows-msvc/release/hyprlayer-native.exe /target/x86_64-pc-windows-msvc/release/hyprlayer-server.exe /out/'
 ```
 
 - Check that `nexus-win` is idle first: its user runs live agents there. Leave their apps and the Codex process alone.
