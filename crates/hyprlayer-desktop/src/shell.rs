@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     actions, point, px, size, App, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem,
-    OsAction, PlatformDisplay, SystemMenuType, Window, WindowBounds, WindowHandle, WindowOptions,
+    OsAction, PlatformDisplay, SystemMenuType, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowOptions,
 };
 use gpui_component::{Root, TitleBar};
 use hyprlayer_client::geometry::{
@@ -85,6 +86,11 @@ pub fn open(
 ) -> gpui::Result<(WindowHandle<Root>, Entity<Desktop>)> {
     let state = config.paths.config.join(WINDOW_STATE);
     let options = WindowOptions {
+        // The taskbar and Alt-Tab read it; macOS hides it under the transparent title bar.
+        titlebar: Some(TitlebarOptions {
+            title: Some("Hyprlayer".into()),
+            ..TitleBar::title_bar_options()
+        }),
         window_bounds: Some(restore(&state, cx)),
         window_min_size: Some(size(px(MIN_W as f32), px(MIN_H as f32))),
         app_id: Some(app_id(&config.identifier).to_string()),
