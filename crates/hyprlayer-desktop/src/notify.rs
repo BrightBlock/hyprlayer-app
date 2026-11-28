@@ -1,8 +1,9 @@
 //! Desktop notifications behind one blocking `send`: `UNUserNotificationCenter` on macOS,
 //! notify-rust elsewhere. Call it off the foreground; the reply can take seconds.
 
-pub fn send(title: &str, body: &str) -> Result<(), String> {
-    imp::send(title, body)
+/// `identifier` names the app on Windows (its AUMID); macOS uses the bundle's.
+pub fn send(identifier: &str, title: &str, body: &str) -> Result<(), String> {
+    imp::send(identifier, title, body)
 }
 
 #[cfg(target_os = "macos")]
@@ -63,7 +64,7 @@ mod imp {
         }
     }
 
-    pub fn send(title: &str, body: &str) -> Result<(), String> {
+    pub fn send(_identifier: &str, title: &str, body: &str) -> Result<(), String> {
         // An unbundled binary has no identity, and the center raises when one asks for it.
         if NSBundle::mainBundle().bundleIdentifier().is_none() {
             return Err("this process has no bundle identifier; run it inside an .app".into());
@@ -116,9 +117,26 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 mod imp {
-    pub fn send(title: &str, body: &str) -> Result<(), String> {
+    pub fn send(identifier: &str, title: &str, body: &str) -> Result<(), String> {
+        let mut toast = notify_rust::Notification::new();
+        toast.summary(title).body(body);
+        // Windows drops a toast whose AUMID nothing registered, so until G13's installer
+        // registers ours, notify-rust's default (PowerShell's) carries it.
+        let registered = windows_registry::CLASSES_ROOT
+            .open(format!(r"AppUserModelId\{identifier}"))
+            .is_ok();
+        if registered {
+            toast.app_id(identifier);
+        }
+        toast.show().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod imp {
+    pub fn send(_identifier: &str, title: &str, body: &str) -> Result<(), String> {
         notify_rust::Notification::new()
             .appname("Hyprlayer")
             .summary(title)

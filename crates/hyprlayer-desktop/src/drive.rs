@@ -63,9 +63,10 @@ pub fn serve(
             tokio::spawn(converse(stream, tx.clone()));
         }
     });
+    let identifier = config.identifier.clone();
     cx.spawn(async move |cx| {
         while let Some((request, reply)) = rx.recv().await {
-            let answer = cx.update(|cx| answer(&request, window, &desktop, cx));
+            let answer = cx.update(|cx| answer(&request, window, &desktop, &identifier, cx));
             let _ = reply.send(answer);
         }
     })
@@ -112,6 +113,7 @@ fn answer(
     request: &Value,
     window: AnyWindowHandle,
     desktop: &Entity<Desktop>,
+    identifier: &str,
     cx: &mut App,
 ) -> Answer {
     let op = text(request, "op").unwrap_or_default();
@@ -180,9 +182,12 @@ fn answer(
         "notify" => {
             let title = text(request, "title").unwrap_or("Hyprlayer").to_string();
             let body = text(request, "body").unwrap_or_default().to_string();
+            let identifier = identifier.to_string();
             return Answer::Later(Box::pin(async move {
-                let sent =
-                    tokio::task::spawn_blocking(move || crate::notify::send(&title, &body)).await;
+                let sent = tokio::task::spawn_blocking(move || {
+                    crate::notify::send(&identifier, &title, &body)
+                })
+                .await;
                 match sent {
                     Ok(Ok(())) => json!({ "ok": true }),
                     Ok(Err(e)) => failed(&e),
