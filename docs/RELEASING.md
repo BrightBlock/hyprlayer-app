@@ -251,7 +251,10 @@ builds them one after the other and says so. It reads `MemTotal` from
 container, where Debian's works. The installer matches an official one apart from
 NSIS's stubs, which Debian builds with mingw (`uninstall.exe` is about 149 KB
 rather than 79 KB). Tauri calls cross-compiling experimental and cannot
-cross-build an MSI; the release ships NSIS only.
+cross-build an MSI; the release ships NSIS only. The GPUI client's shaders come from
+`fxc.exe`, which runs only on Windows, so a container build of that client uses the bytes
+committed in `vendor/gpui-pre-windows/prebuilt/`. A `gpui-pre` bump that changes the HLSL fails the build
+until `scripts/regen-shaders.sh` regenerates them on `nexus-win` (ADR-0013).
 
 **Linux.** `mmdebstrap --variant=extract` unpacks the sysroot without running
 anything. Debian's `makepkg` fails on these PKGBUILDs, so `run.sh` renders each

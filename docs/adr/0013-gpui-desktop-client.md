@@ -112,6 +112,21 @@ so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
 `scripts/check-server-compat.mjs` reads both GPUI crates, so their RPC calls meet
 `MIN_SERVER_VERSION`.
 
+### Windows build
+
+Windows releases cross-build in the cargo-xwin container. `gpui-pre-windows` compiles its
+shaders with `fxc.exe` only on a Windows host, so it is vendored with `fxc.exe`'s output in
+`prebuilt/` and a patched `build.rs` (`vendor/gpui-pre-windows/HYPRLAYER.md`). A non-Windows
+host building a Windows release copies those bytes, and refuses to build when any `src/*.hlsl`
+differs from `prebuilt/`, so stale bytes never ship. A Windows host still runs `fxc.exe`.
+
+The PR that bumps the pins replaces the vendored copy and reapplies
+`vendor/patches/gpui-pre-windows/build.rs.patch`. If the guard then fails,
+`scripts/regen-shaders.sh` regenerates `prebuilt/` on `nexus-win` in seconds; if upstream changed
+the module list or the fxc flags, `scripts/regen-shaders.ps1` changes with it. A debug
+cross-build compiles the HLSL at run time from the build machine's path, so a Windows live check
+runs a release exe.
+
 ## Rationale
 
 The plan's motivation is WebKitGTK performance on Linux. GPUI with `gpui-component` gives
@@ -131,10 +146,6 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 
 ## Open items
 
-- **Windows build path.** Release builds cannot cross-compile, because `gpui-pre-windows`
-  compiles its shaders with `fxc.exe` on a Windows host only. Either build natively on
-  `nexus-win`, or vendor `gpui-pre-windows` with committed `shaders_bytes.rs` and keep the
-  cargo-xwin container. Decide before the first Windows live check. G4 targets macOS and Linux.
 - Omarchy theme polling and the unsupported-GPU screen are not built yet.
 - `hosts.json` is read once at launch. A host switch made in the Tauri client needs a relaunch,
   and the client cannot answer ssh prompts yet (batch only).
