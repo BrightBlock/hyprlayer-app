@@ -139,8 +139,7 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 - `hosts.json` is read once at launch. A host switch made in the Tauri client needs a relaunch,
   and the client cannot answer ssh prompts yet (batch only).
 - The Tauri app's quit confirmation (`settings.quit.confirm`) is not built yet.
-- The macOS notification path, delegate included, is unproven. G4's live check reached the
-  permission prompt from a bundled `.app`, but nobody clicked Allow, so none was posted. On Linux
-  the D-Bus `Notify` call reached the notification daemon.
+- Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
+  after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon.
 - On Wayland, `visible` stays true while the output is off, so `painted` can be stale.
 - The fonts above.
