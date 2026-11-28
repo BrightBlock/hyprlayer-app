@@ -3,7 +3,7 @@
 pub mod config;
 pub mod connection;
 pub mod desktop;
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 pub mod drive;
 pub mod endpoint;
 pub mod error;

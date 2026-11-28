@@ -1,7 +1,7 @@
 //! The debug-only drive bridge: newline JSON over a Unix socket or a named pipe so a script can
 //! find, click and key tracked elements, read the state dump, capture the window and post a
 //! notification. Each line is `{"op": …}`; each answer is one line with `"ok"`. Ops are listed in
-//! `answer`.
+//! `answer`. Release builds have it only with the `drive-bridge` feature.
 
 use std::future::Future;
 use std::pin::Pin;

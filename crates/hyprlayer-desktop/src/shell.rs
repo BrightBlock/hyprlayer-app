@@ -70,9 +70,9 @@ pub fn run(config: Config, io: Io, instance: Guard) {
                 }
             };
             follow_focus_requests(focus_requests, window, cx);
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
             crate::drive::serve(&config, window.into(), desktop, &io, cx);
-            #[cfg(not(debug_assertions))]
+            #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
             drop(desktop);
             cx.activate(true);
         });

@@ -14,6 +14,10 @@ name = "hyprlayer_desktop"
 name = "hyprlayer-native"
 path = "src/main.rs"
 
+[features]
+# The drive bridge in a release build, for a live check on a release exe (ADR-0013).
+drive-bridge = []
+
 [dependencies]
 # Pinned with hyprlayer-ui's gpui-component (ADR-0013).
 gpui = { package = "gpui-pre", version = "=0.3.14" }
