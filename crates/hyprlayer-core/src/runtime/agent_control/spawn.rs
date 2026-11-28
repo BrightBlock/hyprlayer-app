@@ -730,9 +730,9 @@ impl AgentControlService<'_> {
                     resume: false,
                     bypass,
                     model,
-                    // Always set for a stage, so its own default mode cannot outrank the caller.
-                    permission_mode: (stage_prompt.is_some() || mode != PermissionMode::Default)
-                        .then(|| permission_mode_flag(mode).to_string()),
+                    // Even `default`: without the flag claude takes the user's own `defaultMode`,
+                    // and a stage its policy's, either of which can outrank the caller.
+                    permission_mode: Some(permission_mode_flag(mode).to_string()),
                     effort,
                     first_prompt: stage_prompt.clone(),
                 },
