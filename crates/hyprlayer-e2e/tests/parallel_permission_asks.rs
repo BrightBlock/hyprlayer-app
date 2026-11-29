@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
+use hyprlayer_e2e::claude_stubs;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::{EventStream, RpcClient};
@@ -14,58 +15,10 @@ use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(20);
 
-/// On a `PARALLEL_ASKS` turn, calls one tool twice, asks for both, and returns
-/// each call's result only once its own ask is answered. On an `ELICIT` turn, an MCP
-/// tool asks the user for input and returns whatever action the reply carried.
-const FAKE_CLAUDE: &str = r#"#!/bin/sh
-sid=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --session-id) sid="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[],"mcp_servers":[{"name":"claude.ai Atlassian Rovo","status":"connected","source":"claudeai"}]}\n' "$sid"
-turn=0
-while IFS= read -r line; do
-  case "$line" in
-    *control_response*) continue ;;
-  esac
-  turn=$((turn + 1))
-  case "$line" in
-    *PARALLEL_ASKS*)
-      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"mcp__claude_ai_Atlassian_Rovo__getJiraIssue","input":{"key":"A"}},{"type":"tool_use","id":"toolu_b","name":"mcp__claude_ai_Atlassian_Rovo__getJiraIssue","input":{"key":"B"}}]},"session_id":"%s"}\n' "$sid"
-      for t in a b; do
-        printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"mcp__claude_ai_Atlassian_Rovo__getJiraIssue","input":{"key":"%s"},"tool_use_id":"toolu_%s"}}\n' "$t" "$t" "$t"
-      done
-      for _ in 1 2; do
-        IFS= read -r response || exit 0
-        case "$response" in
-          *'"req-a"'*) t=a ;;
-          *) t=b ;;
-        esac
-        printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s","content":"issue %s","is_error":false}]},"session_id":"%s"}\n' "$t" "$t" "$sid"
-      done
-      ;;
-    *ELICIT*)
-      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_e","name":"mcp__probe__confirm","input":{}}]},"session_id":"%s"}\n' "$sid"
-      printf '{"type":"control_request","request_id":"req-e","request":{"subtype":"elicitation","mcp_server_name":"probe","message":"Deploy to production?","mode":"form","requested_schema":{"type":"object","properties":{"ok":{"type":"boolean"}}}}}\n'
-      IFS= read -r response || exit 0
-      case "$response" in
-        *'"req-e"'*'"decline"'*) action=decline ;;
-        *) action=none ;;
-      esac
-      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_e","content":"elicitation %s","is_error":false}]},"session_id":"%s"}\n' "$action" "$sid"
-      ;;
-  esac
-  printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":%s,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$sid" "$turn"
-done
-"#;
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_permission_asks() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", FAKE_CLAUDE);
+    sandbox.stage_tool("claude", claude_stubs::PARALLEL_ASKS);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("parallel_permission_asks", &sandbox);
     let server = Server::start(&sandbox).await;

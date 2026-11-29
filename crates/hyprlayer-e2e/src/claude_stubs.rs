@@ -1,0 +1,134 @@
+//! The stream-json claude stubs that several scenarios share.
+
+/// Replies to each user turn with a numbered marker, and asks for permission
+/// once the turn text carries `ASK_PERMISSION`. Every line it is handed is
+/// appended to `<sandbox>/harness.log` — reached from `$0` because the server's
+/// environment is the profile's, with nothing this scenario can add to it — so
+/// a scenario can assert what the provider actually received rather than what
+/// the client believes it sent.
+pub const SESSION_LIFECYCLE: &str = r#"#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id) sid="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+log="$(dirname "$0")/../harness.log"
+printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
+turn=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  case "$line" in
+    *control_response*) continue ;;
+  esac
+  turn=$((turn + 1))
+  case "$line" in
+    *ASK_QUESTION*)
+      printf '{"type":"control_request","request_id":"q-%s","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Ship it?","header":"Ship","multiSelect":false,"options":[{"label":"Yes","description":"ship now"},{"label":"No","description":"hold"}]}]}}}\n' "$turn"
+      IFS= read -r response || break
+      printf '%s\n' "$response" >> "$log"
+      ;;
+    *ASK_PERMISSION*)
+      printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo hi"}}}\n' "$turn"
+      IFS= read -r response || break
+      printf '%s\n' "$response" >> "$log"
+      ;;
+  esac
+  printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"E2E_PARTIAL_%s"}},"session_id":"%s","parent_tool_use_id":null}\n' "$turn" "$sid"
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_REPLY_%s"}]},"session_id":"%s"}\n' "$turn" "$sid"
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_REPLY_%s","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":11,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":7},"modelUsage":{"claude-e2e":{"contextWindow":200000}}}\n' "$turn" "$sid" "$turn"
+done
+"#;
+
+/// On a `PARALLEL_ASKS` turn, calls one tool twice, asks for both, and returns
+/// each call's result only once its own ask is answered. On an `ELICIT` turn, an MCP
+/// tool asks the user for input and returns whatever action the reply carried.
+pub const PARALLEL_ASKS: &str = r#"#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id) sid="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[],"mcp_servers":[{"name":"claude.ai Atlassian Rovo","status":"connected","source":"claudeai"}]}\n' "$sid"
+turn=0
+while IFS= read -r line; do
+  case "$line" in
+    *control_response*) continue ;;
+  esac
+  turn=$((turn + 1))
+  case "$line" in
+    *PARALLEL_ASKS*)
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"mcp__claude_ai_Atlassian_Rovo__getJiraIssue","input":{"key":"A"}},{"type":"tool_use","id":"toolu_b","name":"mcp__claude_ai_Atlassian_Rovo__getJiraIssue","input":{"key":"B"}}]},"session_id":"%s"}\n' "$sid"
+      for t in a b; do
+        printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"mcp__claude_ai_Atlassian_Rovo__getJiraIssue","input":{"key":"%s"},"tool_use_id":"toolu_%s"}}\n' "$t" "$t" "$t"
+      done
+      for _ in 1 2; do
+        IFS= read -r response || exit 0
+        case "$response" in
+          *'"req-a"'*) t=a ;;
+          *) t=b ;;
+        esac
+        printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s","content":"issue %s","is_error":false}]},"session_id":"%s"}\n' "$t" "$t" "$sid"
+      done
+      ;;
+    *ELICIT*)
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_e","name":"mcp__probe__confirm","input":{}}]},"session_id":"%s"}\n' "$sid"
+      printf '{"type":"control_request","request_id":"req-e","request":{"subtype":"elicitation","mcp_server_name":"probe","message":"Deploy to production?","mode":"form","requested_schema":{"type":"object","properties":{"ok":{"type":"boolean"}}}}}\n'
+      IFS= read -r response || exit 0
+      case "$response" in
+        *'"req-e"'*'"decline"'*) action=decline ;;
+        *) action=none ;;
+      esac
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_e","content":"elicitation %s","is_error":false}]},"session_id":"%s"}\n' "$action" "$sid"
+      ;;
+  esac
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":%s,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$sid" "$turn"
+done
+"#;
+
+/// Logs each session spawn's `--permission-mode` to `<sandbox>/spawns.log`
+/// (the binary probe passes none, so it is not logged). An
+/// `EXIT_PLAN` turn asks to run ExitPlanMode and, once allowed, sends the
+/// `status` line claude 2.1.281 sends at that moment, verbatim. An in-place
+/// `set_permission_mode` is answered with a `status` line naming the new mode.
+pub const PLAN_MODE: &str = r#"#!/bin/sh
+sid=""
+mode=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id) sid="$2"; shift 2 ;;
+    --resume) sid="$2"; shift 2 ;;
+    --permission-mode) mode="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "$mode" ] && printf 'spawn %s\n' "$mode" >> "$(dirname "$0")/../spawns.log"
+printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","permissionMode":"%s","tools":[]}\n' "$sid" "$mode"
+turn=0
+while IFS= read -r line; do
+  case "$line" in
+    *control_response*) continue ;;
+    *set_permission_mode*)
+      to=$(printf '%s' "$line" | sed -n 's/.*"mode":"\([A-Za-z]*\)".*/\1/p')
+      printf '{"type":"system","subtype":"status","status":null,"permissionMode":"%s","session_id":"%s"}\n' "$to" "$sid"
+      continue ;;
+  esac
+  turn=$((turn + 1))
+  case "$line" in
+    *EXIT_PLAN*)
+      printf '{"type":"control_request","request_id":"plan-%s","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"Create hello.txt"},"tool_use_id":"toolu_plan","requires_user_interaction":true}}\n' "$turn"
+      IFS= read -r response || break
+      case "$response" in
+        *'"allow"'*)
+          printf '{"type":"system","subtype":"status","status":null,"permissionMode":"default","uuid":"39419917-7c47-4a09-bb3b-077ccac12720","session_id":"%s"}\n' "$sid"
+          ;;
+      esac
+      ;;
+  esac
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_REPLY_%s"}]},"session_id":"%s"}\n' "$turn" "$sid"
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_REPLY_%s","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":11,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":7}}\n' "$turn" "$sid" "$turn"
+done
+"#;

@@ -2,6 +2,7 @@
 //! profile, driven over its socket with the desktop's own `RpcClient`.
 
 pub mod agent_stub;
+pub mod claude_stubs;
 mod cli_assets;
 pub mod containers;
 pub mod fake_gh;
