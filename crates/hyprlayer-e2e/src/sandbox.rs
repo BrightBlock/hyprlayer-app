@@ -470,8 +470,7 @@ fn find_tool(name: &str) -> PathBuf {
         })
 }
 
-/// Windows matches names without case, and the desktop's `Hyprlayer.exe` must never stand in
-/// for the CLI; the link is resolved too, as WinGet's can't be run over SSH.
+/// Windows matches names without case; the desktop's `Hyprlayer.exe` must never stand in for the CLI.
 #[cfg(windows)]
 fn exact_name(candidate: PathBuf, file: &str) -> Option<PathBuf> {
     // Resolved first: an SSH session can't traverse WinGet's links (os error 448).
