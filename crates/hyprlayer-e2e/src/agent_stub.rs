@@ -674,6 +674,8 @@ lines() {
   i=1; while [ $i -le 300 ]; do printf 'history line %03d \033[3%sm%s\033[0m\r\n' $i $((i % 7 + 1)) "$(printf "%$((i % 90))s" '' | tr ' ' =)"; i=$((i + 1)); done
   paint
 }
+# Kitty flags are the active screen's own; modifyOtherKeys is the terminal's.
+keys() { printf '\033[>1u\033[>4;2m'; paint; }
 copy() { printf '\033]52;c;%s\a' "$(printf 'copied by the program' | base64)"; paint; }
 # A resize redraws everything, as claude does: scrollback cleared, the transcript printed again.
 redraw() {
@@ -698,6 +700,7 @@ while :; do
     U) url ;;
     L) lines ;;
     C) copy ;;
+    K) keys ;;
     W) full=1; redraw ;;
     w) full=""; paint ;;
   esac
