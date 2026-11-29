@@ -54,6 +54,9 @@ pub struct Transcript {
     open: HashSet<String>,
     /// After "Show earlier", the row that keeps its place on screen.
     anchor: Option<String>,
+    /// Bumped per rebuild; `painted` is the one the last frame drew.
+    built_at: u64,
+    painted: u64,
     _model: Subscription,
 }
 
@@ -83,6 +86,8 @@ impl Transcript {
             recheck: false,
             open: HashSet::new(),
             anchor: None,
+            built_at: 0,
+            painted: 0,
             _model: observe,
         };
         this.rebuild(cx);
@@ -123,6 +128,7 @@ impl Transcript {
             owner == "queued" || mounted.contains(owner)
         });
         self.built = built;
+        self.built_at += 1;
         cx.notify();
     }
 
@@ -132,8 +138,9 @@ impl Transcript {
         cx.notify();
     }
 
-    pub fn rows(&self) -> &[Row] {
-        &self.built.rows
+    /// The rows the last frame drew; `None` while newer ones wait for a frame.
+    pub fn painted_rows(&self) -> Option<&[Row]> {
+        (self.painted == self.built_at).then_some(self.built.rows.as_slice())
     }
 
     /// The rendered rows for the drive bridge and the E2E.
@@ -150,6 +157,7 @@ impl Transcript {
                 "first": self.built.first,
             },
             "following": self.stuck,
+            "painted": self.painted == self.built_at,
         })
     }
 
@@ -1390,6 +1398,7 @@ impl Render for Transcript {
             }
         }
         self.built.rows = rows;
+        self.painted = self.built_at;
         if self.held {
             children.push(held_placeholder(t).into_any_element());
         }

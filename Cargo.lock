@@ -4196,6 +4196,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "ghostty-vt",
+ "gpui-component",
  "gpui-pre",
  "hyprlayer-client",
  "hyprlayer-core",

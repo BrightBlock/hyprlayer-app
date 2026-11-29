@@ -60,6 +60,20 @@
           "guard": "every seq it shows is the log's",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
         }
       ]
     },
@@ -115,6 +129,24 @@
           "guard": "every seq it shows is the log's",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 6,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
         }
       ]
     },
@@ -156,6 +188,26 @@
           "guard": "every seq it shows is the log's",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 8,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
         }
       ]
     },
@@ -206,6 +258,28 @@
           "guard": "every seq it shows is the log's",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 10,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
         }
       ]
     },
@@ -244,6 +318,29 @@
           "guard": "every seq it shows is the log's",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 11,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
         }
       ]
     },
@@ -348,6 +445,20 @@
           "guard": "every seq it shows is the log's",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "group"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
         }
       ]
     },
@@ -385,6 +496,22 @@
           "guard": "every seq it shows is the log's",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 4,
+            "kinds": [
+              "user",
+              "group",
+              "user",
+              "tool"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
         }
       ]
     },
@@ -413,6 +540,20 @@
           "guard": "every seq it shows is the log's",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
         }
       ]
     },
@@ -449,6 +590,22 @@
           "guard": "every seq it shows is the log's",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 4,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
         }
       ]
     },

@@ -1,8 +1,8 @@
 //! A chat session in the GPUI client against the real server: the stub agents of
 //! `session_lifecycle`, `parallel_permission_asks` and `plan_mode`, opened from a session row and
 //! driven through the desktop's session model in a `TestAppContext`. At each rest the model's
-//! items are checked against an independent fold of the whole log, read by a second client.
-//! Needs `--features gpui`.
+//! items, and the rows its transcript painted, are checked against an independent fold of the
+//! whole log read by a second client. Needs `--features gpui`.
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
@@ -10,12 +10,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, Entity, TestAppContext};
+use gpui::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use gpui_component::Root;
 use hyprlayer_client::client_identity::NATIVE_CLIENT_ID;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::session::replay::{canon, fold_log, snapshot};
-use hyprlayer_client::session::transcript::{ItemKind, PermissionDecision, TranscriptItem};
+use hyprlayer_client::session::transcript::{
+    ItemKind, PermissionDecision, SessionView, TranscriptItem,
+};
 use hyprlayer_core::models::session::QuestionAnswers;
 use hyprlayer_core::models::{LogCursor, SessionLogEntry};
 use hyprlayer_core::{Harness, PermissionMode, Stage};
@@ -23,6 +26,9 @@ use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::drive;
 use hyprlayer_desktop::features::session::model::SessionModel;
+use hyprlayer_desktop::features::session::rows::{self, Row};
+use hyprlayer_desktop::features::session::tools::Naming;
+use hyprlayer_desktop::features::session::transcript::harness_label;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::shell;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -45,6 +51,9 @@ struct Run {
     client: Arc<RpcClient>,
     /// Announced as another device: it reads the log, watches, and sends a foreign turn.
     oracle: Arc<RpcClient>,
+    desktop_id: String,
+    /// Each session's worktree, which the rows' relative paths are read against.
+    worktrees: BTreeMap<String, String>,
 }
 
 impl Run {
@@ -62,6 +71,40 @@ impl Run {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// One frame, so what the list was last given is what it painted.
+    fn draw(&mut self) {
+        self.cx.run_until_parked();
+        let _ = self.window.update(&mut self.cx, |_, window, cx| {
+            let _ = window.draw(cx);
+        });
+    }
+
+    /// The rows the transcript painted last frame; `None` before it painted the latest ones.
+    fn painted(&mut self) -> Option<Vec<Row>> {
+        let desktop = self.desktop.clone();
+        self.cx.read(|cx| {
+            let view = desktop.read(cx).view.clone()?;
+            let transcript = view.read(cx).transcript.clone();
+            transcript.read(cx).painted_rows().map(<[Row]>::to_vec)
+        })
+    }
+
+    /// The rows an independent fold gives, for a desktop at rest with this client's id.
+    fn expected(&self, id: &str, folded: &SessionView) -> Vec<Row> {
+        let cwd = self.worktrees.get(id).map(String::as_str);
+        let ctx = rows::Ctx {
+            self_id: Some(&self.desktop_id),
+            busy: false,
+            naming: Naming {
+                harness: Some(Harness::Claude),
+                mcp_servers: &folded.mcp_servers,
+                cwd,
+            },
+            harness_label: harness_label(Some(Harness::Claude)),
+        };
+        rows::build(&folded.items, None, ctx).rows
     }
 
     fn dump(&mut self) -> Value {
@@ -145,27 +188,32 @@ impl Run {
         })
     }
 
-    fn folded(&self, id: &str) -> Vec<TranscriptItem> {
-        fold_log(&self.log(id), |_, _| {}).items
+    fn folded(&self, id: &str) -> SessionView {
+        fold_log(&self.log(id), |_, _| {})
     }
 
-    /// Waits for the model to rest with its items equal to the oracle's fold (`projection`).
+    /// Waits for the model to rest with its items equal to the oracle's fold (`projection`) and
+    /// its transcript to paint the rows that fold gives.
     fn settle(&mut self, id: &str, rest: impl Fn(&Value) -> bool) -> Settled {
         let deadline = Instant::now() + SETTLE;
         loop {
+            self.draw();
             let (_, dump) = self.wait(Duration::ZERO, |_| true);
-            if rest(&dump["session"]) {
-                let (live, folded) = (self.items(), self.folded(id));
-                if projection(&live) == projection(&folded) || Instant::now() >= deadline {
-                    return Settled { live, folded, dump };
-                }
-            } else if Instant::now() >= deadline {
+            let resting = rest(&dump["session"]);
+            if resting || Instant::now() >= deadline {
                 let folded = self.folded(id);
-                return Settled {
+                let settled = Settled {
                     live: self.items(),
-                    folded,
+                    painted: self.painted(),
+                    expected: self.expected(id, &folded),
+                    folded: folded.items,
                     dump,
                 };
+                if (resting && settled.equal() && settled.rows_equal())
+                    || Instant::now() >= deadline
+                {
+                    return settled;
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -207,13 +255,14 @@ impl Run {
         })
     }
 
-    fn workstream(&mut self, j: &mut Journey, project: &str, title: &str) -> String {
+    /// The new workstream's id and worktree.
+    fn workstream(&mut self, j: &mut Journey, project: &str, title: &str) -> (String, String) {
         let client = self.client.clone();
         let view = self
             .io
             .handle()
             .block_on(create_workstream(j, &client, project, title));
-        text(&view, "/item/id")
+        (text(&view, "/item/id"), text(&view, "/item/worktreePath"))
     }
 
     /// The viewers the server reports for `id`, polled until the desktop is among them.
@@ -246,12 +295,34 @@ impl Run {
 struct Settled {
     live: Vec<TranscriptItem>,
     folded: Vec<TranscriptItem>,
+    /// What the transcript painted, and what the oracle's fold gives.
+    painted: Option<Vec<Row>>,
+    expected: Vec<Row>,
     dump: Value,
 }
 
 impl Settled {
     fn equal(&self) -> bool {
         projection(&self.live) == projection(&self.folded)
+    }
+
+    fn rows_equal(&self) -> bool {
+        self.painted.as_ref() == Some(&self.expected)
+    }
+
+    /// Kinds and the window on success; both row lists on a mismatch.
+    fn row_evidence(&self) -> Value {
+        let kinds = |rows: &[Row]| rows.iter().map(Row::kind).collect::<Vec<_>>();
+        let mut ev = json!({
+            "rows": self.expected.len(),
+            "kinds": kinds(&self.expected),
+            "window": { "start": self.dump["session"]["window"]["start"] },
+        });
+        if !self.rows_equal() {
+            ev["painted"] = json!(self.painted);
+            ev["expected"] = json!(self.expected);
+        }
+        ev
     }
 
     /// The seqs the model shows are the log's: the projection leaves them out.
@@ -397,6 +468,11 @@ fn compare(j: &mut Journey, what: &str, settled: &Settled) {
         settled.seqs_agree(),
         json!({}),
     );
+    j.guard(
+        "its transcript paints, from the top, the rows that fold gives",
+        settled.rows_equal(),
+        settled.row_evidence(),
+    );
 }
 
 #[test]
@@ -441,8 +517,18 @@ fn gpui_session() {
     // The io thread wakes foreground tasks, which the test scheduler allows only once parking is.
     cx.executor().allow_parking();
     cx.update(shell::init);
-    let window = cx.add_window(|window, cx| Desktop::new(config, io.clone(), window, cx));
-    let desktop = window.root(&mut cx).expect("the window's root view");
+    // TextView selection and copy go through gpui-component's Root, as `shell::open` sets it up.
+    let window = cx.add_window(|window, cx| {
+        let desktop = cx.new(|cx| Desktop::new(config, io.clone(), window, cx));
+        Root::new(desktop, window, cx)
+    });
+    let root = window.root(&mut cx).expect("the window's root view");
+    let desktop = root.read_with(&cx, |root, _| {
+        root.view()
+            .clone()
+            .downcast::<Desktop>()
+            .expect("the root holds the desktop")
+    });
     let mut run = Run {
         io: io.clone(),
         cx,
@@ -450,6 +536,8 @@ fn gpui_session() {
         desktop,
         client: client.clone(),
         oracle,
+        desktop_id: desktop_id.clone(),
+        worktrees: BTreeMap::new(),
     };
 
     j.step("the desktop attaches");
@@ -467,8 +555,9 @@ fn gpui_session() {
     );
 
     // session_lifecycle
-    let ws = run.workstream(&mut j, &project, "Session work");
+    let (ws, worktree) = run.workstream(&mut j, &project, "Session work");
     let s1 = run.start(&mut j, &ws, "E2E_PROMPT_ONE", None);
+    run.worktrees.insert(s1.clone(), worktree);
     j.alias(&s1, "$SESSION_1");
 
     j.step("a session row opens its model, which folds the log and attaches");
@@ -649,8 +738,9 @@ fn gpui_session() {
 
     // parallel_permission_asks
     restage(&claude, claude_stubs::PARALLEL_ASKS);
-    let ws = run.workstream(&mut j, &project, "Parallel asks");
+    let (ws, worktree) = run.workstream(&mut j, &project, "Parallel asks");
     let s2 = run.start(&mut j, &ws, "PARALLEL_ASKS", None);
+    run.worktrees.insert(s2.clone(), worktree);
     j.alias(&s2, "$SESSION_2");
 
     j.step("two parallel asks for one tool open in the model");
@@ -698,8 +788,9 @@ fn gpui_session() {
 
     // plan_mode
     restage(&claude, claude_stubs::PLAN_MODE);
-    let ws = run.workstream(&mut j, &project, "Plan work");
+    let (ws, worktree) = run.workstream(&mut j, &project, "Plan work");
     let s3 = run.start(&mut j, &ws, "E2E_PROMPT_ONE", Some(PermissionMode::Plan));
+    run.worktrees.insert(s3.clone(), worktree);
     j.alias(&s3, "$SESSION_3");
 
     j.step("a plan-mode session opens in plan mode");
