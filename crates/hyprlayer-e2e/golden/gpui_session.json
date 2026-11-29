@@ -642,6 +642,24 @@
       ]
     },
     {
+      "step": "an image pasted into the composer is saved and goes out with the next message",
+      "guards": [
+        {
+          "guard": "the paste saves the clipboard's image through the server and attaches it",
+          "ok": true,
+          "evidence": {
+            "name": "pasted-image.png",
+            "kind": "image"
+          }
+        },
+        {
+          "guard": "the message carries it, and the log names the stored file",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
       "step": "shutdown",
       "guards": [
         {

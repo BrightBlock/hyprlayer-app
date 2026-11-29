@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    point, px, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, TestAppContext,
+    point, px, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Image, ImageFormat,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    TestAppContext,
 };
 use gpui_component::Root;
 use hyprlayer_client::client_identity::NATIVE_CLIENT_ID;
@@ -183,6 +184,38 @@ impl Run {
                 })
                 .is_ok()
         })
+    }
+
+    /// cmd/ctrl-V of a one-pixel PNG in the focused composer, as a screenshot paste is.
+    fn paste_image(&mut self) -> bool {
+        let desktop = self.desktop.clone();
+        let Some(composer) = self.cx.read(|cx| {
+            let view = desktop.read(cx).view.clone()?;
+            Some(view.read(cx).composer.clone())
+        }) else {
+            return false;
+        };
+        let png = hyprlayer_client::attachments::encode_png(1, 1, &[255, 0, 0, 255])
+            .expect("encode a pixel");
+        self.cx
+            .write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+                ImageFormat::Png,
+                png,
+            )));
+        let paste = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        let pasted = self
+            .window
+            .update(&mut self.cx, |_, window, cx| {
+                composer.update(cx, |c, cx| c.focus(window, cx));
+                window.dispatch_keystroke(Keystroke::parse(paste).expect("a paste keystroke"), cx)
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        pasted
     }
 
     /// Drags from inside `from`'s first line to inside `to`'s last, then copies as a user would.
@@ -964,6 +997,49 @@ fn gpui_session() {
         json!({ "mode": exited.dump["session"]["permissionMode"] }),
     );
     compare(&mut j, "plan.exit", &exited);
+
+    j.step("an image pasted into the composer is saved and goes out with the next message");
+    let pasted = run.paste_image();
+    let (attached, dump) = run.wait(SETTLE, |d| {
+        d["session"]["composer"]["attachments"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1)
+    });
+    let attachment = &dump["session"]["composer"]["attachments"][0];
+    let stored = attachment["path"].as_str().unwrap_or_default().to_string();
+    j.guard(
+        "the paste saves the clipboard's image through the server and attaches it",
+        pasted
+            && attached
+            && attachment["kind"] == "image"
+            && std::path::Path::new(&stored).exists(),
+        json!({ "name": attachment["name"], "kind": attachment["kind"] }),
+    );
+    let before = exited.live.len();
+    let sent = run.compose("E2E_IMAGE");
+    // Waits on rest alone: the fold and the live view differ here (below).
+    run.wait(SETTLE, |d| {
+        at_rest(&d["session"])
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.len() > before + 1)
+    });
+    let (live, folded) = (run.items(), run.folded(&s3).items);
+    let carried = live.iter().any(|it| {
+        matches!(&it.kind, ItemKind::User { text, attachments, .. }
+            if text == "E2E_IMAGE" && attachments.iter().any(|a| a.path == stored))
+    });
+    // The server logs attachments as the prompt's "Relevant documents" list, so a fold shows
+    // them as text, as the webview's does; the live card and the log differ there by design.
+    let logged = folded.iter().any(|it| {
+        matches!(&it.kind, ItemKind::User { text, .. }
+            if text.starts_with("E2E_IMAGE") && text.contains(&stored))
+    });
+    j.guard(
+        "the message carries it, and the log names the stored file",
+        sent && carried && logged,
+        json!({}),
+    );
 
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
