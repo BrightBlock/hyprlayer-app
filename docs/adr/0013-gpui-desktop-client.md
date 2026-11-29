@@ -87,7 +87,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
-| `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, the installed `theme`) and whether the window is `visible` |
+| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session, painted ids, the installed `theme`) and whether the window is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `quit` | quits after answering |
@@ -122,7 +122,7 @@ shell keeps the label an AUMID's first toast showed, so the key must exist befor
 
 `scripts/release.sh` runs nextest with `--exclude hyprlayer-ui --exclude hyprlayer-desktop`,
 so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
-`cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`. The `gpui` feature makes
+`cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton --test gpui_session`. The `gpui` feature makes
 `hyprlayer-desktop` an optional dependency of the E2E crate, so no default build pulls GPUI in.
 `scripts/check-server-compat.mjs` reads both GPUI crates, so their RPC calls meet
 `MIN_SERVER_VERSION`.
