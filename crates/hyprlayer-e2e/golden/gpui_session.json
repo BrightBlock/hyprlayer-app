@@ -1,0 +1,468 @@
+{
+  "scenario": "gpui_session",
+  "steps": [
+    {
+      "step": "the desktop attaches",
+      "guards": [
+        {
+          "guard": "it attaches with transcript sync",
+          "ok": true,
+          "evidence": {
+            "connection": {
+              "state": "connected",
+              "outdated": false
+            },
+            "transcriptSync": true
+          }
+        },
+        {
+          "guard": "it announces its own native client id",
+          "ok": true,
+          "evidence": {
+            "file": "native-client-id"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a session row opens its model, which folds the log and attaches",
+      "guards": [
+        {
+          "guard": "the row opens the session, attached to its live harness",
+          "ok": true,
+          "evidence": {
+            "link": "attached",
+            "live": true
+          }
+        },
+        {
+          "guard": "its first turn shows",
+          "ok": true,
+          "evidence": {
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a permission ask is answered through the model, with a message queued behind it",
+      "guards": [
+        {
+          "guard": "the ask parks the turn",
+          "ok": true,
+          "evidence": {
+            "state": "awaiting_permission",
+            "tool": "Bash"
+          }
+        },
+        {
+          "guard": "a message sent meanwhile waits in the queue",
+          "ok": true,
+          "evidence": {
+            "queued": 1
+          }
+        },
+        {
+          "guard": "the answer resumes the turn, and its end sends the queued message",
+          "ok": true,
+          "evidence": {
+            "users": [
+              "E2E_PROMPT_ONE",
+              "ASK_PERMISSION please",
+              "E2E_QUEUED"
+            ],
+            "decisions": [
+              "allow"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 7,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a question is answered through the model",
+      "guards": [
+        {
+          "guard": "the question parks the turn",
+          "ok": true,
+          "evidence": {
+            "state": "awaiting_question",
+            "header": "Ship"
+          }
+        },
+        {
+          "guard": "the chosen option reaches the provider",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 9,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "another device's turn waits for a pull",
+      "guards": [
+        {
+          "guard": "the desktop holds it: behind, and none of it shown",
+          "ok": true,
+          "evidence": {
+            "phase": "behind"
+          }
+        },
+        {
+          "guard": "a pull applies it",
+          "ok": true,
+          "evidence": {
+            "users": [
+              "E2E_PROMPT_ONE",
+              "ASK_PERMISSION please",
+              "E2E_QUEUED",
+              "ASK_QUESTION please",
+              "E2E_FOREIGN"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 11,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "Stop on an idle session interrupts without a kill",
+      "guards": [
+        {
+          "guard": "the session is still live after the check",
+          "ok": true,
+          "evidence": {
+            "state": "running"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 12,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the server counts the GPUI client a viewer",
+      "guards": [
+        {
+          "guard": "watch_sessions names the desktop's client id",
+          "ok": true,
+          "evidence": {
+            "viewers": [
+              "desktop",
+              "e2e-oracle"
+            ]
+          }
+        },
+        {
+          "guard": "the desktop sent the watch itself",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a reopened session folds to the same items, hash for hash",
+      "guards": [
+        {
+          "guard": "the reopen attaches, and its snapshot items equal the oracle's",
+          "ok": true,
+          "evidence": {
+            "items": 12
+          }
+        }
+      ]
+    },
+    {
+      "step": "a kill through the model ends the stream",
+      "guards": [
+        {
+          "guard": "the exit detaches the stream and ends the view",
+          "ok": true,
+          "evidence": {
+            "state": "killed",
+            "link": "detached"
+          }
+        }
+      ]
+    },
+    {
+      "step": "two parallel asks for one tool open in the model",
+      "guards": [
+        {
+          "guard": "both asks are open, each its own card",
+          "ok": true,
+          "evidence": {
+            "open": [
+              "req-a",
+              "req-b"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "answering one leaves the other waiting",
+      "guards": [
+        {
+          "guard": "only the answered call returns; the session still waits on the other",
+          "ok": true,
+          "evidence": {
+            "results": [
+              "toolu_a"
+            ],
+            "state": "awaiting_permission"
+          }
+        },
+        {
+          "guard": "the second call returns and the turn ends",
+          "ok": true,
+          "evidence": {
+            "results": [
+              "toolu_a",
+              "toolu_b"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 5,
+            "kinds": [
+              "user",
+              "tool",
+              "tool",
+              "permission",
+              "permission"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "an MCP server's ask for input is declined",
+      "guards": [
+        {
+          "guard": "the call returns and the turn ends",
+          "ok": true,
+          "evidence": {
+            "results": [
+              "toolu_a",
+              "toolu_b",
+              "toolu_e"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 7,
+            "kinds": [
+              "user",
+              "tool",
+              "tool",
+              "permission",
+              "permission",
+              "user",
+              "tool"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a plan-mode session opens in plan mode",
+      "guards": [
+        {
+          "guard": "the model takes the session's own mode",
+          "ok": true,
+          "evidence": {
+            "mode": "plan"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the agent's ExitPlanMode is allowed through the model",
+      "guards": [
+        {
+          "guard": "ExitPlanMode asks first",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the model hears the harness leave plan mode",
+          "ok": true,
+          "evidence": {
+            "mode": "default"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 5,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "shutdown",
+      "guards": [
+        {
+          "guard": "shutdown stops the server cleanly",
+          "ok": true,
+          "evidence": {
+            "exit": 0
+          }
+        }
+      ]
+    }
+  ]
+}

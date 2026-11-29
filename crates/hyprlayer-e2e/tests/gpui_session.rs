@@ -1,0 +1,743 @@
+//! A chat session in the GPUI client against the real server: the stub agents of
+//! `session_lifecycle`, `parallel_permission_asks` and `plan_mode`, opened from a session row and
+//! driven through the desktop's session model in a `TestAppContext`. At each rest the model's
+//! items are checked against an independent fold of the whole log, read by a second client.
+//! Needs `--features gpui`.
+#![cfg(unix)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{AnyWindowHandle, Entity, TestAppContext};
+use hyprlayer_client::client_identity::NATIVE_CLIENT_ID;
+use hyprlayer_client::hosts::Target;
+use hyprlayer_client::paths::AppPaths;
+use hyprlayer_client::session::replay::{canon, fold_log, snapshot};
+use hyprlayer_client::session::transcript::{ItemKind, PermissionDecision, TranscriptItem};
+use hyprlayer_core::models::session::QuestionAnswers;
+use hyprlayer_core::models::{LogCursor, SessionLogEntry};
+use hyprlayer_core::{Harness, PermissionMode, Stage};
+use hyprlayer_desktop::config::Config;
+use hyprlayer_desktop::desktop::Desktop;
+use hyprlayer_desktop::drive;
+use hyprlayer_desktop::features::session::model::SessionModel;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::shell;
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{claude_stubs, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::events::TARGETED_EVENTS;
+use hyprlayer_server::rpc::WatchedSession;
+use hyprlayer_server::streams::StreamStartOpts;
+use hyprlayer_ui::track::Tracker;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const ORACLE_ID: &str = "e2e-oracle";
+
+struct Run {
+    io: Io,
+    cx: TestAppContext,
+    window: AnyWindowHandle,
+    desktop: Entity<Desktop>,
+    /// Starts the sessions, as the scenarios do; it never announces, so its turns are unattributed.
+    client: Arc<RpcClient>,
+    /// Announced as another device: it reads the log, watches, and sends a foreign turn.
+    oracle: Arc<RpcClient>,
+}
+
+impl Run {
+    /// Pumps the foreground until `done` holds or `within` passes; returns the last dump.
+    fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> (bool, Value) {
+        let deadline = Instant::now() + within;
+        loop {
+            self.cx.run_until_parked();
+            let dump = self.dump();
+            if done(&dump) {
+                return (true, dump);
+            }
+            if Instant::now() >= deadline {
+                return (false, dump);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn dump(&mut self) -> Value {
+        let desktop = self.desktop.clone();
+        self.cx.read(|cx| desktop.read(cx).dump(cx))
+    }
+
+    fn model(&mut self) -> Entity<SessionModel> {
+        let desktop = self.desktop.clone();
+        self.cx
+            .read(|cx| desktop.read(cx).session.clone())
+            .expect("a session is open")
+    }
+
+    fn act(&mut self, f: impl FnOnce(&mut SessionModel, &mut gpui::Context<SessionModel>)) {
+        let model = self.model();
+        model.update(&mut self.cx, f);
+        self.cx.run_until_parked();
+    }
+
+    /// Pumps until the model's items satisfy `done`.
+    fn until(&mut self, done: impl Fn(&[TranscriptItem]) -> bool) -> (bool, Value) {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let (_, dump) = self.wait(Duration::ZERO, |_| true);
+            let ok = done(&self.items());
+            if ok || Instant::now() >= deadline {
+                return (ok, dump);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn items(&mut self) -> Vec<TranscriptItem> {
+        let model = self.model();
+        self.cx.read(|cx| {
+            model
+                .read(cx)
+                .entry()
+                .map(|e| e.view.items.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    fn click(&mut self, id: &str) -> bool {
+        let bounds = self.cx.read(|cx| Tracker::find(cx, id));
+        bounds.is_some_and(|b| {
+            self.window
+                .update(&mut self.cx, |_, window, cx| {
+                    drive::click(window, b.center(), cx)
+                })
+                .is_ok()
+        })
+    }
+
+    /// Opens a session from its row once the desktop lists it, and waits for the attach.
+    fn open(&mut self, id: &str) -> (bool, Value) {
+        let row = format!("sessions:{id}");
+        let (listed, _) = self.wait(SETTLE, |d| painted(d, &row));
+        let clicked = listed && self.click(&row);
+        let (attached, dump) = self.wait(SETTLE, |d| d["session"]["link"] == "attached");
+        (clicked && attached, dump)
+    }
+
+    fn log(&self, id: &str) -> Vec<SessionLogEntry> {
+        let (oracle, id) = (self.oracle.clone(), id.to_string());
+        self.io.handle().block_on(async move {
+            let mut rows = Vec::new();
+            let mut cursor = LogCursor::Empty;
+            loop {
+                let page = oracle
+                    .list_session_turns(id.clone(), cursor, 500)
+                    .await
+                    .expect("list_session_turns");
+                rows.extend(page.entries);
+                cursor = page.next_cursor;
+                if page.remaining == 0 {
+                    return rows;
+                }
+            }
+        })
+    }
+
+    fn folded(&self, id: &str) -> Vec<TranscriptItem> {
+        fold_log(&self.log(id), |_, _| {}).items
+    }
+
+    /// Waits for the model to rest with its items equal to the oracle's fold (`projection`).
+    fn settle(&mut self, id: &str, rest: impl Fn(&Value) -> bool) -> Settled {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let (_, dump) = self.wait(Duration::ZERO, |_| true);
+            if rest(&dump["session"]) {
+                let (live, folded) = (self.items(), self.folded(id));
+                if projection(&live) == projection(&folded) || Instant::now() >= deadline {
+                    return Settled { live, folded, dump };
+                }
+            } else if Instant::now() >= deadline {
+                let folded = self.folded(id);
+                return Settled {
+                    live: self.items(),
+                    folded,
+                    dump,
+                };
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn start(
+        &mut self,
+        j: &mut Journey,
+        ws: &str,
+        input: &str,
+        mode: Option<PermissionMode>,
+    ) -> String {
+        let client = self.client.clone();
+        self.io.handle().block_on(async {
+            let (session, _prompt, _stream, events) = client
+                .start_stage_session_stream(
+                    ws.to_string(),
+                    Stage::General,
+                    input.into(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        permission_mode: mode,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("start_stage_session");
+            j.call(
+                &client,
+                Request::LaunchAndConverse {
+                    session_id: session.id.clone(),
+                },
+            )
+            .await
+            .expect("launch_and_converse");
+            drop(events);
+            session.id
+        })
+    }
+
+    fn workstream(&mut self, j: &mut Journey, project: &str, title: &str) -> String {
+        let client = self.client.clone();
+        let view = self
+            .io
+            .handle()
+            .block_on(create_workstream(j, &client, project, title));
+        text(&view, "/item/id")
+    }
+
+    /// The viewers the server reports for `id`, polled until the desktop is among them.
+    fn viewers(&self, id: &str, desktop: &str) -> Vec<String> {
+        let (oracle, id, desktop) = (self.oracle.clone(), id.to_string(), desktop.to_string());
+        self.io.handle().block_on(async move {
+            let deadline = tokio::time::Instant::now() + SETTLE;
+            loop {
+                let replies = oracle
+                    .watch_sessions(vec![WatchedSession {
+                        session_id: id.clone(),
+                        rev: 0,
+                    }])
+                    .await
+                    .expect("watch_sessions");
+                let mut viewers: Vec<String> = replies
+                    .iter()
+                    .flat_map(|r| r.viewers.iter().map(|v| v.client_id.clone()))
+                    .collect();
+                viewers.sort();
+                if viewers.contains(&desktop) || tokio::time::Instant::now() >= deadline {
+                    return viewers;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+    }
+}
+
+struct Settled {
+    live: Vec<TranscriptItem>,
+    folded: Vec<TranscriptItem>,
+    dump: Value,
+}
+
+impl Settled {
+    fn equal(&self) -> bool {
+        projection(&self.live) == projection(&self.folded)
+    }
+
+    /// The seqs the model shows are the log's: the projection leaves them out.
+    fn seqs_agree(&self) -> bool {
+        self.live.len() == self.folded.len()
+            && self
+                .live
+                .iter()
+                .zip(&self.folded)
+                .all(|(l, f)| l.seq.is_none_or(|seq| f.seq == Some(seq)))
+    }
+
+    fn evidence(&self) -> Value {
+        let mut ev = json!({ "items": self.live.len(), "kinds": kinds(&self.live) });
+        if !self.equal() {
+            ev["live"] = json!(projection(&self.live));
+            ev["folded"] = json!(projection(&self.folded));
+        }
+        ev
+    }
+
+    fn hashes(&self) -> Value {
+        json!({ "live": self.dump["session"]["items"], "folded": hashes(&self.folded) })
+    }
+}
+
+/// An item as the oracle can know it. A live row the desktop sent or streamed keeps no seq, its
+/// own clock and no author (TS's reducer does the same), so those three are left out.
+fn projection(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .map(|it| {
+            let mut value = serde_json::to_value(it).expect("encode an item");
+            let map = value.as_object_mut().expect("an item is an object");
+            for key in ["seq", "createdAt", "author"] {
+                map.remove(key);
+            }
+            canon(&value)
+        })
+        .collect()
+}
+
+fn hashes(items: &[TranscriptItem]) -> Value {
+    let mut view = hyprlayer_client::session::SessionView::new(hyprlayer_core::SessionState::Idle);
+    view.items = items.to_vec();
+    json!(snapshot(&view).items)
+}
+
+fn kinds(items: &[TranscriptItem]) -> Vec<&'static str> {
+    items
+        .iter()
+        .map(hyprlayer_desktop::features::session::model::kind)
+        .collect()
+}
+
+fn painted(dump: &Value, id: &str) -> bool {
+    dump["painted"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|p| p.as_str() == Some(id)))
+}
+
+/// Idle on a live stream: nothing queued, asked or held.
+fn at_rest(s: &Value) -> bool {
+    s["link"] == "attached"
+        && s["streaming"] == false
+        && matches!(s["state"].as_str(), Some("running" | "idle"))
+        && s["queued"].as_array().is_some_and(Vec::is_empty)
+        && s["phase"] == "inSync"
+        && s["pendingPermission"].is_null()
+        && s["pendingQuestion"].is_null()
+}
+
+fn user_texts(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::User { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn open_asks(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Permission {
+                request_id,
+                decision: None,
+                ..
+            } => Some(request_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn decisions(items: &[TranscriptItem]) -> Vec<Option<PermissionDecision>> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Permission { decision, .. } => Some(*decision),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tool_results(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Tool {
+                tool_use_id,
+                result: Some(_),
+                ..
+            } => Some(tool_use_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A new inode, so a stub still running from the last scenario keeps reading its own script.
+fn restage(path: &Path, script: &str) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, script).expect("write the next stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755))
+            .expect("make the stub executable");
+    }
+    std::fs::rename(&next, path).expect("swap the stub in");
+}
+
+fn compare(j: &mut Journey, what: &str, settled: &Settled) {
+    j.note(what, settled.hashes());
+    j.guard(
+        "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+        settled.equal(),
+        settled.evidence(),
+    );
+    j.guard(
+        "every seq it shows is the log's",
+        settled.seqs_agree(),
+        json!({}),
+    );
+}
+
+#[test]
+fn gpui_session() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_session", &sandbox);
+    let claude = sandbox.stage_tool("claude", claude_stubs::SESSION_LIFECYCLE);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let oracle = io.handle().block_on(async {
+        let oracle = server.connect().await;
+        // Unannounced, answer rows are withheld from its reads, as from an old desktop's.
+        let decodes = TARGETED_EVENTS.into_iter().map(str::to_string).collect();
+        oracle
+            .announce_client(ORACLE_ID.into(), "oracle".into(), decodes)
+            .await
+            .expect("announce the oracle");
+        oracle
+    });
+
+    let desktop_dir = sandbox.root.join("desktop");
+    let paths = AppPaths {
+        config: desktop_dir.join("config"),
+        data: desktop_dir.join("data"),
+        log: desktop_dir.join("logs"),
+    };
+    let config = Config::new(
+        "ai.brightblock.hyprlayer.e2e".into(),
+        paths,
+        Some(Target::LocalProfile(sandbox.app_data.clone())),
+    )
+    .expect("prepare the desktop's profile");
+    let desktop_id = config.identity.client_id.clone();
+    j.alias(&desktop_id, "$DESKTOP");
+
+    let mut cx = TestAppContext::single();
+    // The io thread wakes foreground tasks, which the test scheduler allows only once parking is.
+    cx.executor().allow_parking();
+    cx.update(shell::init);
+    let window = cx.add_window(|window, cx| Desktop::new(config, io.clone(), window, cx));
+    let desktop = window.root(&mut cx).expect("the window's root view");
+    let mut run = Run {
+        io: io.clone(),
+        cx,
+        window: window.into(),
+        desktop,
+        client: client.clone(),
+        oracle,
+    };
+
+    j.step("the desktop attaches");
+    let (connected, dump) = run.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    j.guard(
+        "it attaches with transcript sync",
+        connected && dump["transcriptSync"] == true,
+        json!({ "connection": dump["connection"], "transcriptSync": dump["transcriptSync"] }),
+    );
+    let id_file = desktop_dir.join("config").join(NATIVE_CLIENT_ID);
+    j.guard(
+        "it announces its own native client id",
+        std::fs::read_to_string(&id_file).is_ok_and(|id| id.trim() == desktop_id),
+        json!({ "file": NATIVE_CLIENT_ID }),
+    );
+
+    // session_lifecycle
+    let ws = run.workstream(&mut j, &project, "Session work");
+    let s1 = run.start(&mut j, &ws, "E2E_PROMPT_ONE", None);
+    j.alias(&s1, "$SESSION_1");
+
+    j.step("a session row opens its model, which folds the log and attaches");
+    let (opened, _) = run.open(&s1);
+    let first = run.settle(&s1, at_rest);
+    j.guard(
+        "the row opens the session, attached to its live harness",
+        opened && first.dump["session"]["live"] == true,
+        json!({ "link": first.dump["session"]["link"], "live": first.dump["session"]["live"] }),
+    );
+    j.guard(
+        "its first turn shows",
+        user_texts(&first.live) == ["E2E_PROMPT_ONE"] && kinds(&first.live).contains(&"assistant"),
+        json!({ "kinds": kinds(&first.live) }),
+    );
+    compare(&mut j, "lifecycle.first", &first);
+
+    j.step("a permission ask is answered through the model, with a message queued behind it");
+    run.act(|m, cx| m.send_message("ASK_PERMISSION please".into(), vec![], None, false, cx));
+    let (asked, dump) = run.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
+    let request = dump["session"]["pendingPermission"]["requestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.guard(
+        "the ask parks the turn",
+        asked && dump["session"]["state"] == "awaiting_permission",
+        json!({ "state": dump["session"]["state"], "tool": dump["session"]["pendingPermission"]["toolName"] }),
+    );
+    run.act(|m, cx| m.send_message("E2E_QUEUED".into(), vec![], None, false, cx));
+    let dump = run.dump();
+    j.guard(
+        "a message sent meanwhile waits in the queue",
+        dump["session"]["queued"]
+            .as_array()
+            .is_some_and(|q| q.len() == 1 && q[0]["text"] == "E2E_QUEUED"),
+        json!({ "queued": dump["session"]["queued"].as_array().map(Vec::len) }),
+    );
+    run.act(|m, cx| m.respond_permission(&request, true, None, cx));
+    let answered = run.settle(&s1, at_rest);
+    j.guard(
+        "the answer resumes the turn, and its end sends the queued message",
+        decisions(&answered.live) == [Some(PermissionDecision::Allow)]
+            && user_texts(&answered.live).ends_with(&["E2E_QUEUED".to_string()]),
+        json!({ "users": user_texts(&answered.live), "decisions": decisions(&answered.live) }),
+    );
+    compare(&mut j, "lifecycle.permission", &answered);
+
+    j.step("a question is answered through the model");
+    run.act(|m, cx| m.send_message("ASK_QUESTION please".into(), vec![], None, false, cx));
+    let (asked, dump) = run.wait(SETTLE, |d| !d["session"]["pendingQuestion"].is_null());
+    let question = &dump["session"]["pendingQuestion"];
+    let request = question["requestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let header = question["questions"][0]["header"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.guard(
+        "the question parks the turn",
+        asked && dump["session"]["state"] == "awaiting_question" && header == "Ship",
+        json!({ "state": dump["session"]["state"], "header": header }),
+    );
+    let answers = QuestionAnswers(BTreeMap::from([(header, "Yes".to_string())]));
+    run.act(|m, cx| m.answer_question(&request, answers, cx));
+    let questioned = run.settle(&s1, at_rest);
+    let harness_log = std::fs::read_to_string(sandbox.root.join("harness.log")).unwrap_or_default();
+    j.guard(
+        "the chosen option reaches the provider",
+        harness_log.contains("Yes"),
+        json!({}),
+    );
+    compare(&mut j, "lifecycle.question", &questioned);
+
+    j.step("another device's turn waits for a pull");
+    let before = run.items().len();
+    io.handle()
+        .block_on(run.oracle.send_user_message(
+            s1.clone(),
+            "E2E_FOREIGN".into(),
+            vec![],
+            None,
+            None,
+            None,
+        ))
+        .expect("the oracle sends");
+    let ended = |run: &Run| {
+        run.log(&s1)
+            .iter()
+            .rev()
+            .take_while(|row| {
+                !matches!(row.event, hyprlayer_core::SessionEvent::UserMessage { .. })
+            })
+            .any(|row| matches!(row.event, hyprlayer_core::SessionEvent::TurnDone { .. }))
+    };
+    let deadline = Instant::now() + SETTLE;
+    while !ended(&run) && Instant::now() < deadline {
+        run.wait(Duration::from_millis(100), |_| false);
+    }
+    let (behind, dump) = run.wait(SETTLE, |d| d["session"]["phase"] == "behind");
+    j.guard(
+        "the desktop holds it: behind, and none of it shown",
+        behind && run.items().len() == before,
+        json!({ "phase": dump["session"]["phase"] }),
+    );
+    run.act(|m, cx| m.pull_now(cx));
+    let pulled = run.settle(&s1, at_rest);
+    j.guard(
+        "a pull applies it",
+        user_texts(&pulled.live).ends_with(&["E2E_FOREIGN".to_string()]),
+        json!({ "users": user_texts(&pulled.live) }),
+    );
+    compare(&mut j, "lifecycle.foreign", &pulled);
+
+    j.step("Stop on an idle session interrupts without a kill");
+    run.act(|m, cx| m.stop(cx));
+    // Past the escalation, pumped, so its check runs.
+    run.wait(Duration::from_secs(4), |_| false);
+    let stopped = run.settle(&s1, at_rest);
+    j.guard(
+        "the session is still live after the check",
+        stopped.dump["session"]["live"] == true && stopped.dump["session"]["link"] == "attached",
+        json!({ "state": stopped.dump["session"]["state"] }),
+    );
+    compare(&mut j, "lifecycle.stop", &stopped);
+
+    j.step("the server counts the GPUI client a viewer");
+    let viewers = run.viewers(&s1, &desktop_id);
+    // Named before sorting: the desktop's id is random, so its raw order is too.
+    let mut named: Vec<&str> = viewers
+        .iter()
+        .map(|v| {
+            if *v == desktop_id {
+                "desktop"
+            } else {
+                v.as_str()
+            }
+        })
+        .collect();
+    named.sort();
+    j.guard(
+        "watch_sessions names the desktop's client id",
+        viewers.contains(&desktop_id),
+        json!({ "viewers": named }),
+    );
+    let dump = run.dump();
+    j.guard(
+        "the desktop sent the watch itself",
+        dump["watches"].as_u64().is_some_and(|n| n > 0),
+        json!({}),
+    );
+
+    j.step("a reopened session folds to the same items, hash for hash");
+    let desktop = run.desktop.clone();
+    desktop.update(&mut run.cx, |d, cx| d.close_session(cx));
+    let (reopened, _) = run.open(&s1);
+    let again = run.settle(&s1, at_rest);
+    let hashes = again.hashes();
+    j.note("lifecycle.reopened", hashes.clone());
+    j.guard(
+        "the reopen attaches, and its snapshot items equal the oracle's",
+        reopened && hashes["live"] == hashes["folded"],
+        json!({ "items": again.live.len() }),
+    );
+
+    j.step("a kill through the model ends the stream");
+    run.act(|m, cx| m.kill(cx));
+    let (ended, dump) = run.wait(SETTLE, |d| {
+        d["session"]["link"] == "detached" && d["session"]["live"] == false
+    });
+    j.guard(
+        "the exit detaches the stream and ends the view",
+        ended && dump["session"]["state"] == "killed",
+        json!({ "state": dump["session"]["state"], "link": dump["session"]["link"] }),
+    );
+
+    // parallel_permission_asks
+    restage(&claude, claude_stubs::PARALLEL_ASKS);
+    let ws = run.workstream(&mut j, &project, "Parallel asks");
+    let s2 = run.start(&mut j, &ws, "PARALLEL_ASKS", None);
+    j.alias(&s2, "$SESSION_2");
+
+    j.step("two parallel asks for one tool open in the model");
+    let (opened, _) = run.open(&s2);
+    let (asked, _) = run.wait(SETTLE, |d| d["session"]["state"] == "awaiting_permission");
+    let open = open_asks(&run.items());
+    j.guard(
+        "both asks are open, each its own card",
+        opened && asked && open == ["req-a", "req-b"],
+        json!({ "open": open }),
+    );
+
+    j.step("answering one leaves the other waiting");
+    run.act(|m, cx| m.respond_permission("req-a", true, None, cx));
+    let (one, dump) = run.until(|items| tool_results(items) == ["toolu_a"]);
+    j.guard(
+        "only the answered call returns; the session still waits on the other",
+        one && dump["session"]["state"] == "awaiting_permission"
+            && open_asks(&run.items()) == ["req-b"],
+        json!({ "results": tool_results(&run.items()), "state": dump["session"]["state"] }),
+    );
+    run.act(|m, cx| m.respond_permission("req-b", true, None, cx));
+    let both = run.settle(&s2, at_rest);
+    j.guard(
+        "the second call returns and the turn ends",
+        tool_results(&both.live) == ["toolu_a", "toolu_b"],
+        json!({ "results": tool_results(&both.live) }),
+    );
+    compare(&mut j, "parallel.asks", &both);
+
+    j.step("an MCP server's ask for input is declined");
+    run.act(|m, cx| m.send_message("ELICIT".into(), vec![], None, false, cx));
+    let elicited = run.settle(&s2, |s| {
+        at_rest(s)
+            && s["kinds"]
+                .as_array()
+                .is_some_and(|k| k.len() > both.live.len())
+    });
+    j.guard(
+        "the call returns and the turn ends",
+        tool_results(&elicited.live).contains(&"toolu_e".to_string()),
+        json!({ "results": tool_results(&elicited.live) }),
+    );
+    compare(&mut j, "parallel.elicit", &elicited);
+
+    // plan_mode
+    restage(&claude, claude_stubs::PLAN_MODE);
+    let ws = run.workstream(&mut j, &project, "Plan work");
+    let s3 = run.start(&mut j, &ws, "E2E_PROMPT_ONE", Some(PermissionMode::Plan));
+    j.alias(&s3, "$SESSION_3");
+
+    j.step("a plan-mode session opens in plan mode");
+    let (opened, _) = run.open(&s3);
+    let planned = run.settle(&s3, at_rest);
+    j.guard(
+        "the model takes the session's own mode",
+        opened && planned.dump["session"]["permissionMode"] == "plan",
+        json!({ "mode": planned.dump["session"]["permissionMode"] }),
+    );
+    compare(&mut j, "plan.first", &planned);
+
+    j.step("the agent's ExitPlanMode is allowed through the model");
+    run.act(|m, cx| m.send_message("EXIT_PLAN now".into(), vec![], None, false, cx));
+    let (asked, dump) = run.wait(SETTLE, |d| {
+        d["session"]["pendingPermission"]["toolName"] == "ExitPlanMode"
+    });
+    let request = dump["session"]["pendingPermission"]["requestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.guard("ExitPlanMode asks first", asked, json!({}));
+    run.act(|m, cx| m.respond_permission(&request, true, None, cx));
+    let exited = run.settle(&s3, |s| at_rest(s) && s["permissionMode"] == "default");
+    j.guard(
+        "the model hears the harness leave plan mode",
+        exited.dump["session"]["permissionMode"] == "default",
+        json!({ "mode": exited.dump["session"]["permissionMode"] }),
+    );
+    compare(&mut j, "plan.exit", &exited);
+
+    j.step("shutdown");
+    run.cx.update(|cx| cx.quit());
+    let stopped = io.handle().block_on(server.shutdown(&client));
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success() && !stopped.still_listening,
+        json!({ "exit": stopped.status.code() }),
+    );
+    j.finish();
+}
