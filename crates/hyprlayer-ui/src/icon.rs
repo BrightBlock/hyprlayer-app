@@ -22,6 +22,7 @@ pub enum Key {
     Folder,
     Info,
     Loading,
+    Lock,
     Permissions,
     Pull,
     Queued,
@@ -57,9 +58,12 @@ impl Size {
     }
 }
 
+/// Lucide's lock, which the embedded subset lacks.
+const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
+
 impl Key {
-    fn glyph(self) -> IconName {
-        match self {
+    fn glyph(self) -> Icon {
+        let name = match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
             // Lucide's Paperclip isn't in the embedded subset.
@@ -75,6 +79,7 @@ impl Key {
             Self::Folder => IconName::Folder,
             Self::Info => IconName::Info,
             Self::Loading => IconName::LoaderCircle,
+            Self::Lock => return Icon::default().data(LOCK),
             Self::Permissions => IconName::CircleAlert,
             Self::Pull => IconName::ArrowDown,
             Self::Queued => IconName::Inbox,
@@ -87,11 +92,12 @@ impl Key {
             Self::Settings => IconName::Settings,
             Self::Stop => IconName::Square,
             Self::Warning => IconName::TriangleAlert,
-        }
+        };
+        Icon::new(name)
     }
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
-    Icon::new(key.glyph()).size(size.px())
+    key.glyph().size(size.px())
 }
