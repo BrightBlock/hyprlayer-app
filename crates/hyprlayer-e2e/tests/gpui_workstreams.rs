@@ -324,7 +324,8 @@ fn gpui_workstreams() {
     let d = shell.dump();
     j.guard(
         "the bar reads connected, and Escape closes its popover",
-        open && d["shell"]["status"] == json!({ "label": "connected", "tone": "ok", "popover": false }),
+        open && d["shell"]["status"]
+            == json!({ "label": "connected", "tone": "ok", "popover": false }),
         json!({ "status": d["shell"]["status"] }),
     );
 
