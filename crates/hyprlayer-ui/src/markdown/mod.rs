@@ -41,8 +41,8 @@ impl Store {
     }
 }
 
-/// `state` as selectable transcript prose whose streamed words fade in. Links open through
-/// `cx.open_url` except the schemes markdown-it's `validateLink` refuses.
+/// `state` as selectable transcript prose whose streamed words fade in. Only web and mail links
+/// stay links: `cx.open_url` hands anything else to the OS opener (`ShellExecuteW` on Windows).
 pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
     let t = tokens(cx);
     let code_block = StyleRefinement::default()
@@ -80,7 +80,7 @@ pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
 
 fn openable(url: &str) -> bool {
     let url = url.trim_start().to_ascii_lowercase();
-    !["javascript:", "vbscript:", "file:", "data:"]
+    ["https://", "http://", "mailto:"]
         .iter()
         .any(|scheme| url.starts_with(scheme))
 }
