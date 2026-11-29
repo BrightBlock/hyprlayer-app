@@ -87,7 +87,10 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
-| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session, painted ids, the installed `theme`) and whether the window is `visible` |
+| `type {text}` | text typed into the open session's composer, which it focuses |
+| `paste` | the composer's paste with the clipboard's contents: an image or a copied file attaches, text is typed |
+| `clipboard {image?, text?}` | puts an image file or text on the clipboard, overwriting it, and answers what it holds |
+| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, the installed `theme`) and whether the window is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `quit` | quits after answering |
