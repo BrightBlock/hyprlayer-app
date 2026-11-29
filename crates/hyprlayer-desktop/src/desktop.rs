@@ -142,6 +142,9 @@ impl Desktop {
                         c.connect(cx);
                     }
                 });
+                if let Some(session) = this.session.clone().filter(|_| active) {
+                    session.update(cx, |m, cx| m.check_auth(cx));
+                }
             }),
         ];
         let omarchy_watch = omarchy_dir.map(|dir| {

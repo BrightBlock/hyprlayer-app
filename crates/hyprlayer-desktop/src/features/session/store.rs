@@ -2213,3 +2213,39 @@ pub fn retry_auth(entry: &mut SessionEntry) -> Vec<Effect> {
     effects.push(Effect::Restart { resend });
     effects
 }
+
+/// The usable logins a harness's sign-in check found: claude's or codex's one, OpenCode's providers.
+pub type Logins = std::collections::BTreeSet<String>;
+
+/// `signedInSinceCard` keyed on the check's outcome, since GPUI has no settings to count sign-ins:
+/// one retry per login gained while a card shows. The first check sets the baseline, so a card
+/// shown already signed in (a rejected key) waits for Retry, and a retry that fails again opens
+/// a new card on that baseline instead of looping.
+#[derive(Debug, Default)]
+pub struct AuthWatch {
+    seen: Option<(String, Logins)>,
+}
+
+impl AuthWatch {
+    /// The logins the last check under the open card found.
+    pub fn seen(&self) -> Option<&Logins> {
+        self.seen.as_ref().map(|(_, logins)| logins)
+    }
+
+    pub fn checked(&mut self, entry: &mut SessionEntry, logins: Logins) -> Vec<Effect> {
+        let Some(card) = open_auth_prompt(&entry.view).map(str::to_string) else {
+            self.seen = None;
+            return Vec::new();
+        };
+        let gained = match &self.seen {
+            Some((seen, before)) if *seen == card => !logins.is_subset(before),
+            _ => false,
+        };
+        self.seen = Some((card, logins));
+        if gained {
+            retry_auth(entry)
+        } else {
+            Vec::new()
+        }
+    }
+}

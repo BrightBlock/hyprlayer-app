@@ -13,7 +13,7 @@ use hyprlayer_client::session::replay::snapshot;
 use hyprlayer_client::session::transcript::{Attachment, ItemKind, TranscriptItem};
 use hyprlayer_core::models::{ClientRef, LogCursor, QuestionAnswers, SessionRev, SessionTurns};
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_core::{PermissionMode, RuntimeEvent, SessionEvent};
+use hyprlayer_core::{Harness, PermissionMode, RuntimeEvent, SessionEvent};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WatchedSession;
 use hyprlayer_server::streams::{SessionEvents, SessionFrame, StreamRequest, StreamResponse};
@@ -22,8 +22,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
 use super::store::{
-    self, Attached, Ctx, Effect, Fetched, Fold, Meta, Outgoing, QueuedMessage, Read, ReadFor, Revs,
-    SessionEntry, Undo, Unsent,
+    self, Attached, AuthWatch, Ctx, Effect, Fetched, Fold, Logins, Meta, Outgoing, QueuedMessage,
+    Read, ReadFor, Revs, SessionEntry, Undo, Unsent,
 };
 use super::sync::SyncPhase;
 use crate::connection::{Connection, Notice};
@@ -34,6 +34,8 @@ const FOLD_PAGE: u32 = 2000;
 const PULL_PAGE: u32 = 200;
 const FOLD_RESTARTS: usize = 3;
 const SYNCED_FLASH: Duration = Duration::from_secs(3);
+/// How often a showing sign-in card checks whether the harness is signed in again.
+const AUTH_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionNotice {
@@ -78,6 +80,8 @@ enum Msg {
     Reattach(Result<bool, WireError>),
     RetryDue(u64),
     Unflash(String),
+    AuthChecked(u64, Result<Logins, WireError>),
+    AuthDue(u64),
 }
 
 pub struct SessionModel {
@@ -94,6 +98,10 @@ pub struct SessionModel {
     stream: Option<Stream>,
     /// Only the latest paced retry fires.
     retry: u64,
+    auth: AuthWatch,
+    /// Only the latest check's result and timer carry the sign-in poll on.
+    auth_check: u64,
+    auth_polling: bool,
     returned: Vec<QueuedMessage>,
     error: Option<UiError>,
     /// False once this connection's server refused a tail read.
@@ -154,6 +162,9 @@ impl SessionModel {
             epoch: 0,
             stream: None,
             retry: 0,
+            auth: AuthWatch::default(),
+            auth_check: 0,
+            auth_polling: false,
             returned: Vec::new(),
             error: None,
             tail_reads: true,
@@ -287,6 +298,61 @@ impl SessionModel {
         self.step(cx, |e, _| store::retry_auth(e));
     }
 
+    /// The window came forward: the user may have just signed in elsewhere.
+    pub fn check_auth(&mut self, cx: &mut Context<Self>) {
+        self.check_logins(cx);
+    }
+
+    fn auth_card(&self) -> Option<Harness> {
+        let entry = self.entry.as_ref()?;
+        store::open_auth_prompt(&entry.view).and(entry.harness)
+    }
+
+    /// Starts the poll when a card shows; it stops itself once none does.
+    fn watch_auth(&mut self, cx: &mut Context<Self>) {
+        if !self.auth_polling {
+            self.check_logins(cx);
+        }
+    }
+
+    fn check_logins(&mut self, cx: &mut Context<Self>) {
+        let Some(harness) = self.auth_card() else {
+            return;
+        };
+        self.auth_polling = true;
+        self.auth_check += 1;
+        let check = self.auth_check;
+        self.rpc(
+            cx,
+            move |client| async move { logins(&client, harness).await },
+            move |result| Msg::AuthChecked(check, result),
+        );
+    }
+
+    fn auth_checked(
+        &mut self,
+        check: u64,
+        result: Result<Logins, WireError>,
+        cx: &mut Context<Self>,
+    ) {
+        if check != self.auth_check {
+            return;
+        }
+        match result {
+            Ok(logins) => {
+                let mut watch = std::mem::take(&mut self.auth);
+                self.step(cx, |e, _| watch.checked(e, logins));
+                self.auth = watch;
+            }
+            Err(e) => log::warn!("checking {}'s sign-in failed: {}", self.id, e.message),
+        }
+        if self.auth_card().is_some() {
+            self.after(AUTH_POLL, Msg::AuthDue(check));
+        } else {
+            self.auth_polling = false;
+        }
+    }
+
     /// The whole log again, attached anew if the server still runs it (Refresh).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.liveness(Msg::Reload, cx);
@@ -309,6 +375,7 @@ impl SessionModel {
             f(entry, &ctx)
         };
         self.run(effects, cx);
+        self.watch_auth(cx);
         cx.notify();
     }
 
@@ -533,6 +600,12 @@ impl SessionModel {
                 store::unflash(e, &device);
                 Vec::new()
             }),
+            Msg::AuthChecked(check, result) => self.auth_checked(check, result, cx),
+            Msg::AuthDue(check) if check == self.auth_check => {
+                self.auth_polling = false;
+                self.watch_auth(cx);
+            }
+            Msg::AuthDue(_) => {}
         }
     }
 
@@ -902,6 +975,7 @@ impl SessionModel {
             "returned": self.returned,
             "pendingPermission": view.pending_permission,
             "pendingQuestion": view.pending_question,
+            "authSeen": self.auth.seen(),
             "viewers": self.viewers.iter().map(|v| &v.client_id).collect::<Vec<_>>(),
             "error": self.error.as_ref().map(|e| &e.message),
         })
@@ -912,6 +986,36 @@ impl Drop for SessionModel {
     fn drop(&mut self) {
         self.detach();
     }
+}
+
+/// The logins `harness`'s sign-in check reports.
+async fn logins(client: &RpcClient, harness: Harness) -> Result<Logins, WireError> {
+    Ok(match harness {
+        Harness::Claude => {
+            let status = client.claude_auth_status().await?;
+            status
+                .connected
+                .then(|| "claude".to_string())
+                .into_iter()
+                .collect()
+        }
+        Harness::Codex => {
+            let probe = client.codex_probe().await?;
+            probe
+                .auth
+                .signed_in()
+                .then(|| "codex".to_string())
+                .into_iter()
+                .collect()
+        }
+        Harness::Opencode => client
+            .opencode_auth_list()
+            .await?
+            .into_iter()
+            .filter(|e| e.remedy.is_none())
+            .map(|e| e.provider)
+            .collect(),
+    })
 }
 
 /// An exit is a stream's last frame.
