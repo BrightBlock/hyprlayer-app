@@ -297,8 +297,7 @@
                 "settled": true,
                 "shows": {
                   "frame_screen_grids_match": true,
-                  "frame_screen_history_known_lossy": true,
-                  "frame_screen_history_matches": false,
+                  "frame_screen_history_matches": true,
                   "frame_screen_mismatched_cells": 0,
                   "grids_match": true,
                   "history_matches": true,
@@ -311,8 +310,7 @@
                 "settled": true,
                 "shows": {
                   "frame_screen_grids_match": true,
-                  "frame_screen_history_known_lossy": true,
-                  "frame_screen_history_matches": false,
+                  "frame_screen_history_matches": true,
                   "frame_screen_mismatched_cells": 0,
                   "grids_match": true,
                   "history_matches": true,
@@ -333,8 +331,7 @@
         {
           "evidence": {
             "frame_screen_grids_match": true,
-            "frame_screen_history_known_lossy": true,
-            "frame_screen_history_matches": false,
+            "frame_screen_history_matches": true,
             "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_kept": true,
@@ -355,8 +352,7 @@
           "evidence": {
             "c": {
               "frame_screen_grids_match": true,
-              "frame_screen_history_known_lossy": true,
-              "frame_screen_history_matches": false,
+              "frame_screen_history_matches": true,
               "frame_screen_mismatched_cells": 0,
               "grids_match": true,
               "history_matches": true,
@@ -365,8 +361,7 @@
             },
             "d": {
               "frame_screen_grids_match": true,
-              "frame_screen_history_known_lossy": true,
-              "frame_screen_history_matches": false,
+              "frame_screen_history_matches": true,
               "frame_screen_mismatched_cells": 0,
               "grids_match": true,
               "history_matches": true,
@@ -388,7 +383,6 @@
           "evidence": {
             "c": {
               "frame_screen_grids_match": true,
-              "frame_screen_history_known_lossy": true,
               "frame_screen_history_matches": true,
               "frame_screen_mismatched_cells": 0,
               "grids_match": true,
@@ -398,7 +392,6 @@
             },
             "d": {
               "frame_screen_grids_match": true,
-              "frame_screen_history_known_lossy": true,
               "frame_screen_history_matches": true,
               "frame_screen_mismatched_cells": 0,
               "grids_match": true,
