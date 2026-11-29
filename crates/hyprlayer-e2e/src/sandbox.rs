@@ -462,8 +462,8 @@ fn find_tool(name: &str) -> PathBuf {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     dirs.into_iter()
         .map(|dir| dir.join(&file))
-        .filter(|candidate| candidate.is_file())
         .filter_map(|candidate| exact_name(candidate, &file))
+        .filter(|candidate| candidate.is_file())
         .next()
         .unwrap_or_else(|| {
             panic!("the E2E harness needs `{name}` installed; it was not found on PATH")
@@ -474,7 +474,7 @@ fn find_tool(name: &str) -> PathBuf {
 /// for the CLI; the link is resolved too, as WinGet's can't be run over SSH.
 #[cfg(windows)]
 fn exact_name(candidate: PathBuf, file: &str) -> Option<PathBuf> {
-    // `read_link`, not `canonicalize`: SSH sessions can't traverse WinGet's links.
+    // Resolved first: an SSH session can't traverse WinGet's links (os error 448).
     let real = std::fs::read_link(&candidate).unwrap_or(candidate);
     let listed = std::fs::read_dir(real.parent()?).ok()?.flatten();
     listed
