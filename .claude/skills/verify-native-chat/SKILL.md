@@ -1,6 +1,6 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol with TLA+ for each provider (claude, codex app-server, OpenCode): user messages reaching the harness exactly once, permission asks clearing, turns ending, interrupts, server-restart wakes, and a desktop converging on the session's event log. Use before merging any change to claude/driver.rs (Inbox, send_user_turn, respond_permission, interrupt, write_loop, read_and_wait), claude/protocol.rs's control lines, codex/driver.rs (send_user_turn, steer, interrupt, respond_permission, read_and_wait, route_incoming) or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals, turn/completed, item_completed), opencode/driver.rs (OpenCodeDriver send_user_turn, cancel_queued_message, respond_permission, answer_question, interrupt, end; Core's send/take/delivered/cancelled/execution_end/finish/stop/stop_missed/resync, spawn_posts, send_post, read_back), opencode/runtime.rs's spawn_sse and watch_exit, runtime/sessions/service.rs (send, send_app_turn_held, respond_permission, interrupt, launch_driver, spawn_relay, list_turns), forwarder.rs (handle_event, author_for, close_turn, attach_after, register_after), delivery.rs, wake.rs, store/sessions.rs's settle_stale_sessions, WorkstreamService::archive, hyprlayer-server's forward_session, or src/features/session's sessionStore.ts (dispatch, applyEvent, handedBackBy, deliverMessage, steerMessage, stopSession, pullNow), transcriptSync.ts (route, mergeEntries) and transcript.ts's ask handling, the GPUI client's crates/hyprlayer-desktop/src/features/session store.rs (dispatch, apply_event, handed_back_by, hand_back, deliver_message, steer_message, flush_queued_message, attached, stop_session, pull_now, pull_page), sync.rs (route) and model.rs (attach, open, close), hyprlayer-client's session/sync.rs (merge_entries) and session/transcript.rs's ask handling, and whenever a message is reported lost or sent twice, an ask will not clear, a session stays working, or a restart wakes a session it should not.
+description: Model-check the native chat (composer) session protocol with TLA+ for each provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging any change to the desktop's session store, either Tauri's src/features/session (sessionStore.ts's dispatch, applyEvent, handedBackBy, deliverMessage, steerMessage, stopSession, pullNow; transcriptSync.ts's route, mergeEntries; transcript.ts's asks) or the GPUI client's crates/hyprlayer-desktop/src/features/session (store.rs's dispatch, apply_event, hand_back, deliver_message, steer_message, attached, stop_session, pull_page; sync.rs's route; model.rs) and hyprlayer-client's session/transcript.rs and sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions; WorkstreamService::archive; or forward_session; and whenever a message is reported lost or sent twice, an ask will not clear, a session stays working, or a restart wakes a session it should not.
 ---
 
 # Verify the native chat
@@ -534,18 +534,22 @@ against the models at that commit:
   either way (reported failed, or returned).
 - `attached` runs before any replayed frame. `show_open_turn` still comes
   first, as `Reopen` has it; what moved is `settle_folded`, the flush and the
-  deferred sends (`resolve`), which now go out before the replay lands. Model
-  only, and in no model: the harness exits between a resume's catch-up read
+  deferred sends (`resolve`), which now go out before the replay lands. From
+  reading the code, not modelled and not reproduced live: the harness exits between a resume's catch-up read
   and its attach, `ResumeSession` relaunches it, the deferred send reaches the
   new driver, then the replayed `Exited` hands that unechoed send back
   (`HandBack::All`) and the pump stops on it; the next resume's flush sends the
   message again (`NoDoubleSend`). TS dispatched the replay first.
-- Unsent messages live in memory only. Opening another session or closing this
-  one drops its `SessionModel` (`open_session`, `close_session`) and with it
-  every queued, steered and unechoed chip. That is the confirmed
-  `NoLostUserMessage` break under "When a change is intended" (`ClientRestart`
-  setting every chip to `"none"`), reachable here by a click: a green
-  `check.sh` does not cover the GPUI client on that path.
+- Chips live in memory only (`drafts.rs` keeps the composer's text, not
+  chips). Opening another session or closing this one drops its
+  `SessionModel` (`open_session`, `close_session`) and with it every queued,
+  steered and unechoed chip. For the steered and unechoed ones that is the
+  confirmed `NoLostUserMessage` break under "When a change is intended"
+  (`ClientRestart` setting every chip to `"none"`), reachable here by a click:
+  a green `check.sh` does not cover the GPUI client on that path. A queued chip
+  never sent is outside the rule, and lost the same way.
+- What goes back to the composer (`Effect::Returned`) is put ahead of the
+  draft (`take_returned`, composer.rs:490), so a returned message is kept.
 - A reopen refolds the whole log and attaches at its end, so nothing held
   survives it; that is a superset of `Reopen`'s replay and `SessionSync`'s rules
   keep. A dropped stream (`stream_lost`, then `resync` on reconnect) keeps the
@@ -578,14 +582,14 @@ git diff --stat 4221902fe685dd1dde937720e70a61dcf2a1d8ce -- \
   src/features/session/transcript.ts
 ```
 
-and, for the GPUI client, against the Rust commit (the `store.rs`, `sync.rs`,
-`model.rs` and `desktop.rs` lines below are at it):
+and, for the GPUI client, against the Rust commit (the GPUI lines in this skill are at it):
 
 ```sh
 git diff --stat 83ee50f72840fe1ec189d7089706dd8d88c16a1d -- \
   crates/hyprlayer-desktop/src/features/session/store.rs \
   crates/hyprlayer-desktop/src/features/session/sync.rs \
   crates/hyprlayer-desktop/src/features/session/model.rs \
+  crates/hyprlayer-desktop/src/features/session/composer.rs \
   crates/hyprlayer-desktop/src/desktop.rs \
   crates/hyprlayer-client/src/session/transcript.rs \
   crates/hyprlayer-client/src/session/sync.rs
@@ -673,7 +677,7 @@ ask, or what reports the server's death.
 | `Receive` | `dispatch`, sessionStore.ts:357 → `route`, transcriptSync.ts:267 (skip, hold, flush via `applyHeld`, sessionStore.ts:429, apply); GPUI: `dispatch`, store.rs:720 → `route`, sync.rs:400 (the skip at 405), `apply_held`, store.rs:814 |
 | `PullRead`, `PullApply` | `pullNow`, sessionStore.ts:1776 → `list_turns`; `mergeEntries`, transcriptSync.ts:352; `trimHeld`, sessionStore.ts:446; GPUI: `pull_now`, store.rs:1460 → `pull_once`, 1497 (held items first, as TS) → `pull_page`, 1535 (pages from the cursor, which every page moves); `merge_entries`, hyprlayer-client's sync.rs:34; `trim_held`, store.rs:841 |
 | `End`, `Resume` | the relay ending at `Exited` and dropping its ingress sender; `launch_driver` → `spawn_relay` with `SessionActors::ingress`, which spawns an actor when none runs |
-| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn; `showOpenTurn` applies it before the buffered replay. GPUI: `close_session`, desktop.rs:227, drops the `SessionModel` (its `Drop`, model.rs:841, detaches); a reopen is `open_session`, 191: the whole log folded (`restore`), then `attach`, model.rs:709, at its cursor, `attached` (store.rs:631, `show_open_turn` 678) before the replayed frames (model.rs:444). A reconnect keeps the entry: `resync`, store.rs:698 |
+| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn; `showOpenTurn` applies it before the buffered replay. GPUI: `close_session`, desktop.rs:227, drops the `SessionModel` (its `Drop`, model.rs:841, detaches); a reopen is `open_session`, 191: the whole log read back from its tail (`read_back`, model.rs:969, its cursor the tail's end) and folded (`restore`), then `attach`, 709, at that cursor, `attached` (store.rs:631, `show_open_turn` 678) before the replayed frames (model.rs:444). A reconnect keeps the entry: `resync`, store.rs:698 |
 | `Retire` | the actor's `ACTOR_IDLE` timer, 60 s after its last use (a desktop's `rev_state` poll is not a use: with no actor it is answered from the row) → `retire_idle` (sessions/mod.rs), which holds the registry lock while it sends `Control::Retire`; the actor agrees only when `idle` (no open attachment, counting one whose stream closed as gone; no reservation, pending write, open turn or kept stream; a workflow neither armed nor running; nothing queued; and no ingress sender but its handle's, its own and its workflow pump's), saves its `RevSnapshot` to `sessions.actor_state`, and stops; `ActorState::new` restores it when the row's `rev` still matches |
 | `Lose` | a relay's `ingress.send` to an actor that stopped (only reachable when `Retire` ignores a live relay) |
 
@@ -813,7 +817,8 @@ wrong: fix the action, re-run, and say what you changed.
      the own item without the held queue (`applyHeld` skipped), or `Receive`
      skips at `s <= applied + 1` (tried as a real one-line change to `route`'s
      skip in transcriptSync.ts, mirrored in the model; the GPUI client's is
-     `route`'s skip, sync.rs:405).
+     `route`'s skip, sync.rs:405). That last break fails
+     `SessionSync.ReopenShowsTurn` too.
    - `SessionTurns.AskClosesOnAnswer`: `DriverRead` leaves `bus` alone on a
      `cancel` line (the code after #520): a remote allow's card stays open
      while its tool runs.
