@@ -166,7 +166,7 @@ impl Sandbox {
         }
     }
 
-    /// The hyprlayer CLI's config, which it resolves from `HOME` (`USERPROFILE` on Windows).
+    /// The hyprlayer CLI's config, which it resolves from `HOME` (roaming AppData on Windows).
     pub fn cli_config(&self) -> PathBuf {
         let base = if cfg!(target_os = "macos") {
             self.home.join("Library").join("Application Support")
@@ -190,7 +190,7 @@ impl Sandbox {
         }
     }
 
-    /// The server's whole environment. Nothing is inherited: the shell may
+    /// The server's whole environment. Nothing is inherited but Windows' system vars: the shell may
     /// export the release profile's `HYPRLAYER_APP_DATA_DIR`.
     pub fn server_env(&self) -> Vec<(&'static str, OsString)> {
         let mut env = vec![

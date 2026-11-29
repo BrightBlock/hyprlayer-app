@@ -99,7 +99,7 @@ pub async fn far_phone_announcing(
                 tokio::time::sleep_until(free_at.into()).await;
             }
         }
-        // A split half doesn't half-close on drop, as `UnixStream::into_split`'s did.
+        // Split halves don't half-close on drop.
         let _ = srv_wr.shutdown().await;
     });
     let (tx, mut rx) = mpsc::unbounded_channel::<(Instant, Vec<u8>)>();

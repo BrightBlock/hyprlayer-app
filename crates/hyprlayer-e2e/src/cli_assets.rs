@@ -70,7 +70,8 @@ pub(crate) fn seed(version: &str, dest: &Path) {
 #[cfg(windows)]
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("create a bundle dir");
-    for entry in std::fs::read_dir(from).expect("read the bundle").flatten() {
+    for entry in std::fs::read_dir(from).expect("read the bundle") {
+        let entry = entry.expect("read a bundle entry");
         let kind = entry.file_type().expect("stat a bundle entry");
         let target = to.join(entry.file_name());
         assert!(
