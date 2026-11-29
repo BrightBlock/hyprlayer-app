@@ -639,6 +639,20 @@ fn auth_cards(run: &mut Run) -> Vec<String> {
         .collect()
 }
 
+/// Sends `text` signed out and waits for its card and the check that saw no login under it.
+fn signed_out_card(run: &mut Run, id: &str, text: &str) -> Option<String> {
+    let sent = run.compose(text);
+    run.settle(id, |s| at_rest(s) && s["authSeen"] == json!([]));
+    let cards = auth_cards(run);
+    (sent && cards.len() == 1).then(|| cards[0].clone())
+}
+
+fn sent_count(log: &[SessionLogEntry], text: &str) -> usize {
+    log.iter()
+        .filter(|row| matches!(&row.event, SessionEvent::UserMessage { text: t, .. } if t == text))
+        .count()
+}
+
 fn flagged_ids(items: &[TranscriptItem]) -> Vec<String> {
     items
         .iter()
@@ -1364,7 +1378,10 @@ fn gpui_session() {
 
     // auth_required
     restage(&claude, claude_stubs::AUTH_REQUIRED);
-    let signed_in = sandbox.root.join("signed-in");
+    // Signed in with a revoked key: the sign-in check can't see the fix, so a turn or Retry must.
+    let (signed_in, revoked) = (sandbox.root.join("signed-in"), sandbox.root.join("revoked"));
+    std::fs::write(&signed_in, "").expect("sign in");
+    std::fs::write(&revoked, "").expect("revoke the key");
     let (ws, worktree) = run.workstream(&mut j, &project, "Auth work");
     let s6 = run.start(&mut j, &ws, Stage::General, "E2E_SIGNED_OUT", None);
     run.worktrees.insert(s6.clone(), worktree);
@@ -1382,7 +1399,7 @@ fn gpui_session() {
     compare(&mut j, "auth.flagged", &flagged);
 
     j.step("a login made outside the card clears it once another device's turn gets through");
-    std::fs::write(&signed_in, "").expect("sign in");
+    std::fs::remove_file(&revoked).expect("restore the key");
     io.handle()
         .block_on(run.oracle.send_user_message(
             s6.clone(),
@@ -1412,7 +1429,7 @@ fn gpui_session() {
     compare(&mut j, "auth.cleared", &cleared);
 
     j.step("the card's Retry relaunches the harness and sends the stopped message again");
-    std::fs::remove_file(&signed_in).expect("sign out");
+    std::fs::write(&revoked, "").expect("revoke the key");
     let sent = run.compose("E2E_SIGNED_OUT_AGAIN");
     let reflagged = run.settle(&s6, |s| {
         at_rest(s)
@@ -1426,7 +1443,7 @@ fn gpui_session() {
         sent && card.len() == 1 && Some(&card[0]) == flagged_ids(&reflagged.live).last(),
         json!({ "cards": card.len() }),
     );
-    std::fs::write(&signed_in, "").expect("sign in");
+    std::fs::remove_file(&revoked).expect("restore the key");
     let spawns = || {
         std::fs::read_to_string(sandbox.root.join("spawns.log"))
             .unwrap_or_default()
@@ -1461,6 +1478,54 @@ fn gpui_session() {
         json!({ "retried": retried, "relaunches": spawns() - resumes, "resent": resent, "last": last_reply(&retry.live) }),
     );
     compare(&mut j, "auth.retried", &retry);
+
+    j.step("a sign-in made elsewhere, with no turn and no Retry, retries once on its own");
+    std::fs::remove_file(&signed_in).expect("sign out");
+    let card = signed_out_card(&mut run, &s6, "E2E_SIGNED_OUT_THIRD");
+    let resumes = spawns();
+    std::fs::write(&signed_in, "").expect("sign in");
+    let healed = run.settle(&s6, |s| {
+        at_rest(s)
+            && s["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(|r| r["auth"].is_null()))
+    });
+    // Past one more poll, so a second retry would have shown.
+    run.wait(Duration::from_secs(6), |_| false);
+    let resent = sent_count(&run.log(&s6), "E2E_SIGNED_OUT_THIRD");
+    j.guard(
+        "the poll sees the login, relaunches once and resends; the card clears",
+        card.is_some()
+            && spawns() == resumes + 1
+            && resent == 2
+            && auth_cards(&mut run).is_empty()
+            && last_reply(&healed.live).is_some_and(|(text, auth)| text.starts_with("E2E_REPLY") && !auth),
+        json!({ "card": card.is_some(), "relaunches": spawns() - resumes, "resent": resent, "last": last_reply(&healed.live) }),
+    );
+    compare(&mut j, "auth.healed", &healed);
+
+    j.step("a sign-in whose retry fails again retries no more");
+    std::fs::remove_file(&signed_in).expect("sign out");
+    let card = signed_out_card(&mut run, &s6, "E2E_SIGNED_OUT_FOURTH");
+    let resumes = spawns();
+    std::fs::write(&revoked, "").expect("revoke the key");
+    std::fs::write(&signed_in, "").expect("sign in");
+    let (again, _) = run.wait(SETTLE, |d| {
+        d["session"]["authSeen"] == json!(["claude"])
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.last()
+                    .is_some_and(|r| r["auth"] == true && r["id"].as_str() != card.as_deref())
+            })
+    });
+    run.wait(Duration::from_secs(12), |_| false);
+    let still = auth_cards(&mut run);
+    j.guard(
+        "it relaunches once, the new card starts from the login it saw, and two polls later nothing more ran",
+        card.is_some() && again && spawns() == resumes + 1 && still.len() == 1,
+        json!({ "relaunches": spawns() - resumes, "cards": still.len() }),
+    );
+    let looped = run.settle(&s6, at_rest);
+    compare(&mut j, "auth.no_loop", &looped);
 
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());

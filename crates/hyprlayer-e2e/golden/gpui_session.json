@@ -1060,6 +1060,150 @@
       ]
     },
     {
+      "step": "a sign-in made elsewhere, with no turn and no Retry, retries once on its own",
+      "guards": [
+        {
+          "guard": "the poll sees the login, relaunches once and resends; the card clears",
+          "ok": true,
+          "evidence": {
+            "card": true,
+            "relaunches": 1,
+            "resent": 2,
+            "last": [
+              "E2E_REPLY_1",
+              false
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 14,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 12,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a sign-in whose retry fails again retries no more",
+      "guards": [
+        {
+          "guard": "it relaunches once, the new card starts from the login it saw, and two polls later nothing more ran",
+          "ok": true,
+          "evidence": {
+            "relaunches": 1,
+            "cards": 1
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 19,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "shutdown",
       "guards": [
         {

@@ -203,10 +203,16 @@ while IFS= read -r line; do
 done
 "#;
 
-/// Rejects every turn until `<sandbox>/signed-in` exists, with the lines claude
-/// 2.1.322 sends for an expired login. A `SUBAGENT` turn fails inside a subagent
+/// Rejects every turn until `<sandbox>/signed-in` exists, or while `<sandbox>/revoked` does
+/// (a login whose key was revoked), with the lines claude 2.1.322 sends for an expired login;
+/// `auth status --json` reports the login. A `SUBAGENT` turn fails inside a subagent
 /// instead. Each spawn is logged to `<sandbox>/spawns.log` as `new|resume <id>`.
 pub const AUTH_REQUIRED: &str = r#"#!/bin/sh
+root="$(dirname "$0")/.."
+if [ "$1" = auth ]; then
+  if [ -e "$root/signed-in" ]; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; fi
+  exit 0
+fi
 sid=""
 how="new"
 while [ $# -gt 0 ]; do
@@ -216,7 +222,6 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-root="$(dirname "$0")/.."
 [ -n "$sid" ] && printf '%s %s\n' "$how" "$sid" >> "$root/spawns.log"
 turn=0
 while IFS= read -r line; do
@@ -230,7 +235,7 @@ while IFS= read -r line; do
       printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Please run /login"}]},"parent_tool_use_id":"toolu_sub","error":"authentication_failed","session_id":"%s"}\n' "$sid"
       ;;
     *)
-      if [ ! -e "$root/signed-in" ]; then
+      if [ ! -e "$root/signed-in" ] || [ -e "$root/revoked" ]; then
         printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Invalid API key \302\267 Please run /login"}]},"parent_tool_use_id":null,"error":"authentication_failed","session_id":"%s"}\n' "$sid"
         printf '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key \302\267 Please run /login","session_id":"%s","num_turns":1,"total_cost_usd":0}\n' "$sid"
         continue
