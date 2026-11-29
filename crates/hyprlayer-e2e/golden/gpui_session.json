@@ -899,6 +899,174 @@
       ]
     },
     {
+      "step": "an expired login's reply shows the sign-in card",
+      "guards": [
+        {
+          "guard": "the flagged reply, and only it, carries the card with its Retry",
+          "ok": true,
+          "evidence": {
+            "cards": 1,
+            "flagged": 1
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a login made outside the card clears it once another device's turn gets through",
+      "guards": [
+        {
+          "guard": "signing in alone answers nothing: the card stays until a turn does",
+          "ok": true,
+          "evidence": {
+            "cards": 1
+          }
+        },
+        {
+          "guard": "the card is gone, the old reply keeps its flag, and the new turn's reply is unflagged",
+          "ok": true,
+          "evidence": {
+            "cards": 0,
+            "last": [
+              "E2E_REPLY_2",
+              false
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 4,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 4,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the card's Retry relaunches the harness and sends the stopped message again",
+      "guards": [
+        {
+          "guard": "the next signed-out turn opens a new card",
+          "ok": true,
+          "evidence": {
+            "cards": 1
+          }
+        },
+        {
+          "guard": "it relaunches the harness on its session, resends the message once, and the card clears",
+          "ok": true,
+          "evidence": {
+            "retried": true,
+            "relaunches": 1,
+            "resent": 2,
+            "last": [
+              "E2E_REPLY_1",
+              false
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 9,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 8,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "shutdown",
       "guards": [
         {

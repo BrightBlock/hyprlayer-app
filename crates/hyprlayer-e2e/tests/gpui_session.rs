@@ -1,6 +1,6 @@
 //! A chat session in the GPUI client against the real server: the stub agents of
-//! `session_lifecycle`, `parallel_permission_asks`, `plan_mode` and `mid_turn_messages`, and an
-//! implement turn for the ready card, opened from a session row and driven through the desktop's
+//! `session_lifecycle`, `parallel_permission_asks`, `plan_mode`, `mid_turn_messages` and
+//! `auth_required`, and an implement turn for the ready card, opened from a session row and driven through the desktop's
 //! session model in a `TestAppContext`, attached through a proxy that can cut its link. At each
 //! rest the model's items, and the rows its transcript painted, are checked against an
 //! independent fold of the whole log read by a second client. Needs `--features gpui`.
@@ -32,6 +32,7 @@ use hyprlayer_desktop::drive;
 use hyprlayer_desktop::features::session::composer::Composer;
 use hyprlayer_desktop::features::session::model::SessionModel;
 use hyprlayer_desktop::features::session::rows::{self, Row};
+use hyprlayer_desktop::features::session::store;
 use hyprlayer_desktop::features::session::tools::Naming;
 use hyprlayer_desktop::features::session::transcript::harness_label;
 use hyprlayer_desktop::io::Io;
@@ -131,6 +132,7 @@ impl Run {
                 cwd,
             },
             harness_label: harness_label(Some(Harness::Claude)),
+            auth_open: store::open_auth_prompt(folded),
         };
         rows::build(&folded.items, None, ctx).rows
     }
@@ -618,6 +620,51 @@ fn turn_ended(log: &[SessionLogEntry], text: &str) -> bool {
             |row| !matches!(&row.event, SessionEvent::UserMessage { text: t, .. } if t == text),
         )
         .any(|row| matches!(row.event, SessionEvent::TurnDone { .. }))
+}
+
+/// The rows painted with a sign-in card, each with its card and Retry tracked.
+fn auth_cards(run: &mut Run) -> Vec<String> {
+    run.draw();
+    let dump = run.dump();
+    dump["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["auth"] == true)
+        .filter_map(|r| r["id"].as_str())
+        .filter(|id| {
+            painted(&dump, &format!("auth:{id}")) && painted(&dump, &format!("auth:{id}:retry"))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+fn flagged_ids(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|it| {
+            matches!(
+                it.kind,
+                ItemKind::Assistant {
+                    auth_required: true,
+                    ..
+                }
+            )
+        })
+        .map(|it| it.id.clone())
+        .collect()
+}
+
+/// The last reply's text and auth flag.
+fn last_reply(items: &[TranscriptItem]) -> Option<(String, bool)> {
+    items.iter().rev().find_map(|it| match &it.kind {
+        ItemKind::Assistant {
+            text,
+            auth_required,
+            ..
+        } => Some((text.clone(), *auth_required)),
+        _ => None,
+    })
 }
 
 /// A new inode, so a stub still running from the last scenario keeps reading its own script.
@@ -1314,6 +1361,112 @@ fn gpui_session() {
         json!({}),
     );
     compare(&mut j, "reconnect.resync", &resynced);
+
+    // auth_required
+    restage(&claude, claude_stubs::AUTH_REQUIRED);
+    let signed_in = sandbox.root.join("signed-in");
+    let (ws, worktree) = run.workstream(&mut j, &project, "Auth work");
+    let s6 = run.start(&mut j, &ws, Stage::General, "E2E_SIGNED_OUT", None);
+    run.worktrees.insert(s6.clone(), worktree);
+    j.alias(&s6, "$SESSION_6");
+
+    j.step("an expired login's reply shows the sign-in card");
+    let (opened, _) = run.open(&s6);
+    let flagged = run.settle(&s6, at_rest);
+    let first = auth_cards(&mut run);
+    j.guard(
+        "the flagged reply, and only it, carries the card with its Retry",
+        opened && first.len() == 1 && Some(&first[0]) == flagged_ids(&flagged.live).last(),
+        json!({ "cards": first.len(), "flagged": flagged_ids(&flagged.live).len() }),
+    );
+    compare(&mut j, "auth.flagged", &flagged);
+
+    j.step("a login made outside the card clears it once another device's turn gets through");
+    std::fs::write(&signed_in, "").expect("sign in");
+    let still = auth_cards(&mut run);
+    j.guard(
+        "signing in alone answers nothing: the card stays until a turn does",
+        still == first,
+        json!({ "cards": still.len() }),
+    );
+    io.handle()
+        .block_on(run.oracle.send_user_message(
+            s6.clone(),
+            "E2E_AFTER_LOGIN".into(),
+            vec![],
+            None,
+            None,
+            None,
+        ))
+        .expect("the oracle sends");
+    let deadline = Instant::now() + SETTLE;
+    while !turn_ended(&run.log(&s6), "E2E_AFTER_LOGIN") && Instant::now() < deadline {
+        run.wait(Duration::from_millis(100), |_| false);
+    }
+    run.wait(SETTLE, |d| d["session"]["phase"] == "behind");
+    run.act(|m, cx| m.pull_now(cx));
+    let cleared = run.settle(&s6, at_rest);
+    let gone = auth_cards(&mut run);
+    j.guard(
+        "the card is gone, the old reply keeps its flag, and the new turn's reply is unflagged",
+        gone.is_empty()
+            && flagged_ids(&cleared.live) == flagged_ids(&flagged.live)
+            && last_reply(&cleared.live)
+                .is_some_and(|(text, auth)| text.starts_with("E2E_REPLY") && !auth),
+        json!({ "cards": gone.len(), "last": last_reply(&cleared.live) }),
+    );
+    compare(&mut j, "auth.cleared", &cleared);
+
+    j.step("the card's Retry relaunches the harness and sends the stopped message again");
+    std::fs::remove_file(&signed_in).expect("sign out");
+    let sent = run.compose("E2E_SIGNED_OUT_AGAIN");
+    let reflagged = run.settle(&s6, |s| {
+        at_rest(s)
+            && s["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["auth"] == true))
+    });
+    let card = auth_cards(&mut run);
+    j.guard(
+        "the next signed-out turn opens a new card",
+        sent && card.len() == 1 && Some(&card[0]) == flagged_ids(&reflagged.live).last(),
+        json!({ "cards": card.len() }),
+    );
+    std::fs::write(&signed_in, "").expect("sign in");
+    let spawns = || {
+        std::fs::read_to_string(sandbox.root.join("spawns.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("resume "))
+            .count()
+    };
+    let resumes = spawns();
+    let retried = card
+        .first()
+        .is_some_and(|id| run.press(&format!("auth:{id}:retry")));
+    let retry = run.settle(&s6, |s| {
+        at_rest(s)
+            && s["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(|r| r["auth"].is_null()))
+    });
+    let resent = run
+        .log(&s6)
+        .iter()
+        .filter(|row| {
+            matches!(&row.event, SessionEvent::UserMessage { text, .. } if text == "E2E_SIGNED_OUT_AGAIN")
+        })
+        .count();
+    j.guard(
+        "it relaunches the harness on its session, resends the message once, and the card clears",
+        retried
+            && spawns() == resumes + 1
+            && resent == 2
+            && auth_cards(&mut run).is_empty()
+            && last_reply(&retry.live).is_some_and(|(text, auth)| text.starts_with("E2E_REPLY") && !auth),
+        json!({ "retried": retried, "relaunches": spawns() - resumes, "resent": resent, "last": last_reply(&retry.live) }),
+    );
+    compare(&mut j, "auth.retried", &retry);
 
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
