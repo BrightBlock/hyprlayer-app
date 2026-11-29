@@ -19,7 +19,6 @@ use hyprlayer_client::session::replay::{canon, fold_log, snapshot};
 use hyprlayer_client::session::transcript::{
     ItemKind, PermissionDecision, SessionView, TranscriptItem,
 };
-use hyprlayer_core::models::session::QuestionAnswers;
 use hyprlayer_core::models::{LogCursor, SessionLogEntry};
 use hyprlayer_core::{Harness, PermissionMode, Stage};
 use hyprlayer_desktop::config::Config;
@@ -147,6 +146,29 @@ impl Run {
                 .map(|e| e.view.items.clone())
                 .unwrap_or_default()
         })
+    }
+
+    /// Types `text` into the open session's composer and clicks its send button.
+    fn compose(&mut self, text: &str) -> bool {
+        let desktop = self.desktop.clone();
+        let Some(composer) = self.cx.read(|cx| {
+            let view = desktop.read(cx).view.clone()?;
+            Some(view.read(cx).composer.clone())
+        }) else {
+            return false;
+        };
+        let _ = self.window.update(&mut self.cx, |_, window, cx| {
+            composer.update(cx, |c, cx| c.type_text(text, window, cx))
+        });
+        self.press("composer:send")
+    }
+
+    /// Clicks a tracked element once a frame has painted it.
+    fn press(&mut self, id: &str) -> bool {
+        self.draw();
+        let pressed = self.click(id);
+        self.cx.run_until_parked();
+        pressed
     }
 
     fn click(&mut self, id: &str) -> bool {
@@ -575,9 +597,16 @@ fn gpui_session() {
     );
     compare(&mut j, "lifecycle.first", &first);
 
-    j.step("a permission ask is answered through the model, with a message queued behind it");
-    run.act(|m, cx| m.send_message("ASK_PERMISSION please".into(), vec![], None, false, cx));
+    j.step(
+        "a permission ask is answered from its card, with a message the composer queued behind it",
+    );
+    let sent = run.compose("ASK_PERMISSION please");
     let (asked, dump) = run.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
+    j.guard(
+        "the composer's send button sends what was typed",
+        sent && dump["session"]["composer"]["text"] == "",
+        json!({}),
+    );
     let request = dump["session"]["pendingPermission"]["requestId"]
         .as_str()
         .unwrap_or_default()
@@ -587,16 +616,18 @@ fn gpui_session() {
         asked && dump["session"]["state"] == "awaiting_permission",
         json!({ "state": dump["session"]["state"], "tool": dump["session"]["pendingPermission"]["toolName"] }),
     );
-    run.act(|m, cx| m.send_message("E2E_QUEUED".into(), vec![], None, false, cx));
+    let queued = run.compose("E2E_QUEUED");
     let dump = run.dump();
     j.guard(
         "a message sent meanwhile waits in the queue",
-        dump["session"]["queued"]
-            .as_array()
-            .is_some_and(|q| q.len() == 1 && q[0]["text"] == "E2E_QUEUED"),
+        queued
+            && dump["session"]["queued"]
+                .as_array()
+                .is_some_and(|q| q.len() == 1 && q[0]["text"] == "E2E_QUEUED"),
         json!({ "queued": dump["session"]["queued"].as_array().map(Vec::len) }),
     );
-    run.act(|m, cx| m.respond_permission(&request, true, None, cx));
+    let allowed = run.press(&format!("permission:{request}:allow"));
+    j.guard("the card's Allow once is clicked", allowed, json!({}));
     let answered = run.settle(&s1, at_rest);
     j.guard(
         "the answer resumes the turn, and its end sends the queued message",
@@ -606,7 +637,7 @@ fn gpui_session() {
     );
     compare(&mut j, "lifecycle.permission", &answered);
 
-    j.step("a question is answered through the model");
+    j.step("a question is answered from its card");
     run.act(|m, cx| m.send_message("ASK_QUESTION please".into(), vec![], None, false, cx));
     let (asked, dump) = run.wait(SETTLE, |d| !d["session"]["pendingQuestion"].is_null());
     let question = &dump["session"]["pendingQuestion"];
@@ -623,8 +654,16 @@ fn gpui_session() {
         asked && dump["session"]["state"] == "awaiting_question" && header == "Ship",
         json!({ "state": dump["session"]["state"], "header": header }),
     );
-    let answers = QuestionAnswers(BTreeMap::from([(header, "Yes".to_string())]));
-    run.act(|m, cx| m.answer_question(&request, answers, cx));
+    let yes = question["questions"][0]["options"]
+        .as_array()
+        .and_then(|o| o.iter().position(|o| o["label"] == "Yes"));
+    let picked = yes.is_some_and(|i| run.press(&format!("question:{request}:option:{i}")));
+    let submitted = picked && run.press(&format!("question:{request}:submit"));
+    j.guard(
+        "its Yes option and Submit are clicked",
+        submitted,
+        json!({}),
+    );
     let questioned = run.settle(&s1, at_rest);
     let harness_log = std::fs::read_to_string(sandbox.root.join("harness.log")).unwrap_or_default();
     j.guard(

@@ -78,8 +78,13 @@
       ]
     },
     {
-      "step": "a permission ask is answered through the model, with a message queued behind it",
+      "step": "a permission ask is answered from its card, with a message the composer queued behind it",
       "guards": [
+        {
+          "guard": "the composer's send button sends what was typed",
+          "ok": true,
+          "evidence": {}
+        },
         {
           "guard": "the ask parks the turn",
           "ok": true,
@@ -94,6 +99,11 @@
           "evidence": {
             "queued": 1
           }
+        },
+        {
+          "guard": "the card's Allow once is clicked",
+          "ok": true,
+          "evidence": {}
         },
         {
           "guard": "the answer resumes the turn, and its end sends the queued message",
@@ -151,7 +161,7 @@
       ]
     },
     {
-      "step": "a question is answered through the model",
+      "step": "a question is answered from its card",
       "guards": [
         {
           "guard": "the question parks the turn",
@@ -160,6 +170,11 @@
             "state": "awaiting_question",
             "header": "Ship"
           }
+        },
+        {
+          "guard": "its Yes option and Submit are clicked",
+          "ok": true,
+          "evidence": {}
         },
         {
           "guard": "the chosen option reaches the provider",
