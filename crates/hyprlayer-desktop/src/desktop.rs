@@ -2,6 +2,8 @@
 //! the recovery screen while there is no server, and the state dump the drive bridge and the
 //! E2E tier read.
 
+use std::collections::HashMap;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, relative, App, AppContext as _, ClickEvent, Context, Entity, Hsla,
@@ -25,6 +27,7 @@ use crate::connection::{Connection, Status};
 use crate::events::Topic;
 use crate::features::session::drafts::Drafts;
 use crate::features::session::model::{SessionModel, SessionNotice, Watch};
+use crate::features::session::store::Unsent;
 use crate::features::session::view::SessionView;
 use crate::io::Io;
 use crate::notify;
@@ -43,6 +46,8 @@ pub struct Desktop {
     pub view: Option<Entity<SessionView>>,
     pub watch: Entity<Watch>,
     drafts: Entity<Drafts>,
+    /// Each closed session's sends, which outlive its model.
+    kept: HashMap<String, Unsent>,
     io: Io,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
@@ -159,6 +164,7 @@ impl Desktop {
             view: None,
             watch,
             drafts,
+            kept: HashMap::new(),
             io,
             appearance,
             omarchy,
@@ -203,10 +209,12 @@ impl Desktop {
         else {
             return;
         };
+        self.keep(cx);
+        let unsent = self.kept.remove(id).unwrap_or_default();
         let (connection, io, watch) =
             (self.connection.clone(), self.io.clone(), self.watch.clone());
-        let model =
-            cx.new(|cx| SessionModel::open(&row, connection.clone(), io.clone(), watch, cx));
+        let model = cx
+            .new(|cx| SessionModel::open(&row, unsent, connection.clone(), io.clone(), watch, cx));
         self.watch.update(cx, |w, _| w.track(&model));
         let drafts = self.drafts.clone();
         let view =
@@ -225,12 +233,19 @@ impl Desktop {
     }
 
     pub fn close_session(&mut self, cx: &mut Context<Self>) {
-        self.session = None;
+        self.keep(cx);
         self.view = None;
         self._session.clear();
         // The server stops counting this client a viewer of it.
         self.watch.update(cx, |w, _| w.schedule());
         cx.notify();
+    }
+
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        if let Some(model) = self.session.take() {
+            let (id, unsent) = model.update(cx, |m, _| (m.id().to_string(), m.take_unsent()));
+            self.kept.insert(id, unsent);
+        }
     }
 
     /// `maybeNotifyTransition`: only for a session out of view.

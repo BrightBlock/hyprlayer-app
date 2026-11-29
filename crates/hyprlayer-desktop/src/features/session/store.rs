@@ -177,6 +177,34 @@ pub struct Meta {
     pub workstream_id: String,
     pub stage: Stage,
     pub permission_mode: Option<PermissionMode>,
+    pub unsent: Unsent,
+}
+
+/// TS's `keepUnsent`: the sends a closed session's entry held, for its next open.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Unsent {
+    pub queued: Vec<QueuedMessage>,
+    pub unechoed: Vec<QueuedMessage>,
+}
+
+/// A send still waiting on a resume or a pull is kept unsent, at the front when a flush took it from there.
+pub fn unsent(entry: SessionEntry) -> Unsent {
+    let (front, back): (Vec<_>, Vec<_>) = entry.deferred.into_iter().partition(|d| {
+        matches!(
+            d.how,
+            Later::Deliver { front: true, .. } | Later::Steer { front: true }
+        )
+    });
+    let queued = front
+        .into_iter()
+        .map(|d| d.message)
+        .chain(entry.queued)
+        .chain(back.into_iter().map(|d| d.message))
+        .collect();
+    Unsent {
+        queued,
+        unechoed: entry.unechoed,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,7 +523,8 @@ fn fold_loaded(entry: &mut SessionEntry, read: &Read, ctx: &Ctx) -> Vec<Effect> 
     }
 }
 
-/// `restoreSessionIfNeeded`: the log folded, its asks settled, and a live session resumed at its cursor.
+/// `restoreSessionIfNeeded`: the log folded, its asks settled, the kept sends settled against it,
+/// and a live session resumed at its cursor.
 pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry, Vec<Effect>) {
     let folded = fold_log(read, &[], 0, ctx.self_id);
     let mut view = folded.view;
@@ -513,8 +542,8 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         link: Link::Detached,
         permission_mode: meta.permission_mode,
         planning: false,
-        queued: Vec::new(),
-        unechoed: Vec::new(),
+        queued: meta.unsent.queued,
+        unechoed: meta.unsent.unechoed,
         working_since: None,
         awaiting_since: None,
         applied_seq: folded.applied_seq,

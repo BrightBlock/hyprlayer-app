@@ -989,12 +989,41 @@ fn gpui_session() {
         .unwrap_or_default()
         .to_string();
     j.guard("ExitPlanMode asks first", asked, json!({}));
+
+    j.step("a message queued behind the ask outlives a switch to another session and back");
+    let queued = run.compose("E2E_KEPT");
+    let (away, _) = run.open(&s2);
+    let (back, dump) = run.open(&s3);
+    let session = &dump["session"];
+    j.guard(
+        "it is still queued, behind the same ask, when the session opens again",
+        queued
+            && away
+            && back
+            && session["queued"]
+                .as_array()
+                .is_some_and(|q| q.len() == 1 && q[0]["text"] == "E2E_KEPT")
+            && session["pendingPermission"]["requestId"] == request.as_str(),
+        json!({ "queued": session["queued"].as_array().map(Vec::len), "state": session["state"] }),
+    );
     run.act(|m, cx| m.respond_permission(&request, true, None, cx));
     let exited = run.settle(&s3, |s| at_rest(s) && s["permissionMode"] == "default");
     j.guard(
         "the model hears the harness leave plan mode",
         exited.dump["session"]["permissionMode"] == "default",
         json!({ "mode": exited.dump["session"]["permissionMode"] }),
+    );
+    let logged = run
+        .log(&s3)
+        .iter()
+        .filter(|row| {
+            matches!(&row.event, hyprlayer_core::SessionEvent::UserMessage { text, .. } if text == "E2E_KEPT")
+        })
+        .count();
+    j.guard(
+        "the ask's turn ends and sends the kept message once",
+        logged == 1 && user_texts(&exited.live).ends_with(&["E2E_KEPT".to_string()]),
+        json!({ "logged": logged, "users": user_texts(&exited.live) }),
     );
     compare(&mut j, "plan.exit", &exited);
 

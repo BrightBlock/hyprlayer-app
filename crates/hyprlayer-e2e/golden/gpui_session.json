@@ -596,6 +596,19 @@
           "guard": "ExitPlanMode asks first",
           "ok": true,
           "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a message queued behind the ask outlives a switch to another session and back",
+      "guards": [
+        {
+          "guard": "it is still queued, behind the same ask, when the session opens again",
+          "ok": true,
+          "evidence": {
+            "queued": 1,
+            "state": "awaiting_permission"
+          }
         },
         {
           "guard": "the model hears the harness leave plan mode",
@@ -605,15 +618,29 @@
           }
         },
         {
+          "guard": "the ask's turn ends and sends the kept message once",
+          "ok": true,
+          "evidence": {
+            "logged": 1,
+            "users": [
+              "E2E_PROMPT_ONE",
+              "EXIT_PLAN now",
+              "E2E_KEPT"
+            ]
+          }
+        },
+        {
           "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
           "ok": true,
           "evidence": {
-            "items": 5,
+            "items": 7,
             "kinds": [
               "user",
               "assistant",
               "user",
               "permission",
+              "assistant",
+              "user",
               "assistant"
             ]
           }
@@ -627,8 +654,10 @@
           "guard": "its transcript paints, from the top, the rows that fold gives",
           "ok": true,
           "evidence": {
-            "rows": 4,
+            "rows": 6,
             "kinds": [
+              "user",
+              "assistant",
               "user",
               "assistant",
               "user",

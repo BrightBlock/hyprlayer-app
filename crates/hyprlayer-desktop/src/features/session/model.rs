@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 
 use super::store::{
     self, Attached, Ctx, Effect, Fetched, Fold, Meta, Outgoing, QueuedMessage, Read, ReadFor, Revs,
-    SessionEntry, Undo,
+    SessionEntry, Undo, Unsent,
 };
 use super::sync::SyncPhase;
 use crate::connection::{Connection, Notice};
@@ -115,6 +115,7 @@ impl SessionModel {
     /// `restoreSessionIfNeeded` for a session row: fold its log, then attach if the server runs it.
     pub fn open(
         row: &ActiveSession,
+        unsent: Unsent,
         connection: Entity<Connection>,
         io: Io,
         watch: Entity<Watch>,
@@ -140,6 +141,7 @@ impl SessionModel {
                 workstream_id: session.workstream_id.clone(),
                 stage: session.stage,
                 permission_mode: session.requested_permission_mode,
+                unsent,
             }),
             entry: None,
             connection,
@@ -184,6 +186,15 @@ impl SessionModel {
 
     pub fn take_returned(&mut self) -> Vec<QueuedMessage> {
         std::mem::take(&mut self.returned)
+    }
+
+    /// The sends this model holds, for the next open of its session; it shows nothing after.
+    pub fn take_unsent(&mut self) -> Unsent {
+        match (self.entry.take(), self.meta.take()) {
+            (Some(entry), _) => store::unsent(entry),
+            (None, Some(meta)) => meta.unsent,
+            (None, None) => Unsent::default(),
+        }
     }
 
     pub fn is_auto_allowed(&self, tool_name: &str) -> bool {
