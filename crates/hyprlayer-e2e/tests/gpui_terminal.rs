@@ -537,7 +537,9 @@ fn gpui_terminal() {
         .map(|n| tab(&dump, n)["attaches"].as_u64().unwrap_or(0))
         .collect();
     proxy.cut();
-    let (lost, _) = wait(&mut cx, &desktop, SETTLE, |d| d["connection"]["state"] == json!("lost"));
+    let (lost, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["connection"]["state"] == json!("lost")
+    });
     let (back, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         d["connection"]["state"] == json!("connected")
             && (0..2).all(|n| {
@@ -546,7 +548,9 @@ fn gpui_terminal() {
             })
     });
     let resumed = (0..2).all(|n| tab(&dump, n)["resumes"].as_u64().unwrap_or(0) >= 1);
-    for k in ["e", "c", "h", "o", "space", "shift-r", "e", "s", "u", "m", "e", "d", "enter"] {
+    for k in [
+        "e", "c", "h", "o", "space", "shift-r", "e", "s", "u", "m", "e", "d", "enter",
+    ] {
         key(&mut cx, any, k);
     }
     let (typed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
