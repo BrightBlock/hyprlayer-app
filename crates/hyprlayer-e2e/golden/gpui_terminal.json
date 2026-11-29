@@ -92,6 +92,33 @@
       ]
     },
     {
+      "step": "another desktop takes the size, and this one paints at it and offers to take it back",
+      "guards": [
+        {
+          "guard": "it paints the other desktop's 90x30 and shows Use this window's size",
+          "ok": true,
+          "evidence": {
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            },
+            "offered": true
+          }
+        },
+        {
+          "guard": "the click takes the size back at this pane's fit",
+          "ok": true,
+          "evidence": {
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            },
+            "owner": true
+          }
+        }
+      ]
+    },
+    {
       "step": "300 lines go into history; the wheel and Shift+PageUp scroll back through it",
       "guards": [
         {

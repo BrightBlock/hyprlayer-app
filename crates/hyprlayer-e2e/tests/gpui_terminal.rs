@@ -12,6 +12,7 @@ use gpui::{
 };
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
+use hyprlayer_core::models::TerminalEvent;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::features::terminal::Kind;
@@ -238,6 +239,66 @@ fn gpui_terminal() {
         resized,
         json!({ "match": difference(tab(&dump, 0)) }),
     );
+
+    j.step("another desktop takes the size, and this one paints at it and offers to take it back");
+    let other = io.handle().block_on(server.connect());
+    let other_stream = io.handle().block_on(async {
+        let attached = other
+            .terminal_attach_stream(terminal.clone(), None)
+            .await
+            .expect("attach the other desktop")
+            .expect("a live terminal");
+        let (stream, mut events) = (attached.stream_id, attached.events);
+        let acks = other.clone();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let TerminalEvent::Output {
+                    frame: Some(seq), ..
+                } = event
+                {
+                    let _ = acks.terminal_frame_ack(stream, seq).await;
+                }
+            }
+        });
+        other
+            .terminal_resize(terminal.clone(), 90, 30)
+            .await
+            .expect("the other desktop's fit");
+        other
+            .terminal_take_size(terminal.clone())
+            .await
+            .expect("the other desktop takes the size");
+        stream
+    });
+    let (yielded, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        t["owner"] == json!(false)
+            && t["size"] == json!([90, 30])
+            && agrees(t)
+            && shows(t, "Effort · 90x30")
+    });
+    let offered = cx.read(|cx| Tracker::find(cx, "terminal-take-size"));
+    j.guard(
+        "it paints the other desktop's 90x30 and shows Use this window's size",
+        yielded && offered.is_some(),
+        json!({ "match": difference(tab(&dump, 0)), "offered": offered.is_some() }),
+    );
+    if let Some(button) = offered {
+        cx.update_window(any, |_, window, cx| {
+            hyprlayer_desktop::drive::click(window, button.center(), cx)
+        })
+        .expect("the window");
+    }
+    let (took, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        t["owner"] == json!(true) && t["size"] == t["fit"] && agrees(t)
+    });
+    j.guard(
+        "the click takes the size back at this pane's fit",
+        took,
+        json!({ "match": difference(tab(&dump, 0)), "owner": tab(&dump, 0)["owner"] }),
+    );
+    let _ = io.handle().block_on(other.cancel_stream(other_stream));
 
     j.step("300 lines go into history; the wheel and Shift+PageUp scroll back through it");
     key(&mut cx, any, "shift-l");
