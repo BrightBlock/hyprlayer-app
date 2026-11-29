@@ -664,13 +664,13 @@ impl TerminalView {
         }
         if let Some(bytes) = keys::encode_key(self.screen.terminal(), k, event.is_held) {
             cx.stop_propagation();
-            self.to_bottom();
+            self.follow_output();
             self.send(bytes, cx);
             cx.notify();
         }
     }
 
-    fn to_bottom(&mut self) {
+    fn follow_output(&mut self) {
         self.screen.terminal_mut().scroll_viewport_bottom();
     }
 
@@ -690,7 +690,7 @@ impl TerminalView {
     fn paste(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let bytes = keys::paste(self.screen.terminal(), &text);
-            self.to_bottom();
+            self.follow_output();
             self.send(bytes, cx);
         }
     }
@@ -1041,7 +1041,7 @@ impl EntityInputHandler for TerminalView {
     ) {
         self.preedit = None;
         self.acted();
-        self.to_bottom();
+        self.follow_output();
         self.send(text.as_bytes().to_vec(), cx);
         cx.notify();
     }

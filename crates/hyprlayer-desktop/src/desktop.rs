@@ -327,6 +327,10 @@ impl Desktop {
 }
 
 impl Desktop {
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     /// Opens a tab on the selected workstream; `Attach` needs none.
     pub fn open_terminal(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.terminals

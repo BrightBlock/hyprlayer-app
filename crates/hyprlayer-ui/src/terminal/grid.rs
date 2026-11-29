@@ -120,18 +120,31 @@ fn text_font(m: &Metrics, run: &Run) -> Font {
     f
 }
 
-fn shape_and_paint(
-    text: &str,
+struct Glyphs<'a> {
+    text: &'a str,
     font: Font,
     color: Hsla,
     underline: Option<UnderlineStyle>,
     strike: bool,
+    /// Each glyph's forced advance; `None` lays the text out naturally.
     advance: Option<Pixels>,
+}
+
+fn shape_and_paint(
+    g: Glyphs<'_>,
     m: &Metrics,
     at: gpui::Point<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let Glyphs {
+        text,
+        font,
+        color,
+        underline,
+        strike,
+        advance,
+    } = g;
     let text: SharedString = text.to_string().into();
     let run = TextRun {
         len: text.len(),
@@ -194,12 +207,14 @@ fn paint(
                 });
                 let advance = m.cell.width * if run.wide { 2.0 } else { 1.0 };
                 shape_and_paint(
-                    &run.text,
-                    text_font(m, run),
-                    run.fg,
-                    underline,
-                    run.strike,
-                    Some(advance),
+                    Glyphs {
+                        text: &run.text,
+                        font: text_font(m, run),
+                        color: run.fg,
+                        underline,
+                        strike: run.strike,
+                        advance: Some(advance),
+                    },
                     m,
                     cell.origin,
                     window,
@@ -227,12 +242,14 @@ fn paint(
                 window.paint_quad(fill(cell, colors.cursor));
                 if !c.text.is_empty() {
                     shape_and_paint(
-                        &c.text,
-                        m.font.clone(),
-                        colors.background,
-                        None,
-                        false,
-                        Some(cell.size.width),
+                        Glyphs {
+                            text: &c.text,
+                            font: m.font.clone(),
+                            color: colors.background,
+                            underline: None,
+                            strike: false,
+                            advance: Some(cell.size.width),
+                        },
                         m,
                         cell.origin,
                         window,
@@ -276,16 +293,18 @@ fn paint(
                 colors.background,
             ));
             shape_and_paint(
-                preedit,
-                m.font.clone(),
-                colors.foreground,
-                Some(UnderlineStyle {
-                    thickness: px(1.0),
-                    color: Some(colors.foreground),
-                    wavy: false,
-                }),
-                false,
-                None,
+                Glyphs {
+                    text: preedit,
+                    font: m.font.clone(),
+                    color: colors.foreground,
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(colors.foreground),
+                        wavy: false,
+                    }),
+                    strike: false,
+                    advance: None,
+                },
                 m,
                 cell.origin,
                 window,

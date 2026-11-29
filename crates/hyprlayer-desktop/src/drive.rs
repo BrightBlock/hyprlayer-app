@@ -20,6 +20,7 @@ use tokio::sync::oneshot;
 use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
+use crate::features::terminal::Kind;
 use crate::io::Io;
 
 /// Holds the endpoint's path, for a script that knows only the profile.
@@ -195,6 +196,81 @@ fn answer(
                 }
             }));
         }
+        "terminal-open" => {
+            let Some(kind) = terminal_kind(request, desktop, cx) else {
+                return Answer::Now(failed("terminal-open needs a kind and a workstream or terminal"));
+            };
+            let opened = window
+                .update(cx, |_, window, cx| {
+                    desktop.update(cx, |d, cx| d.open_terminal(kind, window, cx))
+                })
+                .is_ok();
+            json!({ "ok": opened })
+        }
+        // Bytes straight to the active tab's PTY, for checks that aren't about the key path.
+        "terminal-type" => {
+            let text = text(request, "text").unwrap_or_default().to_string();
+            let active = desktop.read(cx).terminals.read(cx).active();
+            match active {
+                Some(view) => {
+                    view.update(cx, |v, cx| v.type_text(&text, cx));
+                    json!({ "ok": true })
+                }
+                None => failed("no terminal tab is open"),
+            }
+        }
+        "drag" | "scroll" => {
+            let at = |key: &str| {
+                let p = request.get(key)?;
+                Some(gpui::point(
+                    gpui::px(p.get("x")?.as_f64()? as f32),
+                    gpui::px(p.get("y")?.as_f64()? as f32),
+                ))
+            };
+            let modifiers = Modifiers {
+                shift: request.get("shift").and_then(Value::as_bool).unwrap_or(false),
+                ..Modifiers::default()
+            };
+            let Some(from) = at("from") else {
+                return Answer::Now(failed("needs from: {x, y}"));
+            };
+            let lines = request.get("lines").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let to = at("to").unwrap_or(from);
+            let done = window
+                .update(cx, |_, window, cx| {
+                    if op == "scroll" {
+                        window.dispatch_event(
+                            PlatformInput::Scroll(gpui::ScrollEvent {
+                                position: from,
+                                delta: gpui::ScrollDelta::Lines(gpui::point(0.0, lines)),
+                                modifiers,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    } else {
+                        drag(window, from, to, modifiers, cx);
+                    }
+                })
+                .is_ok();
+            json!({ "ok": done })
+        }
+        "resize" => {
+            let n = |key: &str| request.get(key).and_then(Value::as_f64).map(|v| gpui::px(v as f32));
+            let (Some(w), Some(h)) = (n("width"), n("height")) else {
+                return Answer::Now(failed("resize needs width and height"));
+            };
+            let done = window
+                .update(cx, |_, window, _| window.resize(gpui::size(w, h)))
+                .is_ok();
+            json!({ "ok": done })
+        }
+        "clipboard" => {
+            if let Some(text) = text(request, "text") {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+            }
+            json!({ "ok": true, "text": cx.read_from_clipboard().and_then(|c| c.text()) })
+        }
         // Answers first: quitting now would close the socket before the reply is written.
         "quit" => {
             cx.spawn(async |cx| {
@@ -207,7 +283,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
         )),
     })
 }
@@ -251,6 +327,66 @@ pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
         }),
         cx,
     );
+}
+
+fn drag(
+    window: &mut Window,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+    modifiers: Modifiers,
+    cx: &mut App,
+) {
+    let button = MouseButton::Left;
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(button),
+            modifiers,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            modifiers,
+            click_count: 1,
+        }),
+        cx,
+    );
+}
+
+fn terminal_kind(request: &Value, desktop: &Entity<Desktop>, cx: &App) -> Option<Kind> {
+    let workstream = text(request, "workstream")
+        .map(str::to_string)
+        .or_else(|| desktop.read(cx).selected().map(str::to_string));
+    Some(match text(request, "kind")? {
+        "attach" => Kind::Attach {
+            terminal: text(request, "terminal")?.to_string(),
+        },
+        "shell" => Kind::Shell {
+            workstream: workstream?,
+        },
+        "agent" => Kind::Agent {
+            workstream: workstream?,
+            engine: text(request, "engine").unwrap_or("claude").to_string(),
+        },
+        "script" => Kind::Script {
+            workstream: workstream?,
+            kind: hyprlayer_models::ScriptKind::Run,
+        },
+        _ => return None,
+    })
 }
 
 async fn run(program: &str, args: &[String]) -> Value {
