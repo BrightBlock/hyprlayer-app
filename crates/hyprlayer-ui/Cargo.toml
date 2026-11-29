@@ -10,5 +10,20 @@ publish = false
 [dependencies]
 # Pinned together: gpui-component 0.11.0 is built against exactly gpui-pre 0.3.14 (ADR-0013).
 gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui-component = "=0.11.0"
+# The grammars a transcript's code fences use; json comes with `tree-sitter` itself.
+gpui-component = { version = "=0.11.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-css",
+    "tree-sitter-diff",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-javascript",
+    "tree-sitter-markdown",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 gpui-kit-assets = "=0.11.0"
