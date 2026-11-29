@@ -1,6 +1,6 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol with TLA+ for each provider (claude, codex app-server, OpenCode): user messages reaching the harness exactly once, permission asks clearing, turns ending, interrupts, server-restart wakes, and a desktop converging on the session's event log. Use before merging any change to claude/driver.rs (Inbox, send_user_turn, respond_permission, interrupt, write_loop, read_and_wait), claude/protocol.rs's control lines, codex/driver.rs (send_user_turn, steer, interrupt, respond_permission, read_and_wait, route_incoming) or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals, turn/completed, item_completed), opencode/driver.rs (OpenCodeDriver send_user_turn, cancel_queued_message, respond_permission, answer_question, interrupt, end; Core's send/take/delivered/cancelled/execution_end/finish/stop/stop_missed/resync, spawn_posts, send_post, read_back), opencode/runtime.rs's spawn_sse and watch_exit, runtime/sessions/service.rs (send, send_app_turn_held, respond_permission, interrupt, launch_driver, spawn_relay, list_turns), forwarder.rs (handle_event, author_for, close_turn, attach_after, register_after), delivery.rs, wake.rs, store/sessions.rs's settle_stale_sessions, WorkstreamService::archive, hyprlayer-server's forward_session, or src/features/session's sessionStore.ts (dispatch, applyEvent, handedBackBy, deliverMessage, steerMessage, stopSession, pullNow), transcriptSync.ts (route, mergeEntries) and transcript.ts's ask handling, and whenever a message is reported lost or sent twice, an ask will not clear, a session stays working, or a restart wakes a session it should not.
+description: Model-check the native chat (composer) session protocol with TLA+ for each provider (claude, codex app-server, OpenCode): user messages reaching the harness exactly once, permission asks clearing, turns ending, interrupts, server-restart wakes, and a desktop converging on the session's event log. Use before merging any change to claude/driver.rs (Inbox, send_user_turn, respond_permission, interrupt, write_loop, read_and_wait), claude/protocol.rs's control lines, codex/driver.rs (send_user_turn, steer, interrupt, respond_permission, read_and_wait, route_incoming) or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals, turn/completed, item_completed), opencode/driver.rs (OpenCodeDriver send_user_turn, cancel_queued_message, respond_permission, answer_question, interrupt, end; Core's send/take/delivered/cancelled/execution_end/finish/stop/stop_missed/resync, spawn_posts, send_post, read_back), opencode/runtime.rs's spawn_sse and watch_exit, runtime/sessions/service.rs (send, send_app_turn_held, respond_permission, interrupt, launch_driver, spawn_relay, list_turns), forwarder.rs (handle_event, author_for, close_turn, attach_after, register_after), delivery.rs, wake.rs, store/sessions.rs's settle_stale_sessions, WorkstreamService::archive, hyprlayer-server's forward_session, or src/features/session's sessionStore.ts (dispatch, applyEvent, handedBackBy, deliverMessage, steerMessage, stopSession, pullNow), transcriptSync.ts (route, mergeEntries) and transcript.ts's ask handling, the GPUI client's crates/hyprlayer-desktop/src/features/session store.rs (dispatch, apply_event, handed_back_by, hand_back, deliver_message, steer_message, flush_queued_message, attached, stop_session, pull_now, pull_page), sync.rs (route) and model.rs (attach, open, close), hyprlayer-client's session/sync.rs (merge_entries) and session/transcript.rs's ask handling, and whenever a message is reported lost or sent twice, an ask will not clear, a session stays working, or a restart wakes a session it should not.
 ---
 
 # Verify the native chat
@@ -19,7 +19,8 @@ the same) and the same rule names, so each rule is checked per provider.
   process (its stdin, its queue of messages sent mid-turn, its asks, its
   exit, and the `control_cancel_request` and tool result it writes when it
   settles an ask itself); `spawn_relay` and the forwarder actor; and one
-  desktop's `sessionStore` (direct sends, steered chips, the hand-back on
+  desktop's session store, `sessionStore.ts` or the GPUI client's `store.rs`
+  (direct sends, steered chips, the hand-back on
   exit, asks closed by an answer or by their tool's result, reloads, resume).
 - `CodexTurns.tla` covers one codex app-server session: `CodexDriver`'s
   `send_user_turn` (a steer into the turn it knows of, else an echo and
@@ -65,7 +66,8 @@ the same) and the same rule names, so each rule is checked per provider.
 - `SessionSync.tla` covers one desktop following one session's log: the actor
   storing events under consecutive seqs, `LiveAttachment::deliver` and its
   `Lagged` slot, `forward_session`'s re-attach, and the desktop's
-  `route`/hold/flush, `pullNow` pages, `mergeEntries` and `trimHeld`; and the
+  `route`/hold/flush, `pullNow` pages, `mergeEntries` and `trimHeld` (in the
+  GPUI client `route`, `pull_page`, `merge_entries`, `trim_held`); and the
   actor's lifetime: the harness ending and resuming, the desktop closing and
   reopening the session, and an idle actor retiring.
 
@@ -517,12 +519,51 @@ the subagent's (`Ask.owner`); OpenCode answers 404 to a reply under another.
 When one of these is fixed in the code, change the model to match, run
 `check.sh`, and change that rule's line in `expected.txt` to `PASS`.
 
+## The GPUI client's desktop side
+
+Until G15 two desktops implement the models' desktop steps: the Tauri webview's
+`sessionStore.ts`, which the models follow, and the GPUI client's Rust port in
+`crates/hyprlayer-desktop/src/features/session/` (pure steps in `store.rs` and
+`sync.rs` that return effects, run by `model.rs`) over `hyprlayer-client`'s
+`session/` reducer. The tables below cite both; a "GPUI" line number is at the
+Rust commit (the second `git diff` below). Where the port differs, walked
+against the models at that commit:
+
+- A send while a resume is in flight waits for the stream to attach
+  (`Link::Resuming`, `deliver_message`); TS sends during the attach. The
+  models' `ClientResume` is one step, so no modelled step moves.
+- Stop returns the composer's own queued messages at once and the withdrawn
+  ones once `cancel_queued_message` answers (`stop_session`, `withdrawn`); a
+  failed withdraw still interrupts. The models leave the withdraw out.
+- A flushed message whose send fails, other than as stale, goes back to the
+  composer (`send_failed`); TS dropped it. `ClientSend`'s `"err"` counts it kept
+  either way (reported failed, or returned).
+- `attached` runs before any replayed frame. `show_open_turn` still comes
+  first, as `Reopen` has it; what moved is `settle_folded`, the flush and the
+  deferred sends (`resolve`), which now go out before the replay lands. Model
+  only, and in no model: the harness exits between a resume's catch-up read
+  and its attach, `ResumeSession` relaunches it, the deferred send reaches the
+  new driver, then the replayed `Exited` hands that unechoed send back
+  (`HandBack::All`) and the pump stops on it; the next resume's flush sends the
+  message again (`NoDoubleSend`). TS dispatched the replay first.
+- Unsent messages live in memory only. Opening another session or closing this
+  one drops its `SessionModel` (`open_session`, `close_session`) and with it
+  every queued, steered and unechoed chip. That is the confirmed
+  `NoLostUserMessage` break under "When a change is intended" (`ClientRestart`
+  setting every chip to `"none"`), reachable here by a click: a green
+  `check.sh` does not cover the GPUI client on that path.
+- A reopen refolds the whole log and attaches at its end, so nothing held
+  survives it; that is a superset of `Reopen`'s replay and `SessionSync`'s rules
+  keep. A dropped stream (`stream_lost`, then `resync` on reconnect) keeps the
+  entry and reads past its cursor, as `Reopen` does.
+
 ## Does a change touch the verified code?
 
-Run this from the repo root:
+Run this from the repo root (the sync commit; `b9c008a0` on the history before
+the repo was recreated, the same covered tree):
 
 ```sh
-git diff --stat b9c008a0acf0f956d8e444ccfbb6d67a0f72fbec -- \
+git diff --stat 4221902fe685dd1dde937720e70a61dcf2a1d8ce -- \
   crates/hyprlayer-core/src/claude/driver.rs \
   crates/hyprlayer-core/src/claude/protocol.rs \
   crates/hyprlayer-core/src/codex/driver.rs \
@@ -541,6 +582,19 @@ git diff --stat b9c008a0acf0f956d8e444ccfbb6d67a0f72fbec -- \
   src/features/session/sessionStore.ts \
   src/features/session/transcriptSync.ts \
   src/features/session/transcript.ts
+```
+
+and, for the GPUI client, against the Rust commit (the `store.rs`, `sync.rs`,
+`model.rs` and `desktop.rs` lines below are at it):
+
+```sh
+git diff --stat 785ce817b8e40b79a9326912ba1d23a6cd69405a -- \
+  crates/hyprlayer-desktop/src/features/session/store.rs \
+  crates/hyprlayer-desktop/src/features/session/sync.rs \
+  crates/hyprlayer-desktop/src/features/session/model.rs \
+  crates/hyprlayer-desktop/src/desktop.rs \
+  crates/hyprlayer-client/src/session/transcript.rs \
+  crates/hyprlayer-client/src/session/sync.rs
 ```
 
 Anything listed means: read the diff against the tables below. A change to
@@ -564,16 +618,16 @@ ask, or what reports the server's death.
 |---|---|
 | `EchoOrHold`, `SendServer` | `ClaudeDriver::send_user_turn`, driver.rs:306 (refuses with `session_not_found` once `Inbox.ended`, 324; `Inbox::idle`, 79; `lifecycle`; echo before `write_line`; `take` on Err); `SessionService::send` releases the reservation on that refusal |
 | `WriteOk` | `write_line` → `stdin_tx`, and `write_loop`, driver.rs:616 (breaks on the first failed write) |
-| `ClientSend` | `sendMessage`/`deliverMessage` (direct: optimistic row and an `unechoed` entry until its echo; `session_not_found` puts it back in the queue), sessionStore.ts:1510/1573; `steerMessage` (chip with a `clientMessageId`), 1655; `handedBackBy`, 532, and `returnUnechoed`, 556 (a live `relaunched` hands back steered chips only); `settleFolded`, 594; the resend of a handed-back chip by `flushQueuedMessage`; server side `SessionService::send`, service.rs:271 |
+| `ClientSend` | `sendMessage`/`deliverMessage` (direct: optimistic row and an `unechoed` entry until its echo; `session_not_found` puts it back in the queue), sessionStore.ts:1510/1573; `steerMessage` (chip with a `clientMessageId`), 1655; `handedBackBy`, 532, and `returnUnechoed`, 556 (a live `relaunched` hands back steered chips only); `settleFolded`, 594; the resend of a handed-back chip by `flushQueuedMessage`; server side `SessionService::send`, service.rs:271. GPUI (store.rs): `send_message`, 1095, `deliver_message`, 1125 (the optimistic row and `unechoed`; `session_not_found` back to `queued` in `send_failed`, 1259), `steer_message`, 1203; `handed_back_by`, 932, `hand_back`, 945, and `take_unechoed`, 978 (`returnUnechoed`); `settle_folded`, 1042; `flush_queued_message`, 1351 |
 | `AgentCheck`, `AgentHold` | `SessionService::send` with an agent author (agent_control/wake.rs, `message_agent`) and `send_app_turn` (follow-ups), split at the awaits between `require_live` and `send_user_turn` (the reservation, the archive flag, `held::hold`); each releases the row on Err. `launch_driver` takes no op lock, so a resume can come between. After an Ok send whose driver is no longer the registered one, `held::recover_late_hold` settles this send's own row, if unsent: sent again to a relaunched driver (`send_again`), else reported to a sender who can be told, else kept for the next relaunch. In `SessionTurns` claude's driver refuses once its stdout ended, so that branch is unreachable and left out |
 | `ClientAnswer` | `respond_permission`, service.rs:416 → driver.rs:378 (emits `PermissionResolved` only when `pending_permissions` held the id; `answer_question` the same with `QuestionAnswered`); a card is answered once |
-| `Interrupt` | `SessionService::interrupt`, service.rs:439 → driver.rs:433; `stopSession`, sessionStore.ts:1993 |
+| `Interrupt` | `SessionService::interrupt`, service.rs:439 → driver.rs:433; `stopSession`, sessionStore.ts:1993; GPUI: `stop_session`, store.rs:1901 (`withdrawn`, 1930, then `stop_interrupt`, 1947), `interrupt_session`, 1892 |
 | `ClaudeRead`, `ClaudeAsk`, `ClaudeTakeQueued`, `ClaudeRemoteAnswer`, `ClaudeToolDone`, `ClaudeFinish`, `ClaudeStartQueued`, `ClaudeExit` | claude's own behaviour on stream-json (see the assumptions below); `ClaudeRemoteAnswer` is an answer on claude.ai or from a PermissionRequest hook: a deny writes the cancel and the error result together, an allow writes the cancel and `ClaudeToolDone` writes the result once the tool has run |
 | `DriverRead` | `read_and_wait`, driver.rs:641 (`Init` 664, `CommandLifecycle` → `Inbox::frame` 96, `Result` 681, `CanUseTool` 703, `ControlCancel` 717, `Exited` 774); `control_cancel_request` → `ParsedLine::ControlCancel`, protocol.rs:207, which takes the id out of `pending_permissions` and, when it was there, emits the event the answer path emits (`QuestionAnswered` for an `AskUserQuestion`, else `PermissionResolved` with `withdrawn: true`, and the ask's tool use id joins `withdrawn_tools`); a tool result passes through as `ToolResult`, followed by `PermissionResolved` with the outcome when it is a withdrawn ask's and `withdrawn_outcome` reads one (the model's `outcome`, which `ResolvedOnce` does not count; `gone` is `withdrawn_tools`, cleared by `Result` and the end of stdout); at the end of stdout it sets `Inbox.ended`, 750, and declines every echo still in `Inbox.waiting` before `Exited` |
-| `Relay` | `spawn_relay`, service.rs (its reader stops at `Exited`; its forwarder releases a held message on its `UserMessage`, keeps the ids of `cancelled` lifecycles, sends each event on, after a `TurnDone` sends the held ones among those ids again (`RelayResend`) before reading on, and after a reportable `Exited` calls `registry.remove` then `held::report_undelivered` for the messages whose sender can be told); `ActorState::handle_event`, forwarder.rs:856 (`author_for` 1056, `close_turn` 1124); the desktop's `applyEvent`, sessionStore.ts:454 (`handedBackBy` 532), `reduceEvent`'s `permissionAsk`/`permissionResolved` (`closeAsk`, transcript.ts:1011), `toolResult` (772, `settleAnsweredPrompt` 403), `turnDone` (853, `parkedState` 351), `exited` (867); `handBack`: after the desktop's Stop (`stopped`, set by `stopSession` and cleared by `sendMessage`) a handed-back chip goes to the composer (`"returned"`) instead of the queue |
+| `Relay` | `spawn_relay`, service.rs (its reader stops at `Exited`; its forwarder releases a held message on its `UserMessage`, keeps the ids of `cancelled` lifecycles, sends each event on, after a `TurnDone` sends the held ones among those ids again (`RelayResend`) before reading on, and after a reportable `Exited` calls `registry.remove` then `held::report_undelivered` for the messages whose sender can be told); `ActorState::handle_event`, forwarder.rs:856 (`author_for` 1056, `close_turn` 1124); the desktop's `applyEvent`, sessionStore.ts:454 (`handedBackBy` 532), `reduceEvent`'s `permissionAsk`/`permissionResolved` (`closeAsk`, transcript.ts:1011), `toolResult` (772, `settleAnsweredPrompt` 403), `turnDone` (853, `parkedState` 351), `exited` (867); `handBack`: after the desktop's Stop (`stopped`, set by `stopSession` and cleared by `sendMessage`) a handed-back chip goes to the composer (`"returned"`) instead of the queue. GPUI: `apply_event`, store.rs:847 (`handed_back_by` 932, `hand_back` 945, which returns them as `Effect::Returned` while `SessionEntry.stopped`, 157, is set by `stop_session` and cleared by `send_message`); `reduce_event`'s arms in hyprlayer-client's transcript.rs: `PermissionAsk` 759, `PermissionResolved` 811 (`close_ask` 1229), `ToolResult` 714 (`settle_answered_prompt` 355), `TurnDone` 839 (`parked_state` 233), `Exited` 859 |
 | `RelayResend` | `held::send_dropped` → `send_again`, held.rs: `reserve_user_turn` and `send_user_turn` with the held nonce; an Err reports a sender who can be told and drops its row, and keeps one no one would hear about |
-| `ClientReload` | `SessionService::list_turns`, service.rs:828 (re-sends the stored asks `pending_requests` names; `open_request_ids`), `settleUnwaitedAsks`, transcript.ts:1031; the attach's `turn_started_at` (`Forwarder::turn_started_at`, `StreamResponse::Session`) and `showOpenTurn` in sessionStore.ts, which shows the forwarder's open turn working unless an ask parks the view |
-| `ClientRestart` | the desktop window reloading: `restoreSessionIfNeeded` folds the log (`settleUnwaitedAsks` when live, prompts expired when not) and takes the queued, steered and unechoed sends `keepUnsent` wrote to `localStorage` on every `setEntry` that changed them (`unsentFromLastLoad`), then `settleFolded` hands back those an exit or relaunch newer than `heldAfterSeq` dropped. Bounded at one reload (`MaxRestarts`); `CodexTurns` has it too |
+| `ClientReload` | `SessionService::list_turns`, service.rs:828 (re-sends the stored asks `pending_requests` names; `open_request_ids`), `settleUnwaitedAsks`, transcript.ts:1031; the attach's `turn_started_at` (`Forwarder::turn_started_at`, `StreamResponse::Session`) and `showOpenTurn` in sessionStore.ts, which shows the forwarder's open turn working unless an ask parks the view. GPUI: `restore`, store.rs:499 (`settle_unwaited_asks`, transcript.rs:1269, on the open read's `open_request_ids`; `restored_view`, 245), then `attached`, 631 → `show_open_turn`, 678 |
+| `ClientRestart` | the desktop window reloading: `restoreSessionIfNeeded` folds the log (`settleUnwaitedAsks` when live, prompts expired when not) and takes the queued, steered and unechoed sends `keepUnsent` wrote to `localStorage` on every `setEntry` that changed them (`unsentFromLastLoad`), then `settleFolded` hands back those an exit or relaunch newer than `heldAfterSeq` dropped. Bounded at one reload (`MaxRestarts`); `CodexTurns` has it too. GPUI: no equivalent; a session reopened after `close_session` (desktop.rs:215) or another `open_session` (184) comes back through `restore` with no chips (see "The GPUI client's desktop side") |
 | `ClientResume` | `ResumeSession` → `launch_driver`, service.rs (fresh driver and inbox, `Relaunched`, then `held::resend`: each held message once more, in order; one already resent is reported) |
 
 `CodexTurns.tla` (the service, relay, actor and desktop rows are as in `SessionTurns`):
@@ -585,7 +639,7 @@ ask, or what reports the server's death.
 | `Interrupt` | `CodexDriver::interrupt`, codex/driver.rs:480 (`active_turn`: sends `turn/interrupt`; none while `requested_turn` is set or `pending_turn_starts` is not empty: reserves `deferred_interrupt`; neither: returns Ok, sends nothing) |
 | `CodexRead`, `CodexBegin`, `CodexAsk`, `CodexOtherTool`, `CodexCommitSteer`, `CodexFinish`, `CodexExit` | codex app-server's own behaviour (see the assumptions below) |
 | `DriverRead` | `read_and_wait`, codex/driver.rs:825 → `route_incoming`, 889 → `Translator`: `observe_response`, protocol.rs:242 → `turn_start_answered`, 207, sets `requested_turn` from a `turn/start` response, in line order, and drops its rpc id from `pending_turn_starts` (and `deferred_interrupt` when a refusal leaves no turn and no other start); after each notification, `started_turn_interrupt`, 225, sends the deferred stop once `turn/started` named the turn (`write_line`, driver.rs:957); `turn/started`, 355; `item_completed`'s `userMessage` releases a steer's echo, 717; a refused steer's task takes it and sends `declined_message`; a failed `turn/start`'s task sends a failed `TurnDone`; `turn/completed`, 369, clears both ids and runs `decline_steers`, 200; `server_request`, 482 (`pending_approvals`); `serverRequest/resolved`, 334 → `settle`, 455 (drops the approval with that rpc id, `PermissionResolved {allow: false}`); `Exited`, driver.rs:882 |
-| `Relay` | as `SessionTurns`, with `settleAnsweredPrompt`, transcript.ts:403, deciding a codex card by its `tool_use_id`, the approval's `itemId` (`gated_call`, protocol.rs:795) |
+| `Relay` | as `SessionTurns`, with `settleAnsweredPrompt`, transcript.ts:403 (GPUI: `settle_answered_prompt`, transcript.rs:355), deciding a codex card by its `tool_use_id`, the approval's `itemId` (`gated_call`, protocol.rs:795) |
 | `ClientResume` | `thread/resume` in a fresh app-server and driver, then `held::resend` |
 
 `OpenCodeTurns.tla` (the relay, actor and desktop rows are as in `SessionTurns`):
@@ -593,7 +647,7 @@ ask, or what reports the server's death.
 | Model action | Code |
 |---|---|
 | `SendServer` | `OpenCodeDriver::send_user_turn`, opencode/driver.rs → `Core::send` (no turn open: the echo goes out and opens it; open, with a client message id: the echo waits in `Turn.undelivered`), then the prompt (`/session/:id/prompt` with the driver's `msg_` id, `delivery: steer`) on the POST queue |
-| `ClientSend` | as `SessionTurns`, plus `steerMessage`: the composer steers OpenCode (`steersInto`, sessionStore.ts) |
+| `ClientSend` | as `SessionTurns`, plus `steerMessage`: the composer steers OpenCode (`steersInto`, sessionStore.ts; GPUI `steers_into`, store.rs:1088) |
 | `ClientAnswer` | `respond_permission` / `answer_question` → `Core::take_ask` (closes a held ask at once), then the reply under the ask's owner session on the queue |
 | `Interrupt` | `OpenCodeDriver::interrupt` → `Core::stop`: declines every held ask, marks the stop (`Turn.stopping`, whenever a turn, a run or an undelivered message exists), queues `DELETE /inbox/:id` for every undelivered message (held ones join `stop_cancels`), then `/interrupt?resume=false` for the session and for each subagent that holds an ask |
 | `OcPost` | `spawn_posts` and `send_post`: one queue per driver, each POST once the one before is answered; the first waits for a stop an ended driver of the session still has in flight (`OpenCodeServer::stop_in_flight`). A dead server fails a prompt (`Core::post_failed`: a held echo is handed back, an echoed one's turn fails); `interrupted: false` → `Core::stop_missed`; a failed DELETE → `cancel_failed` |
@@ -622,10 +676,10 @@ ask, or what reports the server's death.
 |---|---|
 | `Store` | `handle_event`'s persist then fan-out, forwarder.rs:856; `LiveAttachment::deliver`/`try_deliver`/`mark_lagged`, delivery.rs:130/108/119 |
 | `Forward` | `forward_session`, streams.rs:1411 (the `Lagged` arm at 1443 → `attach_after`, forwarder.rs:571, and `register_after`, 626, in one actor turn) |
-| `Receive` | `dispatch`, sessionStore.ts:357 → `route`, transcriptSync.ts:267 (skip, hold, flush via `applyHeld`, sessionStore.ts:429, apply) |
-| `PullRead`, `PullApply` | `pullNow`, sessionStore.ts:1776 → `list_turns`; `mergeEntries`, transcriptSync.ts:352; `trimHeld`, sessionStore.ts:446 |
+| `Receive` | `dispatch`, sessionStore.ts:357 → `route`, transcriptSync.ts:267 (skip, hold, flush via `applyHeld`, sessionStore.ts:429, apply); GPUI: `dispatch`, store.rs:720 → `route`, sync.rs:400 (the skip at 405), `apply_held`, store.rs:814 |
+| `PullRead`, `PullApply` | `pullNow`, sessionStore.ts:1776 → `list_turns`; `mergeEntries`, transcriptSync.ts:352; `trimHeld`, sessionStore.ts:446; GPUI: `pull_now`, store.rs:1460 → `pull_once`, 1497 (held items first, as TS) → `pull_page`, 1535 (pages from the cursor, which every page moves); `merge_entries`, hyprlayer-client's sync.rs:34; `trim_held`, store.rs:841 |
 | `End`, `Resume` | the relay ending at `Exited` and dropping its ingress sender; `launch_driver` → `spawn_relay` with `SessionActors::ingress`, which spawns an actor when none runs |
-| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn; `showOpenTurn` applies it before the buffered replay |
+| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn; `showOpenTurn` applies it before the buffered replay. GPUI: `close_session`, desktop.rs:215, drops the `SessionModel` (its `Drop`, model.rs:829, detaches); a reopen is `open_session`, 184: the whole log folded (`restore`), then `attach`, model.rs:697, at its cursor, `attached` (store.rs:631, `show_open_turn` 678) before the replayed frames (model.rs:432). A reconnect keeps the entry: `resync`, store.rs:698 |
 | `Retire` | the actor's `ACTOR_IDLE` timer, 60 s after its last use (a desktop's `rev_state` poll is not a use: with no actor it is answered from the row) → `retire_idle` (sessions/mod.rs), which holds the registry lock while it sends `Control::Retire`; the actor agrees only when `idle` (no open attachment, counting one whose stream closed as gone; no reservation, pending write, open turn or kept stream; a workflow neither armed nor running; nothing queued; and no ingress sender but its handle's, its own and its workflow pump's), saves its `RevSnapshot` to `sessions.actor_state`, and stops; `ActorState::new` restores it when the row's `rev` still matches |
 | `Lose` | a relay's `ingress.send` to an actor that stopped (only reachable when `Retire` ignores a live relay) |
 
@@ -764,7 +818,8 @@ wrong: fix the action, re-run, and say what you changed.
      `f[2] + 2` (an `attach_after` off by one), or `Receive`'s flush applies
      the own item without the held queue (`applyHeld` skipped), or `Receive`
      skips at `s <= applied + 1` (tried as a real one-line change to `route`'s
-     skip in transcriptSync.ts, mirrored in the model).
+     skip in transcriptSync.ts, mirrored in the model; the GPUI client's is
+     `route`'s skip, sync.rs:405).
    - `SessionTurns.AskClosesOnAnswer`: `DriverRead` leaves `bus` alone on a
      `cancel` line (the code after #520): a remote allow's card stays open
      while its tool runs.
@@ -858,6 +913,9 @@ wrong: fix the action, re-run, and say what you changed.
    change was meant to move, and say so in the PR.
 4. Move the sync commit (the hash in the `git diff` command above and below)
    forward only after you have read the covered code at the new commit and
-   confirmed the models describe it.
+   confirmed the models describe it. The Rust commit moves the same way, for
+   the GPUI client's files.
 
-Last confirmed against: `b9c008a0acf0f956d8e444ccfbb6d67a0f72fbec`.
+Last confirmed against: `4221902fe685dd1dde937720e70a61dcf2a1d8ce` (`b9c008a0` before the
+repo was recreated); the GPUI client's desktop side against
+`785ce817b8e40b79a9326912ba1d23a6cd69405a`.
