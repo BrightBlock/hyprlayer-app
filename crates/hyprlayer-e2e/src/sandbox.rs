@@ -474,8 +474,13 @@ fn find_tool(name: &str) -> PathBuf {
 /// for the CLI; the link is resolved too, as WinGet's can't be run over SSH.
 #[cfg(windows)]
 fn exact_name(candidate: PathBuf, file: &str) -> Option<PathBuf> {
-    let real = dunce::canonicalize(&candidate).ok()?;
-    (real.file_name()? == file).then_some(real)
+    // `read_link`, not `canonicalize`: SSH sessions can't traverse WinGet's links.
+    let real = std::fs::read_link(&candidate).unwrap_or(candidate);
+    let listed = std::fs::read_dir(real.parent()?).ok()?.flatten();
+    listed
+        .into_iter()
+        .any(|entry| entry.file_name() == file)
+        .then_some(real)
 }
 
 #[cfg(unix)]
