@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
@@ -452,12 +453,13 @@ impl SessionModel {
             Msg::Read(purpose, Err(error)) => {
                 self.step(cx, |e, ctx| store::read_failed(e, purpose, error, ctx))
             }
-            Msg::Attached(_, Ok((attach, stream_id, events, client))) => {
+            Msg::Attached(_, Ok((attach, stream_id, mut events, client))) => {
                 if self.entry.is_none() {
                     return;
                 }
-                self.pump(client, stream_id, events);
-                self.step(cx, |e, ctx| store::attached(e, attach, ctx));
+                let (replayed, drained) = received(&mut events);
+                self.pump(client, stream_id, events, drained);
+                self.step(cx, |e, ctx| store::attached(e, attach, replayed, ctx));
             }
             Msg::Attached(attempt, Err(error)) => {
                 self.step(cx, |e, ctx| store::attach_failed(e, error, attempt, ctx))
@@ -758,17 +760,26 @@ impl SessionModel {
         );
     }
 
-    fn pump(&mut self, client: Arc<RpcClient>, stream_id: u64, mut events: SessionEvents) {
+    fn pump(
+        &mut self,
+        client: Arc<RpcClient>,
+        stream_id: u64,
+        mut events: SessionEvents,
+        from: Drained,
+    ) {
         self.detach();
         let (epoch, tx) = (self.epoch, self.tx.clone());
         let pump = self.io.handle().spawn(async move {
-            while let Some(frame) = events.recv().await {
-                let exited = matches!(
-                    &frame,
-                    SessionFrame::Item(item) if matches!(item.event, SessionEvent::Exited { .. })
-                ) || matches!(&frame, SessionFrame::Bare(SessionEvent::Exited { .. }));
-                if tx.send(Msg::Frame(epoch, frame)).is_err() || exited {
-                    return;
+            match from {
+                Drained::Exited => return,
+                Drained::Ended => {}
+                Drained::Waiting => {
+                    while let Some(frame) = events.recv().await {
+                        let exited = exits(&frame);
+                        if tx.send(Msg::Frame(epoch, frame)).is_err() || exited {
+                            return;
+                        }
+                    }
                 }
             }
             let _ = tx.send(Msg::Ended(epoch));
@@ -852,6 +863,42 @@ impl SessionModel {
 impl Drop for SessionModel {
     fn drop(&mut self) {
         self.detach();
+    }
+}
+
+/// An exit is a stream's last frame.
+fn exits(frame: &SessionFrame) -> bool {
+    match frame {
+        SessionFrame::Item(item) => matches!(item.event, SessionEvent::Exited { .. }),
+        SessionFrame::Bare(event) => matches!(event, SessionEvent::Exited { .. }),
+    }
+}
+
+/// Where `received` stopped.
+enum Drained {
+    Waiting,
+    Exited,
+    Ended,
+}
+
+/// The frames already here when the attach is handled, as TS's `bufferedChannel` holds what
+/// arrives before the resume answers. One still in flight lands after, as in TS.
+fn received(events: &mut SessionEvents) -> (Vec<SessionFrame>, Drained) {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut frames = Vec::new();
+    loop {
+        // Cancel-safe, so a pending poll loses nothing.
+        match std::pin::pin!(events.recv()).poll(&mut cx) {
+            Poll::Pending => return (frames, Drained::Waiting),
+            Poll::Ready(None) => return (frames, Drained::Ended),
+            Poll::Ready(Some(frame)) => {
+                let exited = exits(&frame);
+                frames.push(frame);
+                if exited {
+                    return (frames, Drained::Exited);
+                }
+            }
+        }
     }
 }
 

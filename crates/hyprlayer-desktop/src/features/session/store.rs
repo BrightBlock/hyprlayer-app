@@ -656,13 +656,23 @@ pub struct Attached {
     pub turn_started_at: Option<f64>,
 }
 
-/// The rest of `resumeOnce` once the stream is up.
-pub fn attached(entry: &mut SessionEntry, attach: Attached, ctx: &Ctx) -> Vec<Effect> {
+/// The rest of `resumeOnce` once the stream is up. What it already replayed lands first, as TS's
+/// `activate` dispatches it: a replayed exit would hand back a send made after the attach.
+pub fn attached(
+    entry: &mut SessionEntry,
+    attach: Attached,
+    replayed: Vec<SessionFrame>,
+    ctx: &Ctx,
+) -> Vec<Effect> {
     entry.link = Link::Attached;
     show_open_turn(entry, attach.turn_started_at);
+    let mut effects: Vec<Effect> = replayed
+        .into_iter()
+        .flat_map(|frame| dispatch(entry, frame, ctx))
+        .collect();
     adopt_running_mode(entry, attach.permission_mode);
     entry.harness = Some(attach.harness);
-    let mut effects = settle_folded(entry, ctx);
+    effects.extend(settle_folded(entry, ctx));
     let delivering = entry.deferred.iter().any(|d| d.until == Until::Resumed);
     // A quiet claude resume emits no init event.
     if !is_terminal(entry.view.state) && !entry.view.streaming {
