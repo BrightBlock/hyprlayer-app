@@ -664,7 +664,10 @@ impl TerminalView {
         }
     }
 
+    /// Input goes to the program: the view returns to its output and drops a selection the output
+    /// may change under.
     fn follow_output(&mut self) {
+        self.selection = None;
         self.screen.terminal_mut().scroll_viewport_bottom();
     }
 

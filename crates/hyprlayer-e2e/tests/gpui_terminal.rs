@@ -232,7 +232,7 @@ fn gpui_terminal() {
         json!({ "follows_fit": t["size"] == t["fit"], "owner": t["owner"] }),
     );
     j.guard(
-        "frames are acked as they are painted",
+        "frames are acked once written into the FrameScreen",
         t["acked"].as_u64().unwrap_or(0) > 0,
         json!({ "acked": t["acked"].as_u64().unwrap_or(0) > 0 }),
     );
@@ -478,7 +478,7 @@ fn gpui_terminal() {
         tab(d, 1)["frames"].as_u64().unwrap_or(0) > 0
     });
     cx.write_to_clipboard(ClipboardItem::new_string(
-        "echo G5_$((40 + 2))_PASTED\n".into(),
+        "echo G5_$((40 + 2))_PASTED".into(),
     ));
     let paste = if cfg!(target_os = "macos") {
         "cmd-v"
@@ -486,6 +486,8 @@ fn gpui_terminal() {
         "ctrl-shift-v"
     };
     key(&mut cx, any, paste);
+    // A shell with bracketed paste on holds the line until Enter.
+    key(&mut cx, any, "enter");
     let (ran, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         let t = tab(d, 1);
         agrees(t) && shows(t, "G5_42_PASTED")

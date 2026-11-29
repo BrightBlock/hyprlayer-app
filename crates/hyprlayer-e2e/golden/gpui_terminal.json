@@ -34,7 +34,7 @@
           }
         },
         {
-          "guard": "frames are acked as they are painted",
+          "guard": "frames are acked once written into the FrameScreen",
           "ok": true,
           "evidence": {
             "acked": true
