@@ -78,6 +78,34 @@ pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
         .link(|link, _| openable(&link.url).then(|| link.clone()))
 }
 
+/// `text` as Markdown that renders as itself, so plain text (a prompt, thinking) joins the same
+/// window selection as the prose around it: punctuation escaped, every line break kept.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    for (i, paragraph) in text.split("\n\n").enumerate() {
+        if i > 0 {
+            out.push_str("\n\n");
+        }
+        for (j, line) in paragraph.split('\n').enumerate() {
+            if j > 0 {
+                out.push_str("\\\n");
+            }
+            let body = line.trim_start_matches([' ', '\t']);
+            // A leading space would make an indented code block.
+            for _ in 0..line.len() - body.len() {
+                out.push('\u{a0}');
+            }
+            for c in body.chars() {
+                if c.is_ascii_punctuation() {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 fn openable(url: &str) -> bool {
     let url = url.trim_start().to_ascii_lowercase();
     ["https://", "http://", "mailto:"]
