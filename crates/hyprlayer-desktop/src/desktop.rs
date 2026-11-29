@@ -182,7 +182,9 @@ impl Desktop {
 
     /// Opens the session a `sessions:<id>` row names, in place of the one open.
     pub fn open_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session.as_ref().is_some_and(|s| s.read(cx).id() == id) {
+        // A model whose open failed is replaced, so a click retries it.
+        let open = self.session.as_ref().map(|s| s.read(cx));
+        if open.is_some_and(|m| m.id() == id && (m.entry().is_some() || m.error().is_none())) {
             return;
         }
         let Some(row) = self
@@ -213,6 +215,8 @@ impl Desktop {
     pub fn close_session(&mut self, cx: &mut Context<Self>) {
         self.session = None;
         self._session.clear();
+        // The server stops counting this client a viewer of it.
+        self.watch.update(cx, |w, _| w.schedule());
         cx.notify();
     }
 

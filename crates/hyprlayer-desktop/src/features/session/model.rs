@@ -49,8 +49,14 @@ struct Stream {
     pump: JoinHandle<()>,
 }
 
-/// The log, and the mode the server's live harness last asked for, if it runs one.
-type Opened = (Read, Option<Option<PermissionMode>>);
+struct Opened {
+    read: Read,
+    /// The server refused a tail read, so this connection reads forward.
+    tail_refused: bool,
+    live: bool,
+    /// The mode the session last asked for, which a relaunch uses.
+    requested: Option<PermissionMode>,
+}
 type Attach = (Attached, u64, SessionEvents, Arc<RpcClient>);
 
 enum Msg {
@@ -327,10 +333,11 @@ impl SessionModel {
         self.rpc(
             cx,
             move |client| async move {
-                let (read, active) = tokio::join!(
+                let (opened, active) = tokio::join!(
                     read_open(&client, &id, synced, tail),
                     client.list_active_sessions()
                 );
+                let (read, tail_refused) = opened?;
                 // The server outlives the app (ADR-0009): a session it still runs is attached to.
                 let live = active
                     .unwrap_or_else(|e| {
@@ -341,9 +348,13 @@ impl SessionModel {
                         Vec::new()
                     })
                     .into_iter()
-                    .find(|a| a.session.id == id)
-                    .map(|a| a.session.requested_permission_mode);
-                Ok((read?, live))
+                    .find(|a| a.session.id == id);
+                Ok(Opened {
+                    read,
+                    tail_refused,
+                    live: live.is_some(),
+                    requested: live.and_then(|a| a.session.requested_permission_mode),
+                })
             },
             Msg::Opened,
         );
@@ -368,6 +379,9 @@ impl SessionModel {
                 self.tail_reads = true;
                 if self.entry.is_some() {
                     self.liveness(Msg::Reattach, cx);
+                } else if self.meta.is_some() {
+                    // The open read failed, or the link dropped under it.
+                    self.read_open(cx);
                 }
             }
             Notice::Runtime(event) => self.runtime(event, cx),
@@ -480,7 +494,7 @@ impl SessionModel {
         let Some(mut meta) = self.meta.take() else {
             return;
         };
-        let (read, live) = match result {
+        let opened = match result {
             Ok(opened) => opened,
             Err(error) => {
                 log::error!("restoring {} failed: {}", self.id, error.message);
@@ -490,16 +504,20 @@ impl SessionModel {
                 return;
             }
         };
+        self.error = None;
+        if opened.tail_refused {
+            self.tail_reads = false;
+        }
         // A pick of the session's own: it relaunches in the mode it last asked for.
-        if let Some(requested) = live {
-            meta.permission_mode = requested;
+        if opened.live {
+            meta.permission_mode = opened.requested;
         }
         let ctx = Ctx {
             now: now_ms(),
             self_id: Some(&self.self_id),
             mint: &mint,
         };
-        let (entry, effects) = store::restore(meta, &read, live.is_some(), &ctx);
+        let (entry, effects) = store::restore(meta, &opened.read, opened.live, &ctx);
         self.entry = Some(entry);
         self.watch.update(cx, |w, _| w.schedule());
         self.run(effects, cx);
@@ -905,19 +923,19 @@ async fn read_whole(client: &RpcClient, id: &str, synced: bool) -> Result<Read, 
 }
 
 /// The open's read: the tail, then every older page back to the first row, so the live
-/// harness's open asks come with it. A server before tail reads is read forward.
+/// harness's open asks come with it. A server before tail reads is read forward; `true` says so.
 async fn read_open(
     client: &RpcClient,
     id: &str,
     synced: bool,
     tail_reads: bool,
-) -> Result<Read, WireError> {
+) -> Result<(Read, bool), WireError> {
     if !synced || !tail_reads {
-        return read_whole(client, id, synced).await;
+        return Ok((read_whole(client, id, synced).await?, false));
     }
     for attempt in 1..=FOLD_RESTARTS {
         match read_back(client, id).await {
-            Ok(Some(read)) => return Ok(read),
+            Ok(Some(read)) => return Ok((read, false)),
             Ok(None) => {}
             Err(e)
                 if matches!(
@@ -925,7 +943,7 @@ async fn read_open(
                     "unsupported_command" | "unreadable_request"
                 ) =>
             {
-                return read_whole(client, id, synced).await;
+                return Ok((read_whole(client, id, synced).await?, true));
             }
             Err(e) if attempt < FOLD_RESTARTS && epoch_advanced(&e) => {}
             Err(e) => return Err(e),
