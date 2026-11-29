@@ -77,6 +77,19 @@
       ]
     },
     {
+      "step": "a click opens a URL that wraps across rows",
+      "guards": [
+        {
+          "guard": "the whole URL opens, both rows of it",
+          "ok": true,
+          "evidence": {
+            "printed": true,
+            "opened_whole_url": true
+          }
+        }
+      ]
+    },
+    {
       "step": "the window narrows, and the PTY follows the new fit",
       "guards": [
         {
@@ -211,6 +224,36 @@
               "agrees": true,
               "first_difference": null
             }
+          }
+        }
+      ]
+    },
+    {
+      "step": "an agent tab launches the engine's CLI in a PTY",
+      "guards": [
+        {
+          "guard": "the engine's CLI paints in the tab at the pane's fit",
+          "ok": true,
+          "evidence": {
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            },
+            "kind": "agent"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a script tab runs the project's Run script, and a second one reattaches to it",
+      "guards": [
+        {
+          "guard": "the script's output paints, and the second tab shows the same run",
+          "ok": true,
+          "evidence": {
+            "ran": true,
+            "again": true,
+            "same_terminal": true
           }
         }
       ]

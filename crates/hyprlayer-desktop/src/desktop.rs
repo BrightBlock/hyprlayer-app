@@ -282,7 +282,7 @@ impl Desktop {
                 let selected = selectable && self.selected.as_deref() == Some(item.as_str());
                 let el = row(SharedString::from(key.clone()), Tier::Standard, cx)
                     .typed(Type::Ui)
-                    .when(selected, |el| el.bg(t.accent_soft))
+                    .when(selected, |el| el.bg(t.accent.opacity(0.15)))
                     .when(selectable, |el| {
                         el.on_click(cx.listener(move |this, _, _, cx| {
                             this.selected = Some(item.clone());
@@ -358,6 +358,7 @@ impl Desktop {
                         .text_color(if enabled { t.ink } else { t.ink_4 })
                         .when_some(kind, |el, kind| {
                             el.cursor_pointer()
+                                .hover(move |s| s.bg(t.panel_2))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_terminal(kind.clone(), window, cx)
                                 }))
@@ -370,7 +371,7 @@ impl Desktop {
             .map(|workstream| Kind::Shell { workstream });
         let agent = workstream.clone().map(|workstream| Kind::Agent {
             workstream,
-            engine: "claude".into(),
+            engine: hyprlayer_core::settings::DEFAULT_ENGINE_ID.into(),
         });
         let script = workstream.map(|workstream| Kind::Script {
             workstream,

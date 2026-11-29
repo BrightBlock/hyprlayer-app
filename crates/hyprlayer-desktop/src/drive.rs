@@ -395,7 +395,9 @@ fn terminal_kind(request: &Value, desktop: &Entity<Desktop>, cx: &App) -> Option
         },
         "agent" => Kind::Agent {
             workstream: workstream?,
-            engine: text(request, "engine").unwrap_or("claude").to_string(),
+            engine: text(request, "engine")
+                .unwrap_or(hyprlayer_core::settings::DEFAULT_ENGINE_ID)
+                .to_string(),
         },
         "script" => Kind::Script {
             workstream: workstream?,

@@ -959,10 +959,29 @@ async fn open(
                 .map_err(wire)?;
             Ok((launched.terminal_id, stream, events))
         }
-        Kind::Script { workstream, kind } => client
-            .script_run_stream(workstream, kind, cols, rows)
-            .await
-            .map_err(wire),
+        Kind::Script { workstream, kind } => {
+            // A Run script already up is reattached, as `ScriptRunView` does, not started twice.
+            if kind == ScriptKind::Run {
+                let running = client
+                    .get_script_runtime(workstream.clone())
+                    .await
+                    .ok()
+                    .and_then(|r| r.run_terminal_id);
+                if let Some(terminal) = running {
+                    if let Some(attached) = client
+                        .terminal_attach_stream(terminal.clone(), None)
+                        .await
+                        .map_err(wire)?
+                    {
+                        return Ok((terminal, attached.stream_id, attached.events));
+                    }
+                }
+            }
+            client
+                .script_run_stream(workstream, kind, cols, rows)
+                .await
+                .map_err(wire)
+        }
         Kind::Attach { terminal } => Err(format!("terminal {terminal} has no id to attach")),
     }
 }

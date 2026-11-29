@@ -4,6 +4,7 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
+use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -119,7 +120,8 @@ impl Render for Terminals {
                     .gap(px(8.0))
                     .rounded(px(6.0))
                     .cursor_pointer()
-                    .when(active, |s| s.bg(t.edge))
+                    .hover(move |s| s.bg(t.panel_2))
+                    .when(active, |s| s.bg(t.panel_2))
                     .typed(Type::Ui)
                     .text_color(if active { t.ink } else { t.ink_dim })
                     .on_click(cx.listener(move |this, _, _, cx| this.activate(id, cx)))
@@ -135,7 +137,9 @@ impl Render for Terminals {
                                 cx.stop_propagation();
                                 this.close(id, cx);
                             }))
-                            .child("×"),
+                            .rounded(px(4.0))
+                            .hover(move |s| s.bg(t.edge.opacity(0.6)))
+                            .child(icon(Key::Close, Size::Xs)),
                     )),
             )
         });

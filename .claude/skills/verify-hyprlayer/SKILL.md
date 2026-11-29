@@ -184,7 +184,10 @@ drive '{"op":"state"}' '{"op":"ids"}'
   until drive '{"op":"state"}' | grep -q '"omarchy":null'; do sleep 0.5; done   # back to the OS appearance
   ```
   If `ls` finds no `colors.toml`, set `T=$PWD/crates/hyprlayer-core/tests/fixtures/omarchy`. Capture before and after for the PNGs.
-- The repeatable version of these checks is `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`.
+- Terminal tabs: `drive '{"op":"terminal-spawn","command":"bash"}'` answers a `terminal` id that needs no workstream; `{"op":"terminal-open","kind":"attach","terminal":"<id>"}` opens it (`shell`, `agent` and `script` take the selected workstream). Type through `key` to test the key path, or `terminal-type` for raw bytes. Each tab in `state.terminals.tabs` has `painted` (what the grid drew) beside `screen` (its `FrameScreen`); a live program like `top` changes between the two. Mouse goes to a program that tracks it unless `shift` is set on `drag` and `scroll`. A shell with bracketed paste (zsh, bash 5.3) holds a pasted line until Enter.
+- macOS draws no frames for a covered window, so `painted` goes stale behind the user's windows. A one-pixel `resize` op forces a frame without raising the window. `capture` needs Screen Recording; without it, state dumps are the evidence.
+- Never run `claude` in a tab against the real home. On Unix give the server a throwaway `HOME`. On Windows set `CLAUDE_CONFIG_DIR` and `USERPROFILE` in the tab's own shell, not inside a nested `pwsh -Command`, where the outer shell expands the variables first: a G5 run started claude on the real profile that way, and its account sync rewrote credentials and synced skills.
+- The repeatable version of these checks is `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`. The terminal's is `--test gpui_terminal`.
 
 ### Windows (`nexus-win`)
 

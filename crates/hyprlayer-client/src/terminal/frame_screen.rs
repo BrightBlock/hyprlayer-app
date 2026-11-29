@@ -1,8 +1,8 @@
 use ghostty_vt::{CellStyle, CellWide, Error, RowAt, Terminal};
 
-/// Five times the server's 2 MiB, which holds about 1,700 rows at 120 columns: the desktop keeps
-/// 5,000. History still ends as the server's, since frames only append to it.
-pub const SCROLLBACK_BYTES: usize = 10 * 1024 * 1024;
+/// Holds the desktop's 5,000 rows up to 300 columns (measured 5,458); the server's 2 MiB holds
+/// about 1,700 at 120. History still ends as the server's, since frames only append to it.
+pub const SCROLLBACK_BYTES: usize = 14 * 1024 * 1024;
 const AUTOWRAP: u16 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

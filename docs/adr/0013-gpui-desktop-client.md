@@ -24,7 +24,8 @@ the server (ADR-0009). Until the cutover the binary is `hyprlayer-native`, a dev
 ```text
 hyprlayer-client   connection, supervisor, hosts, ssh, identity, geometry (no UI)
        ▼
-hyprlayer-ui       theme tokens, type scale, row tiers, Dialog, Popover, icons, the tracker
+hyprlayer-ui       theme tokens, type scale, row tiers, Dialog, Popover, icons, the tracker,
+                   the terminal grid and its ghostty-vt input encoders
        ▼
 hyprlayer-desktop  connection entity, Query<K, T>, views, shell, drive bridge, hyprlayer-native
 ```
@@ -90,7 +91,18 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, the installed `theme`) and whether the window is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
+| `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
+| `terminal-open {kind, workstream?, terminal?, engine?}` | a tab: `shell`, `agent`, `script` on the selected or given workstream, or `attach` to an id |
+| `terminal-type {text}` | bytes to the active tab's PTY, bypassing the key path |
+| `drag {from, to, shift?}` and `scroll {from, lines, shift?}` | pointer events in window coordinates |
+| `resize {width, height}` | the window's size; on macOS also the way to force a frame from a covered window |
+| `clipboard {text?}` | writes the text if given, answers the clipboard's |
 | `quit` | quits after answering |
+
+`state.terminals.tabs[n]` puts the grid's painted text (`painted`, recorded at the paint call)
+beside the `FrameScreen` it painted from (`screen`), with `size`, `fit`, `owner`, `selection`,
+`viewportTop`, `history`, `frames` and `resumes`. The terminal's tracked ids are `terminal-grid`,
+`terminal-take-size`, `terminal-tab:<n>`, `terminal-tab-close:<n>` and `terminal-new-{shell,agent,script}`.
 
 Tracked ids are cleared at the top of each root render and recorded in prepaint, clipped to the
 content mask, so `ids` lists what the last frame painted. On Wayland a synthetic in-app key has
@@ -165,6 +177,15 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   terminal theme and `COLORFGBG` on a change. Only Linux honours `XDG_STATE_HOME`; macOS and
   Windows read `omarchy/current` under the config dir.
 
+### Terminal
+
+Each tab feeds its frame stream into a `FrameScreen` and paints that `ghostty-vt` viewport. It
+renders at the size `resized` gives; it asks for the size only with "Use this window's size"
+(`terminal_take_size`), as the Tauri `TakeSizeButton` does. Keys and mouse are encoded by
+ghostty from the client terminal's modes; plain text goes through the platform input handler so
+IME composes. Frames don't carry the program's kitty keyboard flags, so keys go out in legacy
+encoding until a server forwards them.
+
 ## Open items
 
 - The unsupported-GPU screen is not built yet.
@@ -175,4 +196,4 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows
   toasts read "Windows PowerShell" until G13's installer registers the AUMID.
 - On Wayland, `visible` stays true while the output is off, so `painted` can be stale.
-- The fonts above.
+- The fonts above. The terminal uses the first installed monospace family from a fixed list.

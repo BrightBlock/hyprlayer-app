@@ -13,12 +13,15 @@ use gpui::{
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_core::models::TerminalEvent;
+use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_core::settings::DEFAULT_ENGINE_ID;
+use hyprlayer_core::ScriptKind;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::features::terminal::Kind;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::shell;
-use hyprlayer_e2e::agent_stub::{install, SCREEN_TUI};
+use hyprlayer_e2e::agent_stub::{install, set_engine, SCREEN_TUI};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 use hyprlayer_ui::track::Tracker;
@@ -264,6 +267,49 @@ fn gpui_terminal() {
         "the emoji row matches",
         wide,
         json!({ "match": difference(tab(&dump, 0)) }),
+    );
+
+    j.step("a click opens a URL that wraps across rows");
+    key(&mut cx, any, "shift-u");
+    let (printed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "see https://example.com/")
+    });
+    let t = tab(&dump, 0).clone();
+    let row = lines(&t, "painted")
+        .iter()
+        .position(|l| l.starts_with("see https://"))
+        .unwrap_or(0) as f32;
+    let at = cell(&cx, &t, 10.0, row);
+    // The capture tracks the mouse, so Shift keeps the click ours.
+    let modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    for input in [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: 1,
+        }),
+    ] {
+        event(&mut cx, any, input);
+    }
+    cx.run_until_parked();
+    let url = format!("https://example.com/{}", "a".repeat(150));
+    let opened = cx.opened_url();
+    j.guard(
+        "the whole URL opens, both rows of it",
+        printed && opened.as_deref() == Some(url.as_str()),
+        json!({ "printed": printed, "opened_whole_url": opened.as_deref() == Some(url.as_str()) }),
     );
 
     j.step("the window narrows, and the PTY follows the new fit");
@@ -563,6 +609,78 @@ fn gpui_terminal() {
         "both tabs resume without a reset, and the shell takes input on the new connection",
         lost && back && resumed && typed,
         json!({ "lost": lost, "back": back, "resumed": resumed, "typed": typed, "match": difference(tab(&dump, 1)) }),
+    );
+
+    j.step("an agent tab launches the engine's CLI in a PTY");
+    let engine = install(
+        &sandbox,
+        "g5-agent",
+        "#!/bin/sh\nprintf 'G5_AGENT_PTY\\r\\n'\nexec sleep 600\n",
+    );
+    io.handle()
+        .block_on(set_engine(&mut j, &client, DEFAULT_ENGINE_ID, &engine, &[]));
+    window
+        .update(&mut cx, |desktop, window, cx| {
+            let workstream = workstream.clone();
+            desktop.open_terminal(
+                Kind::Agent {
+                    workstream,
+                    engine: DEFAULT_ENGINE_ID.into(),
+                },
+                window,
+                cx,
+            )
+        })
+        .expect("open an agent tab");
+    let (agent, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 2);
+        agrees(t) && shows(t, "G5_AGENT_PTY") && t["size"] == t["fit"]
+    });
+    j.guard(
+        "the engine's CLI paints in the tab at the pane's fit",
+        agent && tab(&dump, 2)["kind"] == json!("agent"),
+        json!({ "match": difference(tab(&dump, 2)), "kind": tab(&dump, 2)["kind"] }),
+    );
+
+    j.step("a script tab runs the project's Run script, and a second one reattaches to it");
+    io.handle()
+        .block_on(client.set_scripts(
+            project.clone(),
+            ScriptSettings {
+                setup: String::new(),
+                run: "printf 'G5_SCRIPT_READY\\n'; exec sleep 600".into(),
+                archive: String::new(),
+            },
+        ))
+        .expect("set_scripts");
+    let script = || Kind::Script {
+        workstream: workstream.clone(),
+        kind: ScriptKind::Run,
+    };
+    window
+        .update(&mut cx, |desktop, window, cx| {
+            desktop.open_terminal(script(), window, cx)
+        })
+        .expect("open a script tab");
+    let (ran, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 3);
+        agrees(t) && shows(t, "G5_SCRIPT_READY")
+    });
+    let first = tab(&dump, 3)["terminalId"].clone();
+    window
+        .update(&mut cx, |desktop, window, cx| {
+            desktop.open_terminal(script(), window, cx)
+        })
+        .expect("open a second script tab");
+    let (again, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 4);
+        agrees(t) && shows(t, "G5_SCRIPT_READY")
+    });
+    let same = !first.is_null() && tab(&dump, 4)["terminalId"] == first;
+    j.guard(
+        "the script's output paints, and the second tab shows the same run",
+        ran && again && same,
+        json!({ "ran": ran, "again": again, "same_terminal": same }),
     );
 
     cx.update(|cx| cx.quit());
