@@ -37,6 +37,10 @@ impl FrameScreen {
         self.terminal.take_pwd_changes();
     }
 
+    pub fn terminal(&self) -> &Terminal {
+        &self.terminal
+    }
+
     pub fn size(&self) -> Result<(u16, u16), Error> {
         Ok((self.terminal.cols()?, self.terminal.rows()?))
     }

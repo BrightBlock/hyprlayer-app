@@ -104,6 +104,9 @@ struct Client {
     alt: Option<bool>,
     modes: Option<u16>,
     keypad: Option<bool>,
+    /// The active screen's: each screen keeps its own.
+    kitty: Option<u8>,
+    modify_other_keys: Option<bool>,
     shape: Option<u8>,
     cursor: Option<(u16, u16, bool)>,
     pen: Option<Style>,
@@ -121,6 +124,8 @@ struct Model {
     shape: u8,
     modes: u16,
     keypad: bool,
+    kitty: u8,
+    modify_other_keys: bool,
     alt: bool,
     pushed: u64,
     cleared: u64,
@@ -147,6 +152,8 @@ impl Model {
             shape: t.cursor_shape()?,
             modes,
             keypad: t.mode_get(KEYPAD)?,
+            kitty: t.kitty_keyboard_flags()?,
+            modify_other_keys: t.modify_other_keys_enabled()?,
             alt,
             pushed: t.history_pushed()?,
             cleared: t.history_cleared()?,
@@ -482,6 +489,7 @@ impl Out {
         self.pen(Style::default());
         let _ = write!(self.bytes, "\x1b[?1049{}", if on { 'h' } else { 'l' });
         self.client.alt = Some(on);
+        self.client.kitty = None;
         let blank = on.then(|| Row::blank(self.cols));
         self.client.rows = vec![blank; usize::from(self.height)];
         self.client.cursor = None;
@@ -505,6 +513,20 @@ impl Out {
             self.bytes
                 .extend_from_slice(if model.keypad { b"\x1b=" } else { b"\x1b>" });
             self.client.keypad = Some(model.keypad);
+            self.changed = true;
+        }
+        if self.client.kitty != Some(model.kitty) {
+            let _ = write!(self.bytes, "\x1b[={};1u", model.kitty);
+            self.client.kitty = Some(model.kitty);
+            self.changed = true;
+        }
+        if self.client.modify_other_keys != Some(model.modify_other_keys) {
+            self.bytes.extend_from_slice(if model.modify_other_keys {
+                b"\x1b[>4;2m"
+            } else {
+                b"\x1b[>4m"
+            });
+            self.client.modify_other_keys = Some(model.modify_other_keys);
             self.changed = true;
         }
     }
