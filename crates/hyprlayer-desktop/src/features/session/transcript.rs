@@ -1280,6 +1280,19 @@ fn notice(label: &str, bad: bool, cx: &App) -> gpui::Div {
         )
 }
 
+/// A remote server's attachment isn't on this disk; asked once per path, not per frame.
+fn on_disk(path: &str) -> bool {
+    thread_local! {
+        static SEEN: std::cell::RefCell<std::collections::HashMap<String, bool>> = Default::default();
+    }
+    SEEN.with(|seen| {
+        *seen
+            .borrow_mut()
+            .entry(path.to_string())
+            .or_insert_with(|| std::path::Path::new(path).exists())
+    })
+}
+
 pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
     let t = tokens(cx);
     div()
@@ -1287,7 +1300,7 @@ pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
         .flex_wrap()
         .gap(px(6.))
         .children(list.iter().map(move |a| {
-            let local = std::path::Path::new(&a.path).exists();
+            let local = on_disk(&a.path);
             let mut card = div()
                 .flex()
                 .flex_col()
