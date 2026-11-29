@@ -655,7 +655,7 @@ fn gpui_session() {
 
     j.step("two parallel asks for one tool open in the model");
     let (opened, _) = run.open(&s2);
-    let (asked, _) = run.wait(SETTLE, |d| d["session"]["state"] == "awaiting_permission");
+    let (asked, _) = run.until(|items| open_asks(items) == ["req-a", "req-b"]);
     let open = open_asks(&run.items());
     j.guard(
         "both asks are open, each its own card",
