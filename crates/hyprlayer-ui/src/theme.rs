@@ -4,6 +4,8 @@
 use gpui::{rgb, App, Global, Hsla, WindowAppearance};
 use gpui_component::{Theme, ThemeMode};
 
+use crate::code;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Dark,
@@ -117,6 +119,7 @@ impl Global for Current {}
 
 /// Installs `t` under `mode` and points gpui-component's theme at the same tokens, so its chrome matches.
 pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
+    code::register_aliases();
     cx.set_global(Current(mode, t));
     Theme::change(
         match mode {
@@ -138,6 +141,7 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         colors.popover_foreground = t.ink;
         colors.muted = t.panel_2;
         colors.muted_foreground = t.ink_dim;
+        theme.highlight_theme = code::highlight_theme(mode, &t);
     });
 }
 
