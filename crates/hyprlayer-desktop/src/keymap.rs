@@ -150,7 +150,8 @@ pub fn command(id: &str) -> Option<&'static Command> {
 pub fn keystroke(chord: &str, mac: bool) -> String {
     let parts: Vec<&str> = chord.split('+').collect();
     let (key, mods) = parts.split_last().expect("a chord names a key");
-    // macOS reports shift+punctuation as the shifted character with shift cleared.
+    // macOS and Linux report shift+punctuation as the shifted character with shift cleared;
+    // Windows' keyboard mapper turns either spelling into that.
     let shifted = match *key {
         "backslash" => Some("|"),
         "bracketleft" => Some("{"),
@@ -160,7 +161,7 @@ pub fn keystroke(chord: &str, mac: bool) -> String {
         "0" => Some(")"),
         _ => None,
     }
-    .filter(|_| mac && mods.contains(&"shift"));
+    .filter(|_| mods.contains(&"shift"));
     let key = shifted.unwrap_or(match *key {
         "comma" => ",",
         "period" => ".",
