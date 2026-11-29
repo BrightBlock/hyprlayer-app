@@ -8,6 +8,7 @@ pub mod drive;
 pub mod endpoint;
 pub mod error;
 pub mod events;
+pub mod features;
 pub mod io;
 pub mod logging;
 pub mod notify;

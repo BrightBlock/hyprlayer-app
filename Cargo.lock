@@ -4180,9 +4180,11 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications 0.3.2",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "time",
  "tokio",
+ "uuid",
  "windows-registry 0.6.1",
 ]
 
