@@ -550,6 +550,8 @@ impl Navigation {
         let nav = cx.entity().downgrade();
         let panel = cx.new(|cx| ArchivePanel::new(nav, window, cx));
         self.overlay = Some(Overlay::Archive(panel));
+        // The list re-reads only when the sweep changed something.
+        self.refresh_archive(window, cx);
         cx.notify();
     }
 
@@ -702,6 +704,11 @@ impl Navigation {
             "sidebarCollapsed": self.state.sidebar_collapsed,
             "pins": self.state.pins,
             "tabs": tabs,
+            "workstream": self.route.item().and_then(|id| self.workstream(id, cx)).map(|w| json!({
+                "id": w.item.id,
+                "title": w.item.title,
+                "stage": w.item.stage.as_str(),
+            })),
             "overlay": match &self.overlay {
                 Some(Overlay::Search(p)) => p.read(cx).dump(),
                 Some(Overlay::Archive(p)) => p.read(cx).dump(self, cx),

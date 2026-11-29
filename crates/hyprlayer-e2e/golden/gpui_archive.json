@@ -1,0 +1,110 @@
+{
+  "scenario": "gpui_archive",
+  "steps": [
+    {
+      "step": "archive two workstreams from the shell",
+      "guards": [
+        {
+          "guard": "they leave the workstream list",
+          "ok": true,
+          "evidence": {
+            "workstreams": [
+              {
+                "key": "$WS",
+                "label": "Elsewhere"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the board's Archived button lists them",
+      "guards": [
+        {
+          "guard": "the panel shows both archives",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "$WS",
+              "$WS"
+            ]
+          }
+        },
+        {
+          "guard": "Merged narrows the list to merged archives, none here",
+          "ok": true,
+          "evidence": {
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "step": "Restore brings one back and opens it",
+      "guards": [
+        {
+          "guard": "it opens on its workstream page and is listed again",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workstream",
+              "project": "$SANDBOX/home/code/demo",
+              "workstream": "$WS"
+            }
+          }
+        },
+        {
+          "guard": "it is no longer archived",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "Delete asks first, then removes the archive",
+      "guards": [
+        {
+          "guard": "an in-app confirm asks before deleting",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the archive is gone from the list",
+          "ok": true,
+          "evidence": {
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "step": "a taken path asks where to restore",
+      "guards": [
+        {
+          "guard": "restore_target_occupied opens the restore-to dialog",
+          "ok": true,
+          "evidence": {
+            "archived": true,
+            "toast": {
+              "message": "Archived",
+              "bad": false
+            }
+          }
+        },
+        {
+          "guard": "it restores to the prefilled -restored path",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workstream",
+              "project": "$SANDBOX/home/code/demo",
+              "workstream": "$WS"
+            },
+            "moved": true
+          }
+        }
+      ]
+    }
+  ]
+}

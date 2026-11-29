@@ -98,10 +98,6 @@ impl ArchivePanel {
                 cx.notify();
             }
         });
-        // The list re-reads only when the sweep changed something.
-        if let Some(n) = nav.upgrade() {
-            n.update(cx, |n, cx| n.refresh_archive(window, cx));
-        }
         Self {
             nav,
             filter,

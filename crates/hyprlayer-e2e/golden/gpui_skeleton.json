@@ -96,7 +96,7 @@
       ]
     },
     {
-      "step": "the desktop shows recovery when its server is killed, then reconnects",
+      "step": "the desktop shows a lost-link notice when its server is killed, then reconnects",
       "guards": [
         {
           "guard": "the server is gone",
@@ -104,7 +104,7 @@
           "evidence": {}
         },
         {
-          "guard": "the recovery screen replaces the lists",
+          "guard": "a lost-link notice shows over the shell, which stays up",
           "ok": true,
           "evidence": {
             "state": "lost"
@@ -144,17 +144,17 @@
           }
         },
         {
-          "guard": "the recovery screen is gone",
+          "guard": "the notice is gone",
           "ok": true,
           "evidence": {}
         }
       ]
     },
     {
-      "step": "Retry on the recovery screen reconnects without waiting for the pacer",
+      "step": "Retry on the notice reconnects without waiting for the pacer",
       "guards": [
         {
-          "guard": "the recovery screen shows Retry while the server is down",
+          "guard": "the notice shows Retry while the server is down",
           "ok": true,
           "evidence": {}
         },
