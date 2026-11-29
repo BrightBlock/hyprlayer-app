@@ -2,7 +2,7 @@
 //! its own tool use, live and on replay, and answering one leaves the other
 //! waiting. Init carries the MCP servers' real names, which tool ids mangle. An
 //! MCP server asking the user for input is declined, so its call returns.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

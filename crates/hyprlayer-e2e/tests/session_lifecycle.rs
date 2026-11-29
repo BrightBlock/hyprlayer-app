@@ -5,7 +5,7 @@
 //! The harness is a stub speaking claude's stream-json, not the real binary, so
 //! nothing here covers the provider's own behaviour — only the contract the
 //! driver holds it to.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

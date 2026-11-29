@@ -1,6 +1,6 @@
 //! What a session costs a client on the wire: catch-up pages are capped in bytes, a
 //! watcher is not sent typing it would discard, and typing deltas share frames.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

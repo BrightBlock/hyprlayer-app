@@ -5,7 +5,7 @@
 //!
 //! The harnesses are `goal_stub`'s claude and `agent_stub`'s PTY claude; the `mcp` and `ctl` faces
 //! are the real server binary, run under each agent's env.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

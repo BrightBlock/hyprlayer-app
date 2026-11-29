@@ -3,7 +3,7 @@
 //! so the second client's tab can adopt it, the server titles sessions itself
 //! so every device can tell them apart, and archiving or deleting a session on
 //! one device does so for all of them.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

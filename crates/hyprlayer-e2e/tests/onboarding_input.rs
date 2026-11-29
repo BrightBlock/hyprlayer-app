@@ -1,6 +1,5 @@
 //! Onboarding input that would resolve against the daemon's working directory
 //! is refused before anything is written.
-#![cfg(unix)]
 
 use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server};

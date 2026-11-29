@@ -2,7 +2,6 @@
 //! mtime comparison, so the loser must be refused rather than merged, and an
 //! edit made outside the app — the CLI, an editor, a sync — has to count as the
 //! other writer.
-#![cfg(unix)]
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
