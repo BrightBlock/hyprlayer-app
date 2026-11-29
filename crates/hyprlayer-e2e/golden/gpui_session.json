@@ -809,6 +809,96 @@
       ]
     },
     {
+      "step": "a dropped link resyncs the session from its cursor, with the turns another device sent meanwhile",
+      "guards": [
+        {
+          "guard": "the cut loses the server, and the session's stream with it",
+          "ok": true,
+          "evidence": {
+            "connection": "lost",
+            "link": "detached"
+          }
+        },
+        {
+          "guard": "another device's turns end while the desktop is away",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "it reconnects on its own and reattaches the session",
+          "ok": true,
+          "evidence": {
+            "connection": "connected",
+            "link": "attached"
+          }
+        },
+        {
+          "guard": "those turns show without a pull, each once and in order",
+          "ok": true,
+          "evidence": {
+            "users": [
+              "E2E_HELLO",
+              "E2E_STEER run the slow tool",
+              "E2E_MIDTURN also mention lemons",
+              "E2E_AWAY_ONE",
+              "E2E_AWAY_TWO"
+            ]
+          }
+        },
+        {
+          "guard": "its cursor reaches the log's last row: no seq skipped or applied twice",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 10,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 10,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "shutdown",
       "guards": [
         {

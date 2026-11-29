@@ -1,9 +1,9 @@
 //! A chat session in the GPUI client against the real server: the stub agents of
 //! `session_lifecycle`, `parallel_permission_asks`, `plan_mode` and `mid_turn_messages`, and an
 //! implement turn for the ready card, opened from a session row and driven through the desktop's
-//! session model in a `TestAppContext`. At each rest the model's items, and the rows its
-//! transcript painted, are checked against an independent fold of the whole log read by a second
-//! client. Needs `--features gpui`.
+//! session model in a `TestAppContext`, attached through a proxy that can cut its link. At each
+//! rest the model's items, and the rows its transcript painted, are checked against an
+//! independent fold of the whole log read by a second client. Needs `--features gpui`.
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
@@ -37,6 +37,7 @@ use hyprlayer_desktop::features::session::transcript::harness_label;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::shell;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{claude_stubs, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;
@@ -610,6 +611,15 @@ fn tool_results(items: &[TranscriptItem]) -> Vec<String> {
         .collect()
 }
 
+/// The log holds `text`'s user row and a turn end after it.
+fn turn_ended(log: &[SessionLogEntry], text: &str) -> bool {
+    log.iter()
+        .skip_while(
+            |row| !matches!(&row.event, SessionEvent::UserMessage { text: t, .. } if t == text),
+        )
+        .any(|row| matches!(row.event, SessionEvent::TurnDone { .. }))
+}
+
 /// A new inode, so a stub still running from the last scenario keeps reading its own script.
 fn restage(path: &Path, script: &str) {
     let next = path.with_extension("next");
@@ -665,6 +675,12 @@ fn gpui_session() {
         oracle
     });
 
+    let proxy_dir = sandbox.root.join("proxy");
+    let proxy = Proxy::start(
+        io.handle(),
+        &hyprlayer_server::socket::bind_path(&proxy_dir),
+        sandbox.socket(),
+    );
     let desktop_dir = sandbox.root.join("desktop");
     let paths = AppPaths {
         config: desktop_dir.join("config"),
@@ -674,7 +690,7 @@ fn gpui_session() {
     let config = Config::new(
         "ai.brightblock.hyprlayer.e2e".into(),
         paths,
-        Some(Target::LocalProfile(sandbox.app_data.clone())),
+        Some(Target::LocalProfile(proxy_dir)),
     )
     .expect("prepare the desktop's profile");
     let desktop_id = config.identity.client_id.clone();
@@ -1236,6 +1252,68 @@ fn gpui_session() {
         json!({ "order": order }),
     );
     compare(&mut j, "steer.rest", &steered);
+
+    j.step("a dropped link resyncs the session from its cursor, with the turns another device sent meanwhile");
+    let connects = run.dump()["connects"].as_u64().unwrap_or(0);
+    proxy.cut(true);
+    let (lost, dump) = run.wait(SETTLE, |d| {
+        d["connection"]["state"] == "lost" && d["session"]["link"] == "detached"
+    });
+    j.guard(
+        "the cut loses the server, and the session's stream with it",
+        lost,
+        json!({ "connection": dump["connection"]["state"], "link": dump["session"]["link"] }),
+    );
+    let away = ["E2E_AWAY_ONE", "E2E_AWAY_TWO"];
+    for text in away {
+        io.handle()
+            .block_on(run.oracle.send_user_message(
+                s5.clone(),
+                text.into(),
+                vec![],
+                None,
+                None,
+                None,
+            ))
+            .expect("the oracle sends");
+        let deadline = Instant::now() + SETTLE;
+        while !turn_ended(&run.log(&s5), text) && Instant::now() < deadline {
+            run.wait(Duration::from_millis(100), |_| false);
+        }
+    }
+    let log = run.log(&s5);
+    j.guard(
+        "another device's turns end while the desktop is away",
+        away.iter().all(|text| turn_ended(&log, text))
+            && run.dump()["connection"]["state"] == "lost",
+        json!({}),
+    );
+    proxy.cut(false);
+    let (back, dump) = run.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected" && d["session"]["link"] == "attached"
+    });
+    j.guard(
+        "it reconnects on its own and reattaches the session",
+        back && dump["connects"].as_u64().is_some_and(|n| n > connects),
+        json!({ "connection": dump["connection"]["state"], "link": dump["session"]["link"] }),
+    );
+    let resynced = run.settle(&s5, at_rest);
+    let users = user_texts(&resynced.live);
+    j.guard(
+        "those turns show without a pull, each once and in order",
+        users.ends_with(&away.map(String::from))
+            && away
+                .iter()
+                .all(|text| users.iter().filter(|u| u == text).count() == 1),
+        json!({ "users": users }),
+    );
+    let last = run.log(&s5).last().map(|row| row.seq);
+    j.guard(
+        "its cursor reaches the log's last row: no seq skipped or applied twice",
+        last.is_some() && resynced.dump["session"]["appliedSeq"].as_i64() == last,
+        json!({}),
+    );
+    compare(&mut j, "reconnect.resync", &resynced);
 
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
