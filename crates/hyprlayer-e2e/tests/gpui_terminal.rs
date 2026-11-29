@@ -1,0 +1,400 @@
+//! The GPUI terminal view against the real server: claude's `/effort` capture in the screen stub,
+//! attached from the desktop in a `TestAppContext`. After every step the grid's painted text must
+//! equal the `FrameScreen` it paints. Needs `--features gpui`.
+#![cfg(unix)]
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    point, px, size, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+    ScrollEvent, TestAppContext,
+};
+use hyprlayer_client::hosts::Target;
+use hyprlayer_client::paths::AppPaths;
+use hyprlayer_desktop::config::Config;
+use hyprlayer_desktop::desktop::Desktop;
+use hyprlayer_desktop::features::terminal::Kind;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::shell;
+use hyprlayer_e2e::agent_stub::{install, SCREEN_TUI};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_ui::track::Tracker;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../hyprlayer-core/tests/fixtures/claude_tui/effort-2.1.330-120x40.bin"
+);
+
+fn wait(
+    cx: &mut TestAppContext,
+    desktop: &Entity<Desktop>,
+    within: Duration,
+    done: impl Fn(&Value) -> bool,
+) -> (bool, Value) {
+    let deadline = Instant::now() + within;
+    loop {
+        cx.run_until_parked();
+        let dump = cx.read(|cx| desktop.read(cx).dump(cx));
+        if done(&dump) {
+            return (true, dump);
+        }
+        if Instant::now() >= deadline {
+            return (false, dump);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn tab(dump: &Value, n: usize) -> &Value {
+    &dump["terminals"]["tabs"][n]
+}
+
+fn lines(tab: &Value, key: &str) -> Vec<String> {
+    tab[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The painted grid shows exactly the model's rows, and at least one frame arrived.
+fn agrees(tab: &Value) -> bool {
+    let (painted, screen) = (lines(tab, "painted"), lines(tab, "screen"));
+    tab["frames"].as_u64().unwrap_or(0) > 0 && !screen.is_empty() && painted == screen
+}
+
+fn shows(tab: &Value, needle: &str) -> bool {
+    lines(tab, "painted").iter().any(|l| l.contains(needle))
+}
+
+/// Where the rows differ, for a failed guard.
+fn difference(tab: &Value) -> Value {
+    let (painted, screen) = (lines(tab, "painted"), lines(tab, "screen"));
+    let first = (0..painted.len().max(screen.len()))
+        .find(|&i| painted.get(i) != screen.get(i))
+        .map(|i| json!({ "row": i, "painted": painted.get(i), "screen": screen.get(i) }));
+    json!({ "agrees": painted == screen, "first_difference": first })
+}
+
+fn key(cx: &mut TestAppContext, window: AnyWindowHandle, keystroke: &'static str) {
+    let k = Keystroke::parse(keystroke).ok().expect("a keystroke");
+    cx.dispatch_keystroke(window, k);
+}
+
+fn event(cx: &mut TestAppContext, window: AnyWindowHandle, input: PlatformInput) {
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(input, cx);
+    })
+    .expect("the window");
+}
+
+/// The grid's cell at `(col, row)`, from its painted bounds and size.
+fn cell(cx: &TestAppContext, tab: &Value, col: f32, row: f32) -> gpui::Point<gpui::Pixels> {
+    let bounds = cx
+        .read(|cx| Tracker::find(cx, "terminal-grid"))
+        .expect("the grid is painted");
+    let (cols, rows) = (
+        tab["size"][0].as_f64().unwrap_or(1.0) as f32,
+        tab["size"][1].as_f64().unwrap_or(1.0) as f32,
+    );
+    let (w, h) = (bounds.size.width / cols, bounds.size.height / rows);
+    point(
+        bounds.origin.x + w * (col + 0.5),
+        bounds.origin.y + h * (row + 0.5),
+    )
+}
+
+#[test]
+fn gpui_terminal() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_terminal", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let created = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "G5 terminal"));
+    let workstream = text(&created, "/item/id");
+
+    let stub = install(&sandbox, "screen-tui", SCREEN_TUI);
+    let command = format!("'{}' '{FIXTURE}'", stub.display());
+    let terminal = io.handle().block_on(async {
+        let (terminal, stream, _events) = client
+            .spawn_shell_terminal_stream(command, 120, 40)
+            .await
+            .expect("spawn the stub");
+        // The desktop is the PTY's only viewer from here, so it owns the size.
+        let _ = client.cancel_stream(stream).await;
+        terminal
+    });
+
+    let desktop_dir = sandbox.root.join("desktop");
+    let paths = AppPaths {
+        config: desktop_dir.join("config"),
+        data: desktop_dir.join("data"),
+        log: desktop_dir.join("logs"),
+    };
+    let config = Config::new(
+        "ai.brightblock.hyprlayer.e2e".into(),
+        paths,
+        Some(Target::LocalProfile(sandbox.app_data.clone())),
+    )
+    .expect("prepare the desktop's profile");
+
+    let mut cx = TestAppContext::single();
+    cx.executor().allow_parking();
+    cx.update(shell::init);
+    let window = cx.add_window(|window, cx| Desktop::new(config, io.clone(), window, cx));
+    let desktop = window.root(&mut cx).expect("the window's root view");
+    let any: AnyWindowHandle = window.into();
+    j.step("the desktop connects to the sandbox's server");
+    let (connected, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+    });
+    j.guard("the desktop attaches", connected, json!({}));
+
+    j.step("a tab attaches to the PTY running claude's /effort capture");
+    window
+        .update(&mut cx, |desktop, window, cx| {
+            desktop.open_terminal(
+                Kind::Attach {
+                    terminal: terminal.clone(),
+                },
+                window,
+                cx,
+            )
+        })
+        .expect("open the tab");
+    let (drawn, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "Effort ·") && t["size"] == t["fit"]
+    });
+    let t = tab(&dump, 0);
+    j.guard(
+        "the painted grid's text is FrameScreen's, picker included",
+        drawn,
+        json!({ "match": difference(t), "picker": shows(t, "Effort ·") }),
+    );
+    j.guard(
+        "the PTY takes the pane's fit, and this desktop owns the size",
+        t["size"] == t["fit"] && t["owner"] == json!(true),
+        json!({ "follows_fit": t["size"] == t["fit"], "owner": t["owner"] }),
+    );
+    j.guard(
+        "frames are acked as they are painted",
+        t["acked"].as_u64().unwrap_or(0) > 0,
+        json!({ "acked": t["acked"].as_u64().unwrap_or(0) > 0 }),
+    );
+
+    j.step("typing: j through text input, Enter through ghostty's key encoder");
+    key(&mut cx, any, "j");
+    let (moved, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "❯ 2. medium")
+    });
+    key(&mut cx, any, "enter");
+    let (chose, dump2) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "Set effort level to medium")
+    });
+    j.guard(
+        "the program read both keys, and the grid shows its answer",
+        moved && chose,
+        json!({ "moved": difference(tab(&dump, 0)), "chose": difference(tab(&dump2, 0)) }),
+    );
+
+    j.step("wide cells and an emoji row paint at their columns");
+    key(&mut cx, any, "shift-e");
+    let (wide, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "Option one")
+    });
+    j.guard(
+        "the emoji row matches",
+        wide,
+        json!({ "match": difference(tab(&dump, 0)) }),
+    );
+
+    j.step("the window narrows, and the PTY follows the new fit");
+    let before = tab(&dump, 0)["size"].clone();
+    cx.simulate_window_resize(any, size(px(900.0), px(600.0)));
+    let (resized, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        t["size"] != before && t["size"] == t["fit"] && agrees(t) && {
+            let s = &t["size"];
+            shows(t, &format!("Effort · {}x{}", s[0], s[1]))
+        }
+    });
+    j.guard(
+        "the program repainted at the new size, and the grid shows it",
+        resized,
+        json!({ "match": difference(tab(&dump, 0)) }),
+    );
+
+    j.step("300 lines go into history; the wheel and Shift+PageUp scroll back through it");
+    key(&mut cx, any, "shift-l");
+    let (scrolled_in, now) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "history line 2") && t["history"].as_u64().unwrap_or(0) >= 200
+    });
+    let bottom = tab(&now, 0)["viewportTop"].as_u64().unwrap_or(0);
+    let at = cell(&cx, tab(&now, 0), 5.0, 5.0);
+    event(
+        &mut cx,
+        any,
+        PlatformInput::Scroll(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(point(0.0, 10.0)),
+            // The capture tracks the mouse, so the wheel is the program's unless Shift keeps it ours.
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            ..Default::default()
+        }),
+    );
+    let (wheeled, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && t["viewportTop"].as_u64().unwrap_or(u64::MAX) < bottom
+    });
+    let top = tab(&dump, 0)["viewportTop"].as_u64().unwrap_or(0);
+    key(&mut cx, any, "shift-pageup");
+    let (paged, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && t["viewportTop"].as_u64().unwrap_or(u64::MAX) < top
+    });
+    j.guard(
+        "scrolled back, the grid paints the history rows the model holds there",
+        scrolled_in && wheeled && paged,
+        json!({ "history": scrolled_in, "wheel": wheeled, "page": paged, "match": difference(tab(&dump, 0)) }),
+    );
+
+    j.step("a Shift-drag selects history text past the program's mouse mode, and the copy key copies it");
+    let t = tab(&dump, 0).clone();
+    let row = lines(&t, "painted")
+        .iter()
+        .position(|l| l.starts_with("history line"))
+        .unwrap_or(0) as f32;
+    let (from, to) = (cell(&cx, &t, 0.0, row), cell(&cx, &t, 16.0, row));
+    let button = MouseButton::Left;
+    let tracking = t["mouseTracking"] == json!(true);
+    let modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    event(
+        &mut cx,
+        any,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+    );
+    event(
+        &mut cx,
+        any,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(button),
+            modifiers,
+        }),
+    );
+    event(
+        &mut cx,
+        any,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            modifiers,
+            click_count: 1,
+        }),
+    );
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-shift-c"
+    };
+    key(&mut cx, any, copy);
+    let (_, dump) = wait(&mut cx, &desktop, Duration::from_secs(2), |_| true);
+    let selected = tab(&dump, 0)["selection"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let clipboard = cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default();
+    j.guard(
+        "the selection is one history row's start, and it is what was copied",
+        tracking && selected.starts_with("history line") && clipboard == selected,
+        json!({ "program_tracks_mouse": tracking, "selected_history": selected.starts_with("history line"), "copied": clipboard == selected }),
+    );
+
+    j.step("the program copies with OSC 52 right after a key press");
+    key(&mut cx, any, "shift-end");
+    key(&mut cx, any, "shift-c");
+    let (copied, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 0)["copies"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| c == "copied by the program"))
+    });
+    let clipboard = cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default();
+    j.guard(
+        "the size owner's copy lands on the clipboard",
+        copied && clipboard == "copied by the program",
+        json!({ "copied": copied, "clipboard": clipboard }),
+    );
+
+    j.step("a shell tab on the workstream runs pasted text");
+    window
+        .update(&mut cx, |desktop, window, cx| {
+            desktop.open_terminal(
+                Kind::Shell {
+                    workstream: workstream.clone(),
+                },
+                window,
+                cx,
+            )
+        })
+        .expect("open a shell");
+    let (_, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 1)["frames"].as_u64().unwrap_or(0) > 0
+    });
+    cx.write_to_clipboard(ClipboardItem::new_string(
+        "echo G5_$((40 + 2))_PASTED\n".into(),
+    ));
+    let paste = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-shift-v"
+    };
+    key(&mut cx, any, paste);
+    let (ran, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t) && shows(t, "G5_42_PASTED")
+    });
+    let t = tab(&dump, 1);
+    j.guard(
+        "the shell ran the paste, and its grid matches",
+        ran && t["kind"] == json!("shell"),
+        json!({ "match": difference(t), "kind": t["kind"] }),
+    );
+
+    cx.update(|cx| cx.quit());
+    drop(server);
+    j.finish();
+}

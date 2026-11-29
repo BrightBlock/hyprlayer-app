@@ -1,6 +1,7 @@
 //! The root view: plain lists of projects, workstreams and sessions, the recovery screen while
 //! there is no server, and the state dump the drive bridge and the E2E tier read.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -21,6 +22,7 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::terminal::{Kind, Terminals};
 use crate::io::Io;
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
@@ -32,6 +34,9 @@ pub struct Desktop {
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
+    pub terminals: Entity<Terminals>,
+    /// The workstream new terminal tabs open in.
+    selected: Option<String>,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
@@ -101,7 +106,9 @@ impl Desktop {
             &io,
             cx,
         );
+        let terminals = cx.new(|_| Terminals::new(connection.clone(), io.clone()));
         let subscriptions = vec![
+            cx.observe(&terminals, |_, _, cx| cx.notify()),
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |_, _, cx| cx.notify()),
@@ -140,6 +147,8 @@ impl Desktop {
             projects,
             workstreams,
             sessions,
+            terminals,
+            selected: None,
             appearance,
             omarchy,
             _subscriptions: subscriptions,
@@ -241,6 +250,8 @@ impl Desktop {
                 "sessions": self.sessions.read(cx).fetches(),
             },
             "painted": painted,
+            "selectedWorkstream": self.selected,
+            "terminals": self.terminals.read(cx).dump(cx),
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.omarchy.as_ref().map(|t| &t.name),
@@ -255,32 +266,43 @@ impl Desktop {
         id: &'static str,
         title: &str,
         rows: Option<Rows>,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = tokens(cx);
         let heading = match &rows {
             Some(rows) => format!("{} · {}", title.to_uppercase(), rows.len()),
             None => format!("{} · …", title.to_uppercase()),
         };
-        let list = rows.unwrap_or_default().into_iter().map(|(key, label)| {
-            let key = format!("{id}:{key}");
-            tracked(
-                key.clone(),
-                row(SharedString::from(key), Tier::Standard, cx)
+        let selectable = id == "workstreams";
+        let list: Vec<_> = rows
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(item, label)| {
+                let key = format!("{id}:{item}");
+                let selected = selectable && self.selected.as_deref() == Some(item.as_str());
+                let el = row(SharedString::from(key.clone()), Tier::Standard, cx)
                     .typed(Type::Ui)
-                    .child(label),
-            )
-        });
+                    .when(selected, |el| el.bg(t.accent_soft))
+                    .when(selectable, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected = Some(item.clone());
+                            cx.notify();
+                        }))
+                    })
+                    .child(label);
+                tracked(key, el)
+            })
+            .collect();
         tracked(
             id,
             div()
                 .id(id)
                 .relative()
                 .flex_1()
-                .min_w_0()
+                .min_h_0()
                 .flex()
                 .flex_col()
-                .border_r_1()
+                .border_b_1()
                 .border_color(t.edge)
                 .child(
                     div()
@@ -304,6 +326,67 @@ impl Desktop {
     }
 }
 
+impl Desktop {
+    /// Opens a tab on the selected workstream; `Attach` needs none.
+    pub fn open_terminal(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminals
+            .update(cx, |terminals, cx| terminals.open(kind, window, cx));
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let workstream = self.selected.clone();
+        let button =
+            |id: &'static str, label: &'static str, kind: Option<Kind>, cx: &mut Context<Self>| {
+                let enabled = kind.is_some();
+                tracked(
+                    id,
+                    div()
+                        .id(id)
+                        .relative()
+                        .h(px(26.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .typed(Type::Ui)
+                        .text_color(if enabled { t.ink } else { t.ink_4 })
+                        .when_some(kind, |el, kind| {
+                            el.cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_terminal(kind.clone(), window, cx)
+                                }))
+                        })
+                        .child(label),
+                )
+            };
+        let shell = workstream
+            .clone()
+            .map(|workstream| Kind::Shell { workstream });
+        let agent = workstream.clone().map(|workstream| Kind::Agent {
+            workstream,
+            engine: "claude".into(),
+        });
+        let script = workstream.map(|workstream| Kind::Script {
+            workstream,
+            kind: hyprlayer_models::ScriptKind::Run,
+        });
+        div()
+            .h(px(40.0))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .border_b_1()
+            .border_color(t.edge)
+            .child(button("terminal-new-shell", "New shell", shell, cx))
+            .child(button("terminal-new-agent", "Claude", agent, cx))
+            .child(button("terminal-new-script", "Run script", script, cx))
+    }
+}
+
 impl Render for Desktop {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         Tracker::clear(cx);
@@ -320,14 +403,39 @@ impl Render for Desktop {
                 };
                 recovery.render(attempting, retry, cx).into_any_element()
             }
-            None => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(self.section("projects", "Projects", self.project_rows(cx), cx))
-                .child(self.section("workstreams", "Workstreams", self.workstream_rows(cx), cx))
-                .child(self.section("sessions", "Sessions", self.session_rows(cx), cx))
-                .into_any_element(),
+            None => {
+                let (projects, workstreams, sessions) = (
+                    self.project_rows(cx),
+                    self.workstream_rows(cx),
+                    self.session_rows(cx),
+                );
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(
+                        div()
+                            .w(px(300.0))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .border_r_1()
+                            .border_color(t.edge)
+                            .child(self.section("projects", "Projects", projects, cx))
+                            .child(self.section("workstreams", "Workstreams", workstreams, cx))
+                            .child(self.section("sessions", "Sessions", sessions, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.toolbar(cx))
+                            .child(div().flex_1().min_h_0().child(self.terminals.clone())),
+                    )
+                    .into_any_element()
+            }
         };
         let label = match status {
             Status::Connected { .. } => format!("Connected to {target}"),

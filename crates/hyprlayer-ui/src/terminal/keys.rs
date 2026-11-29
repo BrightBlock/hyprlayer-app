@@ -1,0 +1,184 @@
+//! GPUI input as the bytes a program reads, through ghostty's encoders and the terminal's modes.
+
+use ghostty_vt::ffi::{self, GhosttyKey};
+use ghostty_vt::{KeyEncoder, KeyEvent, MouseEncoder, MouseEvent, Terminal};
+use gpui::{Keystroke, Modifiers, MouseButton};
+
+/// Kitty's "report all keys as escape codes": printable keys then go through the encoder too.
+const KITTY_REPORT_ALL: u8 = 8;
+
+fn letter(c: char) -> GhosttyKey {
+    ffi::GhosttyKey_GHOSTTY_KEY_A + (c as GhosttyKey - 'a' as GhosttyKey)
+}
+
+fn key_code(key: &str) -> Option<GhosttyKey> {
+    use ffi::*;
+    let mut chars = key.chars();
+    if let (Some(c), None) = (chars.next(), chars.clone().next()) {
+        return Some(match c {
+            'a'..='z' => letter(c),
+            '0'..='9' => GhosttyKey_GHOSTTY_KEY_DIGIT_0 + (c as GhosttyKey - '0' as GhosttyKey),
+            '`' => GhosttyKey_GHOSTTY_KEY_BACKQUOTE,
+            '\\' => GhosttyKey_GHOSTTY_KEY_BACKSLASH,
+            '[' => GhosttyKey_GHOSTTY_KEY_BRACKET_LEFT,
+            ']' => GhosttyKey_GHOSTTY_KEY_BRACKET_RIGHT,
+            ',' => GhosttyKey_GHOSTTY_KEY_COMMA,
+            '=' => GhosttyKey_GHOSTTY_KEY_EQUAL,
+            '-' => GhosttyKey_GHOSTTY_KEY_MINUS,
+            '.' => GhosttyKey_GHOSTTY_KEY_PERIOD,
+            '\'' => GhosttyKey_GHOSTTY_KEY_QUOTE,
+            ';' => GhosttyKey_GHOSTTY_KEY_SEMICOLON,
+            '/' => GhosttyKey_GHOSTTY_KEY_SLASH,
+            ' ' => GhosttyKey_GHOSTTY_KEY_SPACE,
+            _ => return None,
+        });
+    }
+    if let Some(n) = key
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<GhosttyKey>().ok())
+    {
+        return (1..=24)
+            .contains(&n)
+            .then(|| GhosttyKey_GHOSTTY_KEY_F1 + n - 1);
+    }
+    Some(match key {
+        "enter" => GhosttyKey_GHOSTTY_KEY_ENTER,
+        "tab" => GhosttyKey_GHOSTTY_KEY_TAB,
+        "escape" => GhosttyKey_GHOSTTY_KEY_ESCAPE,
+        "backspace" => GhosttyKey_GHOSTTY_KEY_BACKSPACE,
+        "delete" => GhosttyKey_GHOSTTY_KEY_DELETE,
+        "insert" => GhosttyKey_GHOSTTY_KEY_INSERT,
+        "home" => GhosttyKey_GHOSTTY_KEY_HOME,
+        "end" => GhosttyKey_GHOSTTY_KEY_END,
+        "pageup" => GhosttyKey_GHOSTTY_KEY_PAGE_UP,
+        "pagedown" => GhosttyKey_GHOSTTY_KEY_PAGE_DOWN,
+        "up" => GhosttyKey_GHOSTTY_KEY_ARROW_UP,
+        "down" => GhosttyKey_GHOSTTY_KEY_ARROW_DOWN,
+        "left" => GhosttyKey_GHOSTTY_KEY_ARROW_LEFT,
+        "right" => GhosttyKey_GHOSTTY_KEY_ARROW_RIGHT,
+        "space" => GhosttyKey_GHOSTTY_KEY_SPACE,
+        _ => return None,
+    })
+}
+
+fn mods(m: &Modifiers) -> u16 {
+    let mut out = 0;
+    for (on, bit) in [
+        (m.shift, ffi::GHOSTTY_MODS_SHIFT),
+        (m.control, ffi::GHOSTTY_MODS_CTRL),
+        (m.alt, ffi::GHOSTTY_MODS_ALT),
+        (m.platform, ffi::GHOSTTY_MODS_SUPER),
+    ] {
+        if on {
+            out |= bit as u16;
+        }
+    }
+    out
+}
+
+/// Whether the platform's text input should deliver this key instead: plain typing, so IME
+/// composes it, unless the program asked for every key as an escape code.
+pub fn types_text(t: &Terminal, k: &Keystroke) -> bool {
+    let m = &k.modifiers;
+    let chorded = m.control || m.platform || (m.alt && cfg!(not(target_os = "macos")));
+    let report_all = t.kitty_keyboard_flags().unwrap_or(0) & KITTY_REPORT_ALL != 0;
+    !chorded
+        && !report_all
+        && k.key_char
+            .as_deref()
+            .is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_control))
+}
+
+/// A key press as the program wants it, or `None` for a key the terminal has no encoding for.
+pub fn encode_key(t: &Terminal, k: &Keystroke, repeat: bool) -> Option<Vec<u8>> {
+    let code = key_code(&k.key)?;
+    let mut event = KeyEvent::new().ok()?;
+    event.set_action(if repeat {
+        ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_REPEAT
+    } else {
+        ffi::GhosttyKeyAction_GHOSTTY_KEY_ACTION_PRESS
+    });
+    event.set_key(code);
+    event.set_mods(mods(&k.modifiers));
+    if let Some(c) = k.key.chars().next().filter(|_| k.key.chars().count() == 1) {
+        event.set_unshifted_codepoint(c as u32);
+    }
+    let text = k
+        .key_char
+        .as_deref()
+        .filter(|c| !c.chars().any(char::is_control));
+    if let Some(text) = text.filter(|_| !k.modifiers.control) {
+        event.set_utf8(text);
+        if k.modifiers.shift && text != k.key {
+            event.set_consumed_mods(ffi::GHOSTTY_MODS_SHIFT as u16);
+        }
+    }
+    let mut encoder = KeyEncoder::new().ok()?;
+    encoder.set_from_terminal(t);
+    let bytes = encoder.encode(&event).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseAction {
+    Press,
+    Release,
+    Motion,
+}
+
+/// A pointer event as the program's mouse mode reports it; `None` when it reports none.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_mouse(
+    t: &Terminal,
+    action: MouseAction,
+    button: Option<MouseButton>,
+    wheel: Option<bool>,
+    modifiers: &Modifiers,
+    at: (f32, f32),
+    screen: (u32, u32),
+    cell: (u32, u32),
+) -> Option<Vec<u8>> {
+    let mut event = MouseEvent::new().ok()?;
+    event.set_action(match action {
+        MouseAction::Press => ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS,
+        MouseAction::Release => ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_RELEASE,
+        MouseAction::Motion => ffi::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_MOTION,
+    });
+    let code = match (wheel, button) {
+        (Some(true), _) => Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FOUR),
+        (Some(false), _) => Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FIVE),
+        (None, Some(MouseButton::Left)) => Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT),
+        (None, Some(MouseButton::Right)) => {
+            Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_RIGHT)
+        }
+        (None, Some(MouseButton::Middle)) => {
+            Some(ffi::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_MIDDLE)
+        }
+        _ => None,
+    };
+    match code {
+        Some(code) => event.set_button(code),
+        None => event.clear_button(),
+    }
+    event.set_mods(mods(modifiers));
+    event.set_position(at.0, at.1);
+    let mut encoder = MouseEncoder::new().ok()?;
+    encoder.set_from_terminal(t);
+    encoder.set_size(screen.0, screen.1, cell.0, cell.1);
+    let bytes = encoder.encode(&event).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+/// Pasted text as the program takes it: bracketed when it asked, with any end marker removed
+/// so the paste can't end the bracket early.
+pub fn paste(t: &Terminal, text: &str) -> Vec<u8> {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if t.mode_get(ghostty_vt::MODE_BRACKETED_PASTE)
+        .unwrap_or(false)
+    {
+        let text = text.replace("\x1b[201~", "");
+        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+    } else {
+        text.into_bytes()
+    }
+}

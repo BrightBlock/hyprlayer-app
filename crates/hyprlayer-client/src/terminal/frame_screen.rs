@@ -1,7 +1,9 @@
 use ghostty_vt::{CellStyle, CellWide, Error, RowAt, Terminal};
 
-/// The server's scrollback cap: the same cap keeps history equal to the server's.
-pub const SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
+/// Five times the server's 2 MiB, which holds about 1,700 rows at 120 columns: the desktop keeps
+/// 5,000. History still ends as the server's, since frames only append to it.
+pub const SCROLLBACK_BYTES: usize = 10 * 1024 * 1024;
+const AUTOWRAP: u16 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenCell {
@@ -26,7 +28,13 @@ impl FrameScreen {
 
     /// Applies a `resized` event, which arrives ahead of the frame drawn at the new size.
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
-        self.terminal.resize(cols.max(1), rows.max(1), 0, 0)
+        // libghostty reflows only with autowrap on, and frames leave it off; the server's
+        // screen reflows, so history would drift from it.
+        let wrap = self.terminal.mode_get(AUTOWRAP)?;
+        self.terminal.mode_set(AUTOWRAP, true)?;
+        let resized = self.terminal.resize(cols.max(1), rows.max(1), 0, 0);
+        self.terminal.mode_set(AUTOWRAP, wrap)?;
+        resized
     }
 
     /// Writes a frame's decoded bytes.
@@ -35,6 +43,15 @@ impl FrameScreen {
         // Nothing reads them: drained so they don't pile up.
         self.terminal.take_clipboard_writes();
         self.terminal.take_pwd_changes();
+    }
+
+    pub fn terminal(&self) -> &Terminal {
+        &self.terminal
+    }
+
+    /// For moving the viewport through history; frames never move it.
+    pub fn terminal_mut(&mut self) -> &mut Terminal {
+        &mut self.terminal
     }
 
     pub fn size(&self) -> Result<(u16, u16), Error> {

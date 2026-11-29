@@ -37,3 +37,7 @@ libc = "0.2"
 [[test]]
 name = "gpui_skeleton"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_terminal"
+required-features = ["gpui"]

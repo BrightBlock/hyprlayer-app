@@ -1,0 +1,156 @@
+{
+  "scenario": "gpui_terminal",
+  "steps": [
+    {
+      "step": "the desktop connects to the sandbox's server",
+      "guards": [
+        {
+          "guard": "the desktop attaches",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a tab attaches to the PTY running claude's /effort capture",
+      "guards": [
+        {
+          "guard": "the painted grid's text is FrameScreen's, picker included",
+          "ok": true,
+          "evidence": {
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            },
+            "picker": true
+          }
+        },
+        {
+          "guard": "the PTY takes the pane's fit, and this desktop owns the size",
+          "ok": true,
+          "evidence": {
+            "follows_fit": true,
+            "owner": true
+          }
+        },
+        {
+          "guard": "frames are acked as they are painted",
+          "ok": true,
+          "evidence": {
+            "acked": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "typing: j through text input, Enter through ghostty's key encoder",
+      "guards": [
+        {
+          "guard": "the program read both keys, and the grid shows its answer",
+          "ok": true,
+          "evidence": {
+            "moved": {
+              "agrees": true,
+              "first_difference": null
+            },
+            "chose": {
+              "agrees": true,
+              "first_difference": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "wide cells and an emoji row paint at their columns",
+      "guards": [
+        {
+          "guard": "the emoji row matches",
+          "ok": true,
+          "evidence": {
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the window narrows, and the PTY follows the new fit",
+      "guards": [
+        {
+          "guard": "the program repainted at the new size, and the grid shows it",
+          "ok": true,
+          "evidence": {
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "300 lines go into history; the wheel and Shift+PageUp scroll back through it",
+      "guards": [
+        {
+          "guard": "scrolled back, the grid paints the history rows the model holds there",
+          "ok": true,
+          "evidence": {
+            "history": true,
+            "wheel": true,
+            "page": true,
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a Shift-drag selects history text past the program's mouse mode, and the copy key copies it",
+      "guards": [
+        {
+          "guard": "the selection is one history row's start, and it is what was copied",
+          "ok": true,
+          "evidence": {
+            "program_tracks_mouse": true,
+            "selected_history": true,
+            "copied": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the program copies with OSC 52 right after a key press",
+      "guards": [
+        {
+          "guard": "the size owner's copy lands on the clipboard",
+          "ok": true,
+          "evidence": {
+            "copied": true,
+            "clipboard": "copied by the program"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a shell tab on the workstream runs pasted text",
+      "guards": [
+        {
+          "guard": "the shell ran the paste, and its grid matches",
+          "ok": true,
+          "evidence": {
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            },
+            "kind": "shell"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -4148,8 +4148,10 @@ dependencies = [
 name = "hyprlayer-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "block2 0.6.2",
  "dirs 5.0.1",
+ "ghostty-vt",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
@@ -4236,6 +4238,7 @@ dependencies = [
 name = "hyprlayer-ui"
 version = "0.1.0"
 dependencies = [
+ "ghostty-vt",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
