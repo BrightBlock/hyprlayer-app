@@ -738,6 +738,77 @@
       ]
     },
     {
+      "step": "cmd/ctrl-Enter steers a message into the desktop's running turn",
+      "guards": [
+        {
+          "guard": "it goes out at once, a chip with its message id until the harness takes it in",
+          "ok": true,
+          "evidence": {
+            "queued": 1
+          }
+        },
+        {
+          "guard": "the harness takes it in once, and the log holds it once, under the chip's id",
+          "ok": true,
+          "evidence": {
+            "taken": 1,
+            "stored": [
+              "$STEERED"
+            ]
+          }
+        },
+        {
+          "guard": "the chip settles into its echo, after the running tool's result and before the reply that heard it",
+          "ok": true,
+          "evidence": {
+            "order": [
+              "toolResult",
+              "steered",
+              "heard"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 6,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 6,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "shutdown",
       "guards": [
         {

@@ -1,9 +1,9 @@
 //! A chat session in the GPUI client against the real server: the stub agents of
-//! `session_lifecycle`, `parallel_permission_asks` and `plan_mode`, and an implement turn for the
-//! ready card, opened from a session row and driven through the desktop's session model in a
-//! `TestAppContext`. At each rest the model's
-//! items, and the rows its transcript painted, are checked against an independent fold of the
-//! whole log read by a second client. Needs `--features gpui`.
+//! `session_lifecycle`, `parallel_permission_asks`, `plan_mode` and `mid_turn_messages`, and an
+//! implement turn for the ready card, opened from a session row and driven through the desktop's
+//! session model in a `TestAppContext`. At each rest the model's items, and the rows its
+//! transcript painted, are checked against an independent fold of the whole log read by a second
+//! client. Needs `--features gpui`.
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
@@ -25,10 +25,11 @@ use hyprlayer_client::session::transcript::{
     ItemKind, PermissionDecision, SessionView, TranscriptItem,
 };
 use hyprlayer_core::models::{LogCursor, SessionLogEntry};
-use hyprlayer_core::{Harness, PermissionMode, Stage};
+use hyprlayer_core::{Harness, PermissionMode, SessionEvent, Stage};
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::drive;
+use hyprlayer_desktop::features::session::composer::Composer;
 use hyprlayer_desktop::features::session::model::SessionModel;
 use hyprlayer_desktop::features::session::rows::{self, Row};
 use hyprlayer_desktop::features::session::tools::Naming;
@@ -175,19 +176,49 @@ impl Run {
         })
     }
 
-    /// Types `text` into the open session's composer and clicks its send button.
-    fn compose(&mut self, text: &str) -> bool {
+    fn composer(&mut self) -> Option<Entity<Composer>> {
         let desktop = self.desktop.clone();
-        let Some(composer) = self.cx.read(|cx| {
+        self.cx.read(|cx| {
             let view = desktop.read(cx).view.clone()?;
             Some(view.read(cx).composer.clone())
-        }) else {
+        })
+    }
+
+    fn type_text(&mut self, text: &str) -> bool {
+        let Some(composer) = self.composer() else {
             return false;
         };
+        self.window
+            .update(&mut self.cx, |_, window, cx| {
+                composer.update(cx, |c, cx| c.type_text(text, window, cx))
+            })
+            .is_ok()
+    }
+
+    /// Types `text` into the open session's composer and clicks its send button.
+    fn compose(&mut self, text: &str) -> bool {
+        self.type_text(text) && self.press("composer:send")
+    }
+
+    /// Types `text` and presses cmd/ctrl-Enter. The dump is read before anything else runs, so
+    /// the chip shows before its echo can settle it.
+    fn steer(&mut self, text: &str) -> Value {
+        if !self.type_text(text) {
+            return Value::Null;
+        }
+        self.draw();
+        let steer = if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        };
+        // Its return says only whether a handler stopped propagation; the chip is the evidence.
         let _ = self.window.update(&mut self.cx, |_, window, cx| {
-            composer.update(cx, |c, cx| c.type_text(text, window, cx))
+            window.dispatch_keystroke(Keystroke::parse(steer).expect("a steer keystroke"), cx)
         });
-        self.press("composer:send")
+        let dump = self.dump();
+        self.cx.run_until_parked();
+        dump
     }
 
     /// Clicks a tracked element once a frame has painted it.
@@ -211,11 +242,7 @@ impl Run {
 
     /// cmd/ctrl-V of a one-pixel PNG in the focused composer, as a screenshot paste is.
     fn paste_image(&mut self) -> bool {
-        let desktop = self.desktop.clone();
-        let Some(composer) = self.cx.read(|cx| {
-            let view = desktop.read(cx).view.clone()?;
-            Some(view.read(cx).composer.clone())
-        }) else {
+        let Some(composer) = self.composer() else {
             return false;
         };
         let png = hyprlayer_client::attachments::encode_png(1, 1, &[255, 0, 0, 255])
@@ -850,10 +877,8 @@ fn gpui_session() {
         run.log(&s1)
             .iter()
             .rev()
-            .take_while(|row| {
-                !matches!(row.event, hyprlayer_core::SessionEvent::UserMessage { .. })
-            })
-            .any(|row| matches!(row.event, hyprlayer_core::SessionEvent::TurnDone { .. }))
+            .take_while(|row| !matches!(row.event, SessionEvent::UserMessage { .. }))
+            .any(|row| matches!(row.event, SessionEvent::TurnDone { .. }))
     };
     let deadline = Instant::now() + SETTLE;
     while !ended(&run) && Instant::now() < deadline {
@@ -1047,7 +1072,7 @@ fn gpui_session() {
         .log(&s3)
         .iter()
         .filter(|row| {
-            matches!(&row.event, hyprlayer_core::SessionEvent::UserMessage { text, .. } if text == "E2E_KEPT")
+            matches!(&row.event, SessionEvent::UserMessage { text, .. } if text == "E2E_KEPT")
         })
         .count();
     j.guard(
@@ -1132,6 +1157,85 @@ fn gpui_session() {
         }),
     );
     compare(&mut j, "ready.built", &built);
+
+    // mid_turn_messages
+    restage(&claude, claude_stubs::MID_TURN);
+    let (ws, worktree) = run.workstream(&mut j, &project, "Steer work");
+    let s5 = run.start(&mut j, &ws, Stage::General, "E2E_HELLO", None);
+    run.worktrees.insert(s5.clone(), worktree);
+    j.alias(&s5, "$SESSION_5");
+
+    j.step("cmd/ctrl-Enter steers a message into the desktop's running turn");
+    let (opened, _) = run.open(&s5);
+    run.settle(&s5, at_rest);
+    let sent = run.compose("E2E_STEER run the slow tool");
+    // The stub's tool holds the turn open until the next line arrives.
+    let (running, _) = run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "tool"))
+    });
+    let dump = run.steer("E2E_MIDTURN also mention lemons");
+    let chip = &dump["session"]["queued"];
+    let id = chip[0]["clientMessageId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.alias(&id, "$STEERED");
+    j.guard(
+        "it goes out at once, a chip with its message id until the harness takes it in",
+        opened
+            && sent
+            && running
+            && !id.is_empty()
+            && chip
+                .as_array()
+                .is_some_and(|q| q.len() == 1 && q[0]["text"] == "E2E_MIDTURN also mention lemons")
+            && dump["session"]["composer"]["text"] == "",
+        json!({ "queued": chip.as_array().map(Vec::len) }),
+    );
+    let steered = run.settle(&s5, at_rest);
+    let stored: Vec<Option<String>> = run
+        .log(&s5)
+        .into_iter()
+        .filter_map(|row| match row.event {
+            SessionEvent::UserMessage {
+                text,
+                client_message_id,
+                ..
+            } if text.starts_with("E2E_MIDTURN") => Some(client_message_id),
+            _ => None,
+        })
+        .collect();
+    let harness_log = std::fs::read_to_string(sandbox.root.join("harness.log")).unwrap_or_default();
+    let taken = harness_log.matches("E2E_MIDTURN").count();
+    j.guard(
+        "the harness takes it in once, and the log holds it once, under the chip's id",
+        taken == 1 && stored == [Some(id.clone())],
+        json!({ "taken": taken, "stored": stored }),
+    );
+    let order: Vec<&str> = steered
+        .live
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Tool {
+                result: Some(_), ..
+            } => Some("toolResult"),
+            ItemKind::User {
+                client_message_id: Some(c),
+                ..
+            } if *c == id => Some("steered"),
+            ItemKind::Assistant { text, .. } if text == "E2E_HEARD_STEER" => Some("heard"),
+            _ => None,
+        })
+        .collect();
+    j.guard(
+        "the chip settles into its echo, after the running tool's result and before the reply that heard it",
+        order == ["toolResult", "steered", "heard"],
+        json!({ "order": order }),
+    );
+    compare(&mut j, "steer.rest", &steered);
 
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
