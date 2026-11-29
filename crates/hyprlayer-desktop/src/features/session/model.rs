@@ -170,6 +170,10 @@ impl SessionModel {
         self.entry.as_ref()
     }
 
+    pub fn self_id(&self) -> &str {
+        &self.self_id
+    }
+
     pub fn viewers(&self) -> &[ClientRef] {
         &self.viewers
     }
@@ -206,6 +210,14 @@ impl SessionModel {
 
     pub fn cancel_queued(&mut self, index: usize, cx: &mut Context<Self>) {
         self.step(cx, |e, _| store::cancel_queued_message(e, index));
+    }
+
+    /// `setDivider(sid, null)`: a send has read past the other device's turns.
+    pub fn clear_divider(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entry.as_mut().filter(|e| e.divider.is_some()) {
+            entry.divider = None;
+            cx.notify();
+        }
     }
 
     pub fn note_composer_input(&mut self, draft: &str, cx: &mut Context<Self>) {

@@ -1,0 +1,1288 @@
+//! The composer: `SessionChat.tsx`'s send box. Enter sends, or queues behind a running turn;
+//! cmd/ctrl-Enter steers into the turn's next step; Esc interrupts; Stop hands queued messages
+//! back. `/` and `@` open the slash command, prompt and file menus; files and clipboard images
+//! attach; the draft is kept per session; the sync guard holds a send until another device's turns
+//! are pulled in.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter,
+    Image, ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
+};
+use gpui_component::{Disableable as _, Sizable as _};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::hosts::Target;
+use hyprlayer_client::session::transcript::{is_terminal, Attachment, AttachmentKind};
+use hyprlayer_core::settings::CustomPrompt;
+use hyprlayer_core::skills::SlashCommand;
+use hyprlayer_models::Workstream;
+use hyprlayer_proto::WireError;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
+use super::drafts::Drafts;
+use super::model::{SessionModel, SessionNotice};
+use super::question::Question;
+use super::store;
+use super::sync::{SyncPhase, SyncState};
+use super::tools::base_name;
+use super::transcript::attachments;
+use crate::connection::Connection;
+use crate::io::Io;
+
+const FILE_LIMIT: u32 = 20;
+const CLIPBOARD_IMAGE: &str = "pasted-image.png";
+const IMAGE_EXTENSIONS: [&str; 12] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "tiff", "tif", "avif",
+];
+
+pub enum ComposerEvent {
+    /// A message went out: the transcript follows the tail again.
+    Sent,
+}
+
+impl EventEmitter<ComposerEvent> for Composer {}
+
+/// `syncNotice` without the no-sync fallback.
+#[derive(Debug, Clone, PartialEq)]
+enum Notice {
+    Behind {
+        count: u64,
+        device: String,
+    },
+    Retry {
+        count: u64,
+        seconds: u64,
+    },
+    Syncing {
+        count: u64,
+    },
+    Synced {
+        device: String,
+    },
+    Guard {
+        count: u64,
+        device: String,
+        syncing: bool,
+    },
+}
+
+impl Notice {
+    fn kind(&self) -> &'static str {
+        match self {
+            Notice::Behind { .. } => "behind",
+            Notice::Retry { .. } => "retry",
+            Notice::Syncing { .. } => "syncing",
+            Notice::Synced { .. } => "synced",
+            Notice::Guard { .. } => "guard",
+        }
+    }
+}
+
+fn notice(sync: &SyncState, terminal: bool, dismissed: Option<u64>) -> Option<Notice> {
+    if sync.gone || terminal {
+        return None;
+    }
+    let count = sync.remote_rev.saturating_sub(sync.local_rev);
+    let device = sync.device_label().to_string();
+    // A pull started from the guard keeps the card, so the draft's warning doesn't flicker away.
+    if sync.phase == SyncPhase::Guard
+        || (sync.phase == SyncPhase::Syncing && sync.draft && count > 0)
+    {
+        let device = if device == "another device" {
+            "Another device".into()
+        } else {
+            device
+        };
+        return Some(Notice::Guard {
+            count,
+            device,
+            syncing: sync.phase == SyncPhase::Syncing,
+        });
+    }
+    match sync.phase {
+        SyncPhase::Behind => match sync.retry {
+            Some(retry) => Some(Notice::Retry {
+                count,
+                seconds: retry.delay.as_secs(),
+            }),
+            None if dismissed.is_some_and(|rev| sync.remote_rev <= rev) => None,
+            None => Some(Notice::Behind { count, device }),
+        },
+        SyncPhase::Syncing if count > 0 => Some(Notice::Syncing { count }),
+        _ => sync
+            .synced_with
+            .clone()
+            .map(|device| Notice::Synced { device }),
+    }
+}
+
+fn turns(n: u64) -> String {
+    format!("{n} {}", if n == 1 { "turn" } else { "turns" })
+}
+
+#[derive(Default)]
+struct Menu {
+    active: usize,
+    /// The trigger Esc closed the menu on; it stays closed until the token changes.
+    dismissed: Option<String>,
+    /// Search results for `files_for`'s query.
+    files: Vec<String>,
+    files_for: Option<String>,
+    loading: bool,
+}
+
+pub struct Composer {
+    model: Entity<SessionModel>,
+    connection: Entity<Connection>,
+    io: Io,
+    drafts: Entity<Drafts>,
+    draft_key: String,
+    workstream: Workstream,
+    input: Entity<TextareaState>,
+    attachments: Vec<Attachment>,
+    slash: Option<Vec<SlashCommand>>,
+    prompts: Vec<CustomPrompt>,
+    menu: Menu,
+    question: Option<Entity<Question>>,
+    error: Option<String>,
+    /// The remote rev a dismissed "new turns" strip covered.
+    dismissed: Option<u64>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Composer {
+    pub fn new(
+        model: Entity<SessionModel>,
+        workstream: Workstream,
+        connection: Entity<Connection>,
+        io: Io,
+        drafts: Entity<Drafts>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let draft_key = format!(
+            "{}/{}",
+            connection.read(cx).target().name(),
+            model.read(cx).id()
+        );
+        let draft = drafts.read(cx).get(&draft_key).to_string();
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 10)
+                .submit_on_enter(true)
+                .placeholder("Message the agent")
+                .default_value(draft.clone())
+        });
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::Change => this.changed(cx),
+                        InputEvent::PressEnter { secondary, shift } if !shift => {
+                            this.submit(*secondary, window, cx)
+                        }
+                        _ => {}
+                    }
+                }),
+                cx.observe(&model, |this, _, cx| this.follow_model(cx)),
+                cx.subscribe_in(&model, window, |this, _, notice, window, cx| {
+                    if *notice == SessionNotice::Returned {
+                        this.take_returned(window, cx);
+                    }
+                }),
+            ];
+        let mut this = Self {
+            model,
+            connection,
+            io,
+            drafts,
+            draft_key,
+            workstream,
+            input,
+            attachments: Vec::new(),
+            slash: None,
+            prompts: Vec::new(),
+            menu: Menu::default(),
+            question: None,
+            error: None,
+            dismissed: None,
+            _subscriptions: subscriptions,
+        };
+        this.load_menus(cx);
+        if !draft.trim().is_empty() {
+            this.changed(cx);
+        }
+        this.follow_model(cx);
+        this
+    }
+
+    fn client(&self, cx: &App) -> Option<Arc<RpcClient>> {
+        self.connection.read(cx).client()
+    }
+
+    /// Runs `call` on the io thread and hands its result back on the UI thread.
+    fn rpc<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(
+                Arc<RpcClient>,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<T, WireError>> + Send>,
+            > + Send
+            + 'static,
+        done: impl FnOnce(&mut Self, Result<T, WireError>, &mut Context<Self>) + 'static,
+    ) {
+        let Some(client) = self.client(cx) else {
+            done(self, Err(WireError::disconnected()), cx);
+            return;
+        };
+        let reply = self.io.spawn(call(client));
+        cx.spawn(async move |this, cx| {
+            let result = reply
+                .await
+                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
+            let _ = this.update(cx, |this, cx| done(this, result, cx));
+        })
+        .detach();
+    }
+
+    fn load_menus(&mut self, cx: &mut Context<Self>) {
+        let id = self.workstream.id.clone();
+        self.rpc(
+            cx,
+            move |c| Box::pin(async move { c.list_slash_commands(id).await }),
+            |this, result, cx| {
+                this.slash = Some(result.unwrap_or_else(|e| {
+                    log::warn!("listing slash commands failed: {}", e.message);
+                    Vec::new()
+                }));
+                cx.notify();
+            },
+        );
+        self.rpc(
+            cx,
+            |c| Box::pin(async move { c.get_bootstrap().await }),
+            |this, result, cx| {
+                if let Ok(boot) = result {
+                    this.prompts = boot.settings.prompts.custom;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// A question opens its own card; the composer waits until it is answered.
+    fn follow_model(&mut self, cx: &mut Context<Self>) {
+        let pending = self
+            .model
+            .read(cx)
+            .entry()
+            .and_then(|e| e.view.pending_question.clone());
+        match pending {
+            Some(p)
+                if self.question.as_ref().map(|q| q.read(cx).request_id())
+                    != Some(&p.request_id) =>
+            {
+                let model = self.model.clone();
+                self.question = Some(cx.new(|_| Question::new(model, p)));
+            }
+            None if self.question.is_some() => self.question = None,
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        let key = self.draft_key.clone();
+        self.drafts.update(cx, |d, _| d.set(&key, &text));
+        self.model
+            .update(cx, |m, cx| m.note_composer_input(&text, cx));
+        self.search_files(cx);
+        cx.notify();
+    }
+
+    fn set_text(&mut self, text: &str, caret: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| {
+            s.set_value(text.to_string(), window, cx);
+            s.set_selected_range(caret..caret, cx);
+        });
+        self.changed(cx);
+    }
+
+    /// Text typed into the composer, as the drive bridge's `type` op does.
+    pub fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.insert(text.to_string(), window, cx);
+        });
+        self.changed(cx);
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    fn project(&self) -> &str {
+        &self.workstream.project_path
+    }
+
+    fn offered(&self) -> Vec<(String, &CustomPrompt)> {
+        complete::offered(
+            &self.prompts,
+            self.project(),
+            self.slash.as_deref().unwrap_or_default(),
+        )
+    }
+
+    fn commands(&self, cx: &App) -> Vec<Command> {
+        let harness = self.model.read(cx).entry().and_then(|e| e.harness);
+        complete::commands(
+            &self.offered(),
+            self.project(),
+            self.slash.as_deref().unwrap_or_default(),
+            harness,
+        )
+    }
+
+    fn trigger(&self, cx: &App) -> Option<Trigger> {
+        if self.question.is_some() {
+            return None;
+        }
+        let state = self.input.read(cx);
+        complete::detect_trigger(&state.value(), state.cursor())
+    }
+
+    fn suggestions(&self, trigger: &Trigger, cx: &App) -> Vec<Suggestion> {
+        match trigger.kind {
+            TriggerKind::Command => {
+                let entry = self.model.read(cx).entry();
+                let sigil = complete::skill_sigil(
+                    entry.and_then(|e| e.harness),
+                    entry.and_then(|e| e.view.model.as_deref()),
+                );
+                let all = self.commands(cx);
+                complete::filter_commands(&all, &trigger.query)
+                    .into_iter()
+                    .map(|c| Suggestion {
+                        value: c.name.clone(),
+                        label: c.name.clone(),
+                        detail: c.description.clone(),
+                        badge: c.prompt.then_some("prompt"),
+                        sigil: if c.skill { sigil } else { "/" }.into(),
+                    })
+                    .collect()
+            }
+            TriggerKind::File => self
+                .menu
+                .files
+                .iter()
+                .map(|path| Suggestion {
+                    value: path.clone(),
+                    label: base_name(path).to_string(),
+                    detail: path.rsplit_once('/').map_or("", |(d, _)| d).to_string(),
+                    badge: None,
+                    sigil: "@".into(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The open menu's trigger and rows.
+    fn menu(&self, cx: &App) -> Option<(Trigger, Vec<Suggestion>)> {
+        let trigger = self.trigger(cx)?;
+        if self.menu.dismissed.as_deref() == Some(trigger.key().as_str()) {
+            return None;
+        }
+        let rows = self.suggestions(&trigger, cx);
+        let searching = trigger.kind == TriggerKind::File && self.menu.loading;
+        (!rows.is_empty() || searching).then_some((trigger, rows))
+    }
+
+    fn search_files(&mut self, cx: &mut Context<Self>) {
+        let query = match self.trigger(cx) {
+            Some(Trigger {
+                kind: TriggerKind::File,
+                query,
+                ..
+            }) => query,
+            _ => {
+                self.menu.files.clear();
+                self.menu.files_for = None;
+                self.menu.loading = false;
+                return;
+            }
+        };
+        if self.menu.files_for.as_deref() == Some(query.as_str()) {
+            return;
+        }
+        self.menu.files_for = Some(query.clone());
+        self.menu.loading = true;
+        self.menu.active = 0;
+        let id = self.workstream.id.clone();
+        let asked = query.clone();
+        self.rpc(
+            cx,
+            move |c| Box::pin(async move { c.worktree_search_files(id, query, FILE_LIMIT).await }),
+            move |this, result, cx| {
+                if this.menu.files_for.as_deref() != Some(asked.as_str()) {
+                    return;
+                }
+                this.menu.files = result.unwrap_or_default();
+                this.menu.loading = false;
+                cx.notify();
+            },
+        );
+    }
+
+    fn apply(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((trigger, rows)) = self.menu(cx) else {
+            return;
+        };
+        let Some(pick) = rows.get(index) else {
+            return;
+        };
+        let (text, caret) = (
+            self.text(cx),
+            self.input.read(cx).cursor().min(self.text(cx).len()),
+        );
+        self.menu.dismissed = None;
+        self.menu.active = 0;
+        if trigger.kind == TriggerKind::File {
+            let mut end = caret;
+            if text[..trigger.start].ends_with(' ') && text[end..].starts_with(' ') {
+                end += 1;
+            }
+            let next = format!("{}{}", &text[..trigger.start], &text[end..]);
+            let root = self.workstream.worktree_path.trim_end_matches('/');
+            self.attachments.push(Attachment {
+                path: format!("{root}/{}", pick.value),
+                name: base_name(&pick.value).to_string(),
+                kind: AttachmentKind::File,
+            });
+            self.set_text(&next, trigger.start, window, cx);
+            return;
+        }
+        let insert = format!("{}{} ", pick.sigil, pick.value);
+        let next = format!("{}{insert}{}", &text[..trigger.start], &text[caret..]);
+        self.set_text(&next, trigger.start + insert.len(), window, cx);
+    }
+
+    fn take_returned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let returned = self.model.update(cx, |m, _| m.take_returned());
+        if returned.is_empty() {
+            return;
+        }
+        // `returnQueuedToDraft`: the returned messages go ahead of the draft, none of it lost.
+        let current = self.text(cx);
+        let text = returned
+            .iter()
+            .map(|m| m.text.as_str())
+            .chain([current.as_str()])
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        for message in returned {
+            self.attachments.extend(message.attachments);
+        }
+        let caret = text.len();
+        self.set_text(&text, caret, window, cx);
+    }
+
+    fn sync_blocks(&self, cx: &App) -> bool {
+        self.model
+            .read(cx)
+            .entry()
+            .and_then(|e| e.sync.as_ref())
+            .is_some_and(|s| !s.can_send())
+    }
+
+    fn submit(&mut self, steer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(steer, true, window, cx);
+    }
+
+    /// `handleSend`; `guarded` is false for "Send anyway", which the store defers behind a pull.
+    fn send(&mut self, steer: bool, guarded: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx).trim().to_string();
+        if steer && text.is_empty() && self.attachments.is_empty() {
+            self.model.update(cx, |m, cx| m.steer_queued(cx));
+            return;
+        }
+        if text.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        if self.question.is_some() || (guarded && self.sync_blocks(cx)) {
+            return;
+        }
+        let project = self.project().to_string();
+        let matched = complete::match_prompt(&text, &self.offered())
+            .map(|(prompt, typed)| (prompt.clone(), typed));
+        let Some((prompt, typed)) = matched else {
+            self.deliver(text, None, steer, window, cx);
+            return;
+        };
+        let body = complete::effective_body(&prompt, &project).to_string();
+        if complete::pending_arg(&prompt, &typed, &project).is_some() {
+            return;
+        }
+        if complete::prompt_inputs(&body).len() > 1 {
+            self.error = Some(format!(
+                "{} takes more than one argument, which this composer can't ask for yet.",
+                prompt.name
+            ));
+            cx.notify();
+            return;
+        }
+        if !complete::has_vars(&body) {
+            let resolved = complete::resolve(&prompt, &typed, &project, None);
+            self.deliver_prompt(resolved, steer, window, cx);
+            return;
+        }
+        let Some(client) = self.client(cx) else {
+            return;
+        };
+        let id = self.workstream.id.clone();
+        let context = self
+            .io
+            .spawn(async move { client.workstream_prompt_context(id).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let context = context
+                .await
+                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
+            let _ = this.update_in(cx, |this, window, cx| match context {
+                Ok(ctx) => {
+                    let resolved = complete::resolve(&prompt, &typed, &project, Some(&ctx));
+                    this.deliver_prompt(resolved, steer, window, cx);
+                }
+                Err(e) => {
+                    this.error = Some(e.message);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn deliver_prompt(
+        &mut self,
+        resolved: complete::Resolved,
+        steer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if resolved.text.trim().is_empty() {
+            self.error = Some(format!(
+                "{} needs an argument, so nothing to send.",
+                resolved.title
+            ));
+            cx.notify();
+            return;
+        }
+        self.deliver(resolved.text, Some(resolved.title), steer, window, cx);
+    }
+
+    fn deliver(
+        &mut self,
+        text: String,
+        prompt_name: Option<String>,
+        steer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
+        let attachments = std::mem::take(&mut self.attachments);
+        self.model.update(cx, |m, cx| {
+            m.clear_divider(cx);
+            m.send_message(text, attachments, prompt_name, steer, cx);
+        });
+        self.set_text("", 0, window, cx);
+        cx.emit(ComposerEvent::Sent);
+    }
+
+    fn interrupt(&mut self, cx: &mut Context<Self>) {
+        let busy = self
+            .model
+            .read(cx)
+            .entry()
+            .is_some_and(|e| store::is_busy(&e.view));
+        if busy {
+            self.model.update(cx, |m, cx| m.interrupt(cx));
+        }
+    }
+
+    /// The paste hook: images and copied files attach; text falls through to the input.
+    pub fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let mut images: Vec<Image> = Vec::new();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => images.push(image.clone()),
+                ClipboardEntry::ExternalPaths(p) => paths.extend(p.paths().iter().cloned()),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        if !images.is_empty() {
+            for image in images {
+                self.save_image(image, cx);
+            }
+            return true;
+        }
+        if !paths.is_empty() {
+            self.import(paths, cx);
+            return true;
+        }
+        false
+    }
+
+    /// PNG bytes go as they are; any other format is decoded and re-encoded as PNG.
+    fn save_image(&mut self, image: Image, cx: &mut Context<Self>) {
+        let svg = cx.svg_renderer();
+        let png = cx
+            .background_executor()
+            .spawn(async move { png_bytes(&image, svg) });
+        let id = self.workstream.id.clone();
+        let (io, connection) = (self.io.clone(), self.connection.clone());
+        cx.spawn(async move |this, cx| {
+            let Some(png) = png.await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some("The clipboard image couldn't be read.".into());
+                    cx.notify();
+                });
+                return;
+            };
+            let Some(client) = cx.update(|cx| connection.read(cx).client()) else {
+                return;
+            };
+            let data = base64::engine::general_purpose::STANDARD.encode(png);
+            let saved = io
+                .spawn(async move {
+                    client
+                        .save_attachment(id, CLIPBOARD_IMAGE.into(), data)
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match saved {
+                    Ok(Ok(path)) => this.attachments.push(Attachment {
+                        path,
+                        name: CLIPBOARD_IMAGE.into(),
+                        kind: AttachmentKind::Image,
+                    }),
+                    Ok(Err(e)) => this.error = Some(e.message),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `importDroppedPaths`: an image is copied into the session's attachments, a file is attached by path.
+    fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let remote = matches!(self.connection.read(cx).target(), Target::Remote(_));
+        for path in paths {
+            let shown = path.display().to_string();
+            let name = base_name(&shown).to_string();
+            if !is_image(&path) {
+                self.attachments.push(Attachment {
+                    path: shown,
+                    name,
+                    kind: AttachmentKind::File,
+                });
+                continue;
+            }
+            let id = self.workstream.id.clone();
+            let file_name = name.clone();
+            self.rpc(
+                cx,
+                move |c| {
+                    Box::pin(async move {
+                        // A remote server can't read this machine's path, so the bytes go instead.
+                        if remote {
+                            let bytes = tokio::fs::read(&path)
+                                .await
+                                .map_err(|e| WireError::internal(e.to_string()))?;
+                            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                            c.save_attachment(id, file_name, data).await
+                        } else {
+                            c.import_attachment(id, shown).await
+                        }
+                    })
+                },
+                move |this, result, cx| {
+                    match result {
+                        Ok(stored) => this.attachments.push(Attachment {
+                            path: stored,
+                            name,
+                            kind: AttachmentKind::Image,
+                        }),
+                        Err(e) => this.error = Some(e.message),
+                    }
+                    cx.notify();
+                },
+            );
+        }
+        cx.notify();
+    }
+
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.import(paths, cx));
+        })
+        .detach();
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        let menu = self.menu(cx);
+        let entry = self.model.read(cx).entry();
+        let notice = entry.and_then(|e| {
+            let terminal = is_terminal(e.view.state);
+            e.sync
+                .as_ref()
+                .and_then(|s| notice(s, terminal, self.dismissed))
+        });
+        json!({
+            "text": self.text(cx),
+            "attachments": self.attachments,
+            "menu": menu.map(|(trigger, rows)| json!({
+                "kind": format!("{:?}", trigger.kind),
+                "query": trigger.query,
+                "active": self.menu.active,
+                "rows": rows.iter().map(|r| format!("{}{}", r.sigil, r.value)).collect::<Vec<_>>(),
+            })),
+            "notice": notice.as_ref().map(Notice::kind),
+            "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
+            "error": self.error,
+        })
+    }
+
+    fn notice_view(&self, notice: &Notice, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = tokens(cx);
+        let model = self.model.clone();
+        let pull = move |label: &str, primary: bool, disabled: bool| {
+            let model = model.clone();
+            let b = Button::new("composer:pull")
+                .relative()
+                .label(label.to_string())
+                .small()
+                .disabled(disabled)
+                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.pull_now(cx)));
+            tracked("composer:pull", if primary { b.primary() } else { b })
+        };
+        let line = || {
+            div()
+                .mb(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(4.))
+                .typed(Type::Meta)
+                .text_color(t.ink_dim)
+        };
+        let dot = |c| div().size(px(6.)).rounded_full().bg(c);
+        match notice {
+            Notice::Behind { count, device } => {
+                let lead = if *count > 0 {
+                    format!("{} new from ", turns(*count))
+                } else {
+                    "New from ".into()
+                };
+                let rev = self
+                    .model
+                    .read(cx)
+                    .entry()
+                    .and_then(|e| e.sync.as_ref())
+                    .map(|s| s.remote_rev);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded_t(px(8.))
+                    .border_b_1()
+                    .border_color(t.info.opacity(0.3))
+                    .bg(t.info.opacity(0.1))
+                    .py(px(6.))
+                    .pl(px(12.))
+                    .pr(px(6.))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child(dot(t.info))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{lead}{device}")),
+                    )
+                    .child(pull("Load", true, false))
+                    .child(tracked(
+                        "composer:dismiss",
+                        div()
+                            .id("composer:dismiss")
+                            .relative()
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dismissed = rev;
+                                cx.notify();
+                            }))
+                            .child(icon(Key::Close, Size::Xs)),
+                    ))
+                    .into_any_element()
+            }
+            Notice::Retry { count, seconds } => {
+                let what = if *count > 0 {
+                    turns(*count)
+                } else {
+                    "new turns".into()
+                };
+                line()
+                    .child(dot(t.info))
+                    .child(format!("Couldn't pull {what} · retrying in {seconds}s"))
+                    .child(pull("now", false, false))
+                    .into_any_element()
+            }
+            Notice::Syncing { count } => line()
+                .child(icon(Key::Loading, Size::Xs))
+                .child(format!(
+                    "Syncing {} · keep typing, send waits",
+                    turns(*count)
+                ))
+                .into_any_element(),
+            Notice::Synced { device } => line()
+                .child(icon(Key::Check, Size::Xs).text_color(t.info))
+                .child(format!("Synced with {device}"))
+                .into_any_element(),
+            Notice::Guard {
+                count,
+                device,
+                syncing,
+            } => {
+                let added = if *count > 0 {
+                    turns(*count)
+                } else {
+                    "to this session".into()
+                };
+                let label = if *count > 0 {
+                    format!("Pull {}", turns(*count))
+                } else {
+                    "Pull".into()
+                };
+                div()
+                    .mb(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(t.warn.opacity(0.4))
+                    .bg(t.warn.opacity(0.05))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .typed(Type::Ui)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_color(t.ink)
+                            .child(dot(t.warn))
+                            .child("This session moved on from another client"),
+                    )
+                    .child(div().text_color(t.ink_dim).child(format!(
+                        "{device} added {added} while you were drafting. Pull them in first so your message answers the latest state. Your draft stays."
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(pull(&label, true, *syncing))
+                            .child(tracked(
+                                "composer:send-anyway",
+                                Button::new("composer:send-anyway")
+                                    .relative()
+                                    .label("Send anyway")
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.send(false, false, window, cx)
+                                    })),
+                            )),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+fn png_bytes(image: &Image, svg: gpui::SvgRenderer) -> Option<Vec<u8>> {
+    if image.format == ImageFormat::Png {
+        return Some(image.bytes.clone());
+    }
+    let decoded = image.to_image_data(svg).ok()?;
+    let size = decoded.size(0);
+    let mut rgba = decoded.as_bytes(0)?.to_vec();
+    // GPUI decodes to BGRA.
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let (w, h) = (
+        u32::try_from(size.width.0).ok()?,
+        u32::try_from(size.height.0).ok()?,
+    );
+    hyprlayer_client::attachments::encode_png(w, h, &rgba)
+}
+
+impl Render for Composer {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let model = self.model.read(cx);
+        let entry = model.entry();
+        let busy = entry.is_some_and(|e| store::is_busy(&e.view));
+        let sync = entry.and_then(|e| e.sync.as_ref());
+        let terminal = entry.is_some_and(|e| is_terminal(e.view.state));
+        let notice = sync.and_then(|s| notice(s, terminal, self.dismissed));
+        let guard = sync.is_some_and(|s| s.phase == SyncPhase::Guard);
+        let blocked = sync.is_some_and(|s| !s.can_send());
+        let text = self.text(cx);
+        let pending_arg = complete::match_prompt(&text, &self.offered())
+            .and_then(|(p, typed)| complete::pending_arg(p, &typed, self.project()));
+        let can_submit = !text.trim().is_empty() || !self.attachments.is_empty();
+        let asking = self.question.is_some();
+        let menu = self.menu(cx);
+        if let Some((_, rows)) = &menu {
+            self.menu.active = self.menu.active.min(rows.len().saturating_sub(1));
+        }
+        let open = menu.is_some();
+        let behind = matches!(notice, Some(Notice::Behind { .. }));
+        let above = notice
+            .as_ref()
+            .filter(|_| !behind)
+            .map(|n| self.notice_view(n, cx));
+        let strip = notice
+            .as_ref()
+            .filter(|_| behind)
+            .map(|n| self.notice_view(n, cx));
+        let border = if guard {
+            t.warn.opacity(0.5)
+        } else if behind {
+            t.info.opacity(0.4)
+        } else {
+            t.edge
+        };
+        let dropdown = menu.map(|(trigger, rows)| {
+            let active = self.menu.active;
+            let title = match trigger.kind {
+                TriggerKind::Command => "SKILLS & COMMANDS",
+                TriggerKind::File => "FILES",
+            };
+            let items = rows.iter().enumerate().map(|(i, s)| {
+                let id = format!("composer:suggestion:{i}");
+                let label = match trigger.kind {
+                    TriggerKind::Command => format!("{}{}", s.sigil, s.label),
+                    TriggerKind::File => s.label.clone(),
+                };
+                tracked(
+                    id.clone(),
+                    div()
+                        .id(SharedString::from(id))
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(6.))
+                        .cursor_pointer()
+                        .when(i == active, |el| el.bg(t.accent.opacity(0.15)))
+                        .hover(move |s| s.bg(t.edge.opacity(0.5)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.apply(i, window, cx)))
+                        .child(div().flex_shrink_0().text_color(t.ink).child(label))
+                        .when(!s.detail.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .typed(Type::Ui)
+                                    .text_color(t.ink_dim)
+                                    .child(s.detail.clone()),
+                            )
+                        })
+                        .when_some(s.badge, |el, badge| {
+                            el.child(
+                                div()
+                                    .ml_auto()
+                                    .rounded(px(4.))
+                                    .bg(t.edge.opacity(0.6))
+                                    .px(px(4.))
+                                    .typed(Type::Label)
+                                    .text_color(t.ink_dim)
+                                    .child(badge),
+                            )
+                        }),
+                )
+            });
+            div()
+                .absolute()
+                .bottom_full()
+                .left_0()
+                .mb(px(4.))
+                .w_full()
+                .max_w(px(448.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel)
+                .shadow_lg()
+                .typed(Type::Body)
+                .child(
+                    div()
+                        .border_b_1()
+                        .border_color(t.edge.opacity(0.6))
+                        .px(px(12.))
+                        .py(px(6.))
+                        .typed(Type::Label)
+                        .text_color(t.ink_dim)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .id("composer:menu")
+                        .max_h(px(256.))
+                        .overflow_y_scroll()
+                        .py(px(4.))
+                        .when(rows.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .px(px(12.))
+                                    .py(px(8.))
+                                    .text_color(t.ink_dim)
+                                    .child("Searching…"),
+                            )
+                        })
+                        .children(items),
+                )
+        });
+        let chips = (!self.attachments.is_empty()).then(|| {
+            let removes = (0..self.attachments.len()).map(|i| {
+                let id = format!("composer:attachment:{i}:remove");
+                tracked(
+                    id.clone(),
+                    div()
+                        .id(SharedString::from(id))
+                        .relative()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if i < this.attachments.len() {
+                                this.attachments.remove(i);
+                            }
+                            cx.notify();
+                        }))
+                        .child(icon(Key::Close, Size::Xs)),
+                )
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .pt(px(10.))
+                .child(attachments(&self.attachments, cx))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .text_color(t.ink_dim)
+                        .children(removes),
+                )
+        });
+        let paste = cx.weak_entity();
+        let input = Textarea::new(&self.input)
+            .appearance(false)
+            .bordered(false)
+            .disabled(asking)
+            .on_paste(move |item, _, cx| {
+                paste
+                    .update(cx, |this, cx| this.paste(item, cx))
+                    .unwrap_or(false)
+            });
+        let send_title = if busy { "Queue message" } else { "Send" };
+        let sendable = can_submit && pending_arg.is_none() && !asking && !blocked;
+        div()
+            .flex()
+            .flex_col()
+            .px(px(20.))
+            .pb(px(14.))
+            .when_some(self.question.clone(), |el, q| el.child(q))
+            .when_some(above, |el, n| el.child(n))
+            .when_some(self.error.clone(), |el, e| {
+                el.child(
+                    div()
+                        .mb(px(6.))
+                        .typed(Type::Ui)
+                        .text_color(t.bad)
+                        .child(e),
+                )
+            })
+            .child(
+                div()
+                    .id("composer")
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(t.panel_2)
+                    .key_context("Composer")
+                    .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                        if open {
+                            let n = this.menu(cx).map_or(0, |(_, r)| r.len()).max(1);
+                            this.menu.active = (this.menu.active + n - 1) % n;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                        if open {
+                            let n = this.menu(cx).map_or(0, |(_, r)| r.len()).max(1);
+                            this.menu.active = (this.menu.active + 1) % n;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .capture_action(cx.listener(move |this, _: &Enter, window, cx| {
+                        if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
+                            cx.stop_propagation();
+                            this.apply(this.menu.active, window, cx);
+                        }
+                    }))
+                    .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
+                        if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
+                            cx.stop_propagation();
+                            this.apply(this.menu.active, window, cx);
+                        }
+                    }))
+                    // The menu closes before Esc reaches the turn.
+                    .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
+                        if open {
+                            this.menu.dismissed = this.trigger(cx).map(|t| t.key());
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Escape, _, cx| this.interrupt(cx)))
+                    .when_some(strip, |el, s| el.child(s))
+                    .when_some(dropdown, |el, d| el.child(d))
+                    .when_some(chips, |el, c| el.child(c))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap(px(4.))
+                            .pr(px(4.))
+                            .child(tracked(
+                                "composer:input",
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(4.))
+                                    .py(px(2.))
+                                    .typed(Type::Body)
+                                    .child(input),
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .pb(px(4.))
+                                    .when_some(pending_arg, |el, arg| {
+                                        el.child(
+                                            div()
+                                                .typed(Type::Meta)
+                                                .text_color(t.ink_dim)
+                                                .child(format!("‹{arg}›")),
+                                        )
+                                    })
+                                    .child(tracked(
+                                        "composer:attach",
+                                        Button::new("composer:attach")
+                                            .relative()
+                                            .icon(icon(Key::Attachment, Size::Md))
+                                            .ghost()
+                                            .small()
+                                            .tooltip("Attach files")
+                                            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                                    ))
+                                    .when(busy, |el| {
+                                        el.child(tracked(
+                                            "composer:stop",
+                                            Button::new("composer:stop")
+                                                .relative()
+                                                .icon(icon(Key::Stop, Size::Md))
+                                                .danger()
+                                                .small()
+                                                .tooltip("Stop the current turn (interrupt, then force-stop if it doesn't respond)")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.model.update(cx, |m, cx| m.stop(cx))
+                                                })),
+                                        ))
+                                    })
+                                    .child(tracked(
+                                        "composer:send",
+                                        Button::new("composer:send")
+                                            .relative()
+                                            .icon(icon(Key::Send, Size::Md))
+                                            .primary()
+                                            .small()
+                                            .tooltip(send_title)
+                                            .disabled(!sendable)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.submit(false, window, cx)
+                                            })),
+                                    )),
+                            ),
+                    ),
+            )
+    }
+}

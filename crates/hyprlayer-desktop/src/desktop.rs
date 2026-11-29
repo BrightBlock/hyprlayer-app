@@ -4,9 +4,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, App, AppContext as _, ClickEvent, Context, Entity, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window,
+    div, px, relative, App, AppContext as _, ClickEvent, Context, Entity, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
@@ -23,7 +23,9 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
-use crate::features::session::model::{kind, SessionModel, SessionNotice, Watch};
+use crate::features::session::drafts::Drafts;
+use crate::features::session::model::{SessionModel, SessionNotice, Watch};
+use crate::features::session::view::SessionView;
 use crate::io::Io;
 use crate::notify;
 use crate::omarchy;
@@ -38,7 +40,9 @@ pub struct Desktop {
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     /// The session a row opened; one at a time until the navigation shell (G9).
     pub session: Option<Entity<SessionModel>>,
+    pub view: Option<Entity<SessionView>>,
     pub watch: Entity<Watch>,
+    drafts: Entity<Drafts>,
     io: Io,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
@@ -88,6 +92,7 @@ impl Desktop {
             .and_then(|dir| omarchy::read(dir).theme);
         let (mode, t, terminal) = look(appearance, omarchy.as_ref());
         theme::install(mode, t, cx);
+        let drafts = cx.new(|_| Drafts::load(&config.paths.config, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -151,7 +156,9 @@ impl Desktop {
             workstreams,
             sessions,
             session: None,
+            view: None,
             watch,
+            drafts,
             io,
             appearance,
             omarchy,
@@ -198,8 +205,12 @@ impl Desktop {
         };
         let (connection, io, watch) =
             (self.connection.clone(), self.io.clone(), self.watch.clone());
-        let model = cx.new(|cx| SessionModel::open(&row, connection, io, watch, cx));
+        let model =
+            cx.new(|cx| SessionModel::open(&row, connection.clone(), io.clone(), watch, cx));
         self.watch.update(cx, |w, _| w.track(&model));
+        let drafts = self.drafts.clone();
+        let view =
+            cx.new(|cx| SessionView::new(&row, model.clone(), connection, io, drafts, window, cx));
         self._session = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe_in(&model, window, move |this, _, notice, window, cx| {
@@ -209,11 +220,13 @@ impl Desktop {
             }),
         ];
         self.session = Some(model);
+        self.view = Some(view);
         cx.notify();
     }
 
     pub fn close_session(&mut self, cx: &mut Context<Self>) {
         self.session = None;
+        self.view = None;
         self._session.clear();
         // The server stops counting this client a viewer of it.
         self.watch.update(cx, |w, _| w.schedule());
@@ -233,18 +246,6 @@ impl Desktop {
                 log::warn!("could not post a notification: {e}");
             }
         });
-    }
-
-    fn session_rows(&self, cx: &App) -> Option<Rows> {
-        let entry = self.session.as_ref()?.read(cx).entry()?;
-        Some(
-            entry
-                .view
-                .items
-                .iter()
-                .map(|it| (it.id.clone(), kind(it).to_string()))
-                .collect(),
-        )
     }
 
     fn project_rows(&self, cx: &App) -> Option<Rows> {
@@ -321,7 +322,11 @@ impl Desktop {
                 "workstreams": self.workstreams.read(cx).fetches(),
                 "sessions": self.sessions.read(cx).fetches(),
             },
-            "session": self.session.as_ref().map(|s| s.read(cx).dump()),
+            "session": match (&self.view, &self.session) {
+                (Some(view), _) => Some(view.read(cx).dump(cx)),
+                (None, Some(model)) => Some(model.read(cx).dump()),
+                (None, None) => None,
+            },
             "watches": self.watch.read(cx).sends(),
             "painted": painted,
             "theme": {
@@ -413,8 +418,15 @@ impl Render for Desktop {
                 .child(self.section("projects", "Projects", self.project_rows(cx), cx))
                 .child(self.section("workstreams", "Workstreams", self.workstream_rows(cx), cx))
                 .child(self.section("sessions", "Sessions", self.active_rows(cx), cx))
-                .when(self.session.is_some(), |el| {
-                    el.child(self.section("session", "Session", self.session_rows(cx), cx))
+                .when_some(self.view.clone(), |el, view| {
+                    el.child(
+                        div()
+                            .flex_grow(3.)
+                            .flex_basis(relative(0.6))
+                            .min_w_0()
+                            .min_h_0()
+                            .child(view),
+                    )
                 })
                 .into_any_element(),
         };
