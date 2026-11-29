@@ -6,9 +6,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    point, px, size, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
-    ScrollEvent, TestAppContext,
+    point, px, size, AnyWindowHandle, AppContext as _, ClipboardItem, Entity,
+    EntityInputHandler as _, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, TestAppContext,
 };
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
@@ -453,6 +453,41 @@ fn gpui_terminal() {
         "the shell ran the paste, and its grid matches",
         ran && t["kind"] == json!("shell"),
         json!({ "match": difference(t), "kind": t["kind"] }),
+    );
+
+    j.step("IME: a composition paints as preedit, and its commit reaches the shell");
+    let shell = cx
+        .read(|cx| desktop.read(cx).terminals.read(cx).active())
+        .expect("the shell tab");
+    for k in ["e", "c", "h", "o", "space"] {
+        key(&mut cx, any, k);
+    }
+    cx.update_window(any, |_, window, cx| {
+        shell.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "にほん", None, window, cx)
+        })
+    })
+    .expect("the window");
+    let (composing, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 1)["preedit"] == json!("にほん")
+    });
+    cx.update_window(any, |_, window, cx| {
+        shell.update(cx, |v, cx| {
+            v.replace_text_in_range(None, "日本", window, cx)
+        })
+    })
+    .expect("the window");
+    key(&mut cx, any, "enter");
+    let (committed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t)
+            && t["preedit"].is_null()
+            && lines(t, "painted").iter().any(|l| l.trim() == "日本")
+    });
+    j.guard(
+        "the preedit shows while composing, and the shell echoes the committed text",
+        composing && committed,
+        json!({ "composing": composing, "committed": committed, "match": difference(tab(&dump, 1)) }),
     );
 
     cx.update(|cx| cx.quit());

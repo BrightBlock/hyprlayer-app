@@ -178,6 +178,23 @@
           }
         }
       ]
+    },
+    {
+      "step": "IME: a composition paints as preedit, and its commit reaches the shell",
+      "guards": [
+        {
+          "guard": "the preedit shows while composing, and the shell echoes the committed text",
+          "ok": true,
+          "evidence": {
+            "composing": true,
+            "committed": true,
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            }
+          }
+        }
+      ]
     }
   ]
 }
