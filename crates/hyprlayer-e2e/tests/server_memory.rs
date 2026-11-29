@@ -1,7 +1,7 @@
 //! Bursts of large reads and an upload, then the server's memory: it comes back near where it
 //! started, and its peak stays within a bound of what a burst carried. Locally, and on a Linux
 //! host over the relay, where glibc held a burst's high-water (ADR-0009).
-#![cfg(unix)]
+#![cfg(unix)] // windows: reads the server's memory through libc's proc_pid_rusage and /proc
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;

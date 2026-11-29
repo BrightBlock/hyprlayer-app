@@ -1,7 +1,7 @@
 //! A terminal costs a raw desktop what it prints: raw bytes on the wire, a reattach
 //! from the client's offset replays nothing it already has, and a released
 //! desktop still reads base64 in JSON. A frame desktop's resume is `shared_terminal_screen`'s.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: drives /bin/sh in a PTY over a raw Unix socket
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};

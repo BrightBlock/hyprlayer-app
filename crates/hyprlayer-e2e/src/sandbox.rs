@@ -16,6 +16,10 @@ const COMMIT_DATE: &str = "2026-01-01T00:00:00Z";
 
 const GITCONFIG: &str = "[user]\n\tname = Hyprlayer E2E\n\temail = e2e@hyprlayer.invalid\n\
 [commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n";
+/// Git refuses paths past 260 characters without `longpaths`; a sandbox's worktrees nest deep.
+/// libgit2 ignores `GIT_CONFIG_NOSYSTEM`, so Git for Windows' `autocrlf = true` is overridden here.
+#[cfg(windows)]
+const GITCONFIG_WINDOWS: &str = "[core]\n\tlongpaths = true\n\tautocrlf = false\n";
 
 /// A CLI that is already installed and opted out: without the full telemetry
 /// block the CLI re-enrolls a fresh install in anonymous telemetry, and without
@@ -67,7 +71,8 @@ impl Sandbox {
             .tempdir()
             .expect("create the sandbox dir");
         let given = dir.path().to_path_buf();
-        let root = std::fs::canonicalize(&given).expect("canonicalize the sandbox");
+        // `dunce`, as the server canonicalizes: no `\\?\` prefix on Windows.
+        let root = dunce::canonicalize(&given).expect("canonicalize the sandbox");
         let sandbox = Self {
             home: root.join("home"),
             app_config: root.join("app-config"),
@@ -102,6 +107,10 @@ impl Sandbox {
         for (name, tool) in [("git", &sandbox.git), ("hyprlayer", &sandbox.hyprlayer)] {
             std::os::unix::fs::symlink(tool, sandbox.bin.join(name)).expect("link a tool");
         }
+        // A symlink needs Developer Mode, and `git.exe` is a shim that finds its install
+        // beside it, so the CLI is copied and git's own dir goes on PATH (`path_var`).
+        #[cfg(windows)]
+        std::fs::copy(&sandbox.hyprlayer, sandbox.bin.join("hyprlayer.exe")).expect("copy the CLI");
         let cli_config = sandbox.cli_config();
         let cli_dir = cli_config.parent().expect("CLI config dir");
         std::fs::create_dir_all(cli_dir).expect("create the CLI config dir");
@@ -120,7 +129,11 @@ impl Sandbox {
             std::fs::set_permissions(&sandbox.run, std::fs::Permissions::from_mode(0o700))
                 .expect("narrow the runtime dir");
         }
-        std::fs::write(sandbox.home.join(".gitconfig"), GITCONFIG).expect("write .gitconfig");
+        #[cfg(unix)]
+        let gitconfig = GITCONFIG.to_string();
+        #[cfg(windows)]
+        let gitconfig = format!("{GITCONFIG}{GITCONFIG_WINDOWS}");
+        std::fs::write(sandbox.home.join(".gitconfig"), gitconfig).expect("write .gitconfig");
         sandbox.write_settings();
         sandbox.git(
             &sandbox.cwd,
@@ -153,19 +166,23 @@ impl Sandbox {
         }
     }
 
-    /// The hyprlayer CLI's config, which it resolves from `HOME`.
+    /// The hyprlayer CLI's config, which it resolves from `HOME` (roaming AppData on Windows).
     pub fn cli_config(&self) -> PathBuf {
         let base = if cfg!(target_os = "macos") {
             self.home.join("Library").join("Application Support")
+        } else if cfg!(windows) {
+            self.home.join("AppData").join("Roaming")
         } else {
             self.home.join(".config")
         };
         base.join("hyprlayer").join("config.json")
     }
 
-    /// Where the server binds: `$XDG_RUNTIME_DIR` on Linux, else the data dir.
+    /// Where the server binds: `$XDG_RUNTIME_DIR` on Linux, a named pipe on Windows, else the data dir.
     pub fn socket(&self) -> PathBuf {
-        if cfg!(target_os = "linux") {
+        if cfg!(windows) {
+            hyprlayer_server::socket::bind_path(&self.app_data)
+        } else if cfg!(target_os = "linux") {
             let hash = hyprlayer_server::socket::profile_hash(&self.app_data);
             self.run.join("hyprlayer").join(format!("{hash}.sock"))
         } else {
@@ -173,7 +190,7 @@ impl Sandbox {
         }
     }
 
-    /// The server's whole environment. Nothing is inherited: the shell may
+    /// The server's whole environment. Nothing is inherited but Windows' system vars: the shell may
     /// export the release profile's `HYPRLAYER_APP_DATA_DIR`.
     pub fn server_env(&self) -> Vec<(&'static str, OsString)> {
         let mut env = vec![
@@ -190,18 +207,55 @@ impl Sandbox {
             ("HYPRLAYER_APP_LOG_DIR", self.logs.clone().into()),
             ("HYPRLAYER_LOG", "debug".into()),
         ];
+        #[cfg(windows)]
+        env.extend(self.windows_env());
         env.extend(self.extra_env.iter().cloned());
         env
     }
 
+    /// Known folders under `AppData` expand `%USERPROFILE%`, so it is what moves them; the
+    /// rest is what Winsock, `cmd` and git need from an otherwise empty environment.
+    #[cfg(windows)]
+    fn windows_env(&self) -> Vec<(&'static str, OsString)> {
+        let mut env = vec![
+            ("USERPROFILE", self.home.clone().into()),
+            ("APPDATA", self.home.join("AppData").join("Roaming").into()),
+            (
+                "LOCALAPPDATA",
+                self.home.join("AppData").join("Local").into(),
+            ),
+            ("USERNAME", "e2e".into()),
+            ("TEMP", self.tmp.clone().into()),
+            ("TMP", self.tmp.clone().into()),
+        ];
+        for key in ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT"] {
+            if let Some(value) = std::env::var_os(key) {
+                env.push((key, value));
+            }
+        }
+        env
+    }
+
     fn path_var(&self) -> OsString {
-        let dirs = [
+        #[cfg(unix)]
+        let dirs = vec![
             self.bin.clone(),
             PathBuf::from("/usr/bin"),
             PathBuf::from("/bin"),
             PathBuf::from("/usr/sbin"),
             PathBuf::from("/sbin"),
         ];
+        #[cfg(windows)]
+        let dirs = {
+            let system_root =
+                PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()));
+            vec![
+                self.bin.clone(),
+                self.git.parent().expect("git's dir").to_path_buf(),
+                system_root.join("System32"),
+                system_root,
+            ]
+        };
         std::env::join_paths(dirs).expect("join PATH")
     }
 
@@ -398,7 +452,7 @@ impl Drop for Sandbox {
 /// `name` on this process's `PATH`, then the install dirs the server's own
 /// resolver searches. Missing prerequisites fail loudly rather than skip.
 fn find_tool(name: &str) -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::home_dir();
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -406,10 +460,29 @@ fn find_tool(name: &str) -> PathBuf {
     if let Some(home) = home {
         dirs.extend([home.join(".cargo/bin"), home.join(".local/bin")]);
     }
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     dirs.into_iter()
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(&file))
+        .filter_map(|candidate| exact_name(candidate, &file))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| {
             panic!("the E2E harness needs `{name}` installed; it was not found on PATH")
         })
+}
+
+/// Windows matches names without case; the desktop's `Hyprlayer.exe` must never stand in for the CLI.
+#[cfg(windows)]
+fn exact_name(candidate: PathBuf, file: &str) -> Option<PathBuf> {
+    // Resolved first: an SSH session can't traverse WinGet's links (os error 448).
+    let real = std::fs::read_link(&candidate).unwrap_or(candidate);
+    let listed = std::fs::read_dir(real.parent()?).ok()?.flatten();
+    listed
+        .into_iter()
+        .any(|entry| entry.file_name() == file)
+        .then_some(real)
+}
+
+#[cfg(unix)]
+fn exact_name(candidate: PathBuf, _: &str) -> Option<PathBuf> {
+    Some(candidate)
 }

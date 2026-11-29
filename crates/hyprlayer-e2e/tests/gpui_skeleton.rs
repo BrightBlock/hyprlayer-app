@@ -1,7 +1,6 @@
 //! The GPUI client's skeleton against the real server: the desktop's entities in a
 //! `TestAppContext`, attached through a proxy that can stall the server's half of the link, so
 //! the event gap and the server kill are both real. Needs `--features gpui`.
-#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -18,9 +17,9 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::shell;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_server::socket;
 use hyprlayer_ui::track::Tracker;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// Past the server's 256-frame queue plus a Linux socket buffer (~208 KiB) of ~150-byte events.
@@ -35,19 +34,19 @@ struct Proxy {
 }
 
 impl Proxy {
-    fn start(io: &Io, listen: &Path, upstream: PathBuf) -> Self {
-        std::fs::create_dir_all(listen.parent().expect("socket dir"))
-            .expect("create the proxy dir");
-        let listener = io
+    /// Listens where the desktop looks for `profile`'s server, as the server itself would.
+    fn start(io: &Io, profile: &Path, upstream: PathBuf) -> Self {
+        std::fs::create_dir_all(profile).expect("create the proxy dir");
+        let mut listener = io
             .handle()
-            .block_on(async { tokio::net::UnixListener::bind(listen) })
+            .block_on(async { socket::Listener::bind(profile) })
             .expect("bind the proxy socket");
         let stalled = Arc::new(AtomicBool::new(false));
         let pipes = stalled.clone();
         io.handle().spawn(async move {
-            while let Ok((down, _)) = listener.accept().await {
+            while let Ok(down) = listener.accept().await {
                 // With the server down, dropping `down` is the refused connect the desktop sees.
-                if let Ok(up) = UnixStream::connect(&upstream).await {
+                if let Ok(up) = socket::connect(&upstream).await {
                     tokio::spawn(pipe(down, up, pipes.clone()));
                 }
             }
@@ -56,9 +55,13 @@ impl Proxy {
     }
 }
 
-async fn pipe(down: UnixStream, up: UnixStream, stalled: Arc<AtomicBool>) {
-    let (mut down_rd, mut down_wr) = down.into_split();
-    let (mut up_rd, mut up_wr) = up.into_split();
+async fn pipe(
+    down: impl AsyncRead + AsyncWrite,
+    up: impl AsyncRead + AsyncWrite,
+    stalled: Arc<AtomicBool>,
+) {
+    let (mut down_rd, mut down_wr) = tokio::io::split(down);
+    let (mut up_rd, mut up_wr) = tokio::io::split(up);
     let to_server = async {
         let _ = tokio::io::copy(&mut down_rd, &mut up_wr).await;
     };
@@ -152,11 +155,7 @@ fn gpui_skeleton() {
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
 
     let proxy_dir = sandbox.root.join("proxy");
-    let proxy = Proxy::start(
-        &io,
-        &hyprlayer_server::socket::bind_path(&proxy_dir),
-        sandbox.socket(),
-    );
+    let proxy = Proxy::start(&io, &proxy_dir, sandbox.socket());
     let desktop_dir = sandbox.root.join("desktop");
     let paths = AppPaths {
         config: desktop_dir.join("config"),
@@ -349,14 +348,8 @@ fn gpui_skeleton() {
     j.finish();
 }
 
-/// SIGKILL, so the server writes nothing on its way out, then reap it.
 fn kill(io: &Io, server: &mut Server) -> bool {
-    let signalled = unsafe { libc::kill(server.pid() as i32, libc::SIGKILL) } == 0;
-    signalled
-        && io
-            .handle()
-            .block_on(server.exited(Duration::from_secs(10)))
-            .is_some()
+    io.handle().block_on(server.kill())
 }
 
 /// `reorder_lead_queue` emits one `LeadQueueChanged` per call from another connection, which

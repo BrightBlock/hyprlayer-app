@@ -2,7 +2,7 @@
 //! continues the same OpenCode session, so the model keeps the earlier turns. When OpenCode
 //! no longer has it, the resume starts a new one and says so. Mid-turn messages are steered in,
 //! stops withdraw what OpenCode has not read, and an OpenCode 1 binary is refused.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::collections::BTreeMap;
 use std::time::Duration;

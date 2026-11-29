@@ -1,6 +1,6 @@
 //! Onboarding input that would resolve against the daemon's working directory
 //! is refused before anything is written.
-#![cfg(unix)]
+#![cfg(unix)] // windows: its `~` input reaches the hyprlayer CLI, which expands it to the real profile, not `USERPROFILE`
 
 use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server};

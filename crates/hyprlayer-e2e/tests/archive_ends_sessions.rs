@@ -1,6 +1,6 @@
 //! Archiving a workstream ends its live session quietly: the row reads idle with
 //! an end time, the log gains no exit, and a restore resumes the same conversation.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

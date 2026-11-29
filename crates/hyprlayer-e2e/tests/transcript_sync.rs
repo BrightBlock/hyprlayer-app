@@ -2,7 +2,7 @@
 //! authors and viewers, a send behind another client's turns is refused before
 //! the harness sees it, a reconnect catches up gaplessly, and a client that
 //! never announced keeps the released wire.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::PathBuf;
 use std::sync::Arc;

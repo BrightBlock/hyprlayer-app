@@ -18,7 +18,8 @@ impl RuntimeEnvironment {
     /// construction, never by a core operation.
     pub fn detect() -> Self {
         Self {
-            home_dir: dirs::home_dir().unwrap_or_else(|| {
+            // Not `dirs`: on Windows it asks the shell for the profile and ignores `USERPROFILE`.
+            home_dir: std::env::home_dir().unwrap_or_else(|| {
                 tracing::warn!("no home directory in the environment; using the working directory");
                 PathBuf::from(".")
             }),

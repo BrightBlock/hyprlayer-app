@@ -14,6 +14,7 @@ hyprlayer-server.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 base64 = "0.22"
+dunce = "1"
 sha2 = "0.10"
 tempfile = "3"
 rusqlite = { version = "0.40.1", features = ["bundled"] }

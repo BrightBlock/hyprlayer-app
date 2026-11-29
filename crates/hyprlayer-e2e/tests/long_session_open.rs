@@ -1,6 +1,6 @@
 //! Opening a long session from another device: its newest rows arrive in one read, the
 //! older ones page back from there, and a rewind refuses a cursor that reads back across it.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};

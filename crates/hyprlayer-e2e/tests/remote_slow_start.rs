@@ -1,7 +1,7 @@
 //! A host whose server starts slower than the relay used to wait: a debug
 //! build hashes its own ~300 MB binary before it binds, as a large profile's
 //! migrations or a slow disk would.
-#![cfg(unix)]
+#![cfg(unix)] // windows: needs ssh and a Docker Linux host
 
 use std::time::{Duration, Instant};
 

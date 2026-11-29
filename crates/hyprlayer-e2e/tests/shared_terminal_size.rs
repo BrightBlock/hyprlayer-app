@@ -4,7 +4,7 @@
 //! Desktops that announce `size_owner` keep the size with its owner until another takes it,
 //! and a desktop from before them still takes it by typing.
 //! Desktops that render frames are `shared_terminal_screen`'s.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: drives /bin/sh in a PTY
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

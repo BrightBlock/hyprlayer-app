@@ -1,6 +1,6 @@
 //! A client attaching while a text block streams sees what the block already
 //! said: partial text is never stored, so the replay alone would start it mid-sentence.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
