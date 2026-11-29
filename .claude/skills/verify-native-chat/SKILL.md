@@ -140,22 +140,16 @@ its real end states. It prints `PASS`/`FAIL` per rule, compares the list with
 `expected.txt` (a `#` starts a note to the end of the line), and exits
 non-zero when they differ.
 
-Timing, all 51 rules: 31 s on the Mac with `WORKERS=12` (18 cores, measured
-under a load average of about 15 from other runs, once every OpenCode rule
-passed; 64 s before, under about 20, with seven OpenCode FAILs each run
-on its own); not re-measured on nexus,
-where the 33 rules before took 51 s with `WORKERS=4`). Run it on the Mac
+Timing, all 62 rules: 29 min on the Mac with `WORKERS=12` (18 cores, load
+average 1 to 12 from other runs, at 785ce817; `OpenCodeTurns` 22 min,
+`SessionTurns` 4 min, `SessionSync` 1 min, the rest seconds). Run it on the Mac
 when you can (nexus is shared):
 `/home/jt/.cache/mac-run.sh <worktree> <run-name> 'JAVA=<mise java> WORKERS=12
 sh .claude/skills/verify-native-chat/check.sh'`; that shell has no mise shims on
 `PATH`, so name the java binary under `~/.local/share/mise/installs/java/`.
-Distinct states in each model's passing run: `SessionTurns` 76.5 M (10.0 M
-before `gone`, the withdrawn asks awaiting their result; 8 min on nexus with
-`WORKERS=4`),
-`CodexTurns` 0.72 M, `OpenCodeTurns` 255.7 M (8 min on nexus with
-`WORKERS=20`; `-stop` 2.3 M, `-death` 562),
-`SessionSync` 58 k, `RestartWake` 251, `PtyResume` 34.7 k (under a second on nexus with
-`WORKERS=4`). `OUT=dir` keeps the logs:
+Distinct states in each model's passing run: `SessionTurns` 117.8 M,
+`CodexTurns` 2.28 M, `OpenCodeTurns` 365.7 M (`-stop` 3.25 M, `-death` 856),
+`SessionSync` 52.0 M, `RestartWake` 251, `PtyResume` 34.7 k. `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
 run every PASS shares. `check.sh CodexTurns` checks one model and skips the
 comparison.
