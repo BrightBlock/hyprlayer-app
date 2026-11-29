@@ -242,6 +242,15 @@ struct Snapshot {
     grid: Vec<Vec<ModelCell>>,
     continues: Vec<bool>,
     history: Vec<String>,
+    keyboard: Value,
+}
+
+/// The modes a key encoder reads: kitty keyboard flags and modifyOtherKeys.
+fn keyboard(t: &Terminal) -> Value {
+    json!([
+        t.kitty_keyboard_flags().ok(),
+        t.modify_other_keys_enabled().ok()
+    ])
 }
 
 fn color(color: Option<CellColor>) -> String {
@@ -340,6 +349,7 @@ impl Model {
             grid,
             continues,
             history,
+            keyboard: keyboard(&terminal),
         }
     }
 }
@@ -746,14 +756,25 @@ impl FrameDesktop {
             let (snapshot, view) = (model.snapshot(), self.xterm.dump().await);
             let bad = mismatched(&snapshot, &view);
             let history = history_matches(&snapshot, &view);
-            let (native_bad, native_history, native_first) =
-                native_mismatched(&snapshot, &self.screen.lock().unwrap());
+            let (native_bad, native_history, native_first, native_keyboard) = {
+                let screen = self.screen.lock().unwrap();
+                let (bad, history, first) = native_mismatched(&snapshot, &screen);
+                (bad, history, first, keyboard(screen.terminal()))
+            };
+            let keyboard_matches = native_keyboard == snapshot.keyboard;
             let lossy = self.narrowed.load(Relaxed);
-            let done = bad == 0 && history && native_bad == 0 && (native_history || lossy);
+            let done = bad == 0
+                && history
+                && native_bad == 0
+                && (native_history || lossy)
+                && keyboard_matches;
             if done || Instant::now() >= deadline {
                 let raw = self.log.lock().unwrap().raw;
                 if !done {
-                    eprintln!("frame screen differs: {native_first}");
+                    eprintln!(
+                        "frame screen differs: {native_first}; keyboard {native_keyboard} vs {}",
+                        snapshot.keyboard
+                    );
                 }
                 let evidence = json!({
                     "grids_match": bad == 0,
@@ -762,6 +783,8 @@ impl FrameDesktop {
                     "frame_screen_grids_match": native_bad == 0,
                     "frame_screen_mismatched_cells": native_bad,
                     "frame_screen_history_matches": native_history,
+                    "frame_screen_keyboard_matches": keyboard_matches,
+                    "keyboard": snapshot.keyboard,
                     "raw_output_events": raw,
                 });
                 return if lossy {
@@ -786,7 +809,13 @@ fn frames_ok(evidence: &Value) -> bool {
         && evidence["frame_screen_grids_match"] == json!(true)
         && (evidence["frame_screen_history_matches"] == json!(true)
             || evidence["frame_screen_history_known_lossy"] == json!(true))
+        && evidence["frame_screen_keyboard_matches"] == json!(true)
         && evidence["raw_output_events"] == json!(0)
+}
+
+/// `K` sets kitty flags 1 and modifyOtherKeys 2; `k` sets flags 3 and resets modifyOtherKeys.
+fn keyed(evidence: &Value, kitty: u8, other_keys: bool) -> bool {
+    evidence["keyboard"] == json!([kitty, other_keys])
 }
 
 async fn compare(a: &FrameDesktop, b: &FrameDesktop, answers_seen: u64) -> Value {
@@ -850,6 +879,8 @@ fn with(mut evidence: Value, extra: Value) -> Value {
     }
     evidence
 }
+
+const KEYS: &str = "the frame client's key encoder reads the modes the program set";
 
 const DREW: &str = "the tap saw every byte and both desktops drew the repaint";
 
@@ -1074,6 +1105,19 @@ async fn shared_terminal_screen() {
     let evidence = c.shows(&model).await;
     j.guard(SHOWS, settled && frames_ok(&evidence), evidence);
 
+    j.step(
+        "frames: the program sets kitty keyboard flags and modifyOtherKeys on the alternate screen",
+    );
+    let paints = tap.paints();
+    c.send("K").await;
+    let settled = tap.repainted(paints).await;
+    let evidence = c.shows(&model).await;
+    j.guard(
+        KEYS,
+        settled && frames_ok(&evidence) && keyed(&evidence, 1, true),
+        evidence,
+    );
+
     j.step("frames: a URL the program wrote past the right margin stays one wrapped line");
     let paints = tap.paints();
     c.send("U").await;
@@ -1110,6 +1154,17 @@ async fn shared_terminal_screen() {
         with(evidence, json!({ "progress_line_finished": finished })),
     );
 
+    j.step("frames: the program sets them again on the main screen");
+    let paints = tap.paints();
+    c.send("K").await;
+    let settled = tap.repainted(paints).await;
+    let evidence = c.shows(&model).await;
+    j.guard(
+        KEYS,
+        settled && frames_ok(&evidence) && keyed(&evidence, 1, true),
+        evidence,
+    );
+
     j.step("frames: C narrows to 60 columns and back, so both sides reflow that history");
     let mut reflowed = Vec::new();
     for (cols, rows) in [(60, 30), (110, 32)] {
@@ -1120,9 +1175,9 @@ async fn shared_terminal_screen() {
         let evidence = c.shows(&model).await;
         reflowed.push(json!({ "settled": settled, "cols": cols, "shows": evidence }));
     }
-    let ok = reflowed
-        .iter()
-        .all(|r| r["settled"] == json!(true) && frames_ok(&r["shows"]));
+    let ok = reflowed.iter().all(|r| {
+        r["settled"] == json!(true) && frames_ok(&r["shows"]) && keyed(&r["shows"], 1, true)
+    });
     j.guard(
         "after each resize the client's history text is the model's",
         ok,
@@ -1130,12 +1185,12 @@ async fn shared_terminal_screen() {
     );
 
     j.step(
-        "frames: C drops its stream, the program writes, and C reattaches from its history count",
+        "frames: C drops its stream, the program changes its key modes, and C reattaches from its history count",
     );
     let kept = c.xterm.dump().await["history"].clone();
     let cursor = c.leave(c_stream).await;
     let paints = tap.paints();
-    c.send("j").await;
+    c.send("k").await;
     let drew = tap.repainted(paints).await;
     let (stream, resumed) = c.attach(cursor).await;
     c_stream = stream;
@@ -1143,7 +1198,7 @@ async fn shared_terminal_screen() {
     let kept = history_kept(&kept, &c.xterm.dump().await["history"]);
     j.guard(
         "the reattach resumes: the client keeps its history and shows the screen",
-        drew && resumed && kept && frames_ok(&evidence),
+        drew && resumed && kept && frames_ok(&evidence) && keyed(&evidence, 3, false),
         with(
             evidence,
             json!({ "resumed": resumed, "history_kept": kept }),
@@ -1151,6 +1206,9 @@ async fn shared_terminal_screen() {
     );
 
     j.step("frames: the program copies text while C owns the size and D watches");
+    let paints = tap.paints();
+    c.send("K").await;
+    let mut settled = tap.repainted(paints).await;
     let d = FrameDesktop::new(server.connect_announcing(Features::ALL).await, &terminal);
     d.theme(LIGHT_THEME).await;
     let (d_stream, _) = d.attach(None).await;
@@ -1160,7 +1218,7 @@ async fn shared_terminal_screen() {
     c.take().await;
     let paints = tap.paints();
     c.send("C").await;
-    let settled = tap.repainted(paints).await;
+    settled &= tap.repainted(paints).await;
     let owner = c
         .copies()
         .iter()
@@ -1171,7 +1229,12 @@ async fn shared_terminal_screen() {
     let (c_shows, d_shows) = (c.shows(&model).await, d.shows(&model).await);
     j.guard(
         "only the size owner's frame stream carries the copy",
-        settled && owner && !others && frames_ok(&c_shows) && frames_ok(&d_shows),
+        settled
+            && owner
+            && !others
+            && frames_ok(&c_shows)
+            && frames_ok(&d_shows)
+            && keyed(&d_shows, 1, true),
         json!({ "owner_copied": owner, "other_copied": others, "c": c_shows, "d": d_shows }),
     );
 
