@@ -10,7 +10,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use gpui::{
+    point, px, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, TestAppContext,
+};
 use gpui_component::Root;
 use hyprlayer_client::client_identity::NATIVE_CLIENT_ID;
 use hyprlayer_client::hosts::Target;
@@ -180,6 +183,64 @@ impl Run {
                 })
                 .is_ok()
         })
+    }
+
+    /// Drags from inside `from`'s first line to inside `to`'s last, then copies as a user would.
+    fn select_and_copy(&mut self, from: &str, to: &str) -> Option<String> {
+        self.draw();
+        let (a, b) = self
+            .cx
+            .read(|cx| Some((Tracker::find(cx, from)?, Tracker::find(cx, to)?)))?;
+        let start = a.origin + point(px(1.), px(4.));
+        let end = point(b.left() + px(100.), b.bottom() - px(4.));
+        let copy = if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        };
+        self.cx
+            .write_to_clipboard(ClipboardItem::new_string("nothing copied".into()));
+        self.window
+            .update(&mut self.cx, |_, window, cx| {
+                let (modifiers, button) = (Modifiers::default(), MouseButton::Left);
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position: start,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: end,
+                        pressed_button: Some(button),
+                        modifiers,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position: end,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })
+            .ok()?;
+        self.draw();
+        self.window
+            .update(&mut self.cx, |_, window, cx| {
+                let key = Keystroke::parse(copy).expect("a copy keystroke");
+                window.dispatch_keystroke(key, cx)
+            })
+            .ok()?;
+        self.cx.run_until_parked();
+        self.cx.read_from_clipboard().and_then(|item| item.text())
     }
 
     /// Opens a session from its row once the desktop lists it, and waits for the attach.
@@ -672,6 +733,49 @@ fn gpui_session() {
         json!({}),
     );
     compare(&mut j, "lifecycle.question", &questioned);
+
+    j.step(
+        "a drag across the transcript selects every row it crosses, and copy takes them in order",
+    );
+    let rows = questioned.painted.clone().unwrap_or_default();
+    let text_of = |r: &Row| match &r.body {
+        rows::Body::Assistant { text, .. } => Some(text.clone()),
+        rows::Body::User(u) => Some(u.text.clone()),
+        _ => None,
+    };
+    let last = rows.iter().rposition(|r| r.kind() == "assistant");
+    let first = last.and_then(|l| {
+        rows[..l.saturating_sub(1)]
+            .iter()
+            .rposition(|r| r.kind() == "assistant")
+    });
+    let span: Vec<&Row> = match (first, last) {
+        (Some(f), Some(l)) => rows[f..=l].iter().collect(),
+        _ => Vec::new(),
+    };
+    let copied = match (span.first(), span.last()) {
+        (Some(a), Some(b)) => run
+            .select_and_copy(&format!("row:{}", a.id), &format!("row:{}", b.id))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let mut at = 0;
+    let in_order = !span.is_empty()
+        && span
+            .iter()
+            .filter_map(|r| text_of(r))
+            .all(|t| match copied[at..].find(&t) {
+                Some(i) => {
+                    at += i + t.len();
+                    true
+                }
+                None => false,
+            });
+    j.guard(
+        "the clipboard holds each crossed row's text, in order",
+        in_order,
+        json!({ "kinds": span.iter().map(|r| r.kind()).collect::<Vec<_>>(), "copied": copied }),
+    );
 
     j.step("another device's turn waits for a pull");
     let before = run.items().len();

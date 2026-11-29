@@ -227,6 +227,23 @@
       ]
     },
     {
+      "step": "a drag across the transcript selects every row it crosses, and copy takes them in order",
+      "guards": [
+        {
+          "guard": "the clipboard holds each crossed row's text, in order",
+          "ok": true,
+          "evidence": {
+            "kinds": [
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "copied": "E2E_REPLY_3\n\nASK_QUESTION please\n\nE2E_REPLY_4"
+          }
+        }
+      ]
+    },
+    {
       "step": "another device's turn waits for a pull",
       "guards": [
         {
