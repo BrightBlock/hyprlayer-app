@@ -137,43 +137,6 @@ impl Focusable for Navigation {
     }
 }
 
-/// Every command G9 handles, so the dump can say which chords have a handler here.
-pub const HANDLED: &[&str] = &[
-    "search.open",
-    "nav.dashboard",
-    "nav.library",
-    "nav.settings",
-    "nav.back",
-    "view.toggleProjectSidebar",
-    "view.toggleLeadPanel",
-    "lead.open",
-    "project.open",
-    "tab.new",
-    "tab.archive",
-    "tab.close",
-    "tab.reopen",
-    "tab.toggleSplit",
-    "pane.splitDown",
-    "pane.close",
-    "pane.focusLeft",
-    "pane.focusRight",
-    "pane.focusUp",
-    "pane.focusDown",
-    "tab.next",
-    "tab.prev",
-    "tab.select1",
-    "tab.select2",
-    "tab.select3",
-    "tab.select4",
-    "tab.select5",
-    "tab.select6",
-    "tab.select7",
-    "tab.select8",
-    "tab.selectLast",
-    "ws.new",
-    "ws.cycleStage",
-];
-
 fn list<T: Send + 'static>(
     topics: &'static [Topic],
     read: crate::query::Fetch<(), T>,
@@ -409,8 +372,7 @@ impl Navigation {
     }
 
     fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
-        // Archive keeps the session; only `tab.close` ends it.
-        let end = !self
+        let archived = self
             .state
             .tabs
             .get(workstream)
@@ -429,7 +391,7 @@ impl Navigation {
                 tab: tab.id,
                 spec: tab.spec,
             };
-            kind.close(&place, &view, end, cx);
+            kind.close(&place, &view, archived, cx);
         }
     }
 
@@ -448,6 +410,27 @@ impl Navigation {
         });
         self.save();
         cx.notify();
+    }
+
+    fn apply_tab_updates(&mut self, cx: &mut Context<Self>) {
+        let updates = kinds::take_updates(cx);
+        if updates.is_empty() {
+            return;
+        }
+        for (place, update) in updates {
+            let tab = self
+                .state
+                .tabs
+                .get_mut(&place.workstream)
+                .and_then(|t| t.tabs.iter_mut().find(|t| t.id == place.tab));
+            if let Some(tab) = tab {
+                tab.spec.key = update.key.or(tab.spec.key.take());
+                if let Some(title) = update.title {
+                    tab.spec.title = title;
+                }
+            }
+        }
+        self.save();
     }
 
     pub fn tab_view(
@@ -683,11 +666,6 @@ impl Navigation {
         self.close_overlay(window, cx);
     }
 
-    /// A chord's handler here, for the dump.
-    pub fn handles(id: &str) -> bool {
-        HANDLED.contains(&id)
-    }
-
     pub fn dump(&self, cx: &App) -> Value {
         let tabs = self.current_tabs().map(|(ws, t)| {
             let panes: Vec<Value> = t
@@ -729,7 +707,7 @@ impl Navigation {
                 "stage": w.item.stage.as_str(),
             })),
             "overlay": match &self.overlay {
-                Some(Overlay::Search(p)) => p.read(cx).dump(),
+                Some(Overlay::Search(p)) => p.read(cx).dump(cx),
                 Some(Overlay::Archive(p)) => p.read(cx).dump(self, cx),
                 None => Value::Null,
             },
@@ -768,6 +746,7 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.apply_tab_updates(cx);
         if window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));

@@ -444,16 +444,9 @@ impl SearchPalette {
         cx.stop_propagation();
     }
 
-    pub fn dump(&self) -> Value {
-        json!({ "kind": "search", "index": self.index })
-    }
-
-    pub fn dump_hits(&self, cx: &App) -> Value {
-        json!(self
-            .hits(cx)
-            .iter()
-            .map(|h| h.key.clone())
-            .collect::<Vec<_>>())
+    pub fn dump(&self, cx: &App) -> Value {
+        let hits: Vec<String> = self.hits(cx).into_iter().map(|h| h.key).collect();
+        json!({ "kind": "search", "index": self.index, "hits": hits })
     }
 }
 

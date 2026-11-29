@@ -131,17 +131,6 @@ commands! {
 
 actions!(hyprlayer, [Dismiss]);
 
-pub const TAB_SELECT: [&str; 8] = [
-    "tab.select1",
-    "tab.select2",
-    "tab.select3",
-    "tab.select4",
-    "tab.select5",
-    "tab.select6",
-    "tab.select7",
-    "tab.select8",
-];
-
 pub fn command(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
 }
@@ -213,7 +202,11 @@ pub fn chords(cmd: &Command, mac: bool) -> Vec<&'static str> {
 
 pub fn bind(cx: &mut App) {
     let mac = cfg!(target_os = "macos");
-    let mut bindings = vec![KeyBinding::new("escape", Dismiss, Some("Overlay"))];
+    // The shell's own popovers close on Escape too; a deeper handler (an input, a dialog) wins.
+    let mut bindings = vec![
+        KeyBinding::new("escape", Dismiss, Some("Overlay")),
+        KeyBinding::new("escape", Dismiss, Some("Desktop")),
+    ];
     for cmd in COMMANDS {
         for chord in chords(cmd, mac) {
             let ks = keystroke(chord, mac);

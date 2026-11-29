@@ -5,7 +5,12 @@
 
 use std::time::Duration;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{div, AnyView, App, AppContext as _, Context, IntoElement, Render, Window};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
 use hyprlayer_e2e::desktop::{active_title, page, painted, panes, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
@@ -34,6 +39,10 @@ fn gpui_workstreams() {
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
     let mut shell = Shell::open(&io, &sandbox);
+    // Registered as G5 and G7 will register theirs.
+    let probe = Probe::default();
+    let (built_tabs, closed_tabs) = (probe.opened.clone(), probe.closed.clone());
+    shell.cx.update(|cx| kinds::register("session", probe, cx));
 
     j.step("the sidebar lists the project and opens its board");
     let row = format!("projects:{project}");
@@ -232,6 +241,92 @@ fn gpui_workstreams() {
         json!({ "panes": d["shell"]["tabs"]["panes"] }),
     );
     j.note("chords", Value::Object(chords));
+    let mut chords_after = serde_json::Map::new();
+
+    j.step("a registered tab kind builds, updates and closes its tabs");
+    let built = built_tabs.borrow().len();
+    let d = shell.dump();
+    let focused = d["shell"]["tabs"]["focused"].as_u64();
+    let active = d["shell"]["tabs"]["panes"]
+        .as_array()
+        .and_then(|p| p.iter().find(|p| p["id"].as_u64() == focused))
+        .and_then(|p| p["active"].as_u64())
+        .expect("an active tab");
+    let place = built_tabs
+        .borrow()
+        .iter()
+        .find(|p| u64::from(p.tab) == active)
+        .cloned()
+        .expect("the active agent tab was built");
+    let update = TabUpdate {
+        key: Some("session-g9".into()),
+        title: Some("Planning".into()),
+    };
+    shell.cx.update(|cx| kinds::update(&place, update, cx));
+    let d = shell.dump();
+    let tabs_before = tab_counts(&d);
+    j.guard(
+        "the kind built the tabs it was shown, and its write-back renames the tab",
+        built > 0 && active_title(&d).as_deref() == Some("Planning"),
+        json!({ "active": active_title(&d) }),
+    );
+    shell.nav(|n, _, cx| n.select_agent_tab(&ws, "session-g9", "Plan", cx));
+    let d = shell.dump();
+    j.guard(
+        "selecting that session focuses the same tab, not a second one",
+        tab_counts(&d) == tabs_before && active_title(&d).as_deref() == Some("Planning"),
+        json!({ "panes": tab_counts(&d) }),
+    );
+    let (archived, _) = press(&mut shell, &mut chords_after, "tab.archive");
+    let (ended, _) = press(&mut shell, &mut chords_after, "tab.close");
+    let last_two: Vec<(String, bool)> = closed_tabs
+        .borrow()
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .cloned()
+        .collect();
+    j.guard(
+        "tab.archive closes it as archived, tab.close as ended",
+        archived
+            && ended
+            && last_two.first() == Some(&("Planning".to_string(), true))
+            && last_two.get(1).is_some_and(|(_, a)| !a),
+        json!({ "closed": last_two }),
+    );
+
+    j.step("search finds the workstream and Enter opens it");
+    shell.chord("nav.dashboard");
+    shell.chord("search.open");
+    shell.type_text("GPUI tabs");
+    let hit = format!("search:workstream:{ws}");
+    let (found, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["overlay"]["hits"]
+            .as_array()
+            .is_some_and(|h| h.first() == Some(&json!(hit)))
+    });
+    shell.key("enter");
+    let (picked, d2) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && route_ws(d).as_deref() == Some(ws.as_str())
+    });
+    j.guard(
+        "the workstream ranks first, and Enter opens it and closes the palette",
+        found && picked && d2["shell"]["overlay"].is_null(),
+        json!({ "first": d["shell"]["overlay"]["hits"][0] }),
+    );
+
+    j.step("the server popover shows the versions and closes on Escape");
+    shell.click("status");
+    let d = shell.dump();
+    let open = d["shell"]["status"]["popover"] == json!(true) && painted(&d, "status-popover");
+    shell.key("escape");
+    let d = shell.dump();
+    j.guard(
+        "the bar reads connected, and Escape closes its popover",
+        open && d["shell"]["status"] == json!({ "label": "connected", "tone": "ok", "popover": false }),
+        json!({ "status": d["shell"]["status"] }),
+    );
 
     j.step("shift-tab cycles a fresh agent tab's stage");
     // Three quick presses settle as one write of the third stage.
@@ -289,6 +384,33 @@ fn press(
         json!({ "keystroke": keystroke, "handled": handled }),
     );
     (handled, shell.dump())
+}
+
+#[derive(Default)]
+struct Probe {
+    opened: Rc<RefCell<Vec<TabPlace>>>,
+    closed: Rc<RefCell<Vec<(String, bool)>>>,
+}
+
+struct Blank;
+
+impl Render for Blank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl TabKind for Probe {
+    fn open(&self, place: &TabPlace, _: &mut Window, cx: &mut App) -> AnyView {
+        self.opened.borrow_mut().push(place.clone());
+        cx.new(|_| Blank).into()
+    }
+
+    fn close(&self, place: &TabPlace, _: &AnyView, archived: bool, _: &mut App) {
+        self.closed
+            .borrow_mut()
+            .push((place.spec.title.clone(), archived));
+    }
 }
 
 fn stage_of(dump: &Value, ws: &str) -> Option<String> {

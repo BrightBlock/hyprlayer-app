@@ -31,8 +31,9 @@ pub trait TabKind: 'static {
     /// Built once per open tab and kept while the tab stays open.
     fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView;
 
-    /// `tab.archive` passes `end: false`, `tab.close` (and closing a pane's agents) `end: true`.
-    fn close(&self, _place: &TabPlace, _view: &AnyView, _end: bool, _cx: &mut App) {}
+    /// The tab left. `archived` is `tab.archive`, which keeps it to reopen: `archiveShellNow`
+    /// ends the session and marks it archived. `tab.close` ends it outright.
+    fn close(&self, _place: &TabPlace, _view: &AnyView, _archived: bool, _cx: &mut App) {}
 
     /// The tab's slice of the drive bridge's `state`.
     fn dump(&self, _view: &AnyView, _cx: &App) -> Value {
@@ -50,6 +51,31 @@ pub fn register(kind: &str, tab_kind: impl TabKind, cx: &mut App) {
     cx.default_global::<Registry>()
         .0
         .insert(kind.to_string(), Rc::new(tab_kind));
+}
+
+/// What a tab learned about itself after it opened.
+#[derive(Clone, Debug, Default)]
+pub struct TabUpdate {
+    /// The session or terminal it started, so `select_agent_tab` finds it and a relaunch reopens it.
+    pub key: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Default)]
+struct Updates(Vec<(TabPlace, TabUpdate)>);
+
+impl Global for Updates {}
+
+/// How a kind's view writes back to its tab: queued here and applied on the shell's next render.
+pub fn update(place: &TabPlace, update: TabUpdate, cx: &mut App) {
+    cx.default_global::<Updates>()
+        .0
+        .push((place.clone(), update));
+    cx.refresh_windows();
+}
+
+pub fn take_updates(cx: &mut App) -> Vec<(TabPlace, TabUpdate)> {
+    std::mem::take(&mut cx.default_global::<Updates>().0)
 }
 
 pub fn get(kind: &str, cx: &App) -> Option<Rc<dyn TabKind>> {

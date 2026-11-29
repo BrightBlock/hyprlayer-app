@@ -398,6 +398,71 @@
       ]
     },
     {
+      "step": "a registered tab kind builds, updates and closes its tabs",
+      "guards": [
+        {
+          "guard": "the kind built the tabs it was shown, and its write-back renames the tab",
+          "ok": true,
+          "evidence": {
+            "active": "Planning"
+          }
+        },
+        {
+          "guard": "selecting that session focuses the same tab, not a second one",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              4
+            ]
+          }
+        },
+        {
+          "guard": "tab.archive closes it as archived, tab.close as ended",
+          "ok": true,
+          "evidence": {
+            "closed": [
+              [
+                "Planning",
+                true
+              ],
+              [
+                "Agent 4",
+                false
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "search finds the workstream and Enter opens it",
+      "guards": [
+        {
+          "guard": "the workstream ranks first, and Enter opens it and closes the palette",
+          "ok": true,
+          "evidence": {
+            "first": "search:workstream:$WS"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the server popover shows the versions and closes on Escape",
+      "guards": [
+        {
+          "guard": "the bar reads connected, and Escape closes its popover",
+          "ok": true,
+          "evidence": {
+            "status": {
+              "label": "connected",
+              "tone": "ok",
+              "popover": false
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "shift-tab cycles a fresh agent tab's stage",
       "guards": [
         {
