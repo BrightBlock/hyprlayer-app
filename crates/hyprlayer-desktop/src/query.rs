@@ -98,6 +98,11 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             .map(|(_, value)| value)
     }
 
+    /// The last value read, on any connection: what a page keeps showing while the link is down.
+    pub fn last(&self) -> Option<&T> {
+        self.value.as_ref().map(|(_, value)| value)
+    }
+
     pub fn error(&self) -> Option<&UiError> {
         self.error.as_ref()
     }

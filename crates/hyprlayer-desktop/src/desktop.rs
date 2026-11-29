@@ -1,10 +1,9 @@
-//! The root view: plain lists of projects, workstreams and sessions, the recovery screen while
-//! there is no server, and the state dump the drive bridge and the E2E tier read.
+//! The root view: the navigation shell, the recovery screen while the first connect fails, and
+//! the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window,
+    div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
@@ -12,9 +11,8 @@ use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::TerminalTheme;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::theme::{self, tokens, Mode, Tokens};
-use hyprlayer_ui::track::{tracked, Tracker};
+use hyprlayer_ui::track::Tracker;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -22,6 +20,7 @@ use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
 use crate::io::Io;
+use crate::navigation::Navigation;
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::recovery::Recovery;
@@ -32,6 +31,7 @@ pub struct Desktop {
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
+    pub navigation: Entity<Navigation>,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
@@ -79,6 +79,7 @@ impl Desktop {
             .and_then(|dir| omarchy::read(dir).theme);
         let (mode, t, terminal) = look(appearance, omarchy.as_ref());
         theme::install(mode, t, cx);
+        let config_dir = config.paths.config.clone();
         let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -101,6 +102,15 @@ impl Desktop {
             &io,
             cx,
         );
+        let navigation = cx.new(|cx| {
+            let (c, p, w, s) = (
+                connection.clone(),
+                projects.clone(),
+                workstreams.clone(),
+                sessions.clone(),
+            );
+            Navigation::new(c, io.clone(), p, w, s, &config_dir, cx)
+        });
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -140,6 +150,7 @@ impl Desktop {
             projects,
             workstreams,
             sessions,
+            navigation,
             appearance,
             omarchy,
             _subscriptions: subscriptions,
@@ -241,6 +252,7 @@ impl Desktop {
                 "sessions": self.sessions.read(cx).fetches(),
             },
             "painted": painted,
+            "shell": self.navigation.read(cx).dump(cx),
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.omarchy.as_ref().map(|t| &t.name),
@@ -248,59 +260,6 @@ impl Desktop {
                 "titleBar": hex(gpui_component::Theme::global(cx).colors.title_bar),
             },
         })
-    }
-
-    fn section(
-        &self,
-        id: &'static str,
-        title: &str,
-        rows: Option<Rows>,
-        cx: &App,
-    ) -> impl IntoElement {
-        let t = tokens(cx);
-        let heading = match &rows {
-            Some(rows) => format!("{} · {}", title.to_uppercase(), rows.len()),
-            None => format!("{} · …", title.to_uppercase()),
-        };
-        let list = rows.unwrap_or_default().into_iter().map(|(key, label)| {
-            let key = format!("{id}:{key}");
-            tracked(
-                key.clone(),
-                row(SharedString::from(key), Tier::Standard, cx)
-                    .typed(Type::Ui)
-                    .child(label),
-            )
-        });
-        tracked(
-            id,
-            div()
-                .id(id)
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .border_r_1()
-                .border_color(t.edge)
-                .child(
-                    div()
-                        .h(px(28.0))
-                        .px(px(10.0))
-                        .flex()
-                        .items_center()
-                        .typed(Type::Label)
-                        .text_color(t.ink_dim)
-                        .child(heading),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{id}-rows")))
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .px(px(4.0))
-                        .children(list),
-                ),
-        )
     }
 }
 
@@ -312,7 +271,9 @@ impl Render for Desktop {
             let c = self.connection.read(cx);
             (c.status().clone(), c.target().name(), c.attempting())
         };
-        let body = match Recovery::for_status(&status, &target) {
+        // Only a launch that never connected blocks; a dropped link keeps the shell.
+        let blocked = matches!(status, Status::Blocked { .. });
+        let body = match Recovery::for_status(&status, &target).filter(|_| blocked) {
             Some(recovery) => {
                 let connection = self.connection.clone();
                 let retry = move |_: &mut Window, cx: &mut App| {
@@ -320,19 +281,7 @@ impl Render for Desktop {
                 };
                 recovery.render(attempting, retry, cx).into_any_element()
             }
-            None => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(self.section("projects", "Projects", self.project_rows(cx), cx))
-                .child(self.section("workstreams", "Workstreams", self.workstream_rows(cx), cx))
-                .child(self.section("sessions", "Sessions", self.session_rows(cx), cx))
-                .into_any_element(),
-        };
-        let label = match status {
-            Status::Connected { .. } => format!("Connected to {target}"),
-            Status::Connecting => format!("Connecting to {target}"),
-            Status::Lost { .. } | Status::Blocked { .. } => format!("Not connected to {target}"),
+            None => self.navigation.clone().into_any_element(),
         };
         div()
             .size_full()
@@ -350,19 +299,5 @@ impl Render for Desktop {
                 ),
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .child(tracked(
-                "status",
-                div()
-                    .relative()
-                    .h(px(22.0))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(t.edge)
-                    .typed(Type::Meta)
-                    .text_color(t.ink_dim)
-                    .child(label),
-            ))
     }
 }
