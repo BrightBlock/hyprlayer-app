@@ -1,0 +1,1061 @@
+//! The transcript's row models: `TranscriptView.tsx`'s `ItemList` as a pure fold from items to
+//! the rows the list mounts (visibility, read/search folding, subagents, plan and review cards).
+//! GPUI-free, so the E2E builds the same rows from an independent fold and compares.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
+use hyprlayer_client::session::transcript::{
+    Attachment, ItemKind, PermissionDecision, ToolResult, TranscriptItem,
+};
+use hyprlayer_core::models::session::ExitOutcome;
+use regex::Regex;
+use serde::Serialize;
+
+use super::tools::{self, Explore, Naming, ResultLine};
+
+/// `TAIL_ITEMS` in `TranscriptView.tsx`: the newest top-level items a session opens on.
+pub const TAIL_ITEMS: usize = 120;
+/// `EARLIER_ITEMS`: how many more each "show earlier" mounts.
+pub const EARLIER_ITEMS: usize = 120;
+
+pub const GOAL_PROMPT: &str = "hyprlayer:goal";
+pub const REVIEW_PROMPT: &str = "hyprlayer:review";
+const INLINE_PLAN_KEY: &str = "inline";
+
+/// What a fold reads besides the items.
+#[derive(Clone, Copy)]
+pub struct Ctx<'a> {
+    pub self_id: Option<&'a str>,
+    /// A turn is running or held on a prompt (`isBusy`).
+    pub busy: bool,
+    pub naming: Naming<'a>,
+    pub harness_label: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Row {
+    /// The first item the row shows; the tracker id is `row:<id>`.
+    pub id: String,
+    #[serde(flatten)]
+    pub body: Body,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Body {
+    User(User),
+    /// A goal iteration's prompt, folded to a divider.
+    GoalIteration {
+        text: String,
+    },
+    Assistant {
+        text: String,
+        streaming: bool,
+        auth_required: bool,
+    },
+    Thinking {
+        text: String,
+    },
+    Skill {
+        name: String,
+        body: Option<String>,
+    },
+    Tool(Tool),
+    Group {
+        label: String,
+        running: bool,
+        failed: usize,
+        members: Vec<Row>,
+    },
+    Subagent {
+        tool: Tool,
+        tools: usize,
+        running: bool,
+        children: Vec<Row>,
+    },
+    Plan(Plan),
+    Permission(Permission),
+    Error {
+        detail: String,
+        raw: String,
+    },
+    Compact {
+        label: String,
+        summary: Option<String>,
+    },
+    /// `BoundaryDivider`: a rewind or a relaunch the user should see.
+    Divider {
+        label: String,
+    },
+    QueuedCommand {
+        label: String,
+        detail: Option<String>,
+    },
+    NativeContinuation {
+        lead: String,
+        reason: String,
+    },
+    Exit {
+        label: String,
+        bad: bool,
+        remedy: Option<String>,
+        stderr: Option<String>,
+    },
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub text: String,
+    /// Shown when not the general stage.
+    pub stage: Option<String>,
+    pub attachments: Vec<Attachment>,
+    /// A prompt card's name.
+    pub prompt: Option<String>,
+    /// The other device that sent it.
+    pub from: Option<String>,
+    pub review: Option<Review>,
+    pub incoming: Option<Incoming>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tool {
+    pub tool_use_id: String,
+    pub label: String,
+    pub file: Option<String>,
+    pub args: String,
+    pub status: Status,
+    /// The collapsed `⎿` line.
+    pub line: Option<ResultLine>,
+    /// Pretty input, empty for none.
+    pub input: String,
+    pub skill_body: Option<String>,
+    /// Shown when expanded; a Skill's result is its instructions, so it has none.
+    pub result: Option<ToolResult>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Status {
+    Running,
+    Done,
+    Failed,
+    /// No result, and no turn running to produce one.
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub tool_use_id: String,
+    /// A plan doc's path, or `inline`.
+    pub key: String,
+    pub title: String,
+    pub superseded: bool,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Ask {
+    Open,
+    Denied,
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Permission {
+    pub request_id: String,
+    /// The raw name `allow_for_session` takes.
+    pub tool_name: String,
+    pub label: String,
+    pub summary: String,
+    pub file: Option<String>,
+    pub ask: Ask,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub viewed: u32,
+    pub files: u32,
+    pub count: u32,
+    pub summary: Option<String>,
+    pub items: Vec<ReviewItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewItem {
+    pub path: String,
+    pub line: u32,
+    pub body: String,
+}
+
+/// `parseIncomingMessage`: a message from an agent, a wake, or Hyprlayer itself.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Incoming {
+    pub title: String,
+    pub body: String,
+}
+
+impl Row {
+    pub fn kind(&self) -> &'static str {
+        match &self.body {
+            Body::User(_) => "user",
+            Body::GoalIteration { .. } => "goalIteration",
+            Body::Assistant { .. } => "assistant",
+            Body::Thinking { .. } => "thinking",
+            Body::Skill { .. } => "skill",
+            Body::Tool(_) => "tool",
+            Body::Group { .. } => "group",
+            Body::Subagent { .. } => "subagent",
+            Body::Plan(_) => "plan",
+            Body::Permission(_) => "permission",
+            Body::Error { .. } => "error",
+            Body::Compact { .. } => "compact",
+            Body::Divider { .. } => "divider",
+            Body::QueuedCommand { .. } => "queuedCommand",
+            Body::NativeContinuation { .. } => "nativeContinuation",
+            Body::Exit { .. } => "exit",
+            Body::Interrupted => "interrupted",
+        }
+    }
+
+    /// One line of what the row says, for the drive bridge's `state`.
+    pub fn summary(&self) -> String {
+        match &self.body {
+            Body::User(u) => {
+                let mut s = u.prompt.clone().unwrap_or_else(|| u.text.clone());
+                if !u.attachments.is_empty() {
+                    s.push_str(&format!(" [{} attached]", u.attachments.len()));
+                }
+                if let Some(device) = &u.from {
+                    s.push_str(&format!(" · from {device}"));
+                }
+                s
+            }
+            Body::GoalIteration { .. } => "Goal iteration".into(),
+            Body::Assistant { text, .. } | Body::Thinking { text } => text.clone(),
+            Body::Skill { name, .. } => name.clone(),
+            Body::Tool(t) => tool_summary(t),
+            Body::Group { label, members, .. } => format!("{label} ({} rows)", members.len()),
+            Body::Subagent { tool, tools, .. } => format!("{} · {tools} tools", tool_summary(tool)),
+            Body::Plan(p) => p.title.clone(),
+            Body::Permission(p) => format!("{} {} · {:?}", p.label, p.summary, p.ask),
+            Body::Error { detail, .. } => detail.clone(),
+            Body::Compact { label, .. } | Body::Divider { label } => label.clone(),
+            Body::QueuedCommand { label, detail } => {
+                format!("{label} {}", detail.as_deref().unwrap_or_default())
+            }
+            Body::NativeContinuation { lead, reason } => format!("{lead} {reason}"),
+            Body::Exit { label, .. } => label.clone(),
+            Body::Interrupted => "Turn interrupted".into(),
+        }
+    }
+}
+
+fn tool_summary(t: &Tool) -> String {
+    let mut s = t.label.clone();
+    if let Some(file) = &t.file {
+        s.push_str(&format!(" {}", tools::base_name(file)));
+    }
+    if !t.args.is_empty() {
+        s.push_str(&format!("({})", t.args));
+    }
+    if let Some(line) = &t.line {
+        s.push_str(&format!(" ⎿ {}", line.text));
+    }
+    s
+}
+
+fn parent_id(item: &TranscriptItem) -> Option<&str> {
+    match &item.kind {
+        ItemKind::Tool { parent_id, .. }
+        | ItemKind::Assistant { parent_id, .. }
+        | ItemKind::Thinking { parent_id, .. }
+        | ItemKind::Skill { parent_id, .. } => parent_id.as_deref(),
+        _ => None,
+    }
+}
+
+pub fn is_top_level(item: &TranscriptItem) -> bool {
+    parent_id(item).is_none()
+}
+
+/// `tailStart`: the first top-level item shown stays put; else the newest `TAIL_ITEMS`.
+pub fn tail_start(top: &[&TranscriptItem], first: Option<&str>) -> usize {
+    first
+        .and_then(|id| top.iter().position(|it| it.id == id))
+        .unwrap_or(top.len().saturating_sub(TAIL_ITEMS))
+}
+
+/// The rows a list mounts from `first`; returns them with where the window starts among the
+/// top-level items, and how many there are.
+#[derive(Default)]
+pub struct Built {
+    pub rows: Vec<Row>,
+    pub start: usize,
+    pub top_level: usize,
+    /// The top-level item the window starts at, which stays put as items arrive.
+    pub first: Option<String>,
+}
+
+pub fn build(items: &[TranscriptItem], first: Option<&str>, ctx: Ctx) -> Built {
+    let mut children: HashMap<&str, Vec<&TranscriptItem>> = HashMap::new();
+    for item in items {
+        // An empty parent id is neither top level nor anyone's child, as in TS.
+        if let Some(parent) = parent_id(item).filter(|p| !p.is_empty()) {
+            children.entry(parent).or_default().push(item);
+        }
+    }
+    let top: Vec<&TranscriptItem> = items.iter().filter(|it| is_top_level(it)).collect();
+    let start = tail_start(&top, first);
+    let fold = Fold {
+        children: &children,
+        plans: plan_revisions(items),
+        ctx,
+    };
+    Built {
+        rows: fold.list(&top[start..], false),
+        start,
+        top_level: top.len(),
+        first: top.get(start).map(|it| it.id.clone()),
+    }
+}
+
+/// Where the "new from another device" line goes: before the first row holding an item at
+/// `seq` or later.
+pub fn divider_at(rows: &[Row], items: &[TranscriptItem], seq: i64) -> Option<usize> {
+    let fresh: HashSet<&str> = items
+        .iter()
+        .filter(|it| it.seq.is_some_and(|s| s >= seq))
+        .map(|it| it.id.as_str())
+        .collect();
+    rows.iter().position(|row| {
+        mounted_ids(std::slice::from_ref(row))
+            .iter()
+            .any(|id| fresh.contains(id.as_str()))
+    })
+}
+
+enum Unit<'a> {
+    Single(&'a TranscriptItem),
+    Group {
+        items: Vec<&'a TranscriptItem>,
+        explored: Option<Vec<Explore>>,
+    },
+}
+
+struct Fold<'a> {
+    children: &'a HashMap<&'a str, Vec<&'a TranscriptItem>>,
+    plans: HashMap<String, Plan>,
+    ctx: Ctx<'a>,
+}
+
+fn tool_use_id(item: &TranscriptItem) -> Option<&str> {
+    match &item.kind {
+        ItemKind::Tool { tool_use_id, .. } => Some(tool_use_id),
+        _ => None,
+    }
+}
+
+fn is_quiet(item: &TranscriptItem) -> bool {
+    matches!(item.kind, ItemKind::Tool { .. } | ItemKind::Thinking { .. })
+}
+
+/// File tools and skill chips stay visible rather than folding into a tool group.
+fn is_standalone(item: &TranscriptItem) -> bool {
+    match &item.kind {
+        ItemKind::Tool { name, input, .. } => {
+            name == "Skill" || tools::file_path(name, input).is_some()
+        }
+        _ => false,
+    }
+}
+
+fn visible(item: &TranscriptItem) -> bool {
+    match &item.kind {
+        ItemKind::Permission { decision, .. } => !matches!(
+            decision,
+            Some(PermissionDecision::Allow | PermissionDecision::Withdrawn)
+        ),
+        ItemKind::Tool { name, result, .. } => {
+            !tools::is_hidden(name, result.as_ref().is_some_and(|r| r.is_error))
+        }
+        ItemKind::Relaunched { quiet, .. } => !quiet,
+        _ => true,
+    }
+}
+
+impl<'a> Fold<'a> {
+    /// Subagents and plan cards never fold into a group.
+    fn keep_out(&self, item: &TranscriptItem) -> bool {
+        tool_use_id(item)
+            .is_some_and(|id| self.children.contains_key(id) || self.plans.contains_key(id))
+    }
+
+    /// `ItemList`: a subagent's runs fold whole; the main list folds only read/search runs.
+    fn list(&self, items: &[&'a TranscriptItem], fold_tools: bool) -> Vec<Row> {
+        let shown: Vec<&TranscriptItem> = items.iter().copied().filter(|it| visible(it)).collect();
+        let units = if fold_tools {
+            self.units(&shown)
+        } else {
+            self.explored_units(&shown)
+        };
+        units.into_iter().filter_map(|u| self.row(u)).collect()
+    }
+
+    fn units(&self, items: &[&'a TranscriptItem]) -> Vec<Unit<'a>> {
+        let mut units = Vec::new();
+        let mut run: Vec<&TranscriptItem> = Vec::new();
+        let flush = |run: &mut Vec<&'a TranscriptItem>, units: &mut Vec<Unit<'a>>| match run.len() {
+            0 => {}
+            1 => units.push(Unit::Single(run.remove(0))),
+            _ => units.push(Unit::Group {
+                items: std::mem::take(run),
+                explored: None,
+            }),
+        };
+        for &item in items {
+            if is_quiet(item) && !self.keep_out(item) && !is_standalone(item) {
+                run.push(item);
+            } else {
+                flush(&mut run, &mut units);
+                units.push(Unit::Single(item));
+            }
+        }
+        flush(&mut run, &mut units);
+        units
+    }
+
+    /// Claude Code's collapsed read/search runs: thinking between calls folds in, trailing thinking stays out.
+    fn explored_units(&self, items: &[&'a TranscriptItem]) -> Vec<Unit<'a>> {
+        let mut units = Vec::new();
+        let mut run: Vec<&TranscriptItem> = Vec::new();
+        let mut kinds: Vec<Explore> = Vec::new();
+        let flush = |run: &mut Vec<&'a TranscriptItem>,
+                     kinds: &mut Vec<Explore>,
+                     units: &mut Vec<Unit<'a>>| {
+            let end = run
+                .iter()
+                .rposition(|it| matches!(it.kind, ItemKind::Tool { .. }))
+                .map_or(0, |i| i + 1);
+            let tail = run.split_off(end);
+            if kinds.len() >= 2 {
+                units.push(Unit::Group {
+                    items: std::mem::take(run),
+                    explored: Some(std::mem::take(kinds)),
+                });
+            } else {
+                units.extend(run.drain(..).map(Unit::Single));
+            }
+            units.extend(tail.into_iter().map(Unit::Single));
+            run.clear();
+            kinds.clear();
+        };
+        for &item in items {
+            let kind = match &item.kind {
+                ItemKind::Tool { name, input, .. } if !self.keep_out(item) => {
+                    tools::explore_kind(name, input, self.ctx.naming)
+                }
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                run.push(item);
+                kinds.push(kind);
+            } else if matches!(item.kind, ItemKind::Thinking { .. }) && !run.is_empty() {
+                run.push(item);
+            } else {
+                flush(&mut run, &mut kinds, &mut units);
+                units.push(Unit::Single(item));
+            }
+        }
+        flush(&mut run, &mut kinds, &mut units);
+        units
+    }
+
+    fn row(&self, unit: Unit<'a>) -> Option<Row> {
+        match unit {
+            Unit::Single(item) => self.single(item),
+            Unit::Group { items, explored } => {
+                let id = items.first()?.id.clone();
+                let calls: Vec<(&Option<ToolResult>, &str)> = items
+                    .iter()
+                    .filter_map(|it| match &it.kind {
+                        ItemKind::Tool {
+                            result,
+                            tool_use_id,
+                            ..
+                        } => Some((result, tool_use_id.as_str())),
+                        _ => None,
+                    })
+                    .collect();
+                let running = self.ctx.busy && calls.iter().any(|(r, _)| r.is_none());
+                let failed = calls
+                    .iter()
+                    .filter(|(r, _)| r.as_ref().is_some_and(|r| r.is_error))
+                    .count();
+                let label = match &explored {
+                    Some(kinds) => tools::explore_label(kinds, running),
+                    None if !calls.is_empty() => format!(
+                        "{} tool call{}",
+                        calls.len(),
+                        if calls.len() == 1 { "" } else { "s" }
+                    ),
+                    None => format!("{} steps", items.len()),
+                };
+                let members = items.iter().filter_map(|it| self.member(it)).collect();
+                Some(Row {
+                    id,
+                    body: Body::Group {
+                        label,
+                        running,
+                        failed,
+                        members,
+                    },
+                })
+            }
+        }
+    }
+
+    /// A group shows its calls as tool blocks and its thinking as thinking.
+    fn member(&self, item: &TranscriptItem) -> Option<Row> {
+        let body = match &item.kind {
+            ItemKind::Tool { .. } => Body::Tool(self.tool(item)?),
+            ItemKind::Thinking { text, .. } => Body::Thinking { text: text.clone() },
+            _ => return None,
+        };
+        Some(Row {
+            id: item.id.clone(),
+            body,
+        })
+    }
+
+    fn tool(&self, item: &TranscriptItem) -> Option<Tool> {
+        let ItemKind::Tool {
+            tool_use_id,
+            name,
+            input,
+            result,
+            skill_body,
+            ..
+        } = &item.kind
+        else {
+            return None;
+        };
+        let naming = self.ctx.naming;
+        let file = tools::file_path(name, input);
+        let subagent = tools::subagent_type(name, input);
+        let summary = if file.is_some() {
+            String::new()
+        } else {
+            tools::summary(name, input, naming)
+        };
+        let failed = result.as_ref().is_some_and(|r| r.is_error);
+        let quiet_ok = (file.is_some() || name == "Skill") && !failed;
+        let status = match result {
+            Some(r) if r.is_error => Status::Failed,
+            Some(_) => Status::Done,
+            None if self.ctx.busy => Status::Running,
+            None => Status::Pending,
+        };
+        Some(Tool {
+            tool_use_id: tool_use_id.clone(),
+            label: if subagent.is_empty() {
+                tools::display_name(name, naming)
+            } else {
+                subagent.clone()
+            },
+            args: if summary != subagent {
+                summary
+            } else {
+                String::new()
+            },
+            file,
+            status,
+            line: result
+                .as_ref()
+                .filter(|_| !quiet_ok)
+                .map(|r| tools::result_line(name, input, &r.content, r.is_error)),
+            input: if input.is_empty() || input == "{}" {
+                String::new()
+            } else {
+                tools::pretty_input(input)
+            },
+            skill_body: skill_body.clone(),
+            result: result.clone().filter(|_| name != "Skill"),
+        })
+    }
+
+    /// `renderSingle`: one row per item kind, and none for the kinds TS draws nothing for.
+    fn single(&self, item: &TranscriptItem) -> Option<Row> {
+        let body = match &item.kind {
+            ItemKind::User {
+                text,
+                stage,
+                attachments,
+                prompt_name,
+                author,
+                ..
+            } => {
+                if prompt_name.as_deref() == Some(GOAL_PROMPT) {
+                    Body::GoalIteration { text: text.clone() }
+                } else {
+                    let incoming = prompt_name
+                        .is_none()
+                        .then(|| parse_incoming(text))
+                        .flatten();
+                    let from = author
+                        .as_ref()
+                        .filter(|a| {
+                            incoming.is_none()
+                                && self.ctx.self_id.is_some_and(|me| a.client_id != me)
+                        })
+                        .map(|a| a.device.clone());
+                    Body::User(User {
+                        text: text.clone(),
+                        stage: stage.clone().filter(|s| s != "general"),
+                        attachments: attachments.clone(),
+                        prompt: prompt_name.clone(),
+                        from,
+                        review: (prompt_name.as_deref() == Some(REVIEW_PROMPT))
+                            .then(|| parse_review(text))
+                            .flatten(),
+                        incoming,
+                    })
+                }
+            }
+            ItemKind::Assistant {
+                text,
+                streaming,
+                auth_required,
+                ..
+            } => Body::Assistant {
+                text: text.clone(),
+                streaming: *streaming,
+                auth_required: *auth_required,
+            },
+            ItemKind::Thinking { text, .. } => Body::Thinking { text: text.clone() },
+            ItemKind::Skill { name, body, .. } => Body::Skill {
+                name: name.clone(),
+                body: Some(body.clone()),
+            },
+            ItemKind::Tool {
+                tool_use_id,
+                name,
+                input,
+                result,
+                skill_body,
+                ..
+            } => {
+                if let Some(kids) = self.children.get(tool_use_id.as_str()) {
+                    let tool = self.tool(item)?;
+                    let running = self.ctx.busy && result.is_none();
+                    Body::Subagent {
+                        tools: kids
+                            .iter()
+                            .filter(|k| matches!(k.kind, ItemKind::Tool { .. }))
+                            .count(),
+                        running,
+                        children: self.list(kids, true),
+                        tool,
+                    }
+                } else if let Some(plan) = self.plans.get(tool_use_id) {
+                    Body::Plan(plan.clone())
+                } else if let Some(skill) = (name == "Skill"
+                    && !result.as_ref().is_some_and(|r| r.is_error))
+                .then(|| skill_name(input))
+                .flatten()
+                {
+                    Body::Skill {
+                        name: skill,
+                        body: skill_body.clone(),
+                    }
+                } else {
+                    Body::Tool(self.tool(item)?)
+                }
+            }
+            ItemKind::Permission {
+                request_id,
+                tool_name,
+                input,
+                decision,
+                ..
+            } => Body::Permission(Permission {
+                request_id: request_id.clone(),
+                tool_name: tool_name.clone(),
+                label: tools::display_name(tool_name, self.ctx.naming),
+                summary: tools::summary(tool_name, input, self.ctx.naming),
+                file: tools::file_path(tool_name, input),
+                ask: match decision {
+                    None => Ask::Open,
+                    Some(PermissionDecision::Expired) => Ask::Expired,
+                    Some(_) => Ask::Denied,
+                },
+            }),
+            ItemKind::Error { detail, raw } => Body::Error {
+                detail: detail.clone(),
+                raw: raw.clone(),
+            },
+            ItemKind::Compact {
+                trigger,
+                pre_tokens,
+                summary,
+            } => {
+                let label = if trigger == "manual" {
+                    "Conversation compacted"
+                } else {
+                    "Conversation auto-compacted"
+                };
+                let tokens =
+                    pre_tokens.map_or(String::new(), |n| format!(" · {} before", format_tokens(n)));
+                Body::Compact {
+                    label: format!("{label}{tokens}"),
+                    summary: summary.clone(),
+                }
+            }
+            ItemKind::QueuedCommand { label, detail, .. } => Body::QueuedCommand {
+                label: label.clone(),
+                detail: detail.clone(),
+            },
+            // TS's `renderSingle` draws nothing for a task update; it still ends a folded run.
+            ItemKind::TaskUpdate { .. } => return None,
+            ItemKind::NativeContinuation { reason, native } => Body::NativeContinuation {
+                // `NativeKind` isn't exported; its wire name is.
+                lead: if serde_json::to_value(native).is_ok_and(|v| v == "goal") {
+                    "Native /goal not met:".into()
+                } else {
+                    "Stop hook continued the turn:".into()
+                },
+                reason: reason.clone(),
+            },
+            ItemKind::Relaunched { .. } => Body::Divider {
+                label: "Agent relaunched".into(),
+            },
+            ItemKind::Rewound => Body::Divider {
+                label: "Rewound to here".into(),
+            },
+            ItemKind::Exit {
+                outcome,
+                code,
+                stderr_tail,
+            } => {
+                let bad = matches!(outcome, ExitOutcome::Crashed | ExitOutcome::SpawnFailed);
+                let remedy = (bad && is_auth_exit(stderr_tail))
+                    .then(|| format!("{} isn't signed in.", self.ctx.harness_label));
+                let code = code
+                    .filter(|c| *c != 0)
+                    .map_or(String::new(), |c| format!(" (exit {c})"));
+                Body::Exit {
+                    label: format!("{}{code}", exit_label(*outcome)),
+                    bad,
+                    stderr: (bad && remedy.is_none() && !stderr_tail.is_empty())
+                        .then(|| stderr_tail.clone()),
+                    remedy,
+                }
+            }
+            ItemKind::Interrupted => Body::Interrupted,
+        };
+        Some(Row {
+            id: item.id.clone(),
+            body,
+        })
+    }
+}
+
+fn skill_name(input: &str) -> Option<String> {
+    match tools::parse_input(input)?.get("skill")? {
+        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+pub fn exit_label(outcome: ExitOutcome) -> &'static str {
+    match outcome {
+        ExitOutcome::Completed => "Session completed",
+        ExitOutcome::Interrupted => "Turn interrupted",
+        ExitOutcome::Crashed => "Session crashed",
+        ExitOutcome::Killed | ExitOutcome::Detached => "Session ended",
+        ExitOutcome::SpawnFailed => "Failed to start session",
+    }
+}
+
+fn is_auth_exit(stderr: &str) -> bool {
+    static AUTH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)/login\b|not logged in|unauthor").expect("a valid pattern")
+    });
+    AUTH.is_match(stderr)
+}
+
+pub fn format_tokens(n: u32) -> String {
+    let n = f64::from(n);
+    if n >= 1_000_000.0 {
+        format!("{:.1}M", n / 1_000_000.0)
+    } else if n >= 1_000.0 {
+        format!("{:.1}k", n / 1_000.0)
+    } else {
+        format!("{n}")
+    }
+}
+
+fn string_field(input: &str, key: &str) -> Option<String> {
+    match tools::parse_input(input)?.get(key)? {
+        serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// A Write or Edit to a plans path that succeeded (`docFromTool` without the docs index).
+fn written_plan(item: &TranscriptItem) -> Option<String> {
+    let ItemKind::Tool {
+        name,
+        input,
+        result: Some(result),
+        ..
+    } = &item.kind
+    else {
+        return None;
+    };
+    if result.is_error || !["Write", "Edit", "MultiEdit"].contains(&name.as_str()) {
+        return None;
+    }
+    string_field(input, "file_path").filter(|p| tools::is_plan_path(p))
+}
+
+fn plan_title(key: &str, text: Option<&str>) -> String {
+    let heading = text.and_then(|t| {
+        t.lines()
+            .find_map(|l| l.strip_prefix("# ").map(|h| h.trim().to_string()))
+    });
+    heading.unwrap_or_else(|| {
+        if key == INLINE_PLAN_KEY {
+            "Plan".into()
+        } else {
+            tools::doc_title(key)
+        }
+    })
+}
+
+/// `planRevisions`: the last finished write or presentation of each plan in a user turn, by
+/// tool use id. Bash-written plans need the docs index this client doesn't read yet.
+fn plan_revisions(items: &[TranscriptItem]) -> HashMap<String, Plan> {
+    let mut ordered: Vec<(String, String)> = Vec::new();
+    let mut turn: HashMap<String, usize> = HashMap::new();
+    let mut inline_text: Option<String> = None;
+    let mut last_written: Option<String> = None;
+    for item in items {
+        if matches!(item.kind, ItemKind::User { .. }) {
+            turn.clear();
+            continue;
+        }
+        let ItemKind::Tool {
+            tool_use_id,
+            name,
+            input,
+            parent_id: None,
+            ..
+        } = &item.kind
+        else {
+            continue;
+        };
+        let key = if ["ExitPlanMode", "ProposedPlan", "plan_exit"].contains(&name.as_str()) {
+            let text = string_field(input, "plan");
+            let file = string_field(input, "planFilePath");
+            let key = file.or_else(|| {
+                (name != "ProposedPlan")
+                    .then(|| last_written.clone())
+                    .flatten()
+            });
+            if key.is_none() && text.is_none() {
+                continue;
+            }
+            let key = key.unwrap_or_else(|| INLINE_PLAN_KEY.into());
+            if key == INLINE_PLAN_KEY {
+                inline_text = text;
+            }
+            key
+        } else {
+            match written_plan(item) {
+                Some(path) => {
+                    last_written = Some(path.clone());
+                    path
+                }
+                None => continue,
+            }
+        };
+        let entry = (tool_use_id.clone(), key.clone());
+        match turn.get(&key) {
+            Some(&at) => ordered[at] = entry,
+            None => {
+                turn.insert(key, ordered.len());
+                ordered.push(entry);
+            }
+        }
+    }
+    let latest: HashMap<&str, &str> = ordered
+        .iter()
+        .map(|(id, key)| (key.as_str(), id.as_str()))
+        .collect();
+    ordered
+        .iter()
+        .map(|(id, key)| {
+            let text = (key == INLINE_PLAN_KEY)
+                .then(|| inline_text.clone())
+                .flatten();
+            let plan = Plan {
+                tool_use_id: id.clone(),
+                key: key.clone(),
+                title: plan_title(key, text.as_deref()),
+                superseded: latest.get(key.as_str()) != Some(&id.as_str()),
+                text,
+            };
+            (id.clone(), plan)
+        })
+        .collect()
+}
+
+static REVIEW_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^Review · Changes requested · (\d+) / (\d+) viewed · (\d+) (comments?)$")
+        .expect("a valid pattern")
+});
+static REVIEW_ITEM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^- `([^`]+):(\d+)( \(removed line\))?` (.+)$").expect("a valid pattern")
+});
+const REVIEW_FOOTER: &str =
+    "Address each comment, then stop. Files you change go back to unviewed in the review.";
+
+/// `parseReviewMessage`, without the note replies' split; `None` shows the plain prompt card.
+fn parse_review(text: &str) -> Option<Review> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let head = REVIEW_HEADER.captures(lines.first()?)?;
+    if lines.get(1) != Some(&"") || lines.last() != Some(&REVIEW_FOOTER) {
+        return None;
+    }
+    let number = |i: usize| head.get(i)?.as_str().parse::<u32>().ok();
+    let count = number(3)?;
+    if (count == 1) != (&head[4] == "comment") {
+        return None;
+    }
+    let mut items = Vec::new();
+    let mut start = lines.len() - 1;
+    if count > 0 {
+        if lines.get(lines.len().checked_sub(2)?) != Some(&"") {
+            return None;
+        }
+        let mut continuation: Vec<&str> = Vec::new();
+        let mut i = lines.len().checked_sub(3)?;
+        while i >= 2 && items.len() < count as usize {
+            let line = lines[i];
+            if let Some(m) = REVIEW_ITEM.captures(line) {
+                let mut body = vec![m[4].to_string()];
+                body.extend(continuation.drain(..).map(str::to_string));
+                items.insert(
+                    0,
+                    ReviewItem {
+                        path: m[1].to_string(),
+                        line: m[2].parse().ok()?,
+                        body: body.join("\n"),
+                    },
+                );
+            } else if let Some(rest) = line.strip_prefix("  ") {
+                continuation.insert(0, rest);
+            } else {
+                return None;
+            }
+            i -= 1;
+        }
+        if items.len() < count as usize || !continuation.is_empty() {
+            return None;
+        }
+        start = i + 1;
+    }
+    let summary = if start > 2 {
+        if lines[start - 1] != "" || start - 1 <= 2 {
+            return None;
+        }
+        Some(lines[2..start - 1].join("\n"))
+    } else {
+        None
+    };
+    Some(Review {
+        viewed: number(1)?,
+        files: number(2)?,
+        count,
+        summary,
+        items,
+    })
+}
+
+static WAKE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\[from hyprlayer · wake ([^\]\s]+)\]$").expect("a valid pattern")
+});
+static AGENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\[from agent "(.*)" · ([^\]\s]+)\]$"#).expect("a valid pattern")
+});
+
+/// `parseIncomingMessage`'s title and body; its links need navigation this client lacks.
+fn parse_incoming(text: &str) -> Option<Incoming> {
+    if !text.contains("[from ") {
+        return None;
+    }
+    let text = text.trim();
+    let first = text.find('\n');
+    let head = first.map_or(text, |i| &text[..i]);
+    let (header, rest, trailing) = if head.starts_with("[from ") {
+        (head, first.map_or("", |i| &text[i + 1..]), false)
+    } else {
+        match text.rfind('\n') {
+            Some(i) => (&text[i + 1..], &text[..i], true),
+            None => (text, "", true),
+        }
+    };
+    let body = rest.trim().to_string();
+    if !trailing {
+        if WAKE.is_match(header) {
+            let summary = body.split('\n').next().unwrap_or_default();
+            let more = body.split_once('\n').map_or("", |(_, m)| m).trim();
+            return Some(Incoming {
+                title: format!("Wake · {summary}"),
+                body: more.to_string(),
+            });
+        }
+        if header == "[from hyprlayer]" {
+            return Some(Incoming {
+                title: "Hyprlayer".into(),
+                body,
+            });
+        }
+    }
+    let agent = AGENT.captures(header)?;
+    Some(Incoming {
+        title: agent[1].to_string(),
+        body,
+    })
+}
+
+/// The item ids a list of rows mounts, nested rows included: what the markdown store keeps.
+pub fn mounted_ids(rows: &[Row]) -> HashSet<String> {
+    fn walk(rows: &[Row], out: &mut HashSet<String>) {
+        for row in rows {
+            out.insert(row.id.clone());
+            match &row.body {
+                Body::Group { members, .. } => walk(members, out),
+                Body::Subagent { children, .. } => walk(children, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    walk(rows, &mut out);
+    out
+}
