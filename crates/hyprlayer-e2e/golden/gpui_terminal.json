@@ -195,6 +195,25 @@
           }
         }
       ]
+    },
+    {
+      "step": "the link drops; on reconnect both tabs reattach from their history counts",
+      "guards": [
+        {
+          "guard": "both tabs resume without a reset, and the shell takes input on the new connection",
+          "ok": true,
+          "evidence": {
+            "lost": true,
+            "back": true,
+            "resumed": true,
+            "typed": true,
+            "match": {
+              "agrees": true,
+              "first_difference": null
+            }
+          }
+        }
+      ]
     }
   ]
 }

@@ -8,6 +8,4 @@ pub mod select;
 mod snapshot;
 
 pub use grid::{grid, Metrics, PaintLog};
-pub use snapshot::{
-    line_text, viewport_top, Colors, Cursor, CursorShape, Highlight, Point, Run, Snapshot, Span,
-};
+pub use snapshot::{viewport_top, Colors, Highlight, Point, Snapshot, Span};

@@ -29,6 +29,42 @@ const FIXTURE: &str = concat!(
     "/../hyprlayer-core/tests/fixtures/claude_tui/effort-2.1.330-120x40.bin"
 );
 
+/// Forwards each desktop connection to the server; `cut` drops every live one.
+struct Proxy {
+    cut: tokio::sync::watch::Sender<u64>,
+}
+
+impl Proxy {
+    fn start(io: &Io, listen: &std::path::Path, upstream: std::path::PathBuf) -> Self {
+        std::fs::create_dir_all(listen.parent().expect("socket dir")).expect("the proxy dir");
+        let listener = io
+            .handle()
+            .block_on(async { tokio::net::UnixListener::bind(listen) })
+            .expect("bind the proxy socket");
+        let (cut, cuts) = tokio::sync::watch::channel(0);
+        io.handle().spawn(async move {
+            while let Ok((mut down, _)) = listener.accept().await {
+                let Ok(mut up) = tokio::net::UnixStream::connect(&upstream).await else {
+                    continue;
+                };
+                let mut cuts = cuts.clone();
+                cuts.mark_unchanged();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut down, &mut up) => {}
+                        _ = cuts.changed() => {}
+                    }
+                });
+            }
+        });
+        Self { cut }
+    }
+
+    fn cut(&self) {
+        self.cut.send_modify(|n| *n += 1);
+    }
+}
+
 fn wait(
     cx: &mut TestAppContext,
     desktop: &Entity<Desktop>,
@@ -137,6 +173,12 @@ fn gpui_terminal() {
         terminal
     });
 
+    let proxy_dir = sandbox.root.join("proxy");
+    let proxy = Proxy::start(
+        &io,
+        &hyprlayer_server::socket::bind_path(&proxy_dir),
+        sandbox.socket(),
+    );
     let desktop_dir = sandbox.root.join("desktop");
     let paths = AppPaths {
         config: desktop_dir.join("config"),
@@ -146,7 +188,7 @@ fn gpui_terminal() {
     let config = Config::new(
         "ai.brightblock.hyprlayer.e2e".into(),
         paths,
-        Some(Target::LocalProfile(sandbox.app_data.clone())),
+        Some(Target::LocalProfile(proxy_dir)),
     )
     .expect("prepare the desktop's profile");
 
@@ -488,6 +530,33 @@ fn gpui_terminal() {
         "the preedit shows while composing, and the shell echoes the committed text",
         composing && committed,
         json!({ "composing": composing, "committed": committed, "match": difference(tab(&dump, 1)) }),
+    );
+
+    j.step("the link drops; on reconnect both tabs reattach from their history counts");
+    let before: Vec<u64> = (0..2)
+        .map(|n| tab(&dump, n)["attaches"].as_u64().unwrap_or(0))
+        .collect();
+    proxy.cut();
+    let (lost, _) = wait(&mut cx, &desktop, SETTLE, |d| d["connection"]["state"] == json!("lost"));
+    let (back, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && (0..2).all(|n| {
+                let t = tab(d, n);
+                t["attaches"].as_u64().unwrap_or(0) > before[n] && agrees(t)
+            })
+    });
+    let resumed = (0..2).all(|n| tab(&dump, n)["resumes"].as_u64().unwrap_or(0) >= 1);
+    for k in ["e", "c", "h", "o", "space", "shift-r", "e", "s", "u", "m", "e", "d", "enter"] {
+        key(&mut cx, any, k);
+    }
+    let (typed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t) && lines(t, "painted").iter().any(|l| l.trim() == "Resumed")
+    });
+    j.guard(
+        "both tabs resume without a reset, and the shell takes input on the new connection",
+        lost && back && resumed && typed,
+        json!({ "lost": lost, "back": back, "resumed": resumed, "typed": typed, "match": difference(tab(&dump, 1)) }),
     );
 
     cx.update(|cx| cx.quit());

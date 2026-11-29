@@ -108,7 +108,6 @@ pub fn viewport_top(t: &Terminal) -> usize {
 }
 
 impl Snapshot {
-    /// The viewport as the grid paints it.
     pub fn read(t: &Terminal, colors: &Colors, selection: Option<Span>, focused: bool) -> Self {
         let (cols, rows) = (t.cols().unwrap_or(0), t.rows().unwrap_or(0));
         let palette = ghostty_vt::default_palette();
@@ -129,11 +128,6 @@ impl Snapshot {
             preedit: None,
             focused,
         }
-    }
-
-    /// Each row's text by column, as `FrameScreen` reads cells: what the grid was asked to draw.
-    pub fn text(&self) -> Vec<String> {
-        self.lines.iter().map(|runs| line_text(runs)).collect()
     }
 }
 

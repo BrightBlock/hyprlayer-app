@@ -82,6 +82,7 @@ enum Msg {
         generation: u64,
         terminal: String,
         stream: u64,
+        resumed: bool,
     },
     Event(u64, TerminalEvent),
     Ended(u64),
@@ -126,6 +127,8 @@ pub struct TerminalView {
     painted: PaintLog,
     frames: u64,
     acked: u64,
+    attaches: u64,
+    resumes: u64,
     copies: Vec<String>,
     _drain: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -222,6 +225,8 @@ impl TerminalView {
             painted: PaintLog::default(),
             frames: 0,
             acked: 0,
+            attaches: 0,
+            resumes: 0,
             copies: Vec::new(),
             _drain: drain,
             _subscriptions: subscriptions,
@@ -253,10 +258,6 @@ impl TerminalView {
         });
     }
 
-    pub fn terminal_id(&self) -> Option<&str> {
-        self.terminal.as_deref()
-    }
-
     fn client(&self, cx: &App) -> Option<Arc<RpcClient>> {
         self.connection.read(cx).client()
     }
@@ -278,6 +279,7 @@ impl TerminalView {
                         generation,
                         terminal,
                         stream,
+                        resumed: false,
                     });
                     relay(&tx, generation, events).await;
                 }
@@ -300,24 +302,16 @@ impl TerminalView {
             return;
         }
         self.link.generation += 1;
-        let (generation, tx, from, fit) = (
-            self.link.generation,
-            self.tx.clone(),
-            self.link.history,
-            self.fit,
-        );
+        let (generation, tx, from) = (self.link.generation, self.tx.clone(), self.link.history);
         self.io.handle().spawn(async move {
             match client.terminal_attach_stream(terminal.clone(), from).await {
                 Ok(Some(attached)) => {
                     let _ = tx.send(Msg::Opened {
                         generation,
-                        terminal: terminal.clone(),
+                        terminal,
                         stream: attached.stream_id,
+                        resumed: attached.resumed,
                     });
-                    // A new connection is a new viewer with no fit.
-                    if let Some((cols, rows)) = fit {
-                        let _ = client.terminal_resize(terminal, cols, rows).await;
-                    }
                     relay(&tx, generation, attached.events).await;
                 }
                 Ok(None) => {
@@ -336,14 +330,15 @@ impl TerminalView {
                 generation,
                 terminal,
                 stream,
+                resumed,
             } if generation == self.link.generation => {
                 self.link.stream = Some(stream);
+                self.attaches += 1;
+                self.resumes += u64::from(resumed);
                 self.error = None;
-                let changed = self.terminal.as_deref() != Some(terminal.as_str());
                 self.terminal = Some(terminal);
-                if changed || self.link.writer.is_none() {
-                    self.link.writer = self.writer(cx);
-                }
+                // A reattach comes on a new connection, so the old writer's client is gone.
+                self.link.writer = self.writer(cx);
                 if let Some((cols, rows)) = self.fit {
                     self.resize_pty(cols, rows, cx);
                 }
@@ -440,8 +435,7 @@ impl TerminalView {
         }
     }
 
-    /// Typing or a press: the user is here, so a program's copy may land and the view follows the
-    /// cursor again.
+    /// Typing or a press: the user is here, so a program's copy may land.
     fn acted(&mut self) {
         self.last_gesture = Some(Instant::now());
     }
@@ -900,6 +894,8 @@ impl TerminalView {
             "error": self.error,
             "frames": self.frames,
             "acked": self.acked,
+            "attaches": self.attaches,
+            "resumes": self.resumes,
             "history": self.screen.history_len().unwrap_or(0),
             "historyCount": self.link.history,
             "viewportTop": hyprlayer_ui::terminal::viewport_top(t),
