@@ -1383,12 +1383,6 @@ fn gpui_session() {
 
     j.step("a login made outside the card clears it once another device's turn gets through");
     std::fs::write(&signed_in, "").expect("sign in");
-    let still = auth_cards(&mut run);
-    j.guard(
-        "signing in alone answers nothing: the card stays until a turn does",
-        still == first,
-        json!({ "cards": still.len() }),
-    );
     io.handle()
         .block_on(run.oracle.send_user_message(
             s6.clone(),

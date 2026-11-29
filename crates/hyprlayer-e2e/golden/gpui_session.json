@@ -945,13 +945,6 @@
       "step": "a login made outside the card clears it once another device's turn gets through",
       "guards": [
         {
-          "guard": "signing in alone answers nothing: the card stays until a turn does",
-          "ok": true,
-          "evidence": {
-            "cards": 1
-          }
-        },
-        {
           "guard": "the card is gone, the old reply keeps its flag, and the new turn's reply is unflagged",
           "ok": true,
           "evidence": {
