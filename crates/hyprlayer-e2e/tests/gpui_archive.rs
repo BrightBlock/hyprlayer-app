@@ -1,7 +1,6 @@
 //! `archive_retention` and `archive_ends_sessions`' archive and restore through the GPUI
 //! shell's archive panel: list, filter, restore, restore to a new path when the old one is
 //! taken, and delete behind an in-app confirm. Needs `--features gpui`.
-#![cfg(unix)]
 
 use std::time::Duration;
 

@@ -1,7 +1,6 @@
 //! `workstream_lifecycle` and `workstream_mutations` through the GPUI shell: create from the
 //! dialog, drive every tab and pane chord, rename, cycle the stage, and archive from the
 //! header, asserting the sidebar, the board and the tab tree the user sees. Needs `--features gpui`.
-#![cfg(unix)]
 
 use std::time::Duration;
 
