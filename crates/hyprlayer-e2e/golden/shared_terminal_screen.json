@@ -452,8 +452,8 @@
             "history_kept": true,
             "history_matches": true,
             "keyboard": [
-              1,
-              true
+              3,
+              false
             ],
             "mismatched_cells": 0,
             "raw_output_events": 0,
@@ -463,7 +463,7 @@
           "ok": true
         }
       ],
-      "step": "frames: C drops its stream, the program writes, and C reattaches from its history count"
+      "step": "frames: C drops its stream, the program changes its key modes, and C reattaches from its history count"
     },
     {
       "guards": [

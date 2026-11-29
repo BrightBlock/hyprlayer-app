@@ -676,6 +676,7 @@ lines() {
 }
 # Kitty flags are the active screen's own; modifyOtherKeys is the terminal's.
 keys() { printf '\033[>1u\033[>4;2m'; paint; }
+rekey() { printf '\033[=3;1u\033[>4m'; paint; }
 copy() { printf '\033]52;c;%s\a' "$(printf 'copied by the program' | base64)"; paint; }
 # A resize redraws everything, as claude does: scrollback cleared, the transcript printed again.
 redraw() {
@@ -701,6 +702,7 @@ while :; do
     L) lines ;;
     C) copy ;;
     K) keys ;;
+    k) rekey ;;
     W) full=1; redraw ;;
     w) full=""; paint ;;
   esac
