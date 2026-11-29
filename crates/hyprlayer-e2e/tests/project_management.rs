@@ -4,7 +4,7 @@
 //!
 //! The GitHub-backed commands (clone, publish, owner lookup) are not here —
 //! they need the network, and `pr_lifecycle` is the tier that has it.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;

@@ -2,7 +2,6 @@
 //! different base, updated from that base, given documents, moved through the
 //! stages, and reprovisioned. `workstream_lifecycle` covers create → archive →
 //! restore → purge; these are the edits in between.
-#![cfg(unix)]
 
 use std::path::Path;
 

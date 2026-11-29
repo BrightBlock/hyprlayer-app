@@ -1,7 +1,7 @@
 //! A link that goes silent without closing is noticed on both ends within
 //! `NOTICED_WITHIN`, while an idle link, a slow and busy one, and a client
 //! from before the heartbeat all stay connected past that deadline.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};

@@ -10,7 +10,6 @@ pub mod flows;
 pub mod goal_stub;
 mod journey;
 pub mod link;
-#[cfg(unix)]
 pub mod proxy;
 mod sandbox;
 mod server;

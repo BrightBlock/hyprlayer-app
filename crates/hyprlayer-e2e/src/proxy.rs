@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{UnixListener, UnixStream};
+use hyprlayer_server::socket;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
@@ -18,22 +18,22 @@ pub struct Proxy {
 }
 
 impl Proxy {
-    pub fn start(rt: &Handle, listen: &Path, upstream: PathBuf) -> Self {
-        std::fs::create_dir_all(listen.parent().expect("socket dir"))
-            .expect("create the proxy dir");
-        let listener = rt
-            .block_on(async { UnixListener::bind(listen) })
+    /// Listens where a client looks for `profile`'s server, as the server itself would.
+    pub fn start(rt: &Handle, profile: &Path, upstream: PathBuf) -> Self {
+        std::fs::create_dir_all(profile).expect("create the proxy dir");
+        let mut listener = rt
+            .block_on(async { socket::Listener::bind(profile) })
             .expect("bind the proxy socket");
         let stalled = Arc::new(AtomicBool::new(false));
         let (cut, cuts) = watch::channel(false);
         let pipes = stalled.clone();
         rt.spawn(async move {
-            while let Ok((down, _)) = listener.accept().await {
+            while let Ok(down) = listener.accept().await {
                 // Dropping `down`, cut or with the server down, is the refused connect the client sees.
                 if *cuts.borrow() {
                     continue;
                 }
-                if let Ok(up) = UnixStream::connect(&upstream).await {
+                if let Ok(up) = socket::connect(&upstream).await {
                     tokio::spawn(pipe(down, up, pipes.clone(), cuts.clone()));
                 }
             }
@@ -48,13 +48,13 @@ impl Proxy {
 }
 
 async fn pipe(
-    down: UnixStream,
-    up: UnixStream,
+    down: impl AsyncRead + AsyncWrite,
+    up: impl AsyncRead + AsyncWrite,
     stalled: Arc<AtomicBool>,
     mut cut: watch::Receiver<bool>,
 ) {
-    let (mut down_rd, mut down_wr) = down.into_split();
-    let (mut up_rd, mut up_wr) = up.into_split();
+    let (mut down_rd, mut down_wr) = tokio::io::split(down);
+    let (mut up_rd, mut up_wr) = tokio::io::split(up);
     let to_server = async {
         let _ = tokio::io::copy(&mut down_rd, &mut up_wr).await;
     };

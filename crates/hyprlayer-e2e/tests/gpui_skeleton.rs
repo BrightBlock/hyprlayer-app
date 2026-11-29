@@ -1,7 +1,6 @@
 //! The GPUI client's skeleton against the real server: the desktop's entities in a
 //! `TestAppContext`, attached through a proxy that can stall the server's half of the link, so
 //! the event gap and the server kill are both real. Needs `--features gpui`.
-#![cfg(unix)]
 
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -97,11 +96,7 @@ fn gpui_skeleton() {
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
 
     let proxy_dir = sandbox.root.join("proxy");
-    let proxy = Proxy::start(
-        io.handle(),
-        &hyprlayer_server::socket::bind_path(&proxy_dir),
-        sandbox.socket(),
-    );
+    let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
     let desktop_dir = sandbox.root.join("desktop");
     let paths = AppPaths {
         config: desktop_dir.join("config"),
@@ -294,14 +289,8 @@ fn gpui_skeleton() {
     j.finish();
 }
 
-/// SIGKILL, so the server writes nothing on its way out, then reap it.
 fn kill(io: &Io, server: &mut Server) -> bool {
-    let signalled = unsafe { libc::kill(server.pid() as i32, libc::SIGKILL) } == 0;
-    signalled
-        && io
-            .handle()
-            .block_on(server.exited(Duration::from_secs(10)))
-            .is_some()
+    io.handle().block_on(server.kill())
 }
 
 /// `reorder_lead_queue` emits one `LeadQueueChanged` per call from another connection, which

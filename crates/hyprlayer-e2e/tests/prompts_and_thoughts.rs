@@ -1,7 +1,6 @@
 //! Exporting and re-importing the prompt library, and committing the thoughts
 //! repository through the CLI. What these share is a round trip: whatever
 //! comes out has to go back in.
-#![cfg(unix)]
 
 use hyprlayer_core::runtime::prompts::{
     PromptExportEntry, PromptExportRequest, PromptExportSelection, PromptImportDecision,

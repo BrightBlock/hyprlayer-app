@@ -1,7 +1,7 @@
 //! A required tool installed outside the app is found on its own: nobody
 //! presses Re-detect or restarts anything, even where no focus change is ever
 //! reported (Hyprland delivers none to WebKitGTK).
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

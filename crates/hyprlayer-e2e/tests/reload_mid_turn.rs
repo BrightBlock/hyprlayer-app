@@ -1,6 +1,6 @@
 //! A client that attaches while a turn runs, as a reloaded desktop does, learns the turn is
 //! open from the attach itself: the log it replays can't say whether its last turn still runs.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

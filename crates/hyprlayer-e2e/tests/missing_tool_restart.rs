@@ -1,7 +1,7 @@
 //! The desktop leaves its server running when it quits, so a server that
 //! started before a required tool was installed stops once its last client
 //! leaves, unless work is still running on it, and the next one finds the tool.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::time::Duration;

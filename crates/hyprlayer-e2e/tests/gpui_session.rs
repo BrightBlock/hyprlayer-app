@@ -4,7 +4,7 @@
 //! session model in a `TestAppContext`, attached through a proxy that can cut its link. At each
 //! rest the model's items, and the rows its transcript painted, are checked against an
 //! independent fold of the whole log read by a second client. Needs `--features gpui`.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -737,11 +737,7 @@ fn gpui_session() {
     });
 
     let proxy_dir = sandbox.root.join("proxy");
-    let proxy = Proxy::start(
-        io.handle(),
-        &hyprlayer_server::socket::bind_path(&proxy_dir),
-        sandbox.socket(),
-    );
+    let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
     let desktop_dir = sandbox.root.join("desktop");
     let paths = AppPaths {
         config: desktop_dir.join("config"),

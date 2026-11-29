@@ -2,7 +2,6 @@
 //! stage, unstage, discard, diff both sides, commit, and read a commit back.
 //! `workstream_lifecycle` proves a worktree exists; this drives what happens
 //! inside one, including the destructive paths nothing else covers.
-#![cfg(unix)]
 
 use std::path::Path;
 

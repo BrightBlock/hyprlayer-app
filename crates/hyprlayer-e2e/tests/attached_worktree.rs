@@ -1,7 +1,6 @@
 //! A worktree made outside the app (another instance, or plain `git`) opened
 //! as a workstream: offered by the branch list, attached without running
 //! Setup, and left on disk through archive, restore and purge.
-#![cfg(unix)]
 
 use std::path::Path;
 

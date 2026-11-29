@@ -3,7 +3,7 @@
 //! other engines with the skill named in prose.
 //!
 //! The engines are `agent_stub`'s PTY claude; nothing here covers the real binaries.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts in a PTY
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
