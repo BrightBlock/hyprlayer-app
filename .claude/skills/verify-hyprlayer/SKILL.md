@@ -172,15 +172,18 @@ drive '{"op":"state"}' '{"op":"ids"}'
 - Linux (Hyprland): a throwaway identifier's window class is `Hyprlayer-Debug`, so the `hlverify` rule above routes it. `.dev` is `Hyprlayer-Dev` and the release is `Hyprlayer`. `capture` runs `grim -g` on the geometry `hyprctl clients -j` gives for the app's pid. A copy check needs `{"op":"key","keystroke":"ctrl-c","mode":"compositor","focus":true}`, because an in-app key has no input serial. `focus` moves keyboard focus, and may switch the visible workspace, to the app's window; the G1 probe focused first. Only a single modifier is proven. Both need `HYPRLAND_INSTANCE_SIGNATURE` and `WAYLAND_DISPLAY` in the app's environment.
 - Omarchy: `state.theme` reports the installed `mode`, the Omarchy theme name (`null` when following the OS), `surface` and gpui-component's `titleBar`, which match while the chrome follows. Never touch the user's own theme. On Linux, launch the client with `XDG_STATE_HOME` pointing at a throwaway dir, which `dirs::state_dir` honours when absolute. On macOS that var is ignored, so give the client `HOME=$R/chome` and use `$R/chome/Library/Application Support/omarchy` in place of `$X/omarchy`. `theme.name` must exist before launch, or nothing is watched:
   ```bash
-  X=$R/xdg-state; T=~/.local/share/omarchy/themes; mkdir -p $X/omarchy/current
+  X=$R/xdg-state; T=~/.local/share/omarchy/themes; ls $T/tokyo-night/colors.toml $T/catppuccin-latte/colors.toml
+  mkdir -p $X/omarchy/current
   echo tokyo-night > $X/omarchy/current/theme.name; ln -sfn $T/tokyo-night $X/omarchy/current/theme
   XDG_STATE_HOME=$X target/debug/hyprlayer-native --identifier ai.brightblock.hyprlayer.verify-omarchy --profile-dir $R/client --attach $R/srv/data 2> $R/client.log &
+  until [ -f $R/client/data/native-drive-socket ]; do sleep 0.5; done
   drive '{"op":"state"}'    # theme.omarchy "tokyo-night", mode "dark"
   ln -sfn $T/catppuccin-latte $X/omarchy/current/theme; echo catppuccin-latte > $X/omarchy/current/theme.name
-  sleep 3; drive '{"op":"state"}'   # within 2 s: "catppuccin-latte", mode "light", surface == titleBar
-  rm $X/omarchy/current/theme.name; sleep 3; drive '{"op":"state"}'   # omarchy null: back to the OS appearance
+  until drive '{"op":"state"}' | grep -q '"omarchy":"catppuccin-latte"'; do sleep 0.5; done   # within 2 s; mode "light", surface == titleBar
+  rm $X/omarchy/current/theme.name
+  until drive '{"op":"state"}' | grep -q '"omarchy":null'; do sleep 0.5; done   # back to the OS appearance
   ```
-  Without real themes, `crates/hyprlayer-core/tests/fixtures/omarchy/<name>` works as `$T`. Capture before and after for the PNGs.
+  If `ls` finds no `colors.toml`, set `T=$PWD/crates/hyprlayer-core/tests/fixtures/omarchy`. Capture before and after for the PNGs.
 - The repeatable version of these checks is `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`.
 
 ### Windows (`nexus-win`)
