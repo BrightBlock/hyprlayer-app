@@ -87,7 +87,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
-| `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids) and whether the window is `visible` |
+| `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, the installed `theme`) and whether the window is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `quit` | quits after answering |
@@ -158,10 +158,16 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
   display link and draws nothing, so `painted` keeps the last visible frame. `state` reports
   `visible` so a check can tell.
+- The client follows Omarchy as the Tauri app's default `system` mode does. It has no theme
+  picker, so a parsed palette always wins over the OS appearance, a palette that fails to parse
+  keeps the last one, and removing `theme.name` falls back to the OS. It polls `theme.name` and
+  `theme/colors.toml` every 2 s on the io thread, as the Tauri shell does, and re-sends the
+  terminal theme and `COLORFGBG` on a change. Only Linux honours `XDG_STATE_HOME`; macOS and
+  Windows read `omarchy/current` under the config dir.
 
 ## Open items
 
-- Omarchy theme polling and the unsupported-GPU screen are not built yet.
+- The unsupported-GPU screen is not built yet.
 - `hosts.json` is read once at launch. A host switch made in the Tauri client needs a relaunch,
   and the client cannot answer ssh prompts yet (batch only).
 - The Tauri app's quit confirmation (`settings.quit.confirm`) is not built yet.
