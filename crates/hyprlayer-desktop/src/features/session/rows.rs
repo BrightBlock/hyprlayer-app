@@ -21,7 +21,7 @@ pub const EARLIER_ITEMS: usize = 120;
 
 pub const GOAL_PROMPT: &str = "hyprlayer:goal";
 pub const REVIEW_PROMPT: &str = "hyprlayer:review";
-const INLINE_PLAN_KEY: &str = "inline";
+pub const INLINE_PLAN_KEY: &str = "inline";
 
 /// What a fold reads besides the items.
 #[derive(Clone, Copy)]
@@ -841,6 +841,18 @@ fn plan_title(key: &str, text: Option<&str>) -> String {
             tools::doc_title(key)
         }
     })
+}
+
+/// The newest plan presented or written, as `planKeyForSession` picks it.
+pub fn newest_plan(items: &[TranscriptItem]) -> Option<Plan> {
+    let mut plans = plan_revisions(items);
+    let newest = items.iter().rev().find_map(|it| match &it.kind {
+        ItemKind::Tool { tool_use_id, .. } if plans.contains_key(tool_use_id) => {
+            Some(tool_use_id.clone())
+        }
+        _ => None,
+    })?;
+    plans.remove(&newest)
 }
 
 /// `planRevisions`: the last finished write or presentation of each plan in a user turn, by

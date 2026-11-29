@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use super::composer::{Composer, ComposerEvent};
 use super::drafts::Drafts;
 use super::model::SessionModel;
+use super::ready::Ready;
 use super::rows::Plan;
 use super::transcript::{Transcript, TranscriptEvent};
 use crate::connection::Connection;
@@ -60,7 +61,16 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let cwd = row.workstream.worktree_path.clone();
-        let transcript = cx.new(|cx| Transcript::new(model.clone(), cwd, cx));
+        let ready = cx.new(|cx| {
+            Ready::new(
+                model.clone(),
+                row.workstream.clone(),
+                connection.clone(),
+                io.clone(),
+                cx,
+            )
+        });
+        let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, cwd, cx));
         let composer = cx.new(|cx| {
             Composer::new(
                 model.clone(),
@@ -109,7 +119,7 @@ impl SessionView {
     /// The model's dump, plus what the view rendered from it.
     pub fn dump(&self, cx: &gpui::App) -> Value {
         let mut dump = self.model.read(cx).dump();
-        let transcript = self.transcript.read(cx).dump();
+        let transcript = self.transcript.read(cx).dump(cx);
         if let (Some(dump), Value::Object(rendered)) = (dump.as_object_mut(), transcript) {
             dump.extend(rendered);
             dump.insert("composer".into(), self.composer.read(cx).dump(cx));

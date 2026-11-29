@@ -6,6 +6,7 @@ pub mod composer;
 pub mod drafts;
 pub mod model;
 pub mod question;
+pub mod ready;
 pub mod rows;
 pub mod store;
 pub mod sync;

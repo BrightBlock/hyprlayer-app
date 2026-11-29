@@ -22,6 +22,7 @@ use hyprlayer_ui::{code, fonts, markdown};
 use serde_json::{json, Value};
 
 use super::model::SessionModel;
+use super::ready::{self, Card, Ready};
 use super::rows::{self, Ask, Body, Built, Permission, Plan, Row, Status, Tool, User};
 use super::store::{self, QueuedMessage};
 use super::sync::SyncPhase;
@@ -39,6 +40,9 @@ impl EventEmitter<TranscriptEvent> for Transcript {}
 
 pub struct Transcript {
     model: Entity<SessionModel>,
+    ready: Entity<Ready>,
+    /// The user item the ready card sits before; `None` puts it last.
+    ready_before: Option<String>,
     cwd: String,
     store: markdown::Store,
     scroll: ScrollHandle,
@@ -57,7 +61,7 @@ pub struct Transcript {
     /// Bumped per rebuild; `painted` is the one the last frame drew.
     built_at: u64,
     painted: u64,
-    _model: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 pub fn harness_label(harness: Option<Harness>) -> &'static str {
@@ -70,10 +74,20 @@ pub fn harness_label(harness: Option<Harness>) -> &'static str {
 }
 
 impl Transcript {
-    pub fn new(model: Entity<SessionModel>, cwd: String, cx: &mut Context<Self>) -> Self {
-        let observe = cx.observe(&model, |this, _, cx| this.rebuild(cx));
+    pub fn new(
+        model: Entity<SessionModel>,
+        ready: Entity<Ready>,
+        cwd: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.observe(&model, |this, _, cx| this.rebuild(cx)),
+            cx.observe(&ready, |this, _, cx| this.place_ready(cx)),
+        ];
         let mut this = Self {
             model,
+            ready,
+            ready_before: None,
             cwd,
             store: markdown::Store::default(),
             scroll: ScrollHandle::new(),
@@ -88,7 +102,7 @@ impl Transcript {
             anchor: None,
             built_at: 0,
             painted: 0,
-            _model: observe,
+            _subscriptions: subscriptions,
         };
         this.rebuild(cx);
         this
@@ -129,6 +143,19 @@ impl Transcript {
         });
         self.built = built;
         self.built_at += 1;
+        self.place_ready(cx);
+    }
+
+    // Only with a card to place: the anchor reads every edit's input.
+    fn place_ready(&mut self, cx: &mut Context<Self>) {
+        let entry = self.model.read(cx).entry();
+        self.ready_before = match (entry, self.ready.read(cx).card()) {
+            (Some(entry), Some(_)) => {
+                let busy = store::is_busy(&entry.view);
+                ready::anchor(&entry.view.items, busy, &self.cwd).map(str::to_string)
+            }
+            _ => None,
+        };
         cx.notify();
     }
 
@@ -144,8 +171,10 @@ impl Transcript {
     }
 
     /// The rendered rows for the drive bridge and the E2E.
-    pub fn dump(&self) -> Value {
+    pub fn dump(&self, cx: &App) -> Value {
         json!({
+            "ready": self.ready.read(cx).card(),
+            "readyBefore": self.ready_before,
             "rows": self.built.rows.iter().map(|r| json!({
                 "kind": r.kind(),
                 "id": r.id,
@@ -1140,6 +1169,96 @@ impl Transcript {
     }
 }
 
+/// `ReviewCard`: the diff and notes the review holds; its Review changes and Ship open G10's review
+/// and the ship check, which this client doesn't have yet.
+fn ready_card(card: &Card, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    let stat = |label: &'static str, value: String| {
+        div()
+            .flex()
+            .items_baseline()
+            .gap(px(6.))
+            .child(div().text_color(t.ink_dim).child(label))
+            .child(div().text_color(t.ink).child(value))
+    };
+    tracked(
+        "ready",
+        div()
+            .relative()
+            .max_w(px(520.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel)
+            .px(px(12.))
+            .py(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(icon(Key::Review, Size::Sm).text_color(t.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .typed(Type::Ui)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.ink)
+                            .child("Ready for review"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .typed(Type::Meta)
+                            .child(div().text_color(t.ok).child(format!("+{}", card.additions)))
+                            .child(
+                                div()
+                                    .text_color(t.bad)
+                                    .child(format!("−{}", card.deletions)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .typed(Type::Body)
+                            .text_color(t.ink)
+                            .child(card.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(fonts::MONO)
+                            .typed(Type::Meta)
+                            .text_color(t.ink_dim)
+                            .child(format!("{} → {}", card.branch, card.base)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(20.))
+                    .typed(Type::Ui)
+                    .child(stat("Files", format!("{} changed", card.files)))
+                    .child(stat(
+                        "Notes",
+                        format!("{} · {} unresolved", card.notes, card.unresolved),
+                    )),
+            ),
+    )
+    .into_any_element()
+}
+
 /// `gapForKinds`: space above a row by what it and the row before it are.
 fn gap(prev: Option<&Row>, row: &Row) -> f32 {
     let quiet = |r: &Row| {
@@ -1381,7 +1500,20 @@ impl Render for Transcript {
         }
         let lead = children.len();
         let divider = self.divider.clone();
+        let card = self.ready.read(cx).card().cloned();
+        let before = card.as_ref().and(self.ready_before.clone());
         for (i, row) in rows.iter().enumerate() {
+            if let Some(card) = card
+                .as_ref()
+                .filter(|_| before.as_deref() == Some(row.id.as_str()))
+            {
+                children.push(
+                    div()
+                        .mt(px(16.))
+                        .child(ready_card(card, cx))
+                        .into_any_element(),
+                );
+            }
             if let Some((at, device)) = divider.as_ref().filter(|(at, _)| *at == i) {
                 let _ = at;
                 children.push(
@@ -1409,6 +1541,14 @@ impl Render for Transcript {
                 let divided = usize::from(divider.as_ref().is_some_and(|(d, _)| *d <= at));
                 self.scroll.scroll_to_top_of_item(lead + at + divided);
             }
+        }
+        if let Some(card) = card.as_ref().filter(|_| before.is_none()) {
+            children.push(
+                div()
+                    .mt(px(16.))
+                    .child(ready_card(card, cx))
+                    .into_any_element(),
+            );
         }
         self.built.rows = rows;
         self.painted = self.built_at;

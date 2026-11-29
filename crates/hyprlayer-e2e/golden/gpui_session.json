@@ -689,6 +689,55 @@
       ]
     },
     {
+      "step": "an implement turn that changed the worktree ends with the ready card",
+      "guards": [
+        {
+          "guard": "the card names the plan and the review's diff, after the turn that made it",
+          "ok": true,
+          "evidence": {
+            "title": "Ship hello",
+            "files": 1,
+            "additions": 1,
+            "deletions": 0,
+            "notes": 0,
+            "base": "main"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 3,
+            "kinds": [
+              "user",
+              "tool",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 3,
+            "kinds": [
+              "user",
+              "plan",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "shutdown",
       "guards": [
         {

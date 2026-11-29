@@ -43,6 +43,28 @@ use hyprlayer_server::streams::StreamStartOpts;
 use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
+
+/// An implement turn that presents an inline plan, edits the worktree from the shell and ends.
+const READY_STUB: &str = r##"#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id) sid="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
+while IFS= read -r line; do
+  case "$line" in
+    *control_response*) continue ;;
+  esac
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_plan","name":"ExitPlanMode","input":{"plan":"# Ship hello\\n\\n1. Append to the README"}}]},"session_id":"%s"}\n' "$sid"
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_plan","content":"approved","is_error":false}]},"session_id":"%s"}\n' "$sid"
+  printf 'ready\n' >> README.md
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_BUILT"}]},"session_id":"%s"}\n' "$sid"
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_BUILT","session_id":"%s","num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$sid"
+done
+"##;
 const ORACLE_ID: &str = "e2e-oracle";
 
 struct Run {
@@ -339,6 +361,7 @@ impl Run {
         &mut self,
         j: &mut Journey,
         ws: &str,
+        stage: Stage,
         input: &str,
         mode: Option<PermissionMode>,
     ) -> String {
@@ -347,7 +370,7 @@ impl Run {
             let (session, _prompt, _stream, events) = client
                 .start_stage_session_stream(
                     ws.to_string(),
-                    Stage::General,
+                    stage,
                     input.into(),
                     vec![],
                     StreamStartOpts {
@@ -672,7 +695,7 @@ fn gpui_session() {
 
     // session_lifecycle
     let (ws, worktree) = run.workstream(&mut j, &project, "Session work");
-    let s1 = run.start(&mut j, &ws, "E2E_PROMPT_ONE", None);
+    let s1 = run.start(&mut j, &ws, Stage::General, "E2E_PROMPT_ONE", None);
     run.worktrees.insert(s1.clone(), worktree);
     j.alias(&s1, "$SESSION_1");
 
@@ -915,7 +938,7 @@ fn gpui_session() {
     // parallel_permission_asks
     restage(&claude, claude_stubs::PARALLEL_ASKS);
     let (ws, worktree) = run.workstream(&mut j, &project, "Parallel asks");
-    let s2 = run.start(&mut j, &ws, "PARALLEL_ASKS", None);
+    let s2 = run.start(&mut j, &ws, Stage::General, "PARALLEL_ASKS", None);
     run.worktrees.insert(s2.clone(), worktree);
     j.alias(&s2, "$SESSION_2");
 
@@ -965,7 +988,13 @@ fn gpui_session() {
     // plan_mode
     restage(&claude, claude_stubs::PLAN_MODE);
     let (ws, worktree) = run.workstream(&mut j, &project, "Plan work");
-    let s3 = run.start(&mut j, &ws, "E2E_PROMPT_ONE", Some(PermissionMode::Plan));
+    let s3 = run.start(
+        &mut j,
+        &ws,
+        Stage::General,
+        "E2E_PROMPT_ONE",
+        Some(PermissionMode::Plan),
+    );
     run.worktrees.insert(s3.clone(), worktree);
     j.alias(&s3, "$SESSION_3");
 
@@ -1069,6 +1098,39 @@ fn gpui_session() {
         sent && carried && logged,
         json!({}),
     );
+
+    // ready card
+    restage(&claude, READY_STUB);
+    let (ws, worktree) = run.workstream(&mut j, &project, "Ready work");
+    let s4 = run.start(&mut j, &ws, Stage::Implement, "E2E_BUILD", None);
+    run.worktrees.insert(s4.clone(), worktree);
+    j.alias(&s4, "$SESSION_4");
+
+    j.step("an implement turn that changed the worktree ends with the ready card");
+    let (opened, _) = run.open(&s4);
+    let built = run.settle(&s4, |s| at_rest(s) && !s["ready"].is_null());
+    let card = &built.dump["session"]["ready"];
+    run.draw();
+    let shown = painted(&run.dump(), "ready");
+    j.guard(
+        "the card names the plan and the review's diff, after the turn that made it",
+        opened
+            && shown
+            && card["title"] == "Ship hello"
+            && card["files"] == 1
+            && card["additions"] == 1
+            && card["branch"].as_str().is_some_and(|b| !b.is_empty())
+            && built.dump["session"]["readyBefore"].is_null(),
+        json!({
+            "title": card["title"],
+            "files": card["files"],
+            "additions": card["additions"],
+            "deletions": card["deletions"],
+            "notes": card["notes"],
+            "base": card["base"],
+        }),
+    );
+    compare(&mut j, "ready.built", &built);
 
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
