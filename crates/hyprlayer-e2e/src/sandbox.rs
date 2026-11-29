@@ -16,9 +16,10 @@ const COMMIT_DATE: &str = "2026-01-01T00:00:00Z";
 
 const GITCONFIG: &str = "[user]\n\tname = Hyprlayer E2E\n\temail = e2e@hyprlayer.invalid\n\
 [commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n";
-/// Git for Windows refuses paths past 260 characters without it; a sandbox's worktrees nest deep.
+/// Git refuses paths past 260 characters without `longpaths`; a sandbox's worktrees nest deep.
+/// libgit2 ignores `GIT_CONFIG_NOSYSTEM`, so Git for Windows' `autocrlf = true` is overridden here.
 #[cfg(windows)]
-const GITCONFIG_WINDOWS: &str = "[core]\n\tlongpaths = true\n";
+const GITCONFIG_WINDOWS: &str = "[core]\n\tlongpaths = true\n\tautocrlf = false\n";
 
 /// A CLI that is already installed and opted out: without the full telemetry
 /// block the CLI re-enrolls a fresh install in anonymous telemetry, and without
@@ -463,8 +464,7 @@ fn find_tool(name: &str) -> PathBuf {
     dirs.into_iter()
         .map(|dir| dir.join(&file))
         .filter_map(|candidate| exact_name(candidate, &file))
-        .filter(|candidate| candidate.is_file())
-        .next()
+        .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| {
             panic!("the E2E harness needs `{name}` installed; it was not found on PATH")
         })

@@ -2,6 +2,7 @@
 //! goes quiet, its output is readable without reattaching, stopping it is
 //! observable, and the server stops tracking it. `workstream_lifecycle` covers
 //! the one-shot Setup and Archive scripts; this covers the one that stays up.
+#![cfg(unix)] // windows: its Run script is POSIX shell, and scripts run under the Windows shell
 
 use std::time::Duration;
 
