@@ -183,8 +183,8 @@ Each tab feeds its frame stream into a `FrameScreen` and paints that `ghostty-vt
 renders at the size `resized` gives; it asks for the size only with "Use this window's size"
 (`terminal_take_size`), as the Tauri `TakeSizeButton` does. Keys and mouse are encoded by
 ghostty from the client terminal's modes; plain text goes through the platform input handler so
-IME composes. Frames don't carry the program's kitty keyboard flags, so keys go out in legacy
-encoding until a server forwards them.
+IME composes. Frames carry the program's kitty keyboard flags and modifyOtherKeys, so keys go out
+in the encoding the program asked for.
 
 ## Open items
 

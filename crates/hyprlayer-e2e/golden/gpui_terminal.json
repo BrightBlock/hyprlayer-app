@@ -210,6 +210,25 @@
       ]
     },
     {
+      "step": "keys follow the program's kitty flags and modifyOtherKeys, which frames carry",
+      "guards": [
+        {
+          "guard": "Esc and Ctrl+Shift+A go out as CSI u under kitty; Ctrl+1 and Ctrl+Shift+A as CSI 27 under modifyOtherKeys 2",
+          "ok": true,
+          "evidence": {
+            "ready": [
+              true,
+              true,
+              true
+            ],
+            "kitty": "1b5b3237751b5b39373b3675",
+            "other": "1b5b32373b353b34397e1b5b32373b363b36357e",
+            "legacy": "1b5b39373b3675"
+          }
+        }
+      ]
+    },
+    {
       "step": "the link drops; on reconnect both tabs reattach from their history counts",
       "guards": [
         {

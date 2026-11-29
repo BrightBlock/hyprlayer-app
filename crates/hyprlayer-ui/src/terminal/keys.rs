@@ -89,6 +89,29 @@ pub fn types_text(t: &Terminal, k: &Keystroke) -> bool {
             .is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_control))
 }
 
+/// The key's text, which ghostty needs for Ctrl chords too (modifyOtherKeys, C0 bytes); platforms
+/// send none with Ctrl held, so it comes from the key.
+fn key_text(k: &Keystroke) -> Option<String> {
+    let typed = k
+        .key_char
+        .as_deref()
+        .filter(|c| !c.is_empty() && !c.chars().any(char::is_control));
+    if let Some(text) = typed {
+        return Some(text.to_string());
+    }
+    let mut chars = k.key.chars();
+    let c = chars
+        .next()
+        .filter(|c| k.modifiers.control && !c.is_control())?;
+    chars.next().is_none().then(|| {
+        if k.modifiers.shift {
+            c.to_uppercase().collect()
+        } else {
+            c.to_string()
+        }
+    })
+}
+
 /// A key press as the program wants it, or `None` for a key the terminal has no encoding for.
 pub fn encode_key(t: &Terminal, k: &Keystroke, repeat: bool) -> Option<Vec<u8>> {
     let code = key_code(&k.key)?;
@@ -103,12 +126,8 @@ pub fn encode_key(t: &Terminal, k: &Keystroke, repeat: bool) -> Option<Vec<u8>> 
     if let Some(c) = k.key.chars().next().filter(|_| k.key.chars().count() == 1) {
         event.set_unshifted_codepoint(c as u32);
     }
-    let text = k
-        .key_char
-        .as_deref()
-        .filter(|c| !c.chars().any(char::is_control));
-    if let Some(text) = text.filter(|_| !k.modifiers.control) {
-        event.set_utf8(text);
+    if let Some(text) = key_text(k) {
+        event.set_utf8(&text);
         if k.modifiers.shift && text != k.key {
             event.set_consumed_mods(ffi::GHOSTTY_MODS_SHIFT as u16);
         }

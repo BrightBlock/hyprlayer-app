@@ -903,6 +903,7 @@ impl TerminalView {
             "historyCount": self.link.history,
             "viewportTop": hyprlayer_ui::terminal::viewport_top(t),
             "kittyFlags": t.kitty_keyboard_flags().unwrap_or(0),
+            "modifyOtherKeys": t.modify_other_keys_enabled().unwrap_or(false),
             "mouseTracking": t.mouse_tracking_enabled().unwrap_or(false),
             "alternate": t.active_screen().ok() == Some(ActiveScreen::Alternate),
             "selection": self.selection.map(|s| s.text(t)),

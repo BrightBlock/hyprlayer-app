@@ -121,7 +121,7 @@ fn difference(tab: &Value) -> Value {
 }
 
 fn key(cx: &mut TestAppContext, window: AnyWindowHandle, keystroke: &'static str) {
-    let k = Keystroke::parse(keystroke).ok().expect("a keystroke");
+    let k = Keystroke::parse(keystroke).expect("a keystroke");
     cx.dispatch_keystroke(window, k);
 }
 
@@ -578,6 +578,71 @@ fn gpui_terminal() {
         "the preedit shows while composing, and the shell echoes the committed text",
         composing && committed,
         json!({ "composing": composing, "committed": committed, "match": difference(tab(&dump, 1)) }),
+    );
+
+    j.step("keys follow the program's kitty flags and modifyOtherKeys, which frames carry");
+    // Reads keys raw until a second's gap and prints them as hex, per mode.
+    let probe = sandbox.root.join("keys.sh");
+    std::fs::write(
+        &probe,
+        r#"read_keys() {
+  stty min 1 time 0; got=$(dd bs=64 count=1 2>/dev/null | od -An -tx1)
+  stty min 0 time 10
+  while c=$(dd bs=64 count=1 2>/dev/null | od -An -tx1); [ -n "$c" ]; do got="$got$c"; done
+  printf '%s' "$got" | tr -d ' \n'
+}
+stty raw -echo
+printf '\033[>1u'; printf 'KITTY_READY\r\n'; printf 'KITTY %s\r\n' "$(read_keys)"
+printf '\033[<u\033[>4;2m'; printf 'OTHER_READY\r\n'; printf 'OTHER %s\r\n' "$(read_keys)"
+printf '\033[>4m'; printf 'LEGACY_READY\r\n'; printf 'LEGACY %s\r\n' "$(read_keys)"
+stty sane
+"#,
+    )
+    .expect("write the key probe");
+    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+        "sh '{}'",
+        probe.display()
+    )));
+    key(&mut cx, any, paste);
+    key(&mut cx, any, "enter");
+    let mut ready = Vec::new();
+    for (banner, mode, keys) in [
+        ("KITTY_READY", (1, false), &["escape", "ctrl-shift-a"][..]),
+        ("OTHER_READY", (0, true), &["ctrl-1", "ctrl-shift-a"][..]),
+        ("LEGACY_READY", (0, false), &["ctrl-shift-a"][..]),
+    ] {
+        let (up, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+            let t = tab(d, 1);
+            shows(t, banner)
+                && t["kittyFlags"] == json!(mode.0)
+                && t["modifyOtherKeys"] == json!(mode.1)
+        });
+        ready.push(up);
+        for &k in keys {
+            key(&mut cx, any, k);
+        }
+    }
+    let (read, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t) && shows(t, "LEGACY ")
+    });
+    let heard = |label: &str| {
+        lines(tab(&dump, 1), "painted")
+            .iter()
+            .find_map(|l| l.trim().strip_prefix(label).map(str::to_string))
+            .unwrap_or_default()
+    };
+    let (kitty, other, legacy) = (heard("KITTY "), heard("OTHER "), heard("LEGACY "));
+    j.guard(
+        "Esc and Ctrl+Shift+A go out as CSI u under kitty; Ctrl+1 and Ctrl+Shift+A as CSI 27 under modifyOtherKeys 2",
+        ready.iter().all(|&r| r)
+            && read
+            // CSI 27 u, CSI 97;6 u
+            && kitty == "1b5b3237751b5b39373b3675"
+            // CSI 27;5;49 ~, CSI 27;6;65 ~
+            && other == "1b5b32373b353b34397e1b5b32373b363b36357e"
+            && !legacy.is_empty(),
+        json!({ "ready": ready, "kitty": kitty, "other": other, "legacy": legacy }),
     );
 
     j.step("the link drops; on reconnect both tabs reattach from their history counts");
