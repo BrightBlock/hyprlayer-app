@@ -116,7 +116,6 @@ pub struct User {
     /// Shown when not the general stage.
     pub stage: Option<String>,
     pub attachments: Vec<Attachment>,
-    /// A prompt card's name.
     pub prompt: Option<String>,
     /// The other device that sent it.
     pub from: Option<String>,
@@ -134,7 +133,6 @@ pub struct Tool {
     pub status: Status,
     /// The collapsed `⎿` line.
     pub line: Option<ResultLine>,
-    /// Pretty input, empty for none.
     pub input: String,
     pub skill_body: Option<String>,
     /// Shown when expanded; a Skill's result is its instructions, so it has none.
@@ -528,7 +526,6 @@ impl<'a> Fold<'a> {
         }
     }
 
-    /// A group shows its calls as tool blocks and its thinking as thinking.
     fn member(&self, item: &TranscriptItem) -> Option<Row> {
         let body = match &item.kind {
             ItemKind::Tool { .. } => Body::Tool(self.tool(item)?),

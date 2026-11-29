@@ -1,8 +1,6 @@
-//! The composer: `SessionChat.tsx`'s send box. Enter sends, or queues behind a running turn;
-//! cmd/ctrl-Enter steers into the turn's next step; Esc interrupts; Stop hands queued messages
-//! back. `/` and `@` open the slash command, prompt and file menus; files and clipboard images
-//! attach; the draft is kept per session; the sync guard holds a send until another device's turns
-//! are pulled in.
+//! The composer, `SessionChat.tsx`'s send box: Enter sends or queues behind a turn, cmd/ctrl-Enter
+//! steers, Esc interrupts, Stop hands queued messages back; `/` and `@` menus, attachments, a
+//! draft per session, and the sync guard.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -329,7 +327,6 @@ impl Composer {
         self.changed(cx);
     }
 
-    /// Text typed into the composer, as the drive bridge's `type` op does.
     pub fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| {
             s.focus(window, cx);
@@ -407,7 +404,6 @@ impl Composer {
         }
     }
 
-    /// The open menu's trigger and rows.
     fn menu(&self, cx: &App) -> Option<(Trigger, Vec<Suggestion>)> {
         let trigger = self.trigger(cx)?;
         if self.menu.dismissed.as_deref() == Some(trigger.key().as_str()) {
