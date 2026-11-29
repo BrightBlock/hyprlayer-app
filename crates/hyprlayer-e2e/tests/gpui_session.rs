@@ -1,6 +1,7 @@
 //! A chat session in the GPUI client against the real server: the stub agents of
-//! `session_lifecycle`, `parallel_permission_asks` and `plan_mode`, opened from a session row and
-//! driven through the desktop's session model in a `TestAppContext`. At each rest the model's
+//! `session_lifecycle`, `parallel_permission_asks` and `plan_mode`, and an implement turn for the
+//! ready card, opened from a session row and driven through the desktop's session model in a
+//! `TestAppContext`. At each rest the model's
 //! items, and the rows its transcript painted, are checked against an independent fold of the
 //! whole log read by a second client. Needs `--features gpui`.
 #![cfg(unix)]
