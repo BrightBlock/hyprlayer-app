@@ -3,9 +3,7 @@
 //! the event gap and the server kill are both real. Needs `--features gpui`.
 #![cfg(unix)]
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext};
@@ -17,10 +15,9 @@ use hyprlayer_desktop::drive;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::shell;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 use hyprlayer_ui::track::Tracker;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::UnixStream;
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// Past the server's 256-frame queue plus a Linux socket buffer (~208 KiB) of ~150-byte events.
@@ -28,58 +25,6 @@ const FLOOD_EVENTS: usize = 4000;
 const FLOOD_WORKERS: usize = 16;
 /// Past the pacer's 1, 2 and 5 s retries, so its next one is 15 s away.
 const PAST_PACED: Duration = Duration::from_secs(10);
-
-/// Forwards each desktop connection to the server's socket; `stalled` stops the server's half.
-struct Proxy {
-    stalled: Arc<AtomicBool>,
-}
-
-impl Proxy {
-    fn start(io: &Io, listen: &Path, upstream: PathBuf) -> Self {
-        std::fs::create_dir_all(listen.parent().expect("socket dir"))
-            .expect("create the proxy dir");
-        let listener = io
-            .handle()
-            .block_on(async { tokio::net::UnixListener::bind(listen) })
-            .expect("bind the proxy socket");
-        let stalled = Arc::new(AtomicBool::new(false));
-        let pipes = stalled.clone();
-        io.handle().spawn(async move {
-            while let Ok((down, _)) = listener.accept().await {
-                // With the server down, dropping `down` is the refused connect the desktop sees.
-                if let Ok(up) = UnixStream::connect(&upstream).await {
-                    tokio::spawn(pipe(down, up, pipes.clone()));
-                }
-            }
-        });
-        Self { stalled }
-    }
-}
-
-async fn pipe(down: UnixStream, up: UnixStream, stalled: Arc<AtomicBool>) {
-    let (mut down_rd, mut down_wr) = down.into_split();
-    let (mut up_rd, mut up_wr) = up.into_split();
-    let to_server = async {
-        let _ = tokio::io::copy(&mut down_rd, &mut up_wr).await;
-    };
-    let to_desktop = async {
-        let mut buf = vec![0u8; 16 * 1024];
-        loop {
-            while stalled.load(Relaxed) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            match up_rd.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) if down_wr.write_all(&buf[..n]).await.is_err() => break,
-                Ok(_) => {}
-            }
-        }
-    };
-    tokio::select! {
-        () = to_server => {}
-        () = to_desktop => {}
-    }
-}
 
 /// Runs the foreground until `done` holds or `within` passes, and returns the last dump. The
 /// io thread wakes GPUI tasks from outside the test thread, so this polls rather than parks.
@@ -153,7 +98,7 @@ fn gpui_skeleton() {
 
     let proxy_dir = sandbox.root.join("proxy");
     let proxy = Proxy::start(
-        &io,
+        io.handle(),
         &hyprlayer_server::socket::bind_path(&proxy_dir),
         sandbox.socket(),
     );
