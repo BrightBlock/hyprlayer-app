@@ -124,6 +124,7 @@ impl Transcript {
                 cwd: Some(&self.cwd),
             },
             harness_label: harness_label(entry.harness),
+            auth_open: store::open_auth_prompt(&entry.view),
         };
         let built = rows::build(&entry.view.items, self.built.first.as_deref(), ctx);
         self.divider = entry.divider.as_ref().and_then(|d| {
@@ -175,11 +176,13 @@ impl Transcript {
         json!({
             "ready": self.ready.read(cx).card(),
             "readyBefore": self.ready_before,
-            "rows": self.built.rows.iter().map(|r| json!({
-                "kind": r.kind(),
-                "id": r.id,
-                "text": r.summary(),
-            })).collect::<Vec<_>>(),
+            "rows": self.built.rows.iter().map(|r| {
+                let mut row = json!({ "kind": r.kind(), "id": r.id, "text": r.summary() });
+                if r.auth_prompt() {
+                    row["auth"] = json!(true);
+                }
+                row
+            }).collect::<Vec<_>>(),
             "window": {
                 "start": self.built.start,
                 "topLevel": self.built.top_level,
@@ -255,8 +258,22 @@ impl Transcript {
             Body::User(user) => self.user(id, user, cx),
             Body::GoalIteration { text } => self.goal_iteration(id, text, cx),
             Body::Assistant {
-                text, streaming, ..
-            } => self.assistant(id, text, *streaming, cx),
+                text,
+                streaming,
+                auth_prompt,
+            } => {
+                let text = self.assistant(id, text, *streaming, cx);
+                if !auth_prompt {
+                    return text;
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(text)
+                    .child(self.auth_card(id, cx))
+                    .into_any_element()
+            }
             Body::Thinking { text } => self.thinking(id, text, cx),
             Body::Skill { name, body } => self.skill(id, name, body.as_deref(), cx),
             Body::Tool(tool) => self.tool(id, tool, cx),
@@ -312,7 +329,21 @@ impl Transcript {
                 bad,
                 remedy,
                 stderr,
-            } => self.exit(id, label, *bad, remedy.as_deref(), stderr.as_deref(), cx),
+                auth_prompt,
+            } => {
+                let exit = self.exit(id, label, *bad, remedy.as_deref(), stderr.as_deref(), cx);
+                if !auth_prompt {
+                    return exit;
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(exit)
+                    .child(tracked(format!("auth:{id}"), self.auth_actions(id)))
+                    .into_any_element()
+            }
             Body::Interrupted => notice("Turn interrupted", false, cx).into_any_element(),
         }
     }
@@ -982,6 +1013,64 @@ impl Transcript {
                     )),
             )
             .into_any_element()
+    }
+
+    /// `AuthPromptCard`; GPUI has no harness settings yet, so Retry is its one action.
+    fn auth_card(&self, id: &str, cx: &Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let label = self
+            .model
+            .read(cx)
+            .entry()
+            .map(|e| harness_label(e.harness));
+        tracked(
+            format!("auth:{id}"),
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(t.warn.opacity(0.4))
+                .bg(t.warn.opacity(0.06))
+                .p(px(14.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_color(t.warn)
+                        .child(icon(Key::Lock, Size::Sm))
+                        .child(
+                            div().typed(Type::Body).text_color(t.ink).child(format!(
+                                "{} couldn't sign in",
+                                label.unwrap_or("The agent")
+                            )),
+                        ),
+                )
+                .child(self.auth_actions(id)),
+        )
+        .into_any_element()
+    }
+
+    fn auth_actions(&self, id: &str) -> gpui::Div {
+        let retry = format!("auth:{id}:retry");
+        let model = self.model.clone();
+        div()
+            .relative()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(tracked(
+                retry.clone(),
+                Button::new(SharedString::from(retry))
+                    .relative()
+                    .label("Retry")
+                    .primary()
+                    .small()
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry_auth(cx))),
+            ))
     }
 
     fn error(&mut self, id: &str, detail: &str, raw: &str, cx: &mut Context<Self>) -> AnyElement {

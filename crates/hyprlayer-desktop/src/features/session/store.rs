@@ -20,6 +20,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::SessionFrame;
 use serde::Serialize;
 
+use super::rows::{is_auth_exit, GOAL_PROMPT};
 use super::sync::{
     attributed, author_of, held_summary, route, transition, turn_author_after, turn_openers,
     Arrival, PendingTurn, Route, RouteContext, SyncEffect, SyncInput, SyncState, TurnAuthor,
@@ -300,6 +301,10 @@ pub enum Effect {
     },
     /// Drop the stream this entry no longer follows.
     Detach,
+    /// Relaunch the harness on a fresh stream, then send `resend`.
+    Restart {
+        resend: Option<QueuedMessage>,
+    },
     Send(Outgoing),
     Cancel {
         client_message_id: String,
@@ -2128,4 +2133,83 @@ pub fn polled(entry: &mut SessionEntry, reply: &SessionRev, ctx: &Ctx) -> Vec<Ef
 /// A watched session the server no longer has was deleted.
 pub fn gone(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     sync_input(entry, SyncInput::Gone, ctx)
+}
+
+/// `openAuthPrompt`: the auth prompt nothing has answered yet, with no message since and no turn
+/// running. A relaunch answers it only when it had nothing to resend (a goal's prompt).
+pub fn open_auth_prompt(view: &SessionView) -> Option<&str> {
+    if is_busy(view) {
+        return None;
+    }
+    let mut relaunched = false;
+    for it in view.items.iter().rev() {
+        match &it.kind {
+            ItemKind::User { .. } => return None,
+            ItemKind::Relaunched { .. } => relaunched = true,
+            ItemKind::Assistant {
+                auth_required: true,
+                ..
+            } => {
+                let goal = relaunched
+                    && message_stopped_by_auth(&view.items)
+                        .is_some_and(|m| m.prompt_name.as_deref() == Some(GOAL_PROMPT));
+                return (!goal).then_some(it.id.as_str());
+            }
+            ItemKind::Exit {
+                outcome: ExitOutcome::Crashed | ExitOutcome::SpawnFailed,
+                stderr_tail,
+                ..
+            } if is_auth_exit(stderr_tail) => {
+                return is_terminal(view.state).then_some(it.id.as_str());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `messageStoppedByAuth`: the message the open auth prompt stopped.
+pub fn message_stopped_by_auth(items: &[TranscriptItem]) -> Option<QueuedMessage> {
+    let mut prompted = false;
+    for it in items.iter().rev() {
+        match &it.kind {
+            ItemKind::Assistant {
+                auth_required: true,
+                ..
+            } => prompted = true,
+            ItemKind::User {
+                text,
+                attachments,
+                prompt_name,
+                ..
+            } => {
+                return prompted.then(|| {
+                    QueuedMessage::new(text.clone(), attachments.clone(), prompt_name.clone())
+                })
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `retryAfterSignIn`: relaunch so the harness reads the new login, then resend what the prompt
+/// stopped; a goal sends its own next prompt.
+pub fn retry_auth(entry: &mut SessionEntry) -> Vec<Effect> {
+    if entry.link == Link::Resuming || open_auth_prompt(&entry.view).is_none() {
+        return Vec::new();
+    }
+    let resend = message_stopped_by_auth(&entry.view.items)
+        .filter(|m| m.prompt_name.as_deref() != Some(GOAL_PROMPT));
+    let mut effects = Vec::new();
+    // Its exit would land on the restarted view.
+    if entry.link == Link::Attached {
+        effects.push(Effect::Detach);
+    }
+    entry.link = Link::Resuming;
+    entry.live = true;
+    entry.auto_allow.clear();
+    entry.view.state = SessionState::Starting;
+    effects.push(Effect::Restart { resend });
+    effects
 }

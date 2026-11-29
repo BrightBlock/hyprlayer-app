@@ -64,6 +64,7 @@ enum Msg {
     Opened(Result<Opened, WireError>),
     Read(ReadFor, Result<Fetched, WireError>),
     Attached(u8, Result<Attach, WireError>),
+    Restarted(Option<QueuedMessage>, Result<Attach, WireError>),
     Frame(u64, SessionFrame),
     /// The stream ended with no `Exited`: the connection dropped.
     Ended(u64),
@@ -281,6 +282,11 @@ impl SessionModel {
         self.step(cx, store::pull_now);
     }
 
+    /// The sign-in card's Retry.
+    pub fn retry_auth(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, |e, _| store::retry_auth(e));
+    }
+
     /// The whole log again, attached anew if the server still runs it (Refresh).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.liveness(Msg::Reload, cx);
@@ -464,6 +470,21 @@ impl SessionModel {
             Msg::Attached(attempt, Err(error)) => {
                 self.step(cx, |e, ctx| store::attach_failed(e, error, attempt, ctx))
             }
+            Msg::Restarted(resend, Ok((attach, stream_id, mut events, client))) => {
+                if self.entry.is_none() {
+                    return;
+                }
+                let (replayed, drained) = received(&mut events);
+                self.pump(client, stream_id, events, drained);
+                self.step(cx, |e, ctx| store::attached(e, attach, replayed, ctx));
+                if let Some(message) = resend {
+                    self.step(cx, |e, ctx| store::send_message(e, message, false, ctx));
+                }
+            }
+            // Not attempt 1: a failed restart leaves the session idle rather than resuming it.
+            Msg::Restarted(_, Err(error)) => {
+                self.step(cx, |e, ctx| store::attach_failed(e, error, 0, ctx))
+            }
             Msg::Frame(epoch, frame) if epoch == self.epoch => {
                 self.step(cx, |e, ctx| store::dispatch(e, frame, ctx))
             }
@@ -565,6 +586,7 @@ impl SessionModel {
         match effect {
             Effect::ReadLog { fold, purpose } => self.read_log(fold, purpose, cx),
             Effect::Attach { attempt } => self.attach(attempt, cx),
+            Effect::Restart { resend } => self.restart(resend, cx),
             Effect::Detach => self.detach(),
             Effect::Send(send) => {
                 let message = send.message.clone();
@@ -733,6 +755,32 @@ impl SessionModel {
             with_meta: self.synced(cx),
             all_partials: false,
         };
+        self.open_stream(request, move |result| Msg::Attached(attempt, result), cx);
+    }
+
+    fn restart(&mut self, resend: Option<QueuedMessage>, cx: &mut Context<Self>) {
+        let Some(entry) = &self.entry else {
+            return;
+        };
+        let request = StreamRequest::RestartSession {
+            session_id: self.id.clone(),
+            model: None,
+            effort: None,
+            permission_mode: entry.permission_mode,
+            echo_user_messages: true,
+            with_meta: self.synced(cx),
+            all_partials: false,
+        };
+        self.open_stream(request, move |result| Msg::Restarted(resend, result), cx);
+    }
+
+    fn open_stream(
+        &self,
+        request: StreamRequest,
+        done: impl FnOnce(Result<Attach, WireError>) -> Msg + Send + 'static,
+        cx: &Context<Self>,
+    ) {
+        let command = request.command();
         self.rpc(
             cx,
             move |client| async move {
@@ -745,9 +793,9 @@ impl SessionModel {
                 } = response
                 else {
                     let _ = client.cancel_stream(stream_id).await;
-                    return Err(WireError::protocol(
-                        "resume_session was answered with another command's response",
-                    ));
+                    return Err(WireError::protocol(format!(
+                        "{command} was answered with another command's response"
+                    )));
                 };
                 let attached = Attached {
                     harness: session.harness,
@@ -756,7 +804,7 @@ impl SessionModel {
                 };
                 Ok((attached, stream_id, events, client))
             },
-            move |result| Msg::Attached(attempt, result),
+            done,
         );
     }
 

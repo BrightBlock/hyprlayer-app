@@ -31,6 +31,8 @@ pub struct Ctx<'a> {
     pub busy: bool,
     pub naming: Naming<'a>,
     pub harness_label: &'a str,
+    /// The item whose auth prompt is open (`store::open_auth_prompt`).
+    pub auth_open: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -56,7 +58,8 @@ pub enum Body {
     Assistant {
         text: String,
         streaming: bool,
-        auth_required: bool,
+        /// The sign-in card shows under it.
+        auth_prompt: bool,
     },
     Thinking {
         text: String,
@@ -105,6 +108,7 @@ pub enum Body {
         bad: bool,
         remedy: Option<String>,
         stderr: Option<String>,
+        auth_prompt: bool,
     },
     Interrupted,
 }
@@ -227,6 +231,20 @@ impl Row {
             Body::Exit { .. } => "exit",
             Body::Interrupted => "interrupted",
         }
+    }
+
+    /// The sign-in card shows on this row.
+    pub fn auth_prompt(&self) -> bool {
+        matches!(
+            self.body,
+            Body::Assistant {
+                auth_prompt: true,
+                ..
+            } | Body::Exit {
+                auth_prompt: true,
+                ..
+            }
+        )
     }
 
     /// One line of what the row says, for the drive bridge's `state`.
@@ -633,14 +651,11 @@ impl<'a> Fold<'a> {
                 }
             }
             ItemKind::Assistant {
-                text,
-                streaming,
-                auth_required,
-                ..
+                text, streaming, ..
             } => Body::Assistant {
                 text: text.clone(),
                 streaming: *streaming,
-                auth_required: *auth_required,
+                auth_prompt: self.ctx.auth_open == Some(item.id.as_str()),
             },
             ItemKind::Thinking { text, .. } => Body::Thinking { text: text.clone() },
             ItemKind::Skill { name, body, .. } => Body::Skill {
@@ -758,6 +773,7 @@ impl<'a> Fold<'a> {
                     bad,
                     stderr: (bad && remedy.is_none() && !stderr_tail.is_empty())
                         .then(|| stderr_tail.clone()),
+                    auth_prompt: remedy.is_some() && self.ctx.auth_open == Some(item.id.as_str()),
                     remedy,
                 }
             }
@@ -787,7 +803,7 @@ pub fn exit_label(outcome: ExitOutcome) -> &'static str {
     }
 }
 
-fn is_auth_exit(stderr: &str) -> bool {
+pub fn is_auth_exit(stderr: &str) -> bool {
     static AUTH: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)/login\b|not logged in|unauthor").expect("a valid pattern")
     });
