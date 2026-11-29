@@ -148,25 +148,42 @@ pub fn command(id: &str) -> Option<&'static Command> {
 
 /// A `chord.ts` chord as a GPUI keystroke: `mod` is cmd on macOS and ctrl elsewhere.
 pub fn keystroke(chord: &str, mac: bool) -> String {
-    chord
-        .split('+')
-        .map(|part| match part {
+    let parts: Vec<&str> = chord.split('+').collect();
+    let (key, mods) = parts.split_last().expect("a chord names a key");
+    // macOS reports shift+punctuation as the shifted character with shift cleared.
+    let shifted = match *key {
+        "backslash" => Some("|"),
+        "bracketleft" => Some("{"),
+        "bracketright" => Some("}"),
+        "equal" => Some("+"),
+        "minus" => Some("_"),
+        "0" => Some(")"),
+        _ => None,
+    }
+    .filter(|_| mac && mods.contains(&"shift"));
+    let key = shifted.unwrap_or(match *key {
+        "comma" => ",",
+        "period" => ".",
+        "slash" => "/",
+        "backslash" => "\\",
+        "bracketleft" => "[",
+        "bracketright" => "]",
+        "semicolon" => ";",
+        "quote" => "'",
+        "backquote" => "`",
+        "minus" => "-",
+        "equal" => "=",
+        other => other,
+    });
+    mods.iter()
+        .filter(|m| shifted.is_none() || **m != "shift")
+        .map(|m| match *m {
             "mod" if mac => "cmd",
             "mod" => "ctrl",
             "meta" => "cmd",
-            "comma" => ",",
-            "period" => ".",
-            "slash" => "/",
-            "backslash" => "\\",
-            "bracketleft" => "[",
-            "bracketright" => "]",
-            "semicolon" => ";",
-            "quote" => "'",
-            "backquote" => "`",
-            "minus" => "-",
-            "equal" => "=",
             other => other,
         })
+        .chain([key])
         .collect::<Vec<_>>()
         .join("-")
 }

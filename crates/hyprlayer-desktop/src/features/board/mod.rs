@@ -94,6 +94,23 @@ pub fn column_of(view: &WorkstreamView, waiting: bool) -> Column {
 
 const MERGED_VISIBLE: usize = 2;
 
+/// Its parent links loop back to it, so no ancestor can host its card.
+fn in_cycle(w: &WorkstreamView, list: &[WorkstreamView]) -> bool {
+    let mut seen = vec![w.item.id.as_str()];
+    let mut next = w.item.parent_workstream_id.as_deref();
+    while let Some(id) = next {
+        if seen.contains(&id) {
+            return true;
+        }
+        seen.push(id);
+        next = list
+            .iter()
+            .find(|o| o.item.id == id)
+            .and_then(|o| o.item.parent_workstream_id.as_deref());
+    }
+    false
+}
+
 /// `triageKeyOf` over the workstream's live sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Triage {
@@ -139,11 +156,11 @@ impl Triage {
 }
 
 fn merged_today(archived: &[ArchivedWorkstreamView], project: &str) -> Vec<ArchivedWorkstreamView> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as f64)
-        .unwrap_or_default();
-    let start = now - now % 86_400_000.0;
+    use chrono::{Local, TimeZone as _};
+    let midnight = Local::now().date_naive().and_hms_opt(0, 0, 0);
+    let start = midnight
+        .and_then(|m| Local.from_local_datetime(&m).earliest())
+        .map_or(0.0, |m| m.timestamp_millis() as f64);
     let mut out: Vec<ArchivedWorkstreamView> = archived
         .iter()
         .filter(|a| a.item.project_path == project)
@@ -190,6 +207,7 @@ impl Navigation {
                 .item
                 .parent_workstream_id
                 .as_ref()
+                .filter(|p| **p != w.item.id && !in_cycle(w, &list))
                 .and_then(|p| list.iter().find(|o| &o.item.id == p));
             if parent.is_some_and(|p| col(p) == col(w)) {
                 continue;
@@ -221,7 +239,13 @@ impl Navigation {
             .into_iter()
             .filter(|c| c.item.parent_workstream_id.as_deref() == Some(id.as_str()))
             .count();
-        let pr = w.item.observed_pr.map(|p| p.number).or(w.item.pr_number);
+        // `prNumberOf`: a closed PR's number gives way to the attached one.
+        let pr = w
+            .item
+            .observed_pr
+            .filter(|p| p.state != PrState::Closed)
+            .map(|p| p.number)
+            .or(w.item.pr_number);
         tracked(
             key.clone(),
             div()

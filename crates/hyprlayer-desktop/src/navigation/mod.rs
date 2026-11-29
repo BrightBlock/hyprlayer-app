@@ -124,6 +124,8 @@ pub struct Navigation {
     pub toast: Option<Toast>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
+    pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
+    pub stage_write: Option<Task<()>>,
     focus: FocusHandle,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -193,7 +195,7 @@ impl Navigation {
         config_dir: &std::path::Path,
         cx: &mut Context<Self>,
     ) -> Self {
-        let host = connection.read(cx).target().name();
+        let host = connection.read(cx).target().profile_id();
         let store = ClientState::load(config_dir, &host, io.clone());
         let state = store.get();
         let archived = list(
@@ -245,6 +247,8 @@ impl Navigation {
             sessions_open: false,
             toast: None,
             lost_at: None,
+            pending_stage: None,
+            stage_write: None,
             focus: cx.focus_handle(),
             _tick: None,
             _subscriptions: subscriptions,
@@ -275,7 +279,9 @@ impl Navigation {
             path,
         } = &self.route
         {
-            if let Some(list) = self.workstreams.read(cx).current(cx) {
+            // A read that started before a create can land without it; only a settled list counts.
+            let query = self.workstreams.read(cx);
+            if let Some(list) = query.current(cx).filter(|_| query.settled()) {
                 if !list.iter().any(|w| &w.item.id == id) {
                     self.route = Route::project(&path.clone());
                 }
@@ -325,7 +331,17 @@ impl Navigation {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(route) = self.back.pop() {
+        if let Some(mut route) = self.back.pop() {
+            // A workstream archived since shows its board instead.
+            if let Route::Project {
+                path,
+                item: Some(id),
+            } = &route
+            {
+                if self.workstream(id, cx).is_none() {
+                    route = Route::project(path);
+                }
+            }
             self.route = route;
             self.follow_project(cx);
             cx.notify();
@@ -377,6 +393,9 @@ impl Navigation {
         let Some(id) = self.route.item().map(str::to_string) else {
             return false;
         };
+        if self.workstream(&id, cx).is_none() {
+            return false;
+        }
         let mut closed = Vec::new();
         let changed = f(self.tabs(&id), &mut closed);
         for tab in closed {

@@ -51,10 +51,18 @@ impl ClientState {
     /// A missing or unreadable file starts from defaults.
     pub fn load(config_dir: &Path, host: &str, io: Io) -> Self {
         let path = config_dir.join(FILE);
-        let file = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
+        let file = match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
+                // Kept for a look rather than overwritten by the first save.
+                log::warn!(
+                    "{} is unreadable ({e}); starting from defaults",
+                    path.display()
+                );
+                let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+                File::default()
+            }),
+            Err(_) => File::default(),
+        };
         let (writes, mut rx) = unbounded_channel::<String>();
         io.handle().spawn(async move {
             while let Some(mut raw) = rx.recv().await {
@@ -62,8 +70,12 @@ impl ClientState {
                     raw = newer;
                 }
                 let path = path.clone();
+                // A crash mid-write leaves the previous file whole.
                 let written = tokio::task::spawn_blocking(move || {
-                    std::fs::write(&path, raw).map_err(|e| (path, e))
+                    let tmp = path.with_extension("json.tmp");
+                    std::fs::write(&tmp, raw)
+                        .and_then(|()| std::fs::rename(&tmp, &path))
+                        .map_err(|e| (path, e))
                 });
                 if let Ok(Err((path, e))) = written.await {
                     log::warn!("could not save {}: {e}", path.display());
@@ -78,7 +90,12 @@ impl ClientState {
     }
 
     pub fn get(&self) -> HostState {
-        self.file.hosts.get(&self.host).cloned().unwrap_or_default()
+        let mut state = self.file.hosts.get(&self.host).cloned().unwrap_or_default();
+        state.tabs = std::mem::take(&mut state.tabs)
+            .into_iter()
+            .map(|(ws, tabs)| (ws, tabs.normalized()))
+            .collect();
+        state
     }
 
     /// One writer on the io thread, which skips to the newest pending state.

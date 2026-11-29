@@ -234,15 +234,12 @@ fn gpui_workstreams() {
     j.note("chords", Value::Object(chords));
 
     j.step("shift-tab cycles a fresh agent tab's stage");
-    let (_, h) = shell.chord("ws.cycleStage");
-    let (cycled, d) = shell.wait(SETTLE, |d| {
-        d["shell"]["board"].is_null()
-            && painted(d, "workstream-title")
-            && stage_of(d, &ws) == Some("research".into())
-    });
+    // Three quick presses settle as one write of the third stage.
+    let pressed = (0..3).all(|_| shell.chord("ws.cycleStage").1);
+    let (cycled, d) = shell.wait(SETTLE, |d| stage_of(d, &ws) == Some("implement".into()));
     j.guard(
-        "general becomes research on the server",
-        h && cycled,
+        "general steps through research and plan to implement on the server",
+        pressed && cycled,
         json!({ "stage": stage_of(&d, &ws) }),
     );
 

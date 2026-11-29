@@ -237,6 +237,10 @@ impl SearchPalette {
                 None => Vec::new(),
             };
             let _ = this.update(cx, |this, cx| {
+                // An older query's reply that lands late is dropped.
+                if this.query(cx) != query {
+                    return;
+                }
                 this.docs = docs;
                 this.files = files;
                 cx.notify();

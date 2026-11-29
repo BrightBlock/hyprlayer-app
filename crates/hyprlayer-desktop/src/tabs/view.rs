@@ -114,7 +114,7 @@ impl Navigation {
                         })
                         .hover(move |s| s.text_color(t.ink))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.tabs(&ws).focus_tab(id, pane);
+                            this.tabs(&ws).focus_tab(id);
                             this.save();
                             cx.notify();
                         }))
@@ -143,7 +143,9 @@ impl Navigation {
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let tabs = this.tabs(&add_ws);
-                    tabs.focused = pane;
+                    if !tabs.focus_pane(pane) {
+                        return;
+                    }
                     let title = tabs.new_agent_title();
                     tabs.append(TabSpec::agent(title));
                     this.save();

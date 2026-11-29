@@ -401,10 +401,10 @@
       "step": "shift-tab cycles a fresh agent tab's stage",
       "guards": [
         {
-          "guard": "general becomes research on the server",
+          "guard": "general steps through research and plan to implement on the server",
           "ok": true,
           "evidence": {
-            "stage": "research"
+            "stage": "implement"
           }
         }
       ]

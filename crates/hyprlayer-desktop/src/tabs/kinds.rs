@@ -25,6 +25,8 @@ pub struct TabPlace {
     pub spec: TabSpec,
 }
 
+/// `open` runs while `Navigation` renders and `close` while it updates, so neither may update
+/// or read the `Navigation` entity.
 pub trait TabKind: 'static {
     /// Built once per open tab and kept while the tab stays open.
     fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView;

@@ -23,6 +23,8 @@ use crate::features::projects::git_chip;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::WsTabs;
 
+const STAGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// `ws.cycleStage`'s order.
 const STAGES: [Stage; 5] = [
     Stage::General,
@@ -286,24 +288,45 @@ impl Navigation {
     }
 
     pub fn cycle_stage(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.workstream(id, cx) else {
+        let Some(current) = self.shown_stage(id, cx) else {
             return;
         };
-        let at = STAGES
+        // `nextModeStage`: a stage off the cycle starts it over.
+        let stage = STAGES
             .iter()
-            .position(|s| *s == view.item.stage)
-            .unwrap_or(0);
-        let stage = STAGES[(at + 1) % STAGES.len()];
-        let id = id.to_string();
-        self.rpc(
-            move |c| async move { c.set_workstream_stage(id, stage).await },
-            |this, result, _, cx| match result {
-                Ok(()) => this.workstreams.update(cx, |q, cx| q.invalidate(cx)),
-                Err(e) => this.fail(&e, cx),
-            },
-            window,
-            cx,
-        );
+            .position(|s| *s == current)
+            .map_or(Stage::General, |at| STAGES[(at + 1) % STAGES.len()]);
+        self.pending_stage = Some((id.to_string(), stage));
+        cx.notify();
+        // `settleWorkstreamStage`: quick presses write once, the last stage.
+        self.stage_write = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(STAGE_SETTLE).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some((id, stage)) = this.pending_stage.clone() else {
+                    return;
+                };
+                this.rpc(
+                    move |c| async move { c.set_workstream_stage(id, stage).await },
+                    |this, result, _, cx| {
+                        this.pending_stage = None;
+                        match result {
+                            Ok(()) => this.workstreams.update(cx, |q, cx| q.invalidate(cx)),
+                            Err(e) => this.fail(&e, cx),
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            });
+        }));
+    }
+
+    /// The stage a press of shift-tab has picked but not yet written, else the server's.
+    fn shown_stage(&self, id: &str, cx: &gpui::App) -> Option<Stage> {
+        match &self.pending_stage {
+            Some((pending, stage)) if pending == id => Some(*stage),
+            _ => self.workstream(id, cx).map(|w| w.item.stage),
+        }
     }
 
     pub fn render_workstream(
@@ -358,7 +381,12 @@ impl Navigation {
                     .rounded(px(3.0))
                     .bg(t.panel_2)
                     .text_color(t.ink_dim)
-                    .child(view.item.stage.as_str().to_uppercase()),
+                    .child(
+                        self.shown_stage(id, cx)
+                            .unwrap_or(view.item.stage)
+                            .as_str()
+                            .to_uppercase(),
+                    ),
             )
             .children(
                 git_chip(&view).map(|c| div().typed(Type::Meta).text_color(t.ink_dim).child(c)),

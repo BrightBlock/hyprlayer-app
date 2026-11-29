@@ -107,6 +107,11 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         self.error.as_ref()
     }
 
+    /// No read is wanted or in flight.
+    pub fn settled(&self) -> bool {
+        self.read == Read::Fresh
+    }
+
     /// Reads started, so a check can tell a re-read from a value that merely survived.
     pub fn fetches(&self) -> u64 {
         self.fetches

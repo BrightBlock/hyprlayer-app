@@ -234,17 +234,29 @@ impl WsTabs {
             .find(|t| t.spec.kind == spec.kind && t.spec.key.is_some() && t.spec.key == spec.key)
             .map(|t| (t.id, t.pane));
         match found {
-            Some((id, pane)) => {
-                self.focus_tab(id, pane);
+            Some((id, _)) => {
+                self.focus_tab(id);
                 id
             }
             None => self.append(spec),
         }
     }
 
-    pub fn focus_tab(&mut self, id: u32, pane: u32) {
-        self.focused = pane;
-        self.active.insert(pane, id);
+    /// `focusShell`: the pane is the tab's own, never one from a stale frame.
+    pub fn focus_tab(&mut self, id: u32) {
+        if let Some(pane) = self.tabs.iter().find(|t| t.id == id).map(|t| t.pane) {
+            self.focused = pane;
+            self.active.insert(pane, id);
+        }
+    }
+
+    /// `setFocusedPane`: only a leaf.
+    pub fn focus_pane(&mut self, pane: u32) -> bool {
+        let leaf = self.layout.leaves().contains(&pane);
+        if leaf {
+            self.focused = pane;
+        }
+        leaf
     }
 
     /// Removes a tab; selection moves to the tab at its index, else the new last one, and an
@@ -349,8 +361,9 @@ impl WsTabs {
     /// `tab.toggleSplit` / `pane.splitDown`: a new tab in a new pane beside the focused one.
     pub fn split(&mut self, dir: Dir, spec: TabSpec) -> u32 {
         let pane = self.next_pane_id();
-        self.layout.split(self.focused, dir, pane);
-        self.focused = pane;
+        if self.layout.split(self.focused, dir, pane) {
+            self.focused = pane;
+        }
         self.append(spec)
     }
 

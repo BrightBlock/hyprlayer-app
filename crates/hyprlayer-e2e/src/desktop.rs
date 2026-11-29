@@ -111,6 +111,8 @@ impl Shell {
                 return (false, dump);
             }
             std::thread::sleep(Duration::from_millis(50));
+            // GPUI timers (debounces, the offline ticker) run on the test's clock, not the wall's.
+            self.cx.executor().advance_clock(Duration::from_millis(50));
         }
     }
 

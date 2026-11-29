@@ -456,10 +456,15 @@ impl Navigation {
         }
         let hidden_parent = |w: &WorkstreamView, state: &crate::state::HostState| {
             let mut p = w.item.parent_workstream_id.clone();
+            let mut seen = vec![w.item.id.clone()];
             while let Some(id) = p {
                 if state.collapsed_parents.contains(&id) {
                     return true;
                 }
+                if seen.contains(&id) {
+                    return false;
+                }
+                seen.push(id.clone());
                 p = all
                     .iter()
                     .find(|o| o.item.id == id)
