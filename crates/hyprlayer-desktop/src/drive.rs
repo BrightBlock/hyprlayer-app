@@ -207,6 +207,22 @@ fn answer(
                 .is_ok();
             json!({ "ok": opened })
         }
+        // A PTY running `command`, for a check with no workstream; attach it with terminal-open.
+        "terminal-spawn" => {
+            let command = text(request, "command").unwrap_or_default().to_string();
+            let Some(client) = desktop.read(cx).connection.read(cx).client() else {
+                return Answer::Now(failed("not connected"));
+            };
+            return Answer::Later(Box::pin(async move {
+                match client.spawn_shell_terminal_stream(command, 100, 30).await {
+                    Ok((terminal, stream, _events)) => {
+                        let _ = client.cancel_stream(stream).await;
+                        json!({ "ok": true, "terminal": terminal })
+                    }
+                    Err(e) => failed(&e.message),
+                }
+            }));
+        }
         // Bytes straight to the active tab's PTY, for checks that aren't about the key path.
         "terminal-type" => {
             let text = text(request, "text").unwrap_or_default().to_string();
@@ -283,7 +299,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
         )),
     })
 }
