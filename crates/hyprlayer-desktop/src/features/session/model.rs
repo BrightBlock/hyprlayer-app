@@ -1,0 +1,1135 @@
+//! A GPUI entity per open session: it reads the log, attaches the session stream, feeds every
+//! item to the store and runs the effects the store returns on the io thread. `Watch` sends
+//! `watch_sessions` for every open session at once, since the server replaces the set.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui::{Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::session::replay::snapshot;
+use hyprlayer_client::session::transcript::{Attachment, ItemKind, TranscriptItem};
+use hyprlayer_core::models::{ClientRef, LogCursor, QuestionAnswers, SessionRev, SessionTurns};
+use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::{PermissionMode, RuntimeEvent, SessionEvent};
+use hyprlayer_proto::WireError;
+use hyprlayer_server::rpc::WatchedSession;
+use hyprlayer_server::streams::{SessionEvents, SessionFrame, StreamRequest, StreamResponse};
+use serde_json::{json, Value};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::task::JoinHandle;
+
+use super::store::{
+    self, Attached, Ctx, Effect, Fetched, Fold, Meta, Outgoing, QueuedMessage, Read, ReadFor, Revs,
+    SessionEntry, Undo,
+};
+use super::sync::SyncPhase;
+use crate::connection::{Connection, Notice};
+use crate::error::UiError;
+use crate::io::Io;
+
+const FOLD_PAGE: u32 = 2000;
+const PULL_PAGE: u32 = 200;
+const FOLD_RESTARTS: usize = 3;
+const SYNCED_FLASH: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionNotice {
+    NeedsYou,
+    /// Messages handed back to the composer; `take_returned` collects them.
+    Returned,
+}
+
+impl EventEmitter<SessionNotice> for SessionModel {}
+
+struct Stream {
+    id: u64,
+    client: Arc<RpcClient>,
+    pump: JoinHandle<()>,
+}
+
+/// The log, and the mode the server's live harness last asked for, if it runs one.
+type Opened = (Read, Option<Option<PermissionMode>>);
+type Attach = (Attached, u64, SessionEvents, Arc<RpcClient>);
+
+enum Msg {
+    Opened(Result<Opened, WireError>),
+    Read(ReadFor, Result<Fetched, WireError>),
+    Attached(u8, Result<Attach, WireError>),
+    Frame(u64, SessionFrame),
+    /// The stream ended with no `Exited`: the connection dropped.
+    Ended(u64),
+    Page(Result<SessionTurns, WireError>),
+    Sent(Outgoing, Result<(), WireError>),
+    Answered(Undo, Result<(), WireError>),
+    Cancelled(String, bool),
+    Withdrawn(Vec<String>),
+    StopDue,
+    Reload(Result<bool, WireError>),
+    Reattach(Result<bool, WireError>),
+    RetryDue(u64),
+    Unflash(String),
+}
+
+pub struct SessionModel {
+    id: String,
+    meta: Option<Meta>,
+    entry: Option<SessionEntry>,
+    connection: Entity<Connection>,
+    io: Io,
+    watch: Entity<Watch>,
+    self_id: String,
+    viewers: Vec<ClientRef>,
+    /// Bumped per attach and detach; frames from an older stream are dropped.
+    epoch: u64,
+    stream: Option<Stream>,
+    /// Only the latest paced retry fires.
+    retry: u64,
+    returned: Vec<QueuedMessage>,
+    error: Option<UiError>,
+    /// False once this connection's server refused a tail read.
+    tail_reads: bool,
+    tx: UnboundedSender<Msg>,
+    _drain: Task<()>,
+    _notices: Subscription,
+}
+
+fn now_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+fn mint() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+impl SessionModel {
+    /// `restoreSessionIfNeeded` for a session row: fold its log, then attach if the server runs it.
+    pub fn open(
+        row: &ActiveSession,
+        connection: Entity<Connection>,
+        io: Io,
+        watch: Entity<Watch>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (tx, mut rx) = unbounded_channel();
+        let drain = cx.spawn(async move |this, cx| {
+            while let Some(msg) = rx.recv().await {
+                if this.update(cx, |this, cx| this.handle(msg, cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        let notices = cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
+            this.notice(notice, cx)
+        });
+        let self_id = connection.read(cx).identity().client_id.clone();
+        let session = &row.session;
+        let mut this = Self {
+            id: session.id.clone(),
+            meta: Some(Meta {
+                id: session.id.clone(),
+                workstream_id: session.workstream_id.clone(),
+                stage: session.stage,
+                permission_mode: session.requested_permission_mode,
+            }),
+            entry: None,
+            connection,
+            io,
+            watch,
+            self_id,
+            viewers: Vec::new(),
+            epoch: 0,
+            stream: None,
+            retry: 0,
+            returned: Vec::new(),
+            error: None,
+            tail_reads: true,
+            tx,
+            _drain: drain,
+            _notices: notices,
+        };
+        this.read_open(cx);
+        this
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// `None` until the first read lands.
+    pub fn entry(&self) -> Option<&SessionEntry> {
+        self.entry.as_ref()
+    }
+
+    pub fn viewers(&self) -> &[ClientRef] {
+        &self.viewers
+    }
+
+    pub fn error(&self) -> Option<&UiError> {
+        self.error.as_ref()
+    }
+
+    pub fn take_returned(&mut self) -> Vec<QueuedMessage> {
+        std::mem::take(&mut self.returned)
+    }
+
+    pub fn is_auto_allowed(&self, tool_name: &str) -> bool {
+        self.entry
+            .as_ref()
+            .is_some_and(|e| store::is_auto_allowed(e, tool_name))
+    }
+
+    pub fn send_message(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        prompt_name: Option<String>,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let message = QueuedMessage::new(text, attachments, prompt_name);
+        self.step(cx, |e, ctx| store::send_message(e, message, steer, ctx));
+    }
+
+    pub fn steer_queued(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::steer_queued);
+    }
+
+    pub fn cancel_queued(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.step(cx, |e, _| store::cancel_queued_message(e, index));
+    }
+
+    pub fn note_composer_input(&mut self, draft: &str, cx: &mut Context<Self>) {
+        self.step(cx, |e, ctx| store::note_composer_input(e, draft, ctx));
+    }
+
+    pub fn respond_permission(
+        &mut self,
+        request_id: &str,
+        allow: bool,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(cx, |e, ctx| {
+            store::respond_permission(e, request_id, allow, message, ctx)
+        });
+    }
+
+    pub fn allow_for_session(&mut self, request_id: &str, tool_name: &str, cx: &mut Context<Self>) {
+        self.step(cx, |e, ctx| {
+            store::allow_for_session(e, request_id, tool_name, ctx)
+        });
+    }
+
+    pub fn answer_question(
+        &mut self,
+        request_id: &str,
+        answers: QuestionAnswers,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(cx, |e, ctx| {
+            store::answer_question(e, request_id, answers, ctx)
+        });
+    }
+
+    pub fn interrupt(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, |e, _| store::interrupt_session(e));
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::stop_session);
+    }
+
+    pub fn kill(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::kill_session);
+    }
+
+    pub fn pull_now(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::pull_now);
+    }
+
+    /// The whole log again, attached anew if the server still runs it (Refresh).
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.liveness(Msg::Reload, cx);
+    }
+
+    fn step(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
+    ) {
+        let effects = {
+            let Some(entry) = self.entry.as_mut() else {
+                return;
+            };
+            let ctx = Ctx {
+                now: now_ms(),
+                self_id: Some(&self.self_id),
+                mint: &mint,
+            };
+            f(entry, &ctx)
+        };
+        self.run(effects, cx);
+        cx.notify();
+    }
+
+    fn client(&self, cx: &Context<Self>) -> Option<Arc<RpcClient>> {
+        self.connection.read(cx).client()
+    }
+
+    fn synced(&self, cx: &Context<Self>) -> bool {
+        self.connection.read(cx).transcript_sync()
+    }
+
+    /// Runs `call` on the io thread and reports through `done`; no client fails it at once.
+    fn rpc<T, Fut>(
+        &self,
+        cx: &Context<Self>,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+        done: impl FnOnce(Result<T, WireError>) -> Msg + Send + 'static,
+    ) where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
+        let tx = self.tx.clone();
+        let Some(client) = self.client(cx) else {
+            let _ = tx.send(done(Err(WireError::disconnected())));
+            return;
+        };
+        self.io.handle().spawn(async move {
+            let _ = tx.send(done(call(client).await));
+        });
+    }
+
+    /// `rpc` with nothing to report; a call with no client is dropped.
+    fn fire<Fut>(&self, cx: &Context<Self>, call: impl FnOnce(Arc<RpcClient>) -> Fut)
+    where
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if let Some(client) = self.client(cx) {
+            self.io.handle().spawn(call(client));
+        }
+    }
+
+    fn after(&self, delay: Duration, msg: Msg) {
+        let tx = self.tx.clone();
+        self.io.handle().spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = tx.send(msg);
+        });
+    }
+
+    fn read_open(&mut self, cx: &mut Context<Self>) {
+        let (id, synced, tail) = (self.id.clone(), self.synced(cx), self.tail_reads);
+        self.rpc(
+            cx,
+            move |client| async move {
+                let (read, active) = tokio::join!(
+                    read_open(&client, &id, synced, tail),
+                    client.list_active_sessions()
+                );
+                // The server outlives the app (ADR-0009): a session it still runs is attached to.
+                let live = active
+                    .unwrap_or_else(|e| {
+                        log::warn!(
+                            "listing live sessions failed; restoring as if none were live: {}",
+                            e.message
+                        );
+                        Vec::new()
+                    })
+                    .into_iter()
+                    .find(|a| a.session.id == id)
+                    .map(|a| a.session.requested_permission_mode);
+                Ok((read?, live))
+            },
+            Msg::Opened,
+        );
+    }
+
+    fn liveness(&self, done: fn(Result<bool, WireError>) -> Msg, cx: &Context<Self>) {
+        let id = self.id.clone();
+        self.rpc(
+            cx,
+            move |client| async move {
+                let active = client.list_active_sessions().await?;
+                Ok(active.iter().any(|a| a.session.id == id))
+            },
+            done,
+        );
+    }
+
+    fn notice(&mut self, notice: &Notice, cx: &mut Context<Self>) {
+        match notice {
+            // A dropped connection ends every stream without an `Exited`.
+            Notice::Connected => {
+                self.tail_reads = true;
+                if self.entry.is_some() {
+                    self.liveness(Msg::Reattach, cx);
+                }
+            }
+            Notice::Runtime(event) => self.runtime(event, cx),
+            Notice::Lost | Notice::EventsMissed => {}
+        }
+    }
+
+    fn runtime(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        match event {
+            RuntimeEvent::SessionRevised {
+                session_id,
+                rev,
+                turns,
+                author,
+                working,
+                ..
+            } if *session_id == self.id => self.step(cx, |e, ctx| {
+                store::revised(e, *rev, turns, author.as_ref(), *working, ctx)
+            }),
+            RuntimeEvent::SessionReset {
+                session_id, rev, ..
+            } if *session_id == self.id => self.step(cx, |e, ctx| store::reset(e, *rev, ctx)),
+            RuntimeEvent::SessionViewers {
+                session_id,
+                viewers,
+            } if *session_id == self.id => {
+                self.viewers = viewers.clone();
+                cx.notify();
+            }
+            RuntimeEvent::SessionLifecycle {
+                session_id, state, ..
+            } if *session_id == self.id && self.synced(cx) => {
+                self.step(cx, |e, ctx| store::lifecycle(e, *state, ctx))
+            }
+            _ => {}
+        }
+    }
+
+    fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        match msg {
+            Msg::Opened(result) => self.opened(result, cx),
+            Msg::Read(purpose, Ok(fetched)) => {
+                self.step(cx, |e, ctx| store::read_landed(e, purpose, fetched, ctx))
+            }
+            Msg::Read(purpose, Err(error)) => {
+                self.step(cx, |e, ctx| store::read_failed(e, purpose, error, ctx))
+            }
+            Msg::Attached(_, Ok((attach, stream_id, events, client))) => {
+                if self.entry.is_none() {
+                    return;
+                }
+                self.pump(client, stream_id, events);
+                self.step(cx, |e, ctx| store::attached(e, attach, ctx));
+            }
+            Msg::Attached(attempt, Err(error)) => {
+                self.step(cx, |e, ctx| store::attach_failed(e, error, attempt, ctx))
+            }
+            Msg::Frame(epoch, frame) if epoch == self.epoch => {
+                self.step(cx, |e, ctx| store::dispatch(e, frame, ctx))
+            }
+            Msg::Ended(epoch) if epoch == self.epoch => {
+                log::info!("session {}'s stream ended before it exited", self.id);
+                self.stream = None;
+                self.step(cx, |e, _| {
+                    store::stream_lost(e);
+                    Vec::new()
+                });
+            }
+            Msg::Frame(..) | Msg::Ended(_) => {}
+            Msg::Page(Ok(page)) => self.step(cx, |e, ctx| store::pull_page(e, page, ctx)),
+            Msg::Page(Err(error)) => self.step(cx, |e, ctx| store::pull_failed(e, error, ctx)),
+            Msg::Sent(_, Ok(())) => {}
+            Msg::Sent(send, Err(error)) => {
+                self.step(cx, |e, ctx| store::send_failed(e, send, error, ctx))
+            }
+            Msg::Answered(_, Ok(())) => {}
+            Msg::Answered(undo, Err(error)) => {
+                self.fail(error);
+                self.step(cx, |e, ctx| {
+                    store::reopen_ask(e, undo, ctx);
+                    Vec::new()
+                });
+            }
+            Msg::Cancelled(id, withdrawn) => self.step(cx, |e, _| {
+                store::cancelled(e, &id, withdrawn);
+                Vec::new()
+            }),
+            Msg::Withdrawn(taken) => self.step(cx, |e, ctx| store::withdrawn(e, &taken, ctx)),
+            Msg::StopDue => self.step(cx, store::stop_check),
+            Msg::Reload(Ok(live)) => self.step(cx, |e, _| store::reload(e, live)),
+            Msg::Reload(Err(error)) => self.step(cx, |e, ctx| store::reload_failed(e, error, ctx)),
+            Msg::Reattach(Ok(live)) => self.step(cx, |e, _| store::resync(e, live, true)),
+            Msg::Reattach(Err(error)) => {
+                log::warn!(
+                    "reattaching {} after a reconnect failed: {}",
+                    self.id,
+                    error.message
+                )
+            }
+            Msg::RetryDue(retry) if retry == self.retry => self.step(cx, store::retry_due),
+            Msg::RetryDue(_) => {}
+            Msg::Unflash(device) => self.step(cx, |e, _| {
+                store::unflash(e, &device);
+                Vec::new()
+            }),
+        }
+    }
+
+    fn opened(&mut self, result: Result<Opened, WireError>, cx: &mut Context<Self>) {
+        let Some(mut meta) = self.meta.take() else {
+            return;
+        };
+        let (read, live) = match result {
+            Ok(opened) => opened,
+            Err(error) => {
+                log::error!("restoring {} failed: {}", self.id, error.message);
+                self.fail(error);
+                self.meta = Some(meta);
+                cx.notify();
+                return;
+            }
+        };
+        // A pick of the session's own: it relaunches in the mode it last asked for.
+        if let Some(requested) = live {
+            meta.permission_mode = requested;
+        }
+        let ctx = Ctx {
+            now: now_ms(),
+            self_id: Some(&self.self_id),
+            mint: &mint,
+        };
+        let (entry, effects) = store::restore(meta, &read, live.is_some(), &ctx);
+        self.entry = Some(entry);
+        self.watch.update(cx, |w, _| w.schedule());
+        self.run(effects, cx);
+        cx.notify();
+    }
+
+    fn fail(&mut self, error: WireError) {
+        log::warn!("session {}: {}: {}", self.id, error.code, error.message);
+        self.error = Some(error.into());
+    }
+
+    fn run(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
+        for effect in effects {
+            self.run_one(effect, cx);
+        }
+    }
+
+    fn run_one(&mut self, effect: Effect, cx: &mut Context<Self>) {
+        let id = self.id.clone();
+        match effect {
+            Effect::ReadLog { fold, purpose } => self.read_log(fold, purpose, cx),
+            Effect::Attach { attempt } => self.attach(attempt, cx),
+            Effect::Detach => self.detach(),
+            Effect::Send(send) => {
+                let message = send.message.clone();
+                let (cmid, base_rev) = (send.client_message_id.clone(), send.base_rev);
+                self.rpc(
+                    cx,
+                    move |client| async move {
+                        let docs = message.attachments.into_iter().map(|a| a.path).collect();
+                        client
+                            .send_user_message(
+                                id,
+                                message.text,
+                                docs,
+                                message.prompt_name,
+                                Some(cmid),
+                                base_rev,
+                            )
+                            .await
+                    },
+                    move |result| Msg::Sent(send, result),
+                );
+            }
+            Effect::Cancel { client_message_id } => {
+                let cmid = client_message_id.clone();
+                self.rpc(
+                    cx,
+                    move |client| async move { client.cancel_queued_message(id, cmid).await },
+                    move |result| {
+                        let withdrawn = result.unwrap_or_else(|e| {
+                            log::warn!("withdrawing a queued message failed: {}", e.message);
+                            false
+                        });
+                        Msg::Cancelled(client_message_id, withdrawn)
+                    },
+                );
+            }
+            Effect::Withdraw { client_message_ids } => self.rpc(
+                cx,
+                move |client| async move {
+                    let mut taken = Vec::new();
+                    for cmid in client_message_ids {
+                        match client.cancel_queued_message(id.clone(), cmid.clone()).await {
+                            Ok(true) => taken.push(cmid),
+                            Ok(false) => {}
+                            Err(e) => {
+                                log::warn!("withdrawing a queued message failed: {}", e.message)
+                            }
+                        }
+                    }
+                    Ok(taken)
+                },
+                |result: Result<Vec<String>, WireError>| Msg::Withdrawn(result.unwrap_or_default()),
+            ),
+            Effect::Respond {
+                request_id,
+                allow,
+                message,
+                undo,
+            } => self.rpc(
+                cx,
+                move |client| async move {
+                    client
+                        .respond_permission(id, request_id, allow, message)
+                        .await
+                },
+                move |result| Msg::Answered(undo, result),
+            ),
+            Effect::Answer {
+                request_id,
+                answers,
+                undo,
+            } => self.rpc(
+                cx,
+                move |client| async move { client.answer_question(id, request_id, answers).await },
+                move |result| Msg::Answered(undo, result),
+            ),
+            Effect::Interrupt { declines, check } => {
+                let tx = self.tx.clone();
+                self.fire(cx, move |client| async move {
+                    for decline in declines {
+                        let declined = match decline {
+                            store::Decline::Question(request_id) => {
+                                let none = QuestionAnswers::default();
+                                client.answer_question(id.clone(), request_id, none).await
+                            }
+                            store::Decline::Permission(request_id) => {
+                                client
+                                    .respond_permission(id.clone(), request_id, false, None)
+                                    .await
+                            }
+                        };
+                        if let Err(e) = declined {
+                            log::warn!("declining {id}'s open prompt failed: {}", e.message);
+                        }
+                    }
+                    if let Err(e) = client.interrupt_session(id.clone()).await {
+                        log::warn!("interrupting {id} failed: {}", e.message);
+                    }
+                    if check {
+                        tokio::time::sleep(store::STOP_ESCALATION).await;
+                        let _ = tx.send(Msg::StopDue);
+                    }
+                });
+            }
+            Effect::Kill => self.fire(cx, move |client| async move {
+                if let Err(e) = client.kill_session(id.clone()).await {
+                    log::warn!("killing {id} failed: {}", e.message);
+                }
+            }),
+            Effect::ReadPage { cursor } => self.rpc(
+                cx,
+                move |client| async move { client.list_session_turns(id, cursor, PULL_PAGE).await },
+                Msg::Page,
+            ),
+            Effect::Reload => self.liveness(Msg::Reload, cx),
+            Effect::RetryIn(delay) => {
+                self.retry += 1;
+                self.after(delay, Msg::RetryDue(self.retry));
+            }
+            Effect::Watch => self.watch.update(cx, |w, _| w.schedule()),
+            Effect::FlashSynced { device } => self.after(SYNCED_FLASH, Msg::Unflash(device)),
+            Effect::Returned(messages) => {
+                self.returned.extend(messages);
+                cx.emit(SessionNotice::Returned);
+            }
+            Effect::Failed(error) => self.fail(error),
+            Effect::NeedsYou => cx.emit(SessionNotice::NeedsYou),
+        }
+    }
+
+    fn read_log(&mut self, fold: Fold, purpose: ReadFor, cx: &mut Context<Self>) {
+        let Some(entry) = &self.entry else {
+            return;
+        };
+        let (id, synced) = (self.id.clone(), self.synced(cx));
+        let from = entry.sync.as_ref().map(|s| (entry.cursor, s.reset_rev));
+        let catch_up = (fold == Fold::CatchUp && synced).then_some(from).flatten();
+        self.rpc(
+            cx,
+            move |client| async move {
+                if let Some((cursor, reset_rev)) = catch_up {
+                    match read_turns(&client, &id, cursor, Some(reset_rev)).await {
+                        Ok(Some(read)) => return Ok(Fetched::Onto(read)),
+                        Ok(None) => {}
+                        Err(e) if e.code == "session_epoch_advanced" => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                read_whole(&client, &id, synced).await.map(Fetched::Whole)
+            },
+            move |result| Msg::Read(purpose, result),
+        );
+    }
+
+    fn attach(&mut self, attempt: u8, cx: &mut Context<Self>) {
+        let Some(entry) = &self.entry else {
+            return;
+        };
+        let request = StreamRequest::ResumeSession {
+            session_id: self.id.clone(),
+            model: None,
+            effort: None,
+            permission_mode: entry.permission_mode,
+            cursor: Some(entry.cursor),
+            echo_user_messages: true,
+            with_meta: self.synced(cx),
+            all_partials: false,
+        };
+        self.rpc(
+            cx,
+            move |client| async move {
+                let (response, stream_id, events) = client.open_session_stream(request).await?;
+                let StreamResponse::Session {
+                    session,
+                    permission_mode,
+                    turn_started_at,
+                    ..
+                } = response
+                else {
+                    let _ = client.cancel_stream(stream_id).await;
+                    return Err(WireError::protocol(
+                        "resume_session was answered with another command's response",
+                    ));
+                };
+                let attached = Attached {
+                    harness: session.harness,
+                    permission_mode,
+                    turn_started_at,
+                };
+                Ok((attached, stream_id, events, client))
+            },
+            move |result| Msg::Attached(attempt, result),
+        );
+    }
+
+    fn pump(&mut self, client: Arc<RpcClient>, stream_id: u64, mut events: SessionEvents) {
+        self.detach();
+        let (epoch, tx) = (self.epoch, self.tx.clone());
+        let pump = self.io.handle().spawn(async move {
+            while let Some(frame) = events.recv().await {
+                let exited = matches!(
+                    &frame,
+                    SessionFrame::Item(item) if matches!(item.event, SessionEvent::Exited { .. })
+                ) || matches!(&frame, SessionFrame::Bare(SessionEvent::Exited { .. }));
+                if tx.send(Msg::Frame(epoch, frame)).is_err() || exited {
+                    return;
+                }
+            }
+            let _ = tx.send(Msg::Ended(epoch));
+        });
+        self.stream = Some(Stream {
+            id: stream_id,
+            client,
+            pump,
+        });
+    }
+
+    /// Releasing also ends its server stream, which would otherwise run until the session exits.
+    fn detach(&mut self) {
+        self.epoch += 1;
+        if let Some(stream) = self.stream.take() {
+            stream.pump.abort();
+            self.io.handle().spawn(async move {
+                let _ = stream.client.cancel_stream(stream.id).await;
+            });
+        }
+    }
+
+    /// What `watch_sessions` sends for this session.
+    fn watched(&self) -> Option<WatchedSession> {
+        let entry = self.entry.as_ref()?;
+        Some(WatchedSession {
+            session_id: self.id.clone(),
+            rev: entry.sync.as_ref().map_or(0, |s| s.local_rev),
+        })
+    }
+
+    // A reply naming a revision or a turn this client hadn't heard of.
+    fn stirred(&self, reply: &SessionRev) -> bool {
+        let sync = self.entry.as_ref().and_then(|e| e.sync.as_ref());
+        let heard = sync.map_or(0, |s| s.local_rev.max(s.remote_rev));
+        reply.working
+            || reply.in_flight > 0
+            || reply.rev > heard
+            || reply.reset_rev > sync.map_or(0, |s| s.reset_rev)
+    }
+
+    fn polled(&mut self, reply: Option<&SessionRev>, cx: &mut Context<Self>) {
+        match reply {
+            Some(reply) => {
+                self.viewers = reply.viewers.clone();
+                self.step(cx, |e, ctx| store::polled(e, reply, ctx));
+            }
+            None => self.step(cx, store::gone),
+        }
+    }
+
+    /// What the drive bridge and the E2E read: the view's status, its items as `replay::snapshot`
+    /// hashes, and the sends and asks still open.
+    pub fn dump(&self) -> Value {
+        let Some(entry) = &self.entry else {
+            return json!({ "id": self.id, "state": null, "error": self.error.as_ref().map(|e| &e.message) });
+        };
+        let view = &entry.view;
+        json!({
+            "id": self.id,
+            "state": view.state.as_str(),
+            "streaming": view.streaming,
+            "live": entry.live,
+            "link": entry.link,
+            "phase": entry.sync.as_ref().map_or(SyncPhase::InSync, |s| s.phase),
+            "appliedSeq": entry.applied_seq,
+            "permissionMode": entry.permission_mode,
+            "planning": entry.planning,
+            "items": snapshot(view).items,
+            "kinds": view.items.iter().map(kind).collect::<Vec<_>>(),
+            "queued": entry.queued,
+            "returned": self.returned,
+            "pendingPermission": view.pending_permission,
+            "pendingQuestion": view.pending_question,
+            "viewers": self.viewers.iter().map(|v| &v.client_id).collect::<Vec<_>>(),
+            "error": self.error.as_ref().map(|e| &e.message),
+        })
+    }
+}
+
+impl Drop for SessionModel {
+    fn drop(&mut self) {
+        self.detach();
+    }
+}
+
+/// An item's kind, as the placeholder list and the dump name it.
+pub fn kind(item: &TranscriptItem) -> &'static str {
+    match item.kind {
+        ItemKind::User { .. } => "user",
+        ItemKind::Assistant { .. } => "assistant",
+        ItemKind::Thinking { .. } => "thinking",
+        ItemKind::Skill { .. } => "skill",
+        ItemKind::Tool { .. } => "tool",
+        ItemKind::Permission { .. } => "permission",
+        ItemKind::Error { .. } => "error",
+        ItemKind::Compact { .. } => "compact",
+        ItemKind::QueuedCommand { .. } => "queuedCommand",
+        ItemKind::TaskUpdate { .. } => "taskUpdate",
+        ItemKind::NativeContinuation { .. } => "nativeContinuation",
+        ItemKind::Relaunched { .. } => "relaunched",
+        ItemKind::Rewound => "rewound",
+        ItemKind::Exit { .. } => "exit",
+        ItemKind::Interrupted => "interrupted",
+    }
+}
+
+fn epoch_advanced(error: &WireError) -> bool {
+    error.code == "session_epoch_advanced"
+}
+
+/// Pages forward from `from`; `None` when `reset_rev` moved off the one held (a rewind between pages).
+async fn read_turns(
+    client: &RpcClient,
+    id: &str,
+    from: LogCursor,
+    held_reset_rev: Option<u64>,
+) -> Result<Option<Read>, WireError> {
+    let mut entries = Vec::new();
+    let mut cursor = from;
+    let mut reset_rev = held_reset_rev;
+    loop {
+        let page = client
+            .list_session_turns(id.to_string(), cursor, FOLD_PAGE)
+            .await?;
+        if reset_rev.is_some_and(|held| held != page.reset_rev) {
+            return Ok(None);
+        }
+        reset_rev = Some(page.reset_rev);
+        entries.extend(page.entries);
+        cursor = page.next_cursor;
+        if page.remaining == 0 {
+            let revs = Revs {
+                rev: page.rev,
+                reset_rev: page.reset_rev,
+            };
+            return Ok(Some(Read {
+                entries,
+                cursor,
+                revs: Some(revs),
+                open: None,
+            }));
+        }
+    }
+}
+
+/// `readLog`: the whole log, forward; with sync it carries the rev it read up to.
+async fn read_whole(client: &RpcClient, id: &str, synced: bool) -> Result<Read, WireError> {
+    if !synced {
+        let entries = client.get_session_log(id.to_string()).await?;
+        let cursor = entries
+            .last()
+            .map_or(LogCursor::Empty, |row| LogCursor::After {
+                seq: row.seq,
+                created_at: row.created_at,
+            });
+        return Ok(Read {
+            entries,
+            cursor,
+            revs: None,
+            open: None,
+        });
+    }
+    for attempt in 1..=FOLD_RESTARTS {
+        match read_turns(client, id, LogCursor::Empty, None).await {
+            Ok(Some(read)) => return Ok(read),
+            Ok(None) => {}
+            Err(e) if attempt < FOLD_RESTARTS && epoch_advanced(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(WireError::internal(format!(
+        "{id} kept rewinding while its log was read"
+    )))
+}
+
+/// The open's read: the tail, then every older page back to the first row, so the live
+/// harness's open asks come with it. A server before tail reads is read forward.
+async fn read_open(
+    client: &RpcClient,
+    id: &str,
+    synced: bool,
+    tail_reads: bool,
+) -> Result<Read, WireError> {
+    if !synced || !tail_reads {
+        return read_whole(client, id, synced).await;
+    }
+    for attempt in 1..=FOLD_RESTARTS {
+        match read_back(client, id).await {
+            Ok(Some(read)) => return Ok(read),
+            Ok(None) => {}
+            Err(e)
+                if matches!(
+                    e.code.as_str(),
+                    "unsupported_command" | "unreadable_request"
+                ) =>
+            {
+                return read_whole(client, id, synced).await;
+            }
+            Err(e) if attempt < FOLD_RESTARTS && epoch_advanced(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(WireError::internal(format!(
+        "{id} kept rewinding while its log was read"
+    )))
+}
+
+async fn read_back(client: &RpcClient, id: &str) -> Result<Option<Read>, WireError> {
+    let tail = client
+        .list_session_turns(id.to_string(), LogCursor::Tail, FOLD_PAGE)
+        .await?;
+    let mut pages = vec![tail.entries];
+    let mut next = tail.prev_cursor;
+    while let Some(cursor) = next {
+        let page = client
+            .list_session_turns(id.to_string(), cursor, FOLD_PAGE)
+            .await?;
+        // A rewind cut the row it reads back from.
+        if page.reset_rev != tail.reset_rev {
+            return Ok(None);
+        }
+        next = page.prev_cursor;
+        pages.push(page.entries);
+    }
+    Ok(Some(Read {
+        entries: pages.into_iter().rev().flatten().collect(),
+        cursor: tail.next_cursor,
+        revs: Some(Revs {
+            rev: tail.rev,
+            reset_rev: tail.reset_rev,
+        }),
+        open: tail.open_request_ids,
+    }))
+}
+
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
+const POLL: Duration = Duration::from_secs(15);
+const IDLE_POLL: Duration = Duration::from_secs(60);
+
+enum Timer {
+    Schedule,
+    Every(Duration),
+}
+
+/// `syncStore`'s watch: one `watch_sessions` per connection for every open session, debounced,
+/// then polled; the server counts this client a viewer of each.
+pub struct Watch {
+    connection: Entity<Connection>,
+    io: Io,
+    models: Vec<WeakEntity<SessionModel>>,
+    /// The server replaces a connection's watched set, so an empty one goes out once to clear it.
+    serving: bool,
+    every: Duration,
+    timer: UnboundedSender<Timer>,
+    sends: u64,
+    _drain: Task<()>,
+    _notices: Subscription,
+}
+
+impl Watch {
+    pub fn new(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
+        let (timer, timers) = unbounded_channel();
+        let (tick, mut ticks) = unbounded_channel::<()>();
+        io.handle().spawn(clock(timers, tick));
+        let drain = cx.spawn(async move |this, cx| {
+            while ticks.recv().await.is_some() {
+                if this.update(cx, |this, cx| this.send(cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        let notices = cx.subscribe(&connection, |this, _, notice: &Notice, _| match notice {
+            // A new connection starts with nothing watched.
+            Notice::Connected => {
+                this.serving = false;
+                this.schedule();
+            }
+            // A missed `SessionRevised` is read back from the server's rev state.
+            Notice::EventsMissed => this.schedule(),
+            Notice::Lost | Notice::Runtime(_) => {}
+        });
+        Self {
+            connection,
+            io,
+            models: Vec::new(),
+            serving: false,
+            every: POLL,
+            timer,
+            sends: 0,
+            _drain: drain,
+            _notices: notices,
+        }
+    }
+
+    pub fn track(&mut self, model: &Entity<SessionModel>) {
+        self.models.retain(|m| m.upgrade().is_some());
+        self.models.push(model.downgrade());
+        self.schedule();
+    }
+
+    pub fn schedule(&mut self) {
+        self.every = POLL;
+        let _ = self.timer.send(Timer::Schedule);
+    }
+
+    /// `watch_sessions` calls sent, for a check that the poll ran.
+    pub fn sends(&self) -> u64 {
+        self.sends
+    }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
+        self.models.retain(|m| m.upgrade().is_some());
+        let models: Vec<Entity<SessionModel>> =
+            self.models.iter().filter_map(WeakEntity::upgrade).collect();
+        let sessions: Vec<WatchedSession> =
+            models.iter().filter_map(|m| m.read(cx).watched()).collect();
+        let connection = self.connection.read(cx);
+        if (sessions.is_empty() && !self.serving) || !connection.transcript_sync() {
+            return;
+        }
+        let Some(client) = connection.client() else {
+            return;
+        };
+        self.sends += 1;
+        let watched = !sessions.is_empty();
+        let ids: Vec<String> = sessions.iter().map(|s| s.session_id.clone()).collect();
+        let replies = self
+            .io
+            .spawn(async move { client.watch_sessions(sessions).await });
+        cx.spawn(async move |this, cx| {
+            let replies = match replies.await {
+                Ok(Ok(replies)) => replies,
+                Ok(Err(e)) => {
+                    log::warn!("watching sessions failed: {}", e.message);
+                    return;
+                }
+                Err(_) => return,
+            };
+            let _ = this.update(cx, |this, cx| this.replied(watched, &ids, &replies, cx));
+        })
+        .detach();
+    }
+
+    fn replied(
+        &mut self,
+        watched: bool,
+        ids: &[String],
+        replies: &[SessionRev],
+        cx: &mut Context<Self>,
+    ) {
+        self.serving = watched;
+        let models: Vec<Entity<SessionModel>> =
+            self.models.iter().filter_map(WeakEntity::upgrade).collect();
+        let stirred = replies.iter().any(|reply| {
+            models
+                .iter()
+                .find(|m| m.read(cx).id() == reply.session_id)
+                .is_some_and(|m| m.read(cx).stirred(reply))
+        });
+        self.every = if stirred {
+            POLL
+        } else {
+            (self.every * 2).min(IDLE_POLL)
+        };
+        let _ = self.timer.send(Timer::Every(self.every));
+        for model in models {
+            let id = model.read(cx).id().to_string();
+            if !ids.contains(&id) {
+                continue;
+            }
+            let reply = replies.iter().find(|r| r.session_id == id);
+            model.update(cx, |m, cx| m.polled(reply, cx));
+        }
+    }
+}
+
+/// The watch's timers run here: GPUI's test clock only moves when a test advances it.
+async fn clock(mut timers: UnboundedReceiver<Timer>, tick: UnboundedSender<()>) {
+    let mut every = POLL;
+    loop {
+        tokio::select! {
+            timer = timers.recv() => match timer {
+                None => return,
+                Some(Timer::Every(d)) => every = d,
+                Some(Timer::Schedule) => {
+                    tokio::time::sleep(WATCH_DEBOUNCE).await;
+                    while let Ok(timer) = timers.try_recv() {
+                        if let Timer::Every(d) = timer {
+                            every = d;
+                        }
+                    }
+                    if tick.send(()).is_err() {
+                        return;
+                    }
+                }
+            },
+            () = tokio::time::sleep(every) => {
+                if tick.send(()).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}

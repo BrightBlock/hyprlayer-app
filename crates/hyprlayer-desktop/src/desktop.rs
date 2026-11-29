@@ -1,10 +1,12 @@
-//! The root view: plain lists of projects, workstreams and sessions, the recovery screen while
-//! there is no server, and the state dump the drive bridge and the E2E tier read.
+//! The root view: plain lists of projects, workstreams and sessions, the session a row opens,
+//! the recovery screen while there is no server, and the state dump the drive bridge and the
+//! E2E tier read.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window,
+    div, px, App, AppContext as _, ClickEvent, Context, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
@@ -21,7 +23,9 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::session::model::{kind, SessionModel, SessionNotice, Watch};
 use crate::io::Io;
+use crate::notify;
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::recovery::Recovery;
@@ -32,10 +36,15 @@ pub struct Desktop {
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
+    /// The session a row opened; one at a time until the navigation shell (G9).
+    pub session: Option<Entity<SessionModel>>,
+    pub watch: Entity<Watch>,
+    io: Io,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
     _subscriptions: Vec<Subscription>,
+    _session: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
 }
 
@@ -101,6 +110,7 @@ impl Desktop {
             &io,
             cx,
         );
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -140,9 +150,13 @@ impl Desktop {
             projects,
             workstreams,
             sessions,
+            session: None,
+            watch,
+            io,
             appearance,
             omarchy,
             _subscriptions: subscriptions,
+            _session: Vec::new(),
             _omarchy_watch: omarchy_watch,
         }
     }
@@ -166,6 +180,69 @@ impl Desktop {
         self.restyle(cx);
     }
 
+    /// Opens the session a `sessions:<id>` row names, in place of the one open.
+    pub fn open_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.as_ref().is_some_and(|s| s.read(cx).id() == id) {
+            return;
+        }
+        let Some(row) = self
+            .sessions
+            .read(cx)
+            .current(cx)
+            .and_then(|rows| rows.iter().find(|a| a.session.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        let (connection, io, watch) =
+            (self.connection.clone(), self.io.clone(), self.watch.clone());
+        let model = cx.new(|cx| SessionModel::open(&row, connection, io, watch, cx));
+        self.watch.update(cx, |w, _| w.track(&model));
+        self._session = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&model, window, move |this, _, notice, window, cx| {
+                if *notice == SessionNotice::NeedsYou {
+                    this.needs_you(&row, window, cx);
+                }
+            }),
+        ];
+        self.session = Some(model);
+        cx.notify();
+    }
+
+    pub fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.session = None;
+        self._session.clear();
+        cx.notify();
+    }
+
+    /// `maybeNotifyTransition`: only for a session out of view.
+    fn needs_you(&self, row: &ActiveSession, window: &Window, cx: &App) {
+        if window.is_window_active() {
+            return;
+        }
+        let identifier = self.connection.read(cx).identifier().to_string();
+        let title = row.workstream.title.clone();
+        let body = format!("{} needs you", row.session.stage.as_str());
+        self.io.handle().spawn_blocking(move || {
+            if let Err(e) = notify::send(&identifier, &title, &body) {
+                log::warn!("could not post a notification: {e}");
+            }
+        });
+    }
+
+    fn session_rows(&self, cx: &App) -> Option<Rows> {
+        let entry = self.session.as_ref()?.read(cx).entry()?;
+        Some(
+            entry
+                .view
+                .items
+                .iter()
+                .map(|it| (it.id.clone(), kind(it).to_string()))
+                .collect(),
+        )
+    }
+
     fn project_rows(&self, cx: &App) -> Option<Rows> {
         let projects = self.projects.read(cx).current(cx)?;
         Some(
@@ -186,7 +263,7 @@ impl Desktop {
         )
     }
 
-    fn session_rows(&self, cx: &App) -> Option<Rows> {
+    fn active_rows(&self, cx: &App) -> Option<Rows> {
         let sessions = self.sessions.read(cx).current(cx)?;
         Some(
             sessions
@@ -233,13 +310,15 @@ impl Desktop {
             "lists": {
                 "projects": rows(self.project_rows(cx)),
                 "workstreams": rows(self.workstream_rows(cx)),
-                "sessions": rows(self.session_rows(cx)),
+                "sessions": rows(self.active_rows(cx)),
             },
             "fetches": {
                 "projects": self.projects.read(cx).fetches(),
                 "workstreams": self.workstreams.read(cx).fetches(),
                 "sessions": self.sessions.read(cx).fetches(),
             },
+            "session": self.session.as_ref().map(|s| s.read(cx).dump()),
+            "watches": self.watch.read(cx).sends(),
             "painted": painted,
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
@@ -255,7 +334,7 @@ impl Desktop {
         id: &'static str,
         title: &str,
         rows: Option<Rows>,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
         let t = tokens(cx);
         let heading = match &rows {
@@ -263,13 +342,16 @@ impl Desktop {
             None => format!("{} · …", title.to_uppercase()),
         };
         let list = rows.unwrap_or_default().into_iter().map(|(key, label)| {
-            let key = format!("{id}:{key}");
-            tracked(
-                key.clone(),
-                row(SharedString::from(key), Tier::Standard, cx)
-                    .typed(Type::Ui)
-                    .child(label),
-            )
+            let tracker = format!("{id}:{key}");
+            let mut el = row(SharedString::from(tracker.clone()), Tier::Standard, cx)
+                .typed(Type::Ui)
+                .child(label);
+            if id == "sessions" {
+                el = el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.open_session(&key, window, cx)
+                }));
+            }
+            tracked(tracker, el)
         });
         tracked(
             id,
@@ -326,7 +408,10 @@ impl Render for Desktop {
                 .flex()
                 .child(self.section("projects", "Projects", self.project_rows(cx), cx))
                 .child(self.section("workstreams", "Workstreams", self.workstream_rows(cx), cx))
-                .child(self.section("sessions", "Sessions", self.session_rows(cx), cx))
+                .child(self.section("sessions", "Sessions", self.active_rows(cx), cx))
+                .when(self.session.is_some(), |el| {
+                    el.child(self.section("session", "Session", self.session_rows(cx), cx))
+                })
                 .into_any_element(),
         };
         let label = match status {
