@@ -1,0 +1,86 @@
+//! Transcript markdown on gpui-component's TextView, styled as `MarkdownPreview`'s `.md` prose.
+//! Every painted view joins one window selection in paint order; a row gpui `list` scrolls out of
+//! view stops painting and leaves it (`tests.rs`).
+
+use std::collections::HashMap;
+
+use gpui::{px, App, AppContext as _, Entity, StyleRefinement, Styled as _};
+use gpui_component::text::{TextView, TextViewState, TextViewStyle};
+
+use crate::fonts;
+use crate::theme::tokens;
+use crate::type_scale::{Type, Typed as _};
+
+#[cfg(test)]
+mod tests;
+
+/// One parsed state per transcript item, kept while its row is unmounted and grown in place as
+/// the item streams.
+#[derive(Default)]
+pub struct Store(HashMap<String, Entity<TextViewState>>);
+
+impl Store {
+    /// The state for `id` holding `text`; text that extends the last is appended, not re-parsed.
+    pub fn sync(&mut self, id: &str, text: &str, cx: &mut App) -> Entity<TextViewState> {
+        if let Some(state) = self.0.get(id) {
+            state.update(cx, |state, cx| state.set_text(text, cx));
+            return state.clone();
+        }
+        let state = cx.new(|cx| TextViewState::markdown(text, cx));
+        self.0.insert(id.to_owned(), state.clone());
+        state
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Entity<TextViewState>> {
+        self.0.get(id)
+    }
+
+    /// Drops the states of items that left the transcript.
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.0.retain(|id, _| keep(id));
+    }
+}
+
+/// `state` as selectable transcript prose whose streamed words fade in. Links open through
+/// `cx.open_url` except the schemes markdown-it's `validateLink` refuses.
+pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
+    let t = tokens(cx);
+    let code_block = StyleRefinement::default()
+        .bg(t.panel)
+        .border_color(t.edge)
+        .rounded(px(6.))
+        .font_family(fonts::MONO)
+        .text_size(Type::Meta.size());
+    let style = TextViewStyle::default()
+        .heading_font_size(|level, _| match level {
+            1 => Type::H2.size(),
+            2 => Type::H3.size(),
+            3 => Type::Title.size(),
+            _ => Type::Body.size(),
+        })
+        .code_block(code_block)
+        .table_head(StyleRefinement::default().bg(t.panel_2))
+        .inline_code(gpui::HighlightStyle {
+            background_color: Some(t.panel_2),
+            ..Default::default()
+        });
+    TextView::new(state)
+        .style(style)
+        .typed(Type::BodyLg)
+        .selectable(true)
+        .stream_fade(true)
+        .inline_code_style(StyleRefinement::default().font_family(fonts::MONO))
+        .blockquote_style(
+            StyleRefinement::default()
+                .border_color(t.edge)
+                .text_color(t.ink_dim),
+        )
+        .link(|link, _| openable(&link.url).then(|| link.clone()))
+}
+
+fn openable(url: &str) -> bool {
+    let url = url.trim_start().to_ascii_lowercase();
+    !["javascript:", "vbscript:", "file:", "data:"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
+}

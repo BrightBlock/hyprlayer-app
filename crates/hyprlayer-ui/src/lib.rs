@@ -4,6 +4,7 @@ pub mod code;
 pub mod dialog;
 pub mod fonts;
 pub mod icon;
+pub mod markdown;
 pub mod popover;
 pub mod rows;
 pub mod theme;
