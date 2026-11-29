@@ -967,10 +967,8 @@ fn parse_review(text: &str) -> Option<Review> {
                         body: body.join("\n"),
                     },
                 );
-            } else if let Some(rest) = line.strip_prefix("  ") {
-                continuation.insert(0, rest);
             } else {
-                return None;
+                continuation.insert(0, line.strip_prefix("  ")?);
             }
             i -= 1;
         }
@@ -980,7 +978,7 @@ fn parse_review(text: &str) -> Option<Review> {
         start = i + 1;
     }
     let summary = if start > 2 {
-        if lines[start - 1] != "" || start - 1 <= 2 {
+        if !lines[start - 1].is_empty() || start - 1 <= 2 {
             return None;
         }
         Some(lines[2..start - 1].join("\n"))

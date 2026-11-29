@@ -962,7 +962,7 @@ fn png_bytes(image: &Image, svg: gpui::SvgRenderer) -> Option<Vec<u8>> {
     let size = decoded.size(0);
     let mut rgba = decoded.as_bytes(0)?.to_vec();
     // GPUI decodes to BGRA.
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let (w, h) = (
