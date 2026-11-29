@@ -2,16 +2,18 @@
 //! there is no server, and the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, px, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
+use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_models::TerminalTheme;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::rows::{row, Tier};
-use hyprlayer_ui::theme::{self, tokens, Mode};
+use hyprlayer_ui::theme::{self, tokens, Mode, Tokens};
 use hyprlayer_ui::track::{tracked, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
@@ -20,15 +22,38 @@ use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
 use crate::io::Io;
+use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::recovery::Recovery;
+use crate::terminal_theme;
 
 pub struct Desktop {
     pub connection: Entity<Connection>,
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
+    appearance: Mode,
+    /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
+    omarchy: Option<OmarchyTheme>,
     _subscriptions: Vec<Subscription>,
+    _omarchy_watch: Option<Task<()>>,
+}
+
+fn look(appearance: Mode, omarchy: Option<&OmarchyTheme>) -> (Mode, Tokens, TerminalTheme) {
+    match omarchy {
+        Some(t) => (omarchy::mode(t), omarchy::tokens(t), omarchy::terminal(t)),
+        None => (
+            appearance,
+            Tokens::for_mode(appearance),
+            terminal_theme::for_mode(appearance),
+        ),
+    }
+}
+
+fn hex(c: Hsla) -> String {
+    let c = c.to_rgb();
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
 }
 
 /// One list's rows as (tracker key, label).
@@ -47,9 +72,14 @@ fn list<T: Send + 'static>(
 
 impl Desktop {
     pub fn new(config: Config, io: Io, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mode = Mode::from_appearance(window.appearance());
-        theme::install(mode, cx);
-        let connection = cx.new(|cx| Connection::new(config, io.clone(), mode, cx));
+        let appearance = Mode::from_appearance(window.appearance());
+        let omarchy_dir = config.omarchy.clone();
+        let omarchy = omarchy_dir
+            .as_deref()
+            .and_then(|dir| omarchy::read(dir).theme);
+        let (mode, t, terminal) = look(appearance, omarchy.as_ref());
+        theme::install(mode, t, cx);
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
             fetch(|c, ()| async move { c.get_bootstrap().await.map(|b| b.projects) }),
@@ -77,10 +107,10 @@ impl Desktop {
             cx.observe(&workstreams, |_, _, cx| cx.notify()),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
-                let mode = Mode::from_appearance(window.appearance());
-                if mode != theme::mode(cx) {
-                    theme::install(mode, cx);
-                    this.connection.update(cx, |c, cx| c.set_mode(mode, cx));
+                let appearance = Mode::from_appearance(window.appearance());
+                if appearance != this.appearance {
+                    this.appearance = appearance;
+                    this.restyle(cx);
                 }
             }),
             // The user coming back is the strongest signal a retry is worth making (`reconnect.ts`).
@@ -94,14 +124,46 @@ impl Desktop {
                 });
             }),
         ];
+        let omarchy_watch = omarchy_dir.map(|dir| {
+            let mut statuses = omarchy::watch(dir, &io);
+            cx.spawn(async move |this, cx| {
+                while let Some(status) = statuses.recv().await {
+                    if this.update(cx, |this, cx| this.follow(status, cx)).is_err() {
+                        return;
+                    }
+                }
+            })
+        });
         connection.update(cx, |c, cx| c.connect(cx));
         Self {
             connection,
             projects,
             workstreams,
             sessions,
+            appearance,
+            omarchy,
             _subscriptions: subscriptions,
+            _omarchy_watch: omarchy_watch,
         }
+    }
+
+    fn restyle(&mut self, cx: &mut Context<Self>) {
+        let (mode, t, terminal) = look(self.appearance, self.omarchy.as_ref());
+        theme::install(mode, t, cx);
+        self.connection
+            .update(cx, |c, cx| c.set_terminal(terminal, cx));
+        cx.notify();
+    }
+
+    /// `refreshOmarchyTheme` for a user who never picked a theme, the only mode this client has.
+    fn follow(&mut self, status: OmarchyStatus, cx: &mut Context<Self>) {
+        self.omarchy = match (status.installed, status.theme) {
+            (false, _) => None,
+            // A palette that fails to parse, often mid-write, keeps the last one.
+            (true, None) => return,
+            (true, Some(theme)) => Some(theme),
+        };
+        self.restyle(cx);
     }
 
     fn project_rows(&self, cx: &App) -> Option<Rows> {
@@ -179,6 +241,12 @@ impl Desktop {
                 "sessions": self.sessions.read(cx).fetches(),
             },
             "painted": painted,
+            "theme": {
+                "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
+                "omarchy": self.omarchy.as_ref().map(|t| &t.name),
+                "surface": hex(tokens(cx).surface),
+                "titleBar": hex(gpui_component::Theme::global(cx).colors.title_bar),
+            },
         })
     }
 

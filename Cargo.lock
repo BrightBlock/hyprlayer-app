@@ -4149,6 +4149,7 @@ name = "hyprlayer-desktop"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "dirs 5.0.1",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",

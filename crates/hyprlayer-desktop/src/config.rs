@@ -8,7 +8,6 @@ use hyprlayer_client::hosts::{self, Target};
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::{Ssh, SshSetup};
 use hyprlayer_server::APP_IDENTIFIER;
-use hyprlayer_ui::theme::Mode;
 
 /// The Tauri dev app's identifier: both dev clients share one profile until G14 (ADR-0013).
 pub fn default_identifier() -> String {
@@ -69,6 +68,8 @@ pub struct Config {
     pub target: Target,
     /// Batch only: nothing here can answer an ssh prompt yet.
     pub ssh: Ssh,
+    /// The Omarchy state dir to follow; `main` sets it, so a test never reads the user's.
+    pub omarchy: Option<PathBuf>,
 }
 
 impl Config {
@@ -85,6 +86,7 @@ impl Config {
             identity: client_identity::load_or_create(&paths.config),
             target: target.unwrap_or_else(|| hosts::target(&paths.config)),
             ssh: Ssh::new(SshSetup::for_app(&paths.data)).batch(),
+            omarchy: None,
             identifier,
             paths,
         })
@@ -93,7 +95,7 @@ impl Config {
 
 /// The vars a daemonized server has none of on its own (ADR-0009 §7), as `attach_client` sends
 /// them. A remote target omits the two that name this machine.
-pub fn env_overlay(target: &Target, mode: Mode) -> BTreeMap<String, String> {
+pub fn env_overlay(target: &Target, dark: bool) -> BTreeMap<String, String> {
     let local = !matches!(target, Target::Remote(_));
     let mut overlay = BTreeMap::new();
     for key in ["SSH_AUTH_SOCK", "DISPLAY", "TERM", "LANG"] {
@@ -109,15 +111,12 @@ pub fn env_overlay(target: &Target, mode: Mode) -> BTreeMap<String, String> {
             overlay.insert(key, value);
         }
     }
-    overlay.extend([colorfgbg(mode)]);
+    overlay.extend([colorfgbg(dark)]);
     overlay
 }
 
 /// rxvt's "fg;bg" palette indices, which claude's "auto" theme and vim read before any OSC 11 reply.
-pub fn colorfgbg(mode: Mode) -> (String, String) {
-    let value = match mode {
-        Mode::Dark => "15;0",
-        Mode::Light => "0;15",
-    };
+pub fn colorfgbg(dark: bool) -> (String, String) {
+    let value = if dark { "15;0" } else { "0;15" };
     ("COLORFGBG".to_string(), value.to_string())
 }

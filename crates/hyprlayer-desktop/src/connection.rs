@@ -9,16 +9,15 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::supervisor::{self, Outcome};
 use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_models::TerminalTheme;
 use hyprlayer_server::client::GapPacer;
 use hyprlayer_server::events::{REVISIONS_IN_STREAM, TARGETED_EVENTS, TRANSCRIPT_SYNC};
-use hyprlayer_ui::theme::Mode;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::task::JoinHandle;
 
 use crate::config::{colorfgbg, env_overlay, Config};
 use crate::error::UiError;
 use crate::io::Io;
-use crate::terminal_theme;
 
 /// Quick at first, then settled; never gives up, as `runtime_events.rs` paces the Tauri window.
 const RECONNECT_DELAYS: [Duration; 4] = [
@@ -88,7 +87,7 @@ pub struct Connection {
     generation: u64,
     attempting: bool,
     pacer: Option<JoinHandle<()>>,
-    mode: Mode,
+    terminal: TerminalTheme,
     transcript_sync: bool,
     connects: u64,
     gaps: u64,
@@ -96,7 +95,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn new(config: Config, io: Io, mode: Mode, cx: &mut Context<Self>) -> Self {
+    pub fn new(config: Config, io: Io, terminal: TerminalTheme, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = unbounded_channel();
         let drain = cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.recv().await {
@@ -114,7 +113,7 @@ impl Connection {
             generation: 0,
             attempting: false,
             pacer: None,
-            mode,
+            terminal,
             transcript_sync: false,
             connects: 0,
             gaps: 0,
@@ -164,11 +163,11 @@ impl Connection {
         self.attempting = true;
         self.generation += 1;
         cx.notify();
-        let (generation, tx, config, mode) = (
+        let (generation, tx, config, terminal) = (
             self.generation,
             self.tx.clone(),
             self.config.clone(),
-            self.mode,
+            self.terminal,
         );
         self.io.handle().spawn(async move {
             let paths = &config.paths;
@@ -182,7 +181,7 @@ impl Connection {
             .await;
             let failed = match outcome {
                 Outcome::Connected { client, outdated } => {
-                    match attach(&client, &config, mode).await {
+                    match attach(&client, &config, terminal).await {
                         Ok(transcript_sync) => {
                             // Before the relay starts, so its `Ended` can't overtake the attach.
                             let _ = tx.send(Msg::Attached {
@@ -212,16 +211,23 @@ impl Connection {
     }
 
     /// Theme changes reach the server as `set_terminal_theme`/`set_terminal_color_scheme` do.
-    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.mode = mode;
+    pub fn set_terminal(&mut self, terminal: TerminalTheme, cx: &mut Context<Self>) {
+        if terminal == self.terminal {
+            return;
+        }
+        let flipped = terminal.dark != self.terminal.dark;
+        self.terminal = terminal;
         let Some(client) = self.client.clone() else {
             return;
         };
         self.io.handle().spawn(async move {
-            if let Err(e) = client.set_env_overlay([colorfgbg(mode)].into()).await {
-                log::warn!("could not send the colour scheme: {}", e.message);
+            if flipped {
+                let overlay = [colorfgbg(terminal.dark)].into();
+                if let Err(e) = client.set_env_overlay(overlay).await {
+                    log::warn!("could not send the colour scheme: {}", e.message);
+                }
             }
-            send_theme(&client, mode).await;
+            send_theme(&client, terminal).await;
         });
         cx.notify();
     }
@@ -345,7 +351,11 @@ fn relay(tx: &UnboundedSender<Msg>, generation: u64, client: &Arc<RpcClient>) {
 }
 
 /// What `attach_client` does in the Tauri shell, on launch and on every reconnect.
-async fn attach(client: &RpcClient, config: &Config, mode: Mode) -> Result<bool, UiError> {
+async fn attach(
+    client: &RpcClient,
+    config: &Config,
+    terminal: TerminalTheme,
+) -> Result<bool, UiError> {
     // The handshake passed but the first request did not: a build this app cannot talk to.
     if let Err(e) = client.worktree_root().await {
         if e.code == "server_disconnected" {
@@ -353,7 +363,7 @@ async fn attach(client: &RpcClient, config: &Config, mode: Mode) -> Result<bool,
         }
         log::warn!("could not fetch the worktree root: {}", e.message);
     }
-    let overlay = env_overlay(&config.target, mode);
+    let overlay = env_overlay(&config.target, terminal.dark);
     log::info!(
         "sending the server {}",
         overlay.keys().cloned().collect::<Vec<_>>().join(", ")
@@ -361,7 +371,7 @@ async fn attach(client: &RpcClient, config: &Config, mode: Mode) -> Result<bool,
     if let Err(e) = client.set_env_overlay(overlay).await {
         log::warn!("could not send the environment overlay: {}", e.message);
     }
-    send_theme(client, mode).await;
+    send_theme(client, terminal).await;
     let identity = &config.identity;
     let announced = client
         .announce_client(
@@ -392,11 +402,10 @@ async fn attach(client: &RpcClient, config: &Config, mode: Mode) -> Result<bool,
     })
 }
 
-async fn send_theme(client: &RpcClient, mode: Mode) {
+async fn send_theme(client: &RpcClient, theme: TerminalTheme) {
     if !client.server_features().screen_frames {
         return;
     }
-    let theme = terminal_theme::for_mode(mode);
     // server-compat: gated on screen_frames
     if let Err(e) = client.terminal_theme(theme).await {
         log::warn!("could not send the terminal theme: {}", e.message);

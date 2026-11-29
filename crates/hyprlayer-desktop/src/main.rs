@@ -25,11 +25,12 @@ fn main() {
         std::process::exit(1);
     }
     logging::init(&paths.log);
-    let config = Config::new(identifier, paths, launch.attach.map(Target::LocalProfile))
+    let mut config = Config::new(identifier, paths, launch.attach.map(Target::LocalProfile))
         .unwrap_or_else(|e| {
             log::error!("cannot prepare the profile dirs: {e}");
             std::process::exit(1);
         });
+    config.omarchy = hyprlayer_desktop::omarchy::current_dir();
     log::info!(
         "hyprlayer-native starting: pid {}, {}, {} build, {}/{}, protocol {}, server: {}, data {}, logs {}",
         std::process::id(),

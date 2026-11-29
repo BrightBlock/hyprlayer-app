@@ -11,6 +11,7 @@ pub mod events;
 pub mod io;
 pub mod logging;
 pub mod notify;
+pub mod omarchy;
 pub mod query;
 pub mod recovery;
 pub mod shell;

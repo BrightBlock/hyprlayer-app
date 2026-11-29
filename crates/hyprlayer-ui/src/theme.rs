@@ -115,9 +115,8 @@ impl Tokens {
 struct Current(Mode, Tokens);
 impl Global for Current {}
 
-/// Installs `mode` and points gpui-component's theme at the same tokens, so its chrome matches.
-pub fn install(mode: Mode, cx: &mut App) {
-    let t = Tokens::for_mode(mode);
+/// Installs `t` under `mode` and points gpui-component's theme at the same tokens, so its chrome matches.
+pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
     cx.set_global(Current(mode, t));
     Theme::change(
         match mode {
