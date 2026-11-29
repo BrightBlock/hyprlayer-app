@@ -3,7 +3,7 @@
 //! hears what it waits on, and the answer from any device lets the iteration end.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::collections::BTreeMap;
 use std::time::Duration;

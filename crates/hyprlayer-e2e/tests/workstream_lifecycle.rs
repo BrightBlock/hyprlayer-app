@@ -1,6 +1,6 @@
 //! Import a repository, then take one workstream through create, a terminal,
 //! a staged edit, archive, restore and purge against the real server.
-#![cfg(unix)]
+#![cfg(unix)] // windows: its Setup script and terminal run `/bin/sh`
 
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;

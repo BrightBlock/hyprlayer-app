@@ -4,7 +4,7 @@
 //! where it was cut off. A server that keeps dying on the goal pauses it.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

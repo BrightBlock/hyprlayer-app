@@ -1,7 +1,6 @@
 //! Device-local state a restart must not lose, and migrations a restart must
 //! not repeat. ADR-0008 narrows runtime migrations to run exactly once, so the
 //! ledger entry standing still across a restart is the property, not a detail.
-#![cfg(unix)]
 
 use std::path::Path;
 

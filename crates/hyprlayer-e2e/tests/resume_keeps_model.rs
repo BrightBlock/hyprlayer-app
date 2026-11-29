@@ -2,7 +2,7 @@
 //! neither: a resume after a server restart, after a switch live or while exited,
 //! and a permission-mode restart. A restart that names a model sets both, and is
 //! how a session stored on a retired model recovers.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::time::Duration;

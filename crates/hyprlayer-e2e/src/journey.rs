@@ -272,11 +272,15 @@ impl Journey {
     }
 
     fn scrub(&self, text: &str) -> String {
-        self.aliases
+        let scrubbed = self
+            .aliases
             .iter()
             .fold(text.to_string(), |acc, (literal, placeholder)| {
                 acc.replace(literal, placeholder)
-            })
+            });
+        #[cfg(windows)]
+        let scrubbed = forward_slashes_under(&scrubbed, PATH_ALIASES);
+        scrubbed
     }
 }
 
@@ -288,6 +292,31 @@ impl Drop for Journey {
             }
         }
     }
+}
+
+#[cfg(windows)]
+const PATH_ALIASES: [&str; 2] = ["$SANDBOX", "$CLI_CONFIG"];
+
+/// Goldens spell a path under the sandbox with `/`; Windows writes the rest of it with `\`.
+#[cfg(windows)]
+fn forward_slashes_under(text: &str, placeholders: [&str; 2]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((at, placeholder)) = placeholders
+        .iter()
+        .filter_map(|p| rest.find(p).map(|at| (at, *p)))
+        .min()
+    {
+        let tail = &rest[at + placeholder.len()..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || "\"'`,;:)]}".contains(c))
+            .unwrap_or(tail.len());
+        out.push_str(&rest[..at + placeholder.len()]);
+        out.push_str(&tail[..end].replace('\\', "/"));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn tagged(value: serde_json::Result<Value>, command: &str) -> Value {

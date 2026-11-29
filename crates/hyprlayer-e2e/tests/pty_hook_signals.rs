@@ -5,7 +5,7 @@
 //!
 //! The harnesses are `agent_stub`'s PTY claude and codex, which run exactly the hook commands
 //! their argv and settings name; nothing here covers the real binaries.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::time::{Duration, Instant};

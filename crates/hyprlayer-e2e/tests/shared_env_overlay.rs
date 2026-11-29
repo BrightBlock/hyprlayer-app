@@ -1,7 +1,7 @@
 //! Two clients attached to one server merge their environment overlays per
 //! key: a remote client's nonexistent `SSH_AUTH_SOCK` never replaces a working
 //! one, and every other key still takes the newest attach's value.
-#![cfg(unix)]
+#![cfg(unix)] // windows: binds a Unix-domain SSH agent socket
 
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixListener;

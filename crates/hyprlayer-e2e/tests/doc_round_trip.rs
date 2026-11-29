@@ -1,7 +1,7 @@
 //! The save contract: `split`/`compose` round-trip body and frontmatter
 //! losslessly (BOM, CRLF, malformed YAML, unknown keys), and `resolve_related`
 //! matches `related:` values by stem, path, URL and title.
-#![cfg(unix)]
+#![cfg(unix)] // windows: asserts Unix file modes
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
