@@ -1,7 +1,6 @@
 //! First run through the GPUI shell: Help starts it, each step finds its control, the Lead step
 //! sends a real message, and Esc, Resume, Start over and Skip tour keep or end its place.
 //! Needs `--features gpui`.
-#![cfg(unix)] // windows: the Lead's stub agent is a `#!/bin/sh` script
 
 use std::time::Duration;
 
@@ -10,7 +9,7 @@ use hyprlayer_desktop::features::tour::steps::SAFE_FIRST_TASK;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 use hyprlayer_ui::track::Tracker;
 
@@ -78,7 +77,7 @@ fn escape(shell: &mut Shell) {
 fn gpui_tour() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_tour", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
