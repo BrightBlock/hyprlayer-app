@@ -1,15 +1,17 @@
 //! The debug-only drive bridge: newline JSON over a Unix socket or a named pipe so a script can
-//! find, click and key tracked elements, read the state dump, capture the window and post a
-//! notification. Each line is `{"op": …}`; each answer is one line with `"ok"`. Ops are listed in
-//! `answer`. Release builds have it only with the `drive-bridge` feature.
+//! find, click and key tracked elements, type into and paste into the composer, read the state
+//! dump, capture the window and post a notification. Each line is `{"op": …}`; each answer is one
+//! line with `"ok"`. Ops are listed in `answer`. Release builds have it only with the
+//! `drive-bridge` feature.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Window,
+    AnyWindowHandle, App, ClipboardEntry, ClipboardItem, Entity, Image, ImageFormat, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem,
+    PlatformInput, Window,
 };
 use hyprlayer_ui::track::Tracker;
 use serde_json::{json, Value};
@@ -20,7 +22,9 @@ use tokio::sync::oneshot;
 use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
+use crate::features::terminal::{self, Kind};
 use crate::io::Io;
+use crate::navigation::Navigation;
 
 /// Holds the endpoint's path, for a script that knows only the profile.
 pub const POINTER: &str = "native-drive-socket";
@@ -118,6 +122,14 @@ fn answer(
 ) -> Answer {
     let op = text(request, "op").unwrap_or_default();
     let id = text(request, "id").unwrap_or_default();
+    // A covered window draws nothing, so a read paints first rather than report a stale frame.
+    if matches!(op, "ids" | "find" | "click" | "state") {
+        let _ = window.update(cx, |_, window, cx| {
+            if !window.is_visible() {
+                frame(window, cx);
+            }
+        });
+    }
     Answer::Now(match op {
         "ids" => {
             let ids: Vec<Value> = Tracker::ids(cx)
@@ -168,8 +180,10 @@ fn answer(
         }
         "state" => {
             let mut state = desktop.read(cx).dump(cx);
-            // A hidden window draws no frames, so `painted` is the last visible frame's.
             state["visible"] = json!(window.update(cx, |_, w, _| w.is_visible()).unwrap_or(false));
+            if let Ok(b) = window.update(cx, |_, w, _| w.bounds()) {
+                state["bounds"] = bounds(b);
+            }
             state["ok"] = json!(true);
             state
         }
@@ -195,13 +209,143 @@ fn answer(
                 }
             }));
         }
-        "resize" => {
-            let n = |key: &str| {
-                request
-                    .get(key)
-                    .and_then(Value::as_f64)
-                    .map(|v| gpui::px(v as f32))
+        "terminal-open" => {
+            let navigation = desktop.read(cx).navigation.clone();
+            let opened = terminal_kind(request, &navigation, cx).is_some_and(|(workstream, kind)| {
+                navigation.update(cx, |nav, cx| nav.open_terminal(&workstream, kind, cx))
+            });
+            if !opened {
+                return Answer::Now(failed(
+                    "terminal-open needs a kind, and a workstream that is shown or named",
+                ));
+            }
+            json!({ "ok": true })
+        }
+        // A PTY running `command`, for a check with no workstream; attach it with terminal-open.
+        "terminal-spawn" => {
+            let command = text(request, "command").unwrap_or_default().to_string();
+            let Some(client) = desktop.read(cx).connection.read(cx).client() else {
+                return Answer::Now(failed("not connected"));
             };
+            return Answer::Later(Box::pin(async move {
+                match client.spawn_shell_terminal_stream(command, 100, 30).await {
+                    Ok((terminal, stream, _events)) => {
+                        let _ = client.cancel_stream(stream).await;
+                        json!({ "ok": true, "terminal": terminal })
+                    }
+                    Err(e) => failed(&e.message),
+                }
+            }));
+        }
+        // Bytes straight to the active tab's PTY, for checks that aren't about the key path.
+        "terminal-type" => {
+            let text = text(request, "text").unwrap_or_default().to_string();
+            let active = terminal::active(desktop.read(cx).navigation.read(cx));
+            match active {
+                Some(view) => {
+                    view.update(cx, |v, cx| v.type_text(&text, cx));
+                    json!({ "ok": true })
+                }
+                None => failed("no terminal tab is open"),
+            }
+        }
+        "drag" | "scroll" => {
+            let at = |key: &str| {
+                let p = request.get(key)?;
+                Some(gpui::point(
+                    gpui::px(p.get("x")?.as_f64()? as f32),
+                    gpui::px(p.get("y")?.as_f64()? as f32),
+                ))
+            };
+            let modifiers = Modifiers {
+                shift: request.get("shift").and_then(Value::as_bool).unwrap_or(false),
+                ..Modifiers::default()
+            };
+            let Some(from) = at("from") else {
+                return Answer::Now(failed("needs from: {x, y}"));
+            };
+            let lines = request.get("lines").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let to = at("to").unwrap_or(from);
+            let done = window
+                .update(cx, |_, window, cx| {
+                    if op == "scroll" {
+                        window.dispatch_event(
+                            PlatformInput::Scroll(gpui::ScrollEvent {
+                                position: from,
+                                delta: gpui::ScrollDelta::Lines(gpui::point(0.0, lines)),
+                                modifiers,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    } else {
+                        drag(window, from, to, modifiers, cx);
+                    }
+                })
+                .is_ok();
+            json!({ "ok": done })
+        }
+        "type" => {
+            let text = text(request, "text").unwrap_or_default().to_string();
+            match composer(desktop, cx) {
+                Some(composer) => {
+                    let typed = window
+                        .update(cx, |_, window, cx| {
+                            composer.update(cx, |c, cx| c.type_text(&text, window, cx))
+                        })
+                        .is_ok();
+                    json!({ "ok": typed })
+                }
+                None => failed("no session is open"),
+            }
+        }
+        // What cmd/ctrl-V does in the composer: images and files attach, text is typed.
+        "paste" => {
+            let Some(composer) = composer(desktop, cx) else {
+                return Answer::Now(failed("no session is open"));
+            };
+            let Some(item) = cx.read_from_clipboard() else {
+                return Answer::Now(failed("the clipboard is empty"));
+            };
+            let attached = composer.update(cx, |c, cx| c.paste(&item, cx));
+            if !attached {
+                if let Some(text) = item.text() {
+                    let _ = window.update(cx, |_, window, cx| {
+                        composer.update(cx, |c, cx| c.type_text(&text, window, cx))
+                    });
+                }
+            }
+            json!({ "ok": true, "attached": attached })
+        }
+        // Overwrites the user's clipboard: a script saves it first and puts it back after.
+        "clipboard" => {
+            if let Some(path) = text(request, "image") {
+                let format = match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+                    Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+                    Some("tif" | "tiff") => ImageFormat::Tiff,
+                    Some("gif") => ImageFormat::Gif,
+                    Some("bmp") => ImageFormat::Bmp,
+                    Some("webp") => ImageFormat::Webp,
+                    _ => ImageFormat::Png,
+                };
+                match std::fs::read(path) {
+                    Ok(bytes) => cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes))),
+                    Err(e) => return Answer::Now(failed(&format!("{path}: {e}"))),
+                }
+            } else if let Some(set) = text(request, "text") {
+                cx.write_to_clipboard(ClipboardItem::new_string(set.to_string()));
+            }
+            let item = cx.read_from_clipboard();
+            let images = item.as_ref().map_or(0, |i| {
+                i.entries()
+                    .iter()
+                    .filter(|e| matches!(e, ClipboardEntry::Image(_)))
+                    .count()
+            });
+            json!({ "ok": true, "text": item.and_then(|i| i.text()), "images": images })
+        }
+        "resize" => {
+            let n = |key: &str| request.get(key).and_then(Value::as_f64).map(|v| gpui::px(v as f32));
             let (Some(w), Some(h)) = (n("width"), n("height")) else {
                 return Answer::Now(failed("resize needs width and height"));
             };
@@ -222,7 +366,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, resize, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
         )),
     })
 }
@@ -234,6 +378,26 @@ fn bounds(b: gpui::Bounds<gpui::Pixels>) -> Value {
         "w": f32::from(b.size.width),
         "h": f32::from(b.size.height),
     })
+}
+
+/// The bridge's answer to an op that needs no io thread, as the E2E tier asks it.
+pub fn ask(
+    request: &Value,
+    window: AnyWindowHandle,
+    desktop: &Entity<Desktop>,
+    cx: &mut App,
+) -> Value {
+    match answer(request, window, desktop, "", cx) {
+        Answer::Now(value) => value,
+        Answer::Later(_) => failed("this op runs on the io thread"),
+    }
+}
+
+/// Renders and lays out one frame in place, so `painted` is current on a window that draws
+/// nothing on its own; a `resize` would do it too, but the user sees the window jump.
+fn frame(window: &mut Window, cx: &mut App) {
+    window.refresh();
+    window.draw(cx).clear(cx);
 }
 
 /// The `click` op's events, public so the E2E tier clicks the same way.
@@ -266,6 +430,74 @@ pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
         }),
         cx,
     );
+}
+
+fn drag(
+    window: &mut Window,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+    modifiers: Modifiers,
+    cx: &mut App,
+) {
+    let button = MouseButton::Left;
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(button),
+            modifiers,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            modifiers,
+            click_count: 1,
+        }),
+        cx,
+    );
+}
+
+/// The tab's workstream is the one named, or the one shown.
+fn terminal_kind(
+    request: &Value,
+    navigation: &Entity<Navigation>,
+    cx: &App,
+) -> Option<(String, Kind)> {
+    let workstream = text(request, "workstream")
+        .or_else(|| navigation.read(cx).route.item())?
+        .to_string();
+    let kind = match text(request, "kind")? {
+        "attach" => Kind::Attach {
+            terminal: text(request, "terminal")?.to_string(),
+        },
+        "shell" => Kind::Shell {
+            workstream: workstream.clone(),
+        },
+        "agent" => Kind::Agent {
+            workstream: workstream.clone(),
+            engine: text(request, "engine")
+                .unwrap_or(hyprlayer_core::settings::DEFAULT_ENGINE_ID)
+                .to_string(),
+        },
+        "script" => Kind::Script {
+            workstream: workstream.clone(),
+            kind: hyprlayer_models::ScriptKind::Run,
+        },
+        _ => return None,
+    };
+    Some((workstream, kind))
 }
 
 async fn run(program: &str, args: &[String]) -> Value {
@@ -459,4 +691,12 @@ async fn compositor_key(keystroke: String, focus: bool) -> Value {
     done["dispatched"] = json!(lua);
     done["focus"] = focused;
     done
+}
+
+fn composer(
+    desktop: &Entity<Desktop>,
+    cx: &App,
+) -> Option<Entity<crate::features::session::composer::Composer>> {
+    let view = desktop.read(cx).session_tab(cx)?.read(cx).view.clone()?;
+    Some(view.read(cx).composer.clone())
 }

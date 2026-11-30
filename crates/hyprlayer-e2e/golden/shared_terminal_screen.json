@@ -398,8 +398,7 @@
                 "settled": true,
                 "shows": {
                   "frame_screen_grids_match": true,
-                  "frame_screen_history_known_lossy": true,
-                  "frame_screen_history_matches": false,
+                  "frame_screen_history_matches": true,
                   "frame_screen_keyboard_matches": true,
                   "frame_screen_mismatched_cells": 0,
                   "grids_match": true,
@@ -417,8 +416,7 @@
                 "settled": true,
                 "shows": {
                   "frame_screen_grids_match": true,
-                  "frame_screen_history_known_lossy": true,
-                  "frame_screen_history_matches": false,
+                  "frame_screen_history_matches": true,
                   "frame_screen_keyboard_matches": true,
                   "frame_screen_mismatched_cells": 0,
                   "grids_match": true,
@@ -444,8 +442,7 @@
         {
           "evidence": {
             "frame_screen_grids_match": true,
-            "frame_screen_history_known_lossy": true,
-            "frame_screen_history_matches": false,
+            "frame_screen_history_matches": true,
             "frame_screen_keyboard_matches": true,
             "frame_screen_mismatched_cells": 0,
             "grids_match": true,
@@ -471,8 +468,7 @@
           "evidence": {
             "c": {
               "frame_screen_grids_match": true,
-              "frame_screen_history_known_lossy": true,
-              "frame_screen_history_matches": false,
+              "frame_screen_history_matches": true,
               "frame_screen_keyboard_matches": true,
               "frame_screen_mismatched_cells": 0,
               "grids_match": true,
@@ -486,8 +482,7 @@
             },
             "d": {
               "frame_screen_grids_match": true,
-              "frame_screen_history_known_lossy": true,
-              "frame_screen_history_matches": false,
+              "frame_screen_history_matches": true,
               "frame_screen_keyboard_matches": true,
               "frame_screen_mismatched_cells": 0,
               "grids_match": true,
@@ -514,7 +509,6 @@
           "evidence": {
             "c": {
               "frame_screen_grids_match": true,
-              "frame_screen_history_known_lossy": true,
               "frame_screen_history_matches": true,
               "frame_screen_keyboard_matches": true,
               "frame_screen_mismatched_cells": 0,
@@ -529,7 +523,6 @@
             },
             "d": {
               "frame_screen_grids_match": true,
-              "frame_screen_history_known_lossy": true,
               "frame_screen_history_matches": true,
               "frame_screen_keyboard_matches": true,
               "frame_screen_mismatched_cells": 0,

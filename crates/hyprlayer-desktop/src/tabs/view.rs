@@ -76,12 +76,13 @@ impl Navigation {
         let tabs = self.tabs(workstream).clone();
         let focused = tabs.focused == pane && tabs.layout.leaves().len() > 1;
         let active = tabs.active.get(&pane).copied();
-        let body = tabs
-            .tabs
-            .iter()
-            .find(|tab| Some(tab.id) == active)
-            .cloned()
-            .map(|tab| self.tab_view(workstream, &tab, window, cx));
+        let tab = tabs.tabs.iter().find(|tab| Some(tab.id) == active).cloned();
+        let body = tab
+            .as_ref()
+            .map(|tab| self.tab_view(workstream, tab, window, cx));
+        if tabs.focused == pane {
+            self.follow_focus(workstream, tab.as_ref(), body.as_ref(), window, cx);
+        }
         let strip: Vec<_> = tabs
             .in_pane(pane)
             .into_iter()

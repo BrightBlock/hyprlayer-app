@@ -7,12 +7,16 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOTS = ["crates/hyprlayer-ui/src", "crates/hyprlayer-desktop/src"];
-// Window geometry and the drive bridge's points are screen pixels, never zoomed.
-const SKIP = new Set([
+// Screen pixels, never zoomed: window geometry, the drive bridge's points, `Popover::offset`,
+// the terminal's cell paint (its font size is its own setting) and hit-test points in tests.
+const SKIP = [
   "crates/hyprlayer-desktop/src/shell.rs",
   "crates/hyprlayer-desktop/src/drive.rs",
   "crates/hyprlayer-ui/src/scale.rs",
-]);
+  "crates/hyprlayer-ui/src/popover.rs",
+  "crates/hyprlayer-ui/src/terminal/",
+  "crates/hyprlayer-ui/src/markdown/tests.rs",
+];
 
 const walk = (dir) =>
   readdirSync(dir).flatMap((name) => {
@@ -23,7 +27,7 @@ const walk = (dir) =>
 const files = process.argv.length > 2 ? process.argv.slice(2) : ROOTS.flatMap(walk);
 let changed = 0;
 for (const file of files) {
-  if (SKIP.has(file)) continue;
+  if (SKIP.some((s) => file.startsWith(s))) continue;
   const before = readFileSync(file, "utf8");
   // A bare call, not `.px(` (padding), `gpui::px(` or a `fn px(`.
   let src = before.replace(/(?<![\w.:]|fn )px\(/g, "zpx(");

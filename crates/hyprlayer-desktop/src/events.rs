@@ -1,6 +1,7 @@
 //! Which cached reads a runtime event invalidates; the table `src/lib/events.ts` encodes in its listeners.
 
 use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_models::DocStateChange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Topic {
@@ -8,6 +9,8 @@ pub enum Topic {
     Workstreams,
     ActiveSessions,
     LeadQueue,
+    Docs,
+    Goals,
     /// Detected binaries, and the probes and CLI state that follow them.
     Binaries,
 }
@@ -25,6 +28,13 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         } => &[Topic::Workstreams],
         E::SessionLifecycle { .. } => &[Topic::ActiveSessions],
         E::LeadQueueChanged { .. } => &[Topic::LeadQueue],
+        // A read toggle leaves the bytes alone.
+        E::ThoughtsIndexUpdated { .. }
+        | E::DocStateChanged {
+            change: DocStateChange::Agent,
+            ..
+        } => &[Topic::Docs],
+        E::GoalChanged { .. } => &[Topic::Goals],
         _ => &[],
     }
 }

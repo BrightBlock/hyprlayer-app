@@ -163,7 +163,7 @@ impl Shell {
         self.cx.run_until_parked();
     }
 
-    pub fn bounds(&mut self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    pub fn bounds_of(&mut self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
         self.cx.run_until_parked();
         self.cx.read(|cx| Tracker::find(cx, id))
     }
@@ -190,6 +190,15 @@ impl Shell {
         self.cx.run_until_parked();
     }
 
+    /// Closes every tab but the first of `kind`, each by selecting it and pressing `tab.close`;
+    /// whether every press was handled.
+    pub fn close_tabs_but(&mut self, kind: &str) -> bool {
+        let others = tabs_but(&self.dump(), kind);
+        others
+            .iter()
+            .all(|tab| self.click(tab) && self.chord("tab.close").1)
+    }
+
     pub fn nav<R>(
         &mut self,
         f: impl FnOnce(&mut Navigation, &mut Window, &mut Context<Navigation>) -> R,
@@ -203,6 +212,29 @@ impl Shell {
             .expect("the window is open");
         self.cx.run_until_parked();
         out
+    }
+
+    pub fn bounds(&mut self) -> gpui::Bounds<gpui::Pixels> {
+        self.cx
+            .update_window(self.window.into(), |_, window, _| window.bounds())
+            .expect("the window is open")
+    }
+
+    /// One drive bridge op, answered as the bridge answers it.
+    pub fn ask(&mut self, request: Value) -> Value {
+        let (window, desktop) = (self.window.into(), self.desktop.clone());
+        self.cx
+            .update(|cx| drive::ask(&request, window, &desktop, cx))
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        let visibility = if visible {
+            gpui::WindowVisibility::Visible
+        } else {
+            gpui::WindowVisibility::Hidden
+        };
+        self.cx
+            .simulate_window_visibility_change(self.window.into(), visibility);
     }
 
     pub fn quit(self) {
@@ -244,6 +276,26 @@ pub fn panes(dump: &Value) -> Vec<(u64, Vec<String>, Option<u64>)> {
             )
         })
         .collect()
+}
+
+/// The shown workstream's `tab:<pane>:<id>` controls, but the first tab of `kind`.
+fn tabs_but(dump: &Value, kind: &str) -> Vec<String> {
+    let mut kept = false;
+    let mut others = Vec::new();
+    for pane in dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        for tab in pane["tabs"].as_array().into_iter().flatten() {
+            if !kept && tab["kind"] == kind {
+                kept = true;
+            } else {
+                others.push(format!("tab:{}:{}", pane["id"], tab["id"]));
+            }
+        }
+    }
+    others
 }
 
 pub fn active_title(dump: &Value) -> Option<String> {

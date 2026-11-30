@@ -218,7 +218,7 @@ lags and receives `RecvError::Lagged`.
 | `AccountChanged` | — |
 | `PtyAgentChanged` | `terminal_id`, `workstream_id`, `engine_id`, `state: PtyAgentState`, `provider_session_id`, `activity`, `last_reply` (all three `Option<String>`) |
 
-`ThoughtsIndexUpdateKind` is `Updated | Removed | Rescanned`. `DocStateChange` is `Read | Agent`; read state never rides `ThoughtsIndexUpdated`, which clients treat as a write.
+`ThoughtsIndexUpdateKind` is `Updated | Removed | Rescanned`. `DocStateChange` is `Read | Agent`; `Agent` also follows `attach_doc`, so a workstream's doc list re-reads. Read state never rides `ThoughtsIndexUpdated`, which clients treat as a write.
 
 ## Services
 
@@ -671,7 +671,8 @@ refusal before anything is written: level, project, `max_depth`
 and `max_live_children` (`agent_limit_reached`), a permission mode above the caller's
 own (Plan < Default < AcceptEdits < Bypass; unset means the caller's), and, outside bypass, a
 stage whose pre-approved tools the caller's own stage lacks
-(`pipeline::pre_approves_within`; a terminal counts as General). The `SpawnCheck` holds the
+(`pipeline::pre_approves_within`; a terminal counts as General). An enabled Lead skips that
+stage comparison, so its children get their stage's own lists; the mode ceiling still holds. The `SpawnCheck` holds the
 caller's spawn lock until it is dropped, after the child is live.
 `spawn_session(&AgentIdentity, SpawnSessionRequest) -> Session` starts a composer session
 with origin `agent` and no stream: its first turn is sent before it returns, headed
@@ -681,7 +682,8 @@ launch leaves no row. It sends `UiRequested { OpenSessionTab { focus: false } }`
 session is idle, needs a person, or exits (each `until` also stops at the later ones), when
 an idle session has not moved for 5 s (`stalled`), or at the timeout (capped at 600 s).
 `send_message(&AgentIdentity, &str, &str)` sends a headed, attributed turn and counts a
-hop once it is delivered; past `max_agent_hops` without a human turn it refuses with
+hop once it is delivered, except a Lead's turn into its own descendant and an agent's report
+to the session that spawned it; past `max_agent_hops` without a human turn it refuses with
 `agent_limit_reached` and notifies the user once. A target running in a higher permission
 mode than the caller is refused unless the caller spawned it. `note_human_turn(&str)` resets a target's hops; the server calls
 it for a desktop's `send_user_message`, and `TerminalService::write` for typed input.
@@ -712,10 +714,12 @@ Lead sessions). Both RPCs are closed to agents. `ProjectService::remove` archive
 when it holds a Lead session and no other workstream is active.
 
 PTY agents: `spawn_pty_agent(&AgentIdentity, SpawnPtyAgentRequest) -> PtyAgent` refuses an
-engine id that is neither configured nor builtin, runs the
-spawn checks (bypass only from a bypass caller), launches through `launch_agent` at 120×32,
-sends `UiRequested { OpenTerminalTab }`, and pastes an optional first prompt once the TUI is
-ready (its first idle when hooked, 3 s of quiet otherwise). `send_pty_message(&AgentIdentity,
+engine id that is neither configured nor builtin, or a stage other than General on an engine
+other than claude-code, runs the spawn checks for its stage (bypass only from a bypass caller), launches through `launch_agent` at 120×32,
+sends `UiRequested { OpenTerminalTab }`, and pastes an optional first prompt, opening on the stage's command, once the TUI is
+ready (its first idle when hooked, 3 s of quiet otherwise). A claude-code child in a worktree the
+app made gets "Yes" on claude's folder-trust prompt, read from its screen; any other startup prompt
+waits on the user. `send_pty_message(&AgentIdentity,
 &str, &str)` pastes a headed message into a descendant PTY agent as a bracketed paste, then
 Enter 100 ms later; it counts a hop, never a human turn, and refuses while the target is
 asking its user something. `read_terminal(&AgentIdentity, &str, u32) -> String` returns the

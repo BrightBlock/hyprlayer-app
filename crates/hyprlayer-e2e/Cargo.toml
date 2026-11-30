@@ -34,11 +34,15 @@ hyprlayer-client = { path = "../hyprlayer-client" }
 reqwest = { version = "0.12", default-features = false }
 vt100 = "0.16"
 
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [[test]]
 name = "gpui_skeleton"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_session"
 required-features = ["gpui"]
 
 [[test]]
@@ -59,4 +63,20 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_settings"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_terminal"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_plan"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_goal_start"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_idle"
 required-features = ["gpui"]

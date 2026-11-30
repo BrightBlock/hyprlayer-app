@@ -20,6 +20,7 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use crate::features::plan;
 use crate::features::projects::git_chip;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::WsTabs;
@@ -232,6 +233,44 @@ impl Navigation {
         });
     }
 
+    /// `StopAgentDialog`: archiving a working agent stops its turn.
+    pub fn stop_agent_dialog(
+        &mut self,
+        tab: u32,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let nav = cx.entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let confirm = {
+                let nav = nav.clone();
+                move |window: &mut Window, cx: &mut gpui::App| {
+                    window.close_dialog(cx);
+                    nav.update(cx, |n, cx| n.archive_tab(tab, cx));
+                }
+            };
+            sized(dialog, Size::Md, window)
+                .title("Stop agent?")
+                .child(
+                    div()
+                        .typed(Type::Body)
+                        .text_color(tokens(cx).ink_dim)
+                        .child(format!(
+                            "{title} is still working. Archiving it stops the current turn."
+                        )),
+                )
+                .footer(footer(
+                    |w, cx| w.close_dialog(cx),
+                    "stop-archive-confirm",
+                    "Stop and archive",
+                    Variant::Danger,
+                    confirm,
+                    cx,
+                ))
+        });
+    }
+
     pub fn archive_workstream(
         &mut self,
         id: &str,
@@ -339,6 +378,67 @@ impl Navigation {
         }
     }
 
+    /// One chip per plan, titled by its open tab once read, else by its file name.
+    fn plan_chips(&mut self, id: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = tokens(cx);
+        let docs = self.follow_docs(id, cx);
+        let plans: Vec<String> = docs
+            .read(cx)
+            .last()
+            .map(|l| {
+                l.iter()
+                    .filter(|d| plan::is_plan(d))
+                    .map(|d| d.doc_path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        plans
+            .into_iter()
+            .map(|path| {
+                let title = self
+                    .tabs(id)
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        tab.spec.kind == plan::KIND && tab.spec.key.as_deref() == Some(&path)
+                    })
+                    .map_or_else(
+                        || plan::stem(&path).to_string(),
+                        |tab| tab.spec.title.clone(),
+                    );
+                let chip_id = format!("plan-chip:{path}");
+                let ws = id.to_string();
+                tracked(
+                    chip_id.clone(),
+                    div()
+                        .id(SharedString::from(chip_id))
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(4.0))
+                        .px(zpx(6.0))
+                        .h(zpx(22.0))
+                        .max_w(zpx(220.0))
+                        .rounded(zpx(3.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .cursor_pointer()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.tabs(&ws).open(plan::tab(&path));
+                            this.save();
+                            cx.notify();
+                        }))
+                        .child(icon(Key::Doc, IconSize::Xs))
+                        .child(div().truncate().child(title)),
+                )
+                .into_any_element()
+            })
+            .collect()
+    }
+
     pub fn render_workstream(
         &mut self,
         id: &str,
@@ -356,6 +456,7 @@ impl Navigation {
             .clone()
             .unwrap_or_else(|| view.item.branch.clone());
         let archive_id = id.to_string();
+        let chips = self.plan_chips(id, cx);
         let header = div()
             .h(zpx(44.0))
             .px(zpx(16.0))
@@ -401,6 +502,7 @@ impl Navigation {
             .children(
                 git_chip(&view).map(|c| div().typed(Type::Meta).text_color(t.ink_dim).child(c)),
             )
+            .children(chips)
             .child(div().flex_1())
             .child(tracked(
                 "workstream-archive",

@@ -1,0 +1,177 @@
+{
+  "scenario": "gpui_goal_start",
+  "steps": [
+    {
+      "step": "only a plan-stage session mid-turn holds the plan's approval",
+      "guards": [
+        {
+          "guard": "the plan writer's turn blocks Approve & build as still writing; a chat's turn does not",
+          "ok": true,
+          "evidence": {
+            "whileWriting": {
+              "shown": true,
+              "blocked": "Still writing…"
+            },
+            "afterWriter": {
+              "shown": true,
+              "blocked": null
+            },
+            "chatWorking": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Approve & build starts the implement session with the plan, then marks it active",
+      "guards": [
+        {
+          "guard": "a session tab opens on an implement session in this workstream",
+          "ok": true,
+          "evidence": {
+            "title": "Implement",
+            "stage": "implement",
+            "inFirstWorkstream": true
+          }
+        },
+        {
+          "guard": "its first turn names the plan",
+          "ok": true,
+          "evidence": {
+            "turns": 1,
+            "namesPlan": true
+          }
+        },
+        {
+          "guard": "the plan's status is active on disk, and the plan tab tracks it",
+          "ok": true,
+          "evidence": {
+            "status": "active",
+            "mode": "tracking"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Approve & build until met starts a goal from the second plan",
+      "guards": [
+        {
+          "guard": "one running goal from the plan, and a tab on its session",
+          "ok": true,
+          "evidence": {
+            "goals": 1,
+            "status": "running",
+            "source": "plan",
+            "sourceRef": true,
+            "tab": "Implement"
+          }
+        },
+        {
+          "guard": "the plan is active, and its header now shows the live goal",
+          "ok": true,
+          "evidence": {
+            "status": "active",
+            "goalAction": "Goal 1/10"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a finished iteration's command outcomes show on the plan's checks",
+      "guards": [
+        {
+          "guard": "the counter's command failed and the root's passed, beside their boxes; prose and manual checks show none",
+          "ok": true,
+          "evidence": {
+            "counter": "fail",
+            "root": "pass",
+            "prose": null,
+            "manual": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "the goal sheet's submit starts a goal and closes its tab",
+      "guards": [
+        {
+          "guard": "the sheet opens on the whole plan's goal, ready to start in a new session",
+          "ok": true,
+          "evidence": {
+            "page": "phase:1",
+            "checksOn": 7,
+            "runIn": {
+              "mode": "new",
+              "harness": "claude",
+              "model": null,
+              "permission": null
+            }
+          }
+        },
+        {
+          "guard": "the goal runs from the plan in its own session, whose tab opens as the sheet closes",
+          "ok": true,
+          "evidence": {
+            "goals": 1,
+            "status": "running",
+            "tabs": [
+              "Implement",
+              "Implement"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Save on an edit sheet beside only its goal's session tab saves and closes the sheet",
+      "guards": [
+        {
+          "guard": "the edit sheet saves the condition and closes, leaving the goal's session tab",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              [
+                "session",
+                "$UNTIL_SESSION",
+                "Implement"
+              ]
+            ],
+            "condition": "The counter reaches three"
+          }
+        }
+      ]
+    },
+    {
+      "step": "closing the goal's session tab ends the session, and the goal with it",
+      "guards": [
+        {
+          "guard": "the server no longer runs the session, and the goal ended as session_ended",
+          "ok": true,
+          "evidence": {
+            "status": "stopped",
+            "endReason": "session_ended",
+            "live": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "the goals stop and the sessions end",
+      "guards": [
+        {
+          "guard": "every goal stopped and every session ended",
+          "ok": true,
+          "evidence": {
+            "failures": []
+          }
+        },
+        {
+          "guard": "the server shuts down cleanly",
+          "ok": true,
+          "evidence": {
+            "exit": 0
+          }
+        }
+      ]
+    }
+  ]
+}

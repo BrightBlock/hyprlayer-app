@@ -1,5 +1,5 @@
-//! The root view: the navigation shell, the recovery screen while the first connect fails, and
-//! the state dump the drive bridge and the E2E tier read.
+//! The root view: the navigation shell with sessions as its `session` tabs, the recovery screen
+//! while the first connect fails, and the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
     div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
@@ -19,12 +19,18 @@ use crate::appearance::{self, Look};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::session::drafts::Drafts;
+use crate::features::session::model::Watch;
+use crate::features::session::tab::{SessionTab, SessionTabs};
+use crate::features::terminal;
 use crate::io::Io;
 use crate::navigation::{AppearanceChanged, Navigation};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::recovery::Recovery;
 use crate::state::ClientState;
+use crate::tabs::kinds;
+use crate::tabs::tree::SESSION;
 
 pub struct Desktop {
     pub connection: Entity<Connection>,
@@ -32,8 +38,11 @@ pub struct Desktop {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub navigation: Entity<Navigation>,
+    pub watch: Entity<Watch>,
     /// The OS appearance, which `system` follows.
     os: Mode,
+    /// Every window draw renders the root, so an idle window's count stands still.
+    renders: u64,
     _subscriptions: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
 }
@@ -68,6 +77,8 @@ impl Desktop {
         let look = appearance::look(look_as.theme, os, omarchy.as_ref());
         theme::install(look.mode, look.tokens, cx);
         set_text_scale(look_as.text_size.scale());
+        let config_dir = config.paths.config.clone();
+        let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -90,6 +101,14 @@ impl Desktop {
             &io,
             cx,
         );
+        let services = crate::services::Services {
+            connection: connection.clone(),
+            io: io.clone(),
+            workstreams: workstreams.clone(),
+            sessions: sessions.clone(),
+        };
+        crate::features::plan::register(services.clone(), cx);
+        crate::features::goals::register(services, cx);
         let navigation = cx.new(|cx| {
             let (c, p, w, s) = (
                 connection.clone(),
@@ -101,6 +120,17 @@ impl Desktop {
             nav.omarchy = omarchy;
             nav
         });
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let tabs = SessionTabs::new(
+            connection.clone(),
+            io.clone(),
+            sessions.clone(),
+            watch.clone(),
+            drafts,
+            navigation.downgrade(),
+        );
+        kinds::register(SESSION, tabs, cx);
+        terminal::register(connection.clone(), io.clone(), cx);
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -145,6 +175,8 @@ impl Desktop {
             sessions,
             navigation,
             os,
+            watch,
+            renders: 0,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
@@ -212,6 +244,12 @@ impl Desktop {
         )
     }
 
+    /// The session tab shown in the focused pane.
+    pub fn session_tab(&self, cx: &App) -> Option<Entity<SessionTab>> {
+        let nav = self.navigation.read(cx);
+        SessionTab::of(&nav.active_view()?)
+    }
+
     /// What the drive bridge's `state` op returns. A list is `null` unless it was read on the
     /// live connection, so a lost link never reports stale rows as current.
     pub fn dump(&self, cx: &App) -> Value {
@@ -255,7 +293,10 @@ impl Desktop {
                 "workstreams": self.workstreams.read(cx).fetches(),
                 "sessions": self.sessions.read(cx).fetches(),
             },
+            "session": self.session_tab(cx).map(|tab| tab.read(cx).dump(cx)),
+            "watches": self.watch.read(cx).sends(),
             "painted": painted,
+            "renders": self.renders,
             "shell": self.navigation.read(cx).dump(cx),
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
@@ -282,6 +323,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         Tracker::clear(cx);
         window.set_rem_size(self.navigation.read(cx).appearance.rem_size());
         let t = tokens(cx);

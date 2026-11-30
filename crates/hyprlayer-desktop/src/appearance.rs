@@ -1,7 +1,7 @@
 //! The machine-wide look (`hyprlayer:theme` and `hyprlayer:appearance` in the webview): eight theme
 //! modes, zoom at 1.2^level, text size and the terminal font size.
 
-use gpui::{px, Pixels};
+use gpui::Pixels;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
 use hyprlayer_models::TerminalTheme;
 use hyprlayer_ui::scale::BASE_REM;
@@ -140,7 +140,7 @@ impl Appearance {
     }
 
     pub fn rem_size(&self) -> Pixels {
-        px(BASE_REM * self.zoom_factor())
+        gpui::px(BASE_REM * self.zoom_factor())
     }
 
     pub fn set_theme(&mut self, theme: ThemeMode) {

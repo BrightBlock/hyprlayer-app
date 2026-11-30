@@ -214,7 +214,7 @@ fn gpui_settings() {
     j.step("zoom scales the window at 1.2 per level");
     let row = |shell: &mut Shell| {
         shell
-            .bounds("settings-nav:general")
+            .bounds_of("settings-nav:general")
             .map(|b| f32::from(b.size.height))
     };
     let base = row(&mut shell);

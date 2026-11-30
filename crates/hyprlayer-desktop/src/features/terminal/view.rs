@@ -1,0 +1,1354 @@
+//! One PTY on screen: its frame stream into a `FrameScreen`, painted by the grid, with keys,
+//! mouse, IME, paste and copy sent back.
+
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use ghostty_vt::{ActiveScreen, FocusEvent};
+use gpui::{
+    div, App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollDelta,
+    ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UTF16Selection,
+    Window,
+};
+use hyprlayer_client::terminal::FrameScreen;
+use hyprlayer_core::models::TerminalEvent;
+use hyprlayer_models::{PtyLaunchSession, ScriptKind, TerminalTheme};
+use hyprlayer_server::client::{RpcClient, TerminalStream};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::terminal::{
+    grid, keys, select, Colors, Highlight, Metrics, PaintLog, Point, Snapshot,
+};
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
+
+use crate::connection::{Connection, Notice};
+use crate::io::Io;
+use crate::keymap::COMMANDS;
+use crate::tabs::kinds::{self, TabPlace, TabUpdate};
+
+/// The browsers' transient-activation window `terminalEngine.ts` gates a program's copy by.
+const USER_GESTURE: Duration = Duration::from_secs(5);
+const ALTERNATE_SCROLL: u16 = 1007;
+const FOCUS_EVENTS: u16 = 1004;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Shell {
+        workstream: String,
+    },
+    /// An engine's CLI (`claude`, `codex`, …) in a PTY.
+    Agent {
+        workstream: String,
+        engine: String,
+    },
+    Script {
+        workstream: String,
+        kind: ScriptKind,
+    },
+    /// A PTY someone else opened, by id.
+    Attach {
+        terminal: String,
+    },
+}
+
+impl Kind {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Shell { .. } => "Shell".into(),
+            Self::Agent { engine, .. } => engine.clone(),
+            Self::Script { kind, .. } => format!("Script · {}", kind.as_str()),
+            Self::Attach { .. } => "Terminal".into(),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Shell { .. } => "shell",
+            Self::Agent { .. } => "agent",
+            Self::Script { .. } => "script",
+            Self::Attach { .. } => "attach",
+        }
+    }
+
+    /// A shell or agent PTY is the tab's own, so closing the tab ends it.
+    fn owns_pty(&self) -> bool {
+        matches!(self, Self::Shell { .. } | Self::Agent { .. })
+    }
+}
+
+enum Msg {
+    Opened {
+        generation: u64,
+        terminal: String,
+        stream: u64,
+        resumed: bool,
+    },
+    Event(u64, TerminalEvent),
+    Ended(u64),
+    Failed(u64, String),
+}
+
+/// The stream's own state; a reattach starts a new generation and drops the old one's messages.
+#[derive(Default)]
+struct Link {
+    generation: u64,
+    stream: Option<u64>,
+    /// The last frame's history count, which a reattach resumes from.
+    history: Option<u64>,
+    writer: Option<UnboundedSender<Vec<u8>>>,
+}
+
+pub struct TerminalView {
+    kind: Kind,
+    place: TabPlace,
+    connection: Entity<Connection>,
+    io: Io,
+    terminal: Option<String>,
+    screen: FrameScreen,
+    link: Link,
+    tx: UnboundedSender<Msg>,
+    closed: watch::Sender<bool>,
+    owner: Option<bool>,
+    exited: Option<Option<i32>>,
+    error: Option<String>,
+    started: bool,
+    focus: FocusHandle,
+    metrics: Option<Metrics>,
+    /// The font size `metrics` was measured at.
+    font: f32,
+    /// The grid that fits the pane, which the PTY takes while this view owns its size.
+    fit: Option<(u16, u16)>,
+    bounds: Option<Bounds<Pixels>>,
+    selection: Option<select::Selection>,
+    dragging: bool,
+    pressed_at: Option<Point>,
+    link_hover: Option<Highlight>,
+    /// Mouse buttons held while the program tracks the mouse.
+    reporting: Option<MouseButton>,
+    preedit: Option<String>,
+    last_gesture: Option<Instant>,
+    painted: PaintLog,
+    frames: u64,
+    acked: u64,
+    attaches: u64,
+    resumes: u64,
+    copies: Vec<String>,
+    _drain: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+fn hsla(c: hyprlayer_models::Rgb) -> gpui::Hsla {
+    gpui::rgb((u32::from(c.0) << 16) | (u32::from(c.1) << 8) | u32::from(c.2)).into()
+}
+
+fn colors(theme: &TerminalTheme) -> Colors {
+    let mut selection = hsla(theme.foreground);
+    selection.a = 0.28;
+    Colors {
+        foreground: hsla(theme.foreground),
+        background: hsla(theme.background),
+        cursor: hsla(theme.cursor),
+        ansi: theme.ansi.map(hsla),
+        selection,
+    }
+}
+
+/// A link in a plain-text token: the URL around `at`, trailing punctuation dropped.
+fn url_range(token: &str, at: usize) -> Option<Range<usize>> {
+    let start = ["https://", "http://", "file://"]
+        .iter()
+        .filter_map(|scheme| token.find(scheme))
+        .min()?;
+    let mut end = token.len();
+    while end > start && token[..end].ends_with(['.', ',', ';', ':', ')', ']', '>', '\'', '"']) {
+        end -= 1;
+    }
+    (start..end).contains(&at).then_some(start..end)
+}
+
+impl TerminalView {
+    pub fn new(
+        kind: Kind,
+        terminal: Option<String>,
+        place: TabPlace,
+        connection: Entity<Connection>,
+        io: Io,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (tx, rx) = unbounded_channel();
+        let drain = cx.spawn(async move |this, cx| drain(this, rx, cx).await);
+        let focus = cx.focus_handle();
+        let terminal = match &kind {
+            Kind::Attach { terminal } => Some(terminal.clone()),
+            _ => terminal,
+        };
+        let view = cx.entity().downgrade();
+        let subscriptions = vec![
+            cx.subscribe(&connection, |this, _, notice, cx| {
+                if matches!(notice, Notice::Connected) {
+                    this.reattach(cx);
+                }
+            }),
+            cx.observe(&connection, |_, _, cx| cx.notify()),
+            cx.on_focus_in(&focus, window, |this, _, cx| {
+                this.claim(cx);
+                this.report_focus(FocusEvent::Gained);
+            }),
+            cx.on_blur(&focus, window, |this, _, _| {
+                this.report_focus(FocusEvent::Lost)
+            }),
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let Some(view) = view.upgrade() else { return };
+                if view.read(cx).focus.is_focused(window)
+                    && program_wins(&event.keystroke, &event.context_stack, cx)
+                    && view.update(cx, |v, cx| v.key(&event.keystroke, false, cx))
+                {
+                    cx.stop_propagation();
+                }
+            }),
+        ];
+        Self {
+            kind,
+            place,
+            connection,
+            io,
+            terminal,
+            screen: FrameScreen::new(80, 24).expect("a frame screen"),
+            link: Link::default(),
+            tx,
+            closed: watch::Sender::new(false),
+            owner: None,
+            exited: None,
+            error: None,
+            started: false,
+            focus,
+            metrics: None,
+            font: 0.0,
+            fit: None,
+            bounds: None,
+            selection: None,
+            dragging: false,
+            pressed_at: None,
+            link_hover: None,
+            reporting: None,
+            preedit: None,
+            last_gesture: None,
+            painted: PaintLog::default(),
+            frames: 0,
+            acked: 0,
+            attaches: 0,
+            resumes: 0,
+            copies: Vec::new(),
+            _drain: drain,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Ends this view's stream, and its PTY if the tab owns it; an open still in flight ends what it opens.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.link.generation += 1;
+        self.closed.send_replace(true);
+        let (Some(client), terminal, stream) = (
+            self.client(cx),
+            self.terminal.clone(),
+            self.link.stream.take(),
+        ) else {
+            return;
+        };
+        let owned = self.kind.owns_pty();
+        self.io.handle().spawn(async move {
+            end(&client, stream, terminal.filter(|_| owned)).await;
+        });
+    }
+
+    fn client(&self, cx: &App) -> Option<Arc<RpcClient>> {
+        self.connection.read(cx).client()
+    }
+
+    /// Opens or attaches once the pane has a fit, so the PTY starts at the size it is shown at.
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let (Some((cols, rows)), Some(client)) = (self.fit, self.client(cx)) else {
+            return;
+        };
+        self.started = true;
+        self.link.generation += 1;
+        let (generation, tx, kind) = (self.link.generation, self.tx.clone(), self.kind.clone());
+        let (terminal, closed, owned) = (
+            self.terminal.clone(),
+            self.closed.subscribe(),
+            self.kind.owns_pty(),
+        );
+        self.io.handle().spawn(async move {
+            let opened = open(&client, kind, terminal, cols, rows).await;
+            match opened {
+                Ok((terminal, stream, events)) => {
+                    let _ = tx.send(Msg::Opened {
+                        generation,
+                        terminal: terminal.clone(),
+                        stream,
+                        resumed: false,
+                    });
+                    let owned = owned.then_some(terminal);
+                    relay_until_closed(&client, &tx, generation, events, stream, owned, closed)
+                        .await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Failed(generation, e));
+                }
+            }
+        });
+    }
+
+    /// After a reconnect: from the last frame's history count, so the server resends only what follows.
+    fn reattach(&mut self, cx: &mut Context<Self>) {
+        let (Some(terminal), Some(client)) = (self.terminal.clone(), self.client(cx)) else {
+            if !self.started {
+                self.start(cx);
+            }
+            return;
+        };
+        if self.exited.is_some() {
+            return;
+        }
+        self.link.generation += 1;
+        let (generation, tx, from) = (self.link.generation, self.tx.clone(), self.link.history);
+        let (closed, owned) = (self.closed.subscribe(), self.kind.owns_pty());
+        self.io.handle().spawn(async move {
+            match client.terminal_attach_stream(terminal.clone(), from).await {
+                Ok(Some(attached)) => {
+                    let stream = attached.stream_id;
+                    let _ = tx.send(Msg::Opened {
+                        generation,
+                        terminal: terminal.clone(),
+                        stream,
+                        resumed: attached.resumed,
+                    });
+                    let owned = owned.then_some(terminal);
+                    relay_until_closed(
+                        &client,
+                        &tx,
+                        generation,
+                        attached.events,
+                        stream,
+                        owned,
+                        closed,
+                    )
+                    .await;
+                }
+                Ok(None) => {
+                    let _ = tx.send(Msg::Event(generation, TerminalEvent::Exited { code: None }));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Failed(generation, e.message));
+                }
+            }
+        });
+    }
+
+    fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        match msg {
+            Msg::Opened {
+                generation,
+                terminal,
+                stream,
+                resumed,
+            } if generation == self.link.generation => {
+                self.link.stream = Some(stream);
+                self.attaches += 1;
+                self.resumes += u64::from(resumed);
+                self.error = None;
+                let key = super::key(&self.kind, Some(&terminal));
+                if self.place.spec.key.as_deref() != Some(key.as_str()) {
+                    self.place.spec.key = Some(key.clone());
+                    kinds::update(
+                        &self.place,
+                        TabUpdate {
+                            key: Some(key),
+                            title: None,
+                        },
+                        cx,
+                    );
+                }
+                self.terminal = Some(terminal);
+                // A reattach comes on a new connection, so the old writer's client is gone.
+                self.link.writer = self.writer(cx);
+                if let Some((cols, rows)) = self.fit {
+                    self.resize_pty(cols, rows, cx);
+                }
+            }
+            Msg::Event(generation, event) if generation == self.link.generation => {
+                self.apply(event, cx)
+            }
+            Msg::Failed(generation, error) if generation == self.link.generation => {
+                log::warn!("terminal: {error}");
+                self.error = Some(error);
+            }
+            Msg::Ended(generation) if generation == self.link.generation => {
+                self.link.stream = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn apply(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
+        match event {
+            TerminalEvent::Resized { cols, rows, owner } => {
+                if owner.is_some() {
+                    self.owner = owner;
+                }
+                let _ = self.screen.resize(cols, rows);
+            }
+            TerminalEvent::Output {
+                data,
+                offset,
+                frame,
+            } => {
+                let bytes = B64.decode(data).unwrap_or_default();
+                self.screen.write(&bytes);
+                self.frames += 1;
+                if let Some(seq) = frame {
+                    self.link.history = offset;
+                    if let (Some(stream), Some(client)) = (self.link.stream, self.client(cx)) {
+                        self.acked = seq;
+                        self.io.handle().spawn(async move {
+                            let _ = client.terminal_frame_ack(stream, seq).await;
+                        });
+                    }
+                }
+            }
+            TerminalEvent::Clipboard { data } => {
+                let text = B64
+                    .decode(data)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok());
+                let acted = self
+                    .last_gesture
+                    .is_some_and(|at| at.elapsed() < USER_GESTURE);
+                if let Some(text) = text.filter(|_| acted) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    self.copies.push(text);
+                }
+            }
+            TerminalEvent::Exited { code } => {
+                self.exited = Some(code);
+                self.screen.write(b"\r\n\x1b[2m[process exited]\x1b[0m\r\n");
+            }
+        }
+    }
+
+    /// One write in flight per PTY, anything typed meanwhile batched behind it (`terminalInput.ts`).
+    fn writer(&self, cx: &App) -> Option<UnboundedSender<Vec<u8>>> {
+        let (client, terminal) = (self.client(cx)?, self.terminal.clone()?);
+        let (tx, mut rx) = unbounded_channel::<Vec<u8>>();
+        self.io.handle().spawn(async move {
+            while let Some(mut bytes) = rx.recv().await {
+                while let Ok(more) = rx.try_recv() {
+                    bytes.extend(more);
+                }
+                if let Err(e) = client
+                    .terminal_write(terminal.clone(), B64.encode(&bytes))
+                    .await
+                {
+                    log::warn!("terminal write failed: {}", e.message);
+                }
+            }
+        });
+        Some(tx)
+    }
+
+    fn send(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if bytes.is_empty() || self.exited.is_some() {
+            return;
+        }
+        if self.link.writer.is_none() {
+            self.link.writer = self.writer(cx);
+        }
+        if let Some(writer) = &self.link.writer {
+            let _ = writer.send(bytes);
+        }
+    }
+
+    /// Typing or a press: the user is here, so a program's copy may land.
+    fn acted(&mut self) {
+        self.last_gesture = Some(Instant::now());
+    }
+
+    fn resize_pty(&self, cols: u16, rows: u16, cx: &App) {
+        let (Some(terminal), Some(client)) = (self.terminal.clone(), self.client(cx)) else {
+            return;
+        };
+        let agent = matches!(self.kind, Kind::Agent { .. });
+        self.io.handle().spawn(async move {
+            let done = if agent {
+                client.agent_resize(terminal, cols, rows).await
+            } else {
+                client.terminal_resize(terminal, cols, rows).await
+            };
+            if let Err(e) = done {
+                log::debug!("terminal resize failed: {}", e.message);
+            }
+        });
+    }
+
+    /// Focus and typing claim the size only from a desktop that can't ask for it (`terminal_focus`).
+    fn claim(&self, cx: &App) {
+        let (Some(terminal), Some(client)) = (self.terminal.clone(), self.client(cx)) else {
+            return;
+        };
+        self.io.handle().spawn(async move {
+            let _ = client.terminal_focus(terminal).await;
+        });
+    }
+
+    /// "Use this window's size": the fit first, then the take that applies it.
+    pub fn take_size(&self, cx: &App) {
+        let (Some(terminal), Some(client)) = (self.terminal.clone(), self.client(cx)) else {
+            return;
+        };
+        let fit = self.fit;
+        let agent = matches!(self.kind, Kind::Agent { .. });
+        self.io.handle().spawn(async move {
+            if !client.server_features().size_owner {
+                return;
+            }
+            if let Some((cols, rows)) = fit {
+                let _ = if agent {
+                    client.agent_resize(terminal.clone(), cols, rows).await
+                } else {
+                    client.terminal_resize(terminal.clone(), cols, rows).await
+                };
+            }
+            // server-compat: gated on size_owner
+            let _ = client.terminal_take_size(terminal).await;
+        });
+    }
+
+    fn report_focus(&mut self, event: FocusEvent) {
+        if !self
+            .screen
+            .terminal()
+            .mode_get(FOCUS_EVENTS)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        if let Ok(bytes) = ghostty_vt::encode_focus(event) {
+            if let Some(writer) = &self.link.writer {
+                let _ = writer.send(bytes);
+            }
+        }
+    }
+
+    /// Called from the grid's paint with its bounds: records them and follows a changed fit.
+    fn laid_out(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.bounds = Some(bounds);
+        let Some(metrics) = &self.metrics else { return };
+        let fit = metrics.fit(bounds.size);
+        if self.fit == Some(fit) {
+            return;
+        }
+        self.fit = Some(fit);
+        if !self.started {
+            self.start(cx);
+        } else {
+            self.resize_pty(fit.0, fit.1, cx);
+        }
+    }
+
+    fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<(u16, u16)> {
+        let (bounds, m) = (self.bounds?, self.metrics.as_ref()?);
+        let (cols, rows) = self.screen.size().ok()?;
+        let local = position - bounds.origin;
+        let col = (local.x / m.cell.width)
+            .floor()
+            .clamp(0.0, f32::from(cols - 1)) as u16;
+        let row = (local.y / m.cell.height)
+            .floor()
+            .clamp(0.0, f32::from(rows - 1)) as u16;
+        Some((col, row))
+    }
+
+    fn screen_point(&self, (col, row): (u16, u16)) -> Point {
+        Point {
+            row: hyprlayer_ui::terminal::viewport_top(self.screen.terminal()) + usize::from(row),
+            col,
+        }
+    }
+
+    /// Whether the program takes this pointer event; Shift (and Option on macOS) keeps it ours.
+    fn program_mouse(&self, modifiers: &Modifiers) -> bool {
+        let forced = modifiers.shift || (cfg!(target_os = "macos") && modifiers.alt);
+        !forced
+            && self
+                .screen
+                .terminal()
+                .mouse_tracking_enabled()
+                .unwrap_or(false)
+    }
+
+    fn mouse_bytes(
+        &self,
+        action: keys::MouseAction,
+        button: Option<MouseButton>,
+        wheel: Option<bool>,
+        modifiers: &Modifiers,
+        position: gpui::Point<Pixels>,
+        window: &Window,
+    ) -> Option<Vec<u8>> {
+        let (bounds, m) = (self.bounds?, self.metrics.as_ref()?);
+        let scale = window.scale_factor();
+        let local = position - bounds.origin;
+        let device = |p: Pixels| (f32::from(p) * scale).max(0.0);
+        keys::encode_mouse(
+            self.screen.terminal(),
+            action,
+            button,
+            wheel,
+            modifiers,
+            (device(local.x), device(local.y)),
+            (
+                device(bounds.size.width) as u32,
+                device(bounds.size.height) as u32,
+            ),
+            (device(m.cell.width) as u32, device(m.cell.height) as u32),
+        )
+    }
+
+    fn link_at(&self, (col, row): (u16, u16)) -> Option<(String, Highlight)> {
+        let t = self.screen.terminal();
+        match t.viewport_link_target(col, u32::from(row)).ok()?? {
+            ghostty_vt::LinkTarget::Uri(uri) => Some((
+                uri,
+                Highlight {
+                    row,
+                    start: col,
+                    end: col,
+                },
+            )),
+            ghostty_vt::LinkTarget::Text { text, clicked_byte } => {
+                let range = url_range(&text, clicked_byte)?;
+                let region = t
+                    .viewport_link_regions(col, u32::from(row), url_range)
+                    .ok()?
+                    .into_iter()
+                    .find(|r| r.row == row)?;
+                Some((
+                    text[range].to_string(),
+                    Highlight {
+                        row,
+                        start: region.start_col,
+                        end: region.end_col,
+                    },
+                ))
+            }
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.key(&event.keystroke, event.is_held, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Whether the view took the key; plain text is left to the input handler, and an unencoded
+    /// chord to the app's keymap.
+    fn key(&mut self, k: &Keystroke, held: bool, cx: &mut Context<Self>) -> bool {
+        let m = &k.modifiers;
+        if let Some(key) = clipboard(k) {
+            self.acted();
+            if key == "c" {
+                self.copy(cx);
+            } else {
+                self.paste(cx);
+            }
+            return true;
+        }
+        let alt = self.screen.terminal().active_screen().ok() == Some(ActiveScreen::Alternate);
+        if m.shift && !alt && !m.control && !m.platform {
+            let page = i64::from(
+                self.screen
+                    .size()
+                    .map(|s| s.1)
+                    .unwrap_or(24)
+                    .saturating_sub(1),
+            );
+            let delta = match k.key.as_str() {
+                "pageup" => Some(-page),
+                "pagedown" => Some(page),
+                "home" => Some(i64::MIN / 2),
+                "end" => Some(i64::MAX / 2),
+                _ => None,
+            };
+            if let Some(delta) = delta {
+                self.scroll(delta as isize, cx);
+                return true;
+            }
+        }
+        if m.platform {
+            return false;
+        }
+        self.acted();
+        if keys::types_text(self.screen.terminal(), k) {
+            return false;
+        }
+        let Some(bytes) = keys::encode_key(self.screen.terminal(), k, held) else {
+            return false;
+        };
+        self.follow_output();
+        self.send(bytes, cx);
+        cx.notify();
+        true
+    }
+
+    /// Input goes to the program: the view returns to its output and drops a selection the output
+    /// may change under.
+    fn follow_output(&mut self) {
+        self.selection = None;
+        self.screen.terminal_mut().scroll_viewport_bottom();
+    }
+
+    fn scroll(&mut self, rows: isize, cx: &mut Context<Self>) {
+        self.screen.terminal_mut().scroll_viewport_delta(rows);
+        cx.notify();
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selection.map(|s| s.text(self.screen.terminal())) {
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        }
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            let bytes = keys::paste(self.screen.terminal(), &text);
+            self.follow_output();
+            self.send(bytes, cx);
+        }
+    }
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.acted();
+        self.claim(cx);
+        if self.program_mouse(&e.modifiers) {
+            if let Some(bytes) = self.mouse_bytes(
+                keys::MouseAction::Press,
+                Some(e.button),
+                None,
+                &e.modifiers,
+                e.position,
+                window,
+            ) {
+                self.reporting = Some(e.button);
+                self.send(bytes, cx);
+            }
+            return;
+        }
+        if e.button == MouseButton::Middle {
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            if let Some(text) = cx.read_from_primary().and_then(|i| i.text()) {
+                let bytes = keys::paste(self.screen.terminal(), &text);
+                self.send(bytes, cx);
+            }
+            return;
+        }
+        if e.button != MouseButton::Left {
+            return;
+        }
+        let Some(cell) = self.cell_at(e.position) else {
+            return;
+        };
+        let at = self.screen_point(cell);
+        let unit = match e.click_count {
+            1 => select::Unit::Cell,
+            2 => select::Unit::Word,
+            _ => select::Unit::Line,
+        };
+        self.pressed_at = Some(at);
+        self.dragging = true;
+        self.selection = (unit != select::Unit::Cell).then_some(select::Selection {
+            anchor: at,
+            head: at,
+            unit,
+        });
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(button) = self.reporting {
+            if let Some(bytes) = self.mouse_bytes(
+                keys::MouseAction::Motion,
+                Some(button),
+                None,
+                &e.modifiers,
+                e.position,
+                window,
+            ) {
+                self.send(bytes, cx);
+            }
+            return;
+        }
+        if !self.dragging && self.program_mouse(&e.modifiers) {
+            if let Some(bytes) = self.mouse_bytes(
+                keys::MouseAction::Motion,
+                None,
+                None,
+                &e.modifiers,
+                e.position,
+                window,
+            ) {
+                self.send(bytes, cx);
+            }
+            return;
+        }
+        let Some(cell) = self.cell_at(e.position) else {
+            return;
+        };
+        if self.dragging && e.pressed_button == Some(MouseButton::Left) {
+            let head = self.screen_point(cell);
+            let anchor = self.pressed_at.unwrap_or(head);
+            let unit = self.selection.map_or(select::Unit::Cell, |s| s.unit);
+            if head != anchor || unit != select::Unit::Cell {
+                self.selection = Some(select::Selection { anchor, head, unit });
+                cx.notify();
+            }
+            return;
+        }
+        let hover = self.link_at(cell).map(|(_, h)| h);
+        if hover != self.link_hover {
+            self.link_hover = hover;
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reporting.take().is_some() {
+            if let Some(bytes) = self.mouse_bytes(
+                keys::MouseAction::Release,
+                Some(e.button),
+                None,
+                &e.modifiers,
+                e.position,
+                window,
+            ) {
+                self.send(bytes, cx);
+            }
+            return;
+        }
+        if !std::mem::take(&mut self.dragging) || e.button != MouseButton::Left {
+            return;
+        }
+        let Some(cell) = self.cell_at(e.position) else {
+            return;
+        };
+        let clicked = self.pressed_at.take() == Some(self.screen_point(cell)) && e.click_count == 1;
+        if clicked {
+            self.selection = None;
+            if let Some((url, _)) = self.link_at(cell) {
+                cx.open_url(&url);
+            }
+        } else {
+            // X11 and Wayland's middle-click paste reads the primary selection.
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            if let Some(text) = self.selection.map(|s| s.text(self.screen.terminal())) {
+                cx.write_to_primary(ClipboardItem::new_string(text));
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(m) = &self.metrics else { return };
+        let lines = match e.delta {
+            ScrollDelta::Lines(d) => d.y,
+            ScrollDelta::Pixels(d) => d.y / m.cell.height,
+        };
+        let steps = lines.round() as i32;
+        if steps == 0 {
+            return;
+        }
+        let up = steps > 0;
+        if self.program_mouse(&e.modifiers) {
+            for _ in 0..steps.unsigned_abs() {
+                if let Some(bytes) = self.mouse_bytes(
+                    keys::MouseAction::Press,
+                    None,
+                    Some(up),
+                    &e.modifiers,
+                    e.position,
+                    window,
+                ) {
+                    self.send(bytes, cx);
+                }
+            }
+            return;
+        }
+        let t = self.screen.terminal();
+        let alt = t.active_screen().ok() == Some(ActiveScreen::Alternate);
+        if alt && t.mode_get(ALTERNATE_SCROLL).unwrap_or(false) {
+            let arrow = if up { "up" } else { "down" };
+            let k = gpui::Keystroke::parse(arrow).expect("an arrow key");
+            let bytes: Vec<u8> = (0..steps.unsigned_abs())
+                .filter_map(|_| keys::encode_key(t, &k, false))
+                .flatten()
+                .collect();
+            self.send(bytes, cx);
+            return;
+        }
+        self.scroll(-(steps as isize), cx);
+    }
+
+    /// What the drive bridge and the E2E tier read: the painted grid beside the model it paints.
+    pub fn dump(&self) -> Value {
+        let t = self.screen.terminal();
+        let screen: Vec<String> = self
+            .screen
+            .rows()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(cells, _)| {
+                let mut line = String::new();
+                for cell in cells {
+                    match cell.wide {
+                        ghostty_vt::CellWide::SpacerTail => {}
+                        _ if cell.text.is_empty() || cell.style.invisible => line.push(' '),
+                        _ => line.push_str(&cell.text),
+                    }
+                }
+                line.truncate(line.trim_end().len());
+                line
+            })
+            .collect();
+        let (cols, rows) = self.screen.size().unwrap_or((0, 0));
+        json!({
+            "kind": self.kind.name(),
+            "label": self.kind.label(),
+            "terminalId": self.terminal,
+            "size": [cols, rows],
+            "fit": self.fit.map(|(c, r)| [c, r]),
+            "fontSize": self.font,
+            "cell": self.metrics.as_ref().map(|m| [f32::from(m.cell.width), f32::from(m.cell.height)]),
+            "owner": self.owner,
+            "exited": self.exited.map(|code| json!({ "code": code })),
+            "error": self.error,
+            "frames": self.frames,
+            "acked": self.acked,
+            "attaches": self.attaches,
+            "resumes": self.resumes,
+            "history": self.screen.history_len().unwrap_or(0),
+            "historyCount": self.link.history,
+            "viewportTop": hyprlayer_ui::terminal::viewport_top(t),
+            "kittyFlags": t.kitty_keyboard_flags().unwrap_or(0),
+            "modifyOtherKeys": t.modify_other_keys_enabled().unwrap_or(false),
+            "mouseTracking": t.mouse_tracking_enabled().unwrap_or(false),
+            "alternate": t.active_screen().ok() == Some(ActiveScreen::Alternate),
+            "selection": self.selection.map(|s| s.text(t)),
+            "preedit": self.preedit,
+            "copies": self.copies,
+            "painted": *self.painted.borrow(),
+            "screen": screen,
+        })
+    }
+
+    /// The drive bridge's direct input: bytes as typed, for checks that don't go through keys.
+    pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.acted();
+        self.send(text.as_bytes().to_vec(), cx);
+    }
+}
+
+/// A bound chord the shown, focused terminal takes before the keymap: its copy and paste, and what
+/// the Tauri app's xterm consumes. `terminal.*` stays the app's, as that app keeps ctrl+_ for zoom.
+fn program_wins(keystroke: &Keystroke, context: &[gpui::KeyContext], cx: &App) -> bool {
+    if !context.iter().any(|c| c.contains("Terminal")) {
+        return false;
+    }
+    let (bindings, _) = cx
+        .key_bindings()
+        .borrow()
+        .bindings_for_input(std::slice::from_ref(keystroke), context);
+    let bound = bindings.first().is_some_and(|binding| {
+        !COMMANDS
+            .iter()
+            .any(|c| c.id.starts_with("terminal.") && (c.action)().partial_eq(binding.action()))
+    });
+    bound && (clipboard(keystroke).is_some() || xterm_takes(keystroke))
+}
+
+/// Whether `Keyboard.ts`'s `evaluateKeyboardEvent` turns the key into input, so the Tauri app's
+/// keymap never sees it.
+fn xterm_takes(k: &Keystroke) -> bool {
+    let (m, key) = (&k.modifiers, k.key.as_str());
+    if m.platform {
+        return false;
+    }
+    let named = matches!(
+        key,
+        "escape"
+            | "tab"
+            | "enter"
+            | "backspace"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "insert"
+            | "delete"
+    ) || key
+        .strip_prefix('f')
+        .is_some_and(|n| n.parse::<u8>().is_ok());
+    let control = m.control
+        && !m.shift
+        && !m.alt
+        && (matches!(
+            key,
+            "space" | "3" | "4" | "5" | "6" | "7" | "8" | "[" | "\\" | "]"
+        ) || (key.len() == 1 && key.as_bytes()[0].is_ascii_lowercase()));
+    // Option composes text on macOS; elsewhere Alt sends ESC and the key.
+    let alt = m.alt && !cfg!(target_os = "macos");
+    named || control || alt
+}
+
+/// The terminal's own copy (`c`) and paste (`v`) chords.
+fn clipboard(k: &Keystroke) -> Option<&str> {
+    let m = &k.modifiers;
+    let chord = if cfg!(target_os = "macos") {
+        m.platform && !m.control && !m.alt && !m.shift
+    } else {
+        m.control && m.shift && !m.alt && !m.platform
+    };
+    (chord && matches!(k.key.as_str(), "c" | "v")).then_some(k.key.as_str())
+}
+
+async fn open(
+    client: &RpcClient,
+    kind: Kind,
+    terminal: Option<String>,
+    cols: u16,
+    rows: u16,
+) -> Result<(String, u64, TerminalStream), String> {
+    let wire = |e: hyprlayer_proto::WireError| e.message;
+    if let Some(terminal) = terminal {
+        let attached = client
+            .terminal_attach_stream(terminal.clone(), None)
+            .await
+            .map_err(wire)?;
+        match attached {
+            Some(attached) => return Ok((terminal, attached.stream_id, attached.events)),
+            // As `TerminalTab.tsx` does, a restored shell whose PTY ended starts a fresh one.
+            None if matches!(kind, Kind::Shell { .. }) => {}
+            None => return Err(format!("terminal {terminal} has ended")),
+        }
+    }
+    match kind {
+        Kind::Shell { workstream } => client
+            .terminal_open_stream(workstream, cols, rows)
+            .await
+            .map_err(wire),
+        Kind::Agent { workstream, engine } => {
+            let session = PtyLaunchSession {
+                session_id: None,
+                resume: false,
+                bypass: false,
+                model: None,
+                permission_mode: None,
+                effort: None,
+                first_prompt: None,
+            };
+            let (launched, stream, events) = client
+                .pty_launch_stream(workstream, engine, session, cols, rows)
+                .await
+                .map_err(wire)?;
+            Ok((launched.terminal_id, stream, events))
+        }
+        Kind::Script { workstream, kind } => {
+            // A Run script already up is reattached, as `ScriptRunView` does, not started twice.
+            if kind == ScriptKind::Run {
+                let running = client
+                    .get_script_runtime(workstream.clone())
+                    .await
+                    .ok()
+                    .and_then(|r| r.run_terminal_id);
+                if let Some(terminal) = running {
+                    if let Some(attached) = client
+                        .terminal_attach_stream(terminal.clone(), None)
+                        .await
+                        .map_err(wire)?
+                    {
+                        return Ok((terminal, attached.stream_id, attached.events));
+                    }
+                }
+            }
+            client
+                .script_run_stream(workstream, kind, cols, rows)
+                .await
+                .map_err(wire)
+        }
+        Kind::Attach { terminal } => Err(format!("terminal {terminal} has no id to attach")),
+    }
+}
+
+async fn relay(tx: &UnboundedSender<Msg>, generation: u64, mut events: TerminalStream) {
+    while let Some(event) = events.recv().await {
+        if tx.send(Msg::Event(generation, event)).is_err() {
+            return;
+        }
+    }
+    let _ = tx.send(Msg::Ended(generation));
+}
+
+/// Relays until the stream ends or the tab closes; a close ends the stream, and the PTY if `owned`.
+/// The view's drop alone ends nothing, so a relaunch can reattach.
+async fn relay_until_closed(
+    client: &RpcClient,
+    tx: &UnboundedSender<Msg>,
+    generation: u64,
+    events: TerminalStream,
+    stream: u64,
+    owned: Option<String>,
+    mut closed: watch::Receiver<bool>,
+) {
+    // Closed first: once the view drops, `relay` returns at its next event, which would win at random.
+    tokio::select! {
+        biased;
+        Ok(()) = async { closed.wait_for(|closed| *closed).await.map(drop) } => {
+            end(client, Some(stream), owned).await
+        }
+        _ = relay(tx, generation, events) => {}
+    }
+}
+
+async fn end(client: &RpcClient, stream: Option<u64>, terminal: Option<String>) {
+    if let Some(stream) = stream {
+        let _ = client.cancel_stream(stream).await;
+    }
+    if let Some(terminal) = terminal {
+        let _ = client.terminal_close(terminal).await;
+    }
+}
+
+/// Everything that arrived since the last wake in one update, so a burst of frames paints once.
+async fn drain(
+    this: gpui::WeakEntity<TerminalView>,
+    mut rx: UnboundedReceiver<Msg>,
+    cx: &mut gpui::AsyncApp,
+) {
+    while let Some(first) = rx.recv().await {
+        let mut batch = vec![first];
+        while let Ok(more) = rx.try_recv() {
+            batch.push(more);
+        }
+        let updated = this.update(cx, |this, cx| {
+            for msg in batch {
+                this.handle(msg, cx);
+            }
+            cx.notify();
+        });
+        if updated.is_err() {
+            return;
+        }
+    }
+}
+
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.preedit.as_ref().map(|p| 0..p.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.preedit = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preedit = None;
+        self.acted();
+        self.follow_output();
+        self.send(text.as_bytes().to_vec(), cx);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preedit = (!text.is_empty()).then(|| text.to_string());
+        cx.notify();
+    }
+
+    /// The cursor's cell, where the platform puts the candidate window.
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        element: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let m = self.metrics.as_ref()?;
+        let t = self.screen.terminal();
+        let (x, y) = (t.cursor_x().ok()?, t.cursor_y().ok()?);
+        Some(Bounds::new(
+            gpui::point(
+                element.origin.x + m.cell.width * f32::from(x),
+                element.origin.y + m.cell.height * f32::from(y),
+            ),
+            m.cell,
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: gpui::Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let font = super::font_size(cx);
+        if self.font != font {
+            self.font = font;
+            self.metrics = Some(Metrics::new(gpui::px(font), window));
+        }
+        let metrics = self.metrics.clone().expect("measured above");
+        let theme = self.connection.read(cx).terminal_theme();
+        let colors = colors(&theme);
+        let focused = self.focus.is_focused(window);
+        let t = self.screen.terminal();
+        let mut snapshot = Snapshot::read(t, &colors, self.selection.map(|s| s.span(t)), focused);
+        snapshot.link = self.link_hover;
+        snapshot.preedit = self.preedit.clone();
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        let laid_out = {
+            let entity = entity.clone();
+            move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                if focus.is_focused(window) {
+                    window.handle_input(
+                        &focus,
+                        gpui::ElementInputHandler::new(bounds, entity.clone()),
+                        cx,
+                    );
+                }
+                let entity = entity.clone();
+                cx.defer(move |cx| entity.update(cx, |this, cx| this.laid_out(bounds, cx)));
+            }
+        };
+        let t = tokens(cx);
+        let take = (self.owner == Some(false)).then(|| {
+            let view = entity.clone();
+            tracked(
+                "terminal-take-size",
+                div()
+                    .id("terminal-take-size")
+                    .absolute()
+                    .top(zpx(8.0))
+                    .right(zpx(12.0))
+                    .px(zpx(10.0))
+                    .py(zpx(4.0))
+                    .rounded(zpx(6.0))
+                    .border_1()
+                    .border_color(t.edge)
+                    .bg(t.panel)
+                    .typed(Type::Ui)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| view.read(cx).take_size(cx))
+                    .child("Use this window's size"),
+            )
+        });
+        let status = self.error.clone().map(|error| {
+            div()
+                .absolute()
+                .bottom(zpx(8.0))
+                .left(zpx(12.0))
+                .typed(Type::Meta)
+                .text_color(t.bad)
+                .child(error)
+        });
+        tracked(
+            "terminal-grid",
+            div()
+                .id("terminal")
+                .key_context("Terminal")
+                .track_focus(&self.focus)
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .on_key_down(cx.listener(Self::on_key_down))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+                .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+                .on_mouse_move(cx.listener(Self::on_mouse_move))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+                .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
+                .on_scroll(cx.listener(Self::on_scroll))
+                .child(grid(
+                    Rc::new(snapshot),
+                    colors,
+                    metrics,
+                    self.painted.clone(),
+                    laid_out,
+                ))
+                .children(take)
+                .children(status),
+        )
+    }
+}

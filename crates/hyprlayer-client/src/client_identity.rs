@@ -12,17 +12,20 @@ pub struct ClientIdentity {
     pub device: String,
 }
 
-/// One id per Tauri identifier, so a dev build and the release are different clients.
-pub fn load_or_create(app_config_dir: &Path) -> ClientIdentity {
+/// The Tauri client's id file. One id per identifier, so a dev build and the release differ.
+pub const TAURI_CLIENT_ID: &str = "client-id";
+/// The GPUI client's own: on a shared profile, the server's viewers dedupe by client id.
+pub const NATIVE_CLIENT_ID: &str = "native-client-id";
+
+pub fn load_or_create(app_config_dir: &Path, id_file: &str) -> ClientIdentity {
     ClientIdentity {
-        client_id: client_id(app_config_dir),
+        client_id: client_id(&app_config_dir.join(id_file)),
         device: device_name(),
     }
 }
 
-fn client_id(app_config_dir: &Path) -> String {
-    let path = app_config_dir.join("client-id");
-    match std::fs::read_to_string(&path) {
+fn client_id(path: &Path) -> String {
+    match std::fs::read_to_string(path) {
         Ok(saved) => match uuid::Uuid::parse_str(saved.trim()) {
             Ok(id) => return id.to_string(),
             Err(e) => log::warn!("{} is not a client id; replacing it: {e}", path.display()),
@@ -37,7 +40,7 @@ fn client_id(app_config_dir: &Path) -> String {
         }
     }
     let id = uuid::Uuid::new_v4().to_string();
-    if let Err(e) = save(&path, &id) {
+    if let Err(e) = save(path, &id) {
         log::warn!(
             "cannot write {}; using a client id for this launch only: {e}",
             path.display()

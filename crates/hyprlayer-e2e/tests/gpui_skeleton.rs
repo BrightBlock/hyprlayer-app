@@ -2,9 +2,7 @@
 //! `TestAppContext`, attached through a proxy that can stall the server's half of the link, so
 //! the event gap and the server kill are both real. Needs `--features gpui`.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext};
@@ -16,73 +14,14 @@ use hyprlayer_desktop::drive;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::shell;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
-use hyprlayer_server::socket;
 use hyprlayer_ui::track::Tracker;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// Past the server's 256-frame queue plus a Linux socket buffer (~208 KiB) of ~150-byte events.
 const FLOOD_EVENTS: usize = 4000;
 const FLOOD_WORKERS: usize = 16;
-/// Past the pacer's 1, 2 and 5 s retries, so its next one is 15 s away.
-const PAST_PACED: Duration = Duration::from_secs(10);
-
-/// Forwards each desktop connection to the server's socket; `stalled` stops the server's half.
-struct Proxy {
-    stalled: Arc<AtomicBool>,
-}
-
-impl Proxy {
-    /// Listens where the desktop looks for `profile`'s server, as the server itself would.
-    fn start(io: &Io, profile: &Path, upstream: PathBuf) -> Self {
-        std::fs::create_dir_all(profile).expect("create the proxy dir");
-        let mut listener = io
-            .handle()
-            .block_on(async { socket::Listener::bind(profile) })
-            .expect("bind the proxy socket");
-        let stalled = Arc::new(AtomicBool::new(false));
-        let pipes = stalled.clone();
-        io.handle().spawn(async move {
-            while let Ok(down) = listener.accept().await {
-                // With the server down, dropping `down` is the refused connect the desktop sees.
-                if let Ok(up) = socket::connect(&upstream).await {
-                    tokio::spawn(pipe(down, up, pipes.clone()));
-                }
-            }
-        });
-        Self { stalled }
-    }
-}
-
-async fn pipe(
-    down: impl AsyncRead + AsyncWrite,
-    up: impl AsyncRead + AsyncWrite,
-    stalled: Arc<AtomicBool>,
-) {
-    let (mut down_rd, mut down_wr) = tokio::io::split(down);
-    let (mut up_rd, mut up_wr) = tokio::io::split(up);
-    let to_server = async {
-        let _ = tokio::io::copy(&mut down_rd, &mut up_wr).await;
-    };
-    let to_desktop = async {
-        let mut buf = vec![0u8; 16 * 1024];
-        loop {
-            while stalled.load(Relaxed) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            match up_rd.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) if down_wr.write_all(&buf[..n]).await.is_err() => break,
-                Ok(_) => {}
-            }
-        }
-    };
-    tokio::select! {
-        () = to_server => {}
-        () = to_desktop => {}
-    }
-}
 
 /// Runs the foreground until `done` holds or `within` passes, and returns the last dump. The
 /// io thread wakes GPUI tasks from outside the test thread, so this polls rather than parks.
@@ -155,7 +94,7 @@ fn gpui_skeleton() {
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
 
     let proxy_dir = sandbox.root.join("proxy");
-    let proxy = Proxy::start(&io, &proxy_dir, sandbox.socket());
+    let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
     let desktop_dir = sandbox.root.join("desktop");
     let paths = AppPaths {
         config: desktop_dir.join("config"),
@@ -308,38 +247,41 @@ fn gpui_skeleton() {
     j.step("Retry on the notice reconnects without waiting for the pacer");
     let connects = count(&dump, "connects");
     let killed = kill(&io, &mut server);
+    // An attempt in flight would make the click a no-op, so wait for the pacer's to fail.
     let (recovering, _) = wait(&mut cx, &desktop, SETTLE, |d| {
-        state(d) == "lost" && painted(d, "recovery-retry")
+        state(d) == "lost" && painted(d, "recovery-retry") && d["attempting"] == json!(false)
     });
-    let lost_at = Instant::now();
-    // Pumped, not slept: a paced retry queued meanwhile would otherwise fire after the restart.
-    wait(&mut cx, &desktop, PAST_PACED, |_| false);
+    // No pumping from here to the click, so no paced retry can run before it.
     drop(server);
     let server = io.handle().block_on(Server::start(&sandbox));
     let retry = cx.read(|cx| Tracker::find(cx, "recovery-retry"));
-    let clicked = retry.is_some_and(|bounds| {
+    let attempting =
+        |desktop: &Desktop, cx: &gpui::App| desktop.dump(cx)["attempting"] == json!(true);
+    let started = retry.and_then(|bounds| {
         window
-            .update(&mut cx, |_, window, cx| {
-                drive::click(window, bounds.center(), cx)
+            .update(&mut cx, |desktop, window, cx| {
+                let before = attempting(desktop, cx);
+                drive::click(window, bounds.center(), cx);
+                !before && attempting(desktop, cx)
             })
-            .is_ok()
+            .ok()
     });
-    let (back, dump) = wait(&mut cx, &desktop, Duration::from_secs(5), |d| {
+    let (back, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         state(d) == "connected" && count(d, "connects") > connects
     });
-    let paced_retry_due = Duration::from_secs(1 + 2 + 5 + 15);
-    j.note(
-        "retry",
-        json!({ "seconds_after_drop": lost_at.elapsed().as_secs_f64() }),
-    );
     j.guard(
         "the notice shows Retry while the server is down",
-        killed && recovering && clicked,
+        killed && recovering && started.is_some(),
         json!({}),
     );
     j.guard(
-        "the click reconnects, before the next paced retry was due",
-        back && lost_at.elapsed() < paced_retry_due,
+        "the click starts an attempt itself, in the same turn",
+        started == Some(true),
+        json!({}),
+    );
+    j.guard(
+        "and reconnects",
+        back,
         json!({ "connection": dump["connection"] }),
     );
 
