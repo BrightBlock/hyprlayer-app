@@ -322,7 +322,7 @@
       "step": "switching tabs moves focus: the shown terminal types, a hidden one takes no chord",
       "guards": [
         {
-          "guard": "the reselected shell takes typing; sidebar chords work from the agent tab and after a close",
+          "guard": "the reselected shell takes typing; sidebar chords work from the agent tab, and tab chords after a close",
           "ok": true,
           "evidence": {
             "typed": true,

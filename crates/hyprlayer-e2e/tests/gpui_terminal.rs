@@ -873,12 +873,15 @@ printf '\033[?2004l'; stty sane
     chord(&mut cx, any, "tab.selectLast");
     chord(&mut cx, any, "tab.close");
     let (closed, _) = wait(&mut cx, &desktop, SETTLE, |d| tab(d, 5).is_null());
+    // The previous terminal is shown and focused now, and ctrl+b would be its program's (xterm's
+    // ctrl+letter); ctrl+1 is the app's everywhere.
+    chord(&mut cx, any, "tab.select1");
     chord(&mut cx, any, "view.toggleProjectSidebar");
     let (restored, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         d["shell"]["sidebarCollapsed"] == json!(false)
     });
     j.guard(
-        "the reselected shell takes typing; sidebar chords work from the agent tab and after a close",
+        "the reselected shell takes typing; sidebar chords work from the agent tab, and tab chords after a close",
         typed && collapsed && closed && restored,
         json!({ "typed": typed, "collapsed": collapsed, "closed": closed, "restored": restored }),
     );
