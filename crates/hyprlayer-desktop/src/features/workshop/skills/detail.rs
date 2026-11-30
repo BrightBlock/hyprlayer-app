@@ -579,6 +579,7 @@ impl SkillDetail {
                                 .mt(px(4.0))
                                 .max_w(px(640.0))
                                 .line_clamp(2)
+                                .text_ellipsis()
                                 .typed(Type::Body)
                                 .text_color(t.ink_2)
                                 .child(s.description.clone()),
