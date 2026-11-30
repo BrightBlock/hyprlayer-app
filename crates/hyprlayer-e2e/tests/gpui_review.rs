@@ -1,0 +1,503 @@
+//! `review_lifecycle` through the GPUI review tab, driven by clicks and keys: open it with the
+//! chord, walk the file list and both diff layouts against an independent diff of the server's
+//! sides, leave threads from the gutter, reply, resolve, survive a failed send, mark viewed, and
+//! submit a comment round and then a change request. Needs `--features gpui`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewView};
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{mac, painted, Shell};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewStatus, ReviewVerdict};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_ui::diff::{diff, row_json, split_json};
+
+const SETTLE: Duration = Duration::from_secs(30);
+
+const CALC_BASE: &str = "pub fn total(items: &[u32]) -> u32 {\n    let mut sum = 0;\n    for item in items {\n        sum += item;\n    }\n    sum\n}\n\npub fn label() -> &'static str {\n    \"total\"\n}\n";
+const CALC_EDIT: &str = "pub fn total(items: &[u32]) -> u32 {\n    items.iter().sum()\n}\n\npub fn label() -> &'static str {\n    \"sum\"\n}\n";
+const README_BASE: &str = "# demo\n\nA demo.\n";
+const README_EDIT: &str = "# demo\n\nA demo of review.\n\nMore to come.\n";
+const CALC: &str = "src/calc.rs";
+const README: &str = "README.md";
+
+fn review(dump: &Value) -> Value {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .find(|t| t["kind"] == "review")
+        .map(|t| t["view"].clone())
+        .unwrap_or(Value::Null)
+}
+
+fn composer<'a>(view: &'a Value, key: &str) -> Option<&'a Value> {
+    view["composers"]
+        .as_array()?
+        .iter()
+        .find(|c| c["key"] == key)
+}
+
+fn session_tab(dump: &Value, id: &str) -> bool {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .any(|t| t["kind"] == "session" && t["key"] == id)
+}
+
+fn send_chord() -> &'static str {
+    if mac() {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    }
+}
+
+fn read(io: &Io, client: &RpcClient, ws: &str) -> ReviewView {
+    io.handle()
+        .block_on(client.get_review(ws.to_string()))
+        .expect("get_review")
+}
+
+/// `folderGroups`' walk: root files first, then each folder's, by path.
+fn walk(review: &ReviewView) -> Vec<String> {
+    let mut paths: Vec<String> = review.files.files.iter().map(|f| f.path.clone()).collect();
+    paths.sort_by_key(|p| {
+        let dir = p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+        (!dir.is_empty(), dir.to_lowercase(), p.to_lowercase())
+    });
+    paths
+}
+
+fn comment_by<'a>(review: &'a ReviewView, body: &str) -> Vec<&'a ReviewComment> {
+    review.comments.iter().filter(|c| c.body == body).collect()
+}
+
+fn write(worktree: &Path, rel: &str, content: &str) {
+    let path = worktree.join(rel);
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("create the dir");
+    std::fs::write(path, content).expect("write a worktree file");
+}
+
+/// Clicks the gutter's "+", types into the composer it opens, and sends with the chord.
+fn comment(shell: &mut Shell, side: &str, line: u32, body: &str) -> (bool, bool) {
+    let clicked = shell.click(&format!("diff-add:{side}:{line}"));
+    let key = format!("line:{side}:{line}");
+    let (opened, _) = shell.wait(SETTLE, |d| composer(&review(d), &key).is_some());
+    shell.type_text(body);
+    shell.key(send_chord());
+    let (sent, _) = shell.wait(SETTLE, |d| composer(&review(d), &key).is_none());
+    (clicked && opened, sent)
+}
+
+#[test]
+fn gpui_review() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_review", &sandbox);
+    #[cfg(unix)] // windows: the implement agent stub is a `#!/bin/sh` script
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::SESSION_LIFECYCLE);
+    let repo = sandbox.fixture_repo("demo", &[(README, README_BASE), (CALC, CALC_BASE)]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let (project, view) = io.handle().block_on(async {
+        let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+        let view = create_workstream(&mut j, &client, &project, "Review in GPUI").await;
+        (project, view)
+    });
+    let ws = text(&view, "/item/id");
+    let worktree = PathBuf::from(text(&view, "/item/worktreePath"));
+    let mut shell = Shell::open(&io, &sandbox);
+
+    j.step("open the workstream, then its review with ws.review");
+    write(&worktree, CALC, CALC_EDIT);
+    write(&worktree, README, README_EDIT);
+    let row = format!("projects:{project}");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+    let row = format!("workstreams:{ws}");
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, &row));
+    let opened = shown && shell.click(&row);
+    let (page, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"] == json!(ws));
+    j.guard(
+        "the sidebar opens the workstream",
+        listed && opened && page,
+        json!({}),
+    );
+    let (keystroke, handled) = shell.chord("ws.review");
+    j.note("ws.review", json!(keystroke));
+    let (loaded, dump) = shell.wait(SETTLE, |d| {
+        review(d)["loaded"] == json!(true) && review(d)["pane"]["sides"] == json!("shown")
+    });
+    let server_review = read(&io, &client, &ws);
+    let walked = walk(&server_review);
+    let view = review(&dump);
+    let listed: Vec<String> = view["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["path"].as_str().map(str::to_string))
+        .collect();
+    j.guard(
+        "the chord opens the review tab, which lists get_review's files in folder order",
+        handled && loaded && listed == walked && walked == [README, CALC],
+        json!({ "listed": listed, "server": walked }),
+    );
+    j.guard(
+        "every listed file's row is painted, and the first file is selected",
+        listed
+            .iter()
+            .all(|p| painted(&dump, &format!("review-file:{p}")))
+            && view["selected"] == json!(README),
+        json!({ "selected": view["selected"] }),
+    );
+    let (again, dump) = {
+        shell.chord("ws.review");
+        let d = shell.dump();
+        let tabs = d["shell"]["tabs"]["panes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+            .filter(|t| t["kind"] == "review")
+            .count();
+        (tabs, d)
+    };
+    j.guard(
+        "the chord again focuses the same tab",
+        again == 1 && review(&dump)["loaded"] == json!(true),
+        json!({ "review_tabs": again }),
+    );
+
+    j.step("select a file: its diff paints what an independent diff of the server's sides gives");
+    let clicked = shell.click(&format!("review-file:{CALC}"));
+    let (selected, _) = shell.wait(SETTLE, |d| {
+        review(d)["selected"] == json!(CALC)
+            && review(d)["pane"]["path"] == json!(CALC)
+            && review(d)["pane"]["sides"] == json!("shown")
+            && review(d)["pane"]["diff"]["painted"]
+                .as_array()
+                .is_some_and(|p| !p.is_empty())
+    });
+    let sides = io
+        .handle()
+        .block_on(client.review_file_sides(ws.clone(), CALC.into()))
+        .expect("review_file_sides");
+    let model = diff(&sides.original, &sides.modified);
+    let unified: Vec<Value> = model
+        .unified(&BTreeSet::new())
+        .iter()
+        .enumerate()
+        .map(|(ix, r)| row_json(ix, r))
+        .collect();
+    let split: Vec<Value> = model
+        .split(&BTreeSet::new())
+        .iter()
+        .enumerate()
+        .map(|(ix, r)| split_json(ix, r))
+        .collect();
+    let dump = shell.dump();
+    let pane = &review(&dump)["pane"]["diff"];
+    j.guard(
+        "unified: every row is painted and equals the independent diff's",
+        clicked
+            && selected
+            && pane["mode"] == json!("unified")
+            && pane["rows"] == json!(unified.len())
+            && pane["painted"] == json!(unified),
+        json!({ "rows": pane["rows"], "expected": unified.len(), "equal": pane["painted"] == json!(unified) }),
+    );
+    let lines = sides.modified.lines().count() as u32;
+    j.guard(
+        "the empty line after the final newline paints, with no gutter \"+\" the server couldn't anchor",
+        painted(&dump, &format!("diff-line:m:{}", lines + 1))
+            && !painted(&dump, &format!("diff-add:m:{}", lines + 1))
+            && painted(&dump, &format!("diff-add:m:{lines}")),
+        json!({ "server_lines": lines }),
+    );
+    let toggled = shell.click("review-mode:split");
+    let (split_shown, dump) = shell.wait(SETTLE, |d| {
+        review(d)["pane"]["diff"]["mode"] == json!("split")
+            && review(d)["pane"]["diff"]["painted"]
+                .as_array()
+                .is_some_and(|p| !p.is_empty())
+    });
+    let pane = &review(&dump)["pane"]["diff"];
+    let original_lines = sides.original.lines().count() as u32;
+    j.guard(
+        "side by side: every row is painted and equals the independent diff's, and the choice is the shell's",
+        toggled
+            && split_shown
+            && pane["rows"] == json!(split.len())
+            && pane["painted"] == json!(split)
+            && review(&dump)["mode"] == json!("split")
+            && painted(&dump, &format!("diff-add:o:{original_lines}"))
+            && !painted(&dump, &format!("diff-add:o:{}", original_lines + 1)),
+        json!({ "rows": pane["rows"], "expected": split.len(), "equal": pane["painted"] == json!(split) }),
+    );
+
+    j.step("the gutter opens a composer under its line; the chord sends it as a thread");
+    let added = sides.modified.lines().nth(1).unwrap_or_default().to_string();
+    let removed = sides.original.lines().nth(2).unwrap_or_default().to_string();
+    let (opened_a, sent_a) = comment(&mut shell, "m", 2, "Why sum here?");
+    let (opened_b, sent_b) = comment(&mut shell, "o", 3, "The loop was clearer.");
+    let after = read(&io, &client, &ws);
+    let a = comment_by(&after, "Why sum here?");
+    let b = comment_by(&after, "The loop was clearer.");
+    let placed = |c: &[&ReviewComment], side: ReviewSide, line: u32, anchor: &str| {
+        c.len() == 1
+            && c[0].path == CALC
+            && c[0].side == side
+            && c[0].line == line
+            && c[0].anchor_text == anchor
+            && c[0].parent_id.is_none()
+            && c[0].state == ReviewCommentState::Pending
+    };
+    let root_a = a.first().map(|c| c.id.clone()).unwrap_or_default();
+    let root_b = b.first().map(|c| c.id.clone()).unwrap_or_default();
+    j.alias(&root_a, "$THREAD_A");
+    j.alias(&root_b, "$THREAD_B");
+    j.guard(
+        "each composer opened, sent on the chord and closed, and the server holds both threads",
+        opened_a && sent_a && opened_b && sent_b && after.comments.len() == 2,
+        json!({ "comments": after.comments.len() }),
+    );
+    j.guard(
+        "each thread carries its path, side, line and that line's text",
+        placed(&a, ReviewSide::Modified, 2, &added) && placed(&b, ReviewSide::Original, 3, &removed),
+        json!({ "added_anchor": added, "removed_anchor": removed }),
+    );
+    let (painted_threads, dump) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("review-thread:{root_a}"))
+            && painted(d, &format!("review-thread:{root_b}"))
+    });
+    let blocks = review(&dump)["pane"]["diff"]["blocks"].clone();
+    j.guard(
+        "both threads paint under their own lines",
+        painted_threads
+            && blocks
+                .as_array()
+                .is_some_and(|b| {
+                    b.iter().any(|b| b["side"] == "modified" && b["line"] == 2)
+                        && b.iter().any(|b| b["side"] == "original" && b["line"] == 3)
+                })
+            && review(&dump)["unsent"] == json!(2),
+        json!({ "blocks": blocks, "unsent": review(&dump)["unsent"] }),
+    );
+
+    j.step("reply to one thread and resolve the other");
+    let replied = shell.click(&format!("review-reply:{root_a}"));
+    let key = format!("reply:{root_a}");
+    let (open, _) = shell.wait(SETTLE, |d| composer(&review(d), &key).is_some());
+    shell.type_text("Fine, keep it.");
+    shell.key(send_chord());
+    let (closed, _) = shell.wait(SETTLE, |d| composer(&review(d), &key).is_none());
+    let resolved = shell.click(&format!("review-resolve:{root_b}"));
+    let (folded, dump) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("review-show:{root_b}"))
+            && !painted(d, &format!("review-thread:{root_b}"))
+    });
+    let after = read(&io, &client, &ws);
+    let reply = comment_by(&after, "Fine, keep it.");
+    let root_b_now = after.comments.iter().find(|c| c.id == root_b);
+    j.guard(
+        "the reply joins thread A on the server, under its root's line",
+        replied
+            && open
+            && closed
+            && reply.len() == 1
+            && reply[0].parent_id.as_deref() == Some(root_a.as_str())
+            && reply[0].line == 2
+            && reply[0].side == ReviewSide::Modified,
+        json!({ "replies": reply.len() }),
+    );
+    j.guard(
+        "resolving thread B resolves its root and folds it to a Show row",
+        resolved && folded && root_b_now.is_some_and(|c| c.resolved),
+        json!({ "folded": folded }),
+    );
+    let shown = shell.click(&format!("review-show:{root_b}"));
+    let (unfolded, _) = shell.wait(SETTLE, |d| painted(d, &format!("review-thread:{root_b}")));
+    j.guard(
+        "Show unfolds it again",
+        shown && unfolded && painted(&dump, &format!("review-show:{root_b}")),
+        json!({}),
+    );
+
+    j.step("a send that fails keeps the composer's text");
+    let line = 6;
+    let key = format!("line:m:{line}");
+    shell.click(&format!("diff-add:m:{line}"));
+    let (open, _) = shell.wait(SETTLE, |d| composer(&review(d), &key).is_some());
+    shell.type_text("Rename the label too.");
+    shell.proxy.cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    shell.key(send_chord());
+    let (failed, dump) = shell.wait(SETTLE, |d| {
+        composer(&review(d), &key).is_some_and(|c| c["error"].is_string() && c["sending"] == false)
+    });
+    let kept = composer(&review(&dump), &key).cloned().unwrap_or(Value::Null);
+    j.guard(
+        "with the link cut, the send fails and the composer stays open with its text and the error",
+        open && lost && failed && kept["text"] == json!("Rename the label too."),
+        json!({ "error": kept["error"], "text": kept["text"] }),
+    );
+    shell.proxy.cut(false);
+    let (back, _) = shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected" && review(d)["loaded"] == json!(true)
+    });
+    let retried = shell.click(&format!("review-compose-send:{key}"));
+    let (sent, _) = shell.wait(SETTLE, |d| composer(&review(d), &key).is_none());
+    let after = read(&io, &client, &ws);
+    j.guard(
+        "once the link is back, Add to review sends it exactly once",
+        back && retried && sent && comment_by(&after, "Rename the label too.").len() == 1,
+        json!({ "copies": comment_by(&after, "Rename the label too.").len() }),
+    );
+
+    j.step("mark viewed, then next");
+    let next = shell.click("review-next");
+    let (moved, dump) = shell.wait(SETTLE, |d| {
+        review(d)["selected"] == json!(README)
+            && review(d)["files"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|f| f["path"] == CALC && f["viewed"] == true))
+    });
+    let after = read(&io, &client, &ws);
+    j.guard(
+        "\"Mark viewed, next\" marks the file viewed on the server and moves to the next unviewed one",
+        next && moved && after.viewed == [CALC.to_string()],
+        json!({ "viewed": after.viewed, "selected": review(&dump)["selected"] }),
+    );
+
+    j.step("submit a comment round");
+    let opened = shell.click("review-submit");
+    let (popover, dump) = shell.wait(SETTLE, |d| painted(d, "review-submit-popover"));
+    let default = review(&dump)["submit"]["verdict"].clone();
+    shell.click("review-verdict:comment");
+    let sent = shell.click("review-submit-send");
+    let (closed, _) = shell.wait(SETTLE, |d| review(d)["submit"].is_null());
+    let after = read(&io, &client, &ws);
+    let round = after.rounds.last();
+    j.guard(
+        "with comments unsent and no agent busy, the popover defaults to request changes",
+        opened && popover && default == json!("request_changes"),
+        json!({ "default": default }),
+    );
+    j.guard(
+        "Comment saves the pending comments on round 1 and closes the popover",
+        sent && closed
+            && round.is_some_and(|r| r.number == 1 && r.verdict == ReviewVerdict::Comment)
+            && after
+                .comments
+                .iter()
+                .all(|c| c.state == ReviewCommentState::Saved),
+        json!({ "rounds": after.rounds.len() }),
+    );
+
+    j.step("submit a change request: the implement agent receives it once and the round is delivered");
+    #[cfg(unix)] // windows: no stub agent, so no session can take the review
+    let implement = io.handle().block_on(launch_implement(&client, &ws));
+    #[cfg(unix)]
+    let (_, _) = shell.wait(SETTLE, |d| review(d)["agent"] == json!("Claude Code"));
+    shell.click("review-submit");
+    let (open, _) = shell.wait(SETTLE, |d| painted(d, "review-verdict:request_changes"));
+    shell.click("review-verdict:request_changes");
+    let sent = shell.click("review-submit-send");
+    let (submitted, _) = shell.wait(SETTLE, |d| {
+        review(d)["submit"].is_null() && review(d)["delivering"] == json!(false)
+    });
+    let (settled, dump) = shell.wait(SETTLE, |d| {
+        let status = &review(d)["status"];
+        *status == json!("Not delivered · Resend") || *status == json!("Changes requested")
+    });
+    let after = read(&io, &client, &ws);
+    let round = after.rounds.last().cloned();
+    let message = round.as_ref().and_then(|r| r.message.clone()).unwrap_or_default();
+    j.guard(
+        "submit_review takes round 2 as a change request and returns the message to deliver",
+        open && sent
+            && submitted
+            && round.as_ref().is_some_and(|r| {
+                r.number == 2 && r.verdict == ReviewVerdict::RequestChanges && r.comment_count == 4
+            })
+            && message.contains("Why sum here?"),
+        json!({ "round": round.as_ref().map(|r| r.number), "comments": round.as_ref().map(|r| r.comment_count) }),
+    );
+    #[cfg(unix)]
+    let delivered = {
+        let turns = user_turns(&sandbox, &implement);
+        let copies = turns.iter().filter(|t| **t == message).count();
+        j.note("implement_turns", json!(turns.len()));
+        copies == 1
+            && round.as_ref().is_some_and(|r| r.delivered)
+            && after.status == ReviewStatus::ChangesRequested
+            && review(&dump)["status"] == json!("Changes requested")
+            && session_tab(&dump, &implement)
+    };
+    #[cfg(not(unix))]
+    let delivered = round.as_ref().is_some_and(|r| !r.delivered)
+        && review(&dump)["status"] == json!("Not delivered · Resend");
+    j.note("delivery_status", review(&dump)["status"].clone());
+    j.guard(
+        "with a live implement session (unix) it takes the message once, the round is marked delivered and its tab opens; with none that can start (windows) the header offers Resend",
+        settled && delivered,
+        json!({}),
+    );
+
+    shell.quit();
+    drop(server);
+    j.finish();
+}
+
+/// A live implement session on the stub, its first turn done.
+#[cfg(unix)]
+async fn launch_implement(client: &RpcClient, ws: &str) -> String {
+    use hyprlayer_core::{Harness, SessionEvent, Stage};
+    use hyprlayer_server::streams::StreamStartOpts;
+    let (session, _, _, mut events) = client
+        .start_stage_session_stream(
+            ws.to_string(),
+            Stage::Implement,
+            "E2E_IMPLEMENT".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    client
+        .launch_and_converse(session.id.clone())
+        .await
+        .expect("launch_and_converse");
+    let _ = tokio::time::timeout(SETTLE, async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, SessionEvent::TurnDone { .. }) {
+                return;
+            }
+        }
+    })
+    .await;
+    session.id
+}
+
+/// Every user turn the stub received for a session, in order.
+#[cfg(unix)]
+fn user_turns(sandbox: &Sandbox, session: &str) -> Vec<String> {
+    std::fs::read_to_string(sandbox.root.join("harness.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["type"] == json!("user") && line["session_id"] == json!(session))
+        .map(|line| text(&line, "/message/content"))
+        .collect()
+}
