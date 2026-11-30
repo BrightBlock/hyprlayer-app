@@ -60,3 +60,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_session"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_docs"
+required-features = ["gpui"]
