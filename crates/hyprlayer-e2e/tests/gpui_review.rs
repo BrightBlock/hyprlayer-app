@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewStatus, ReviewVerdict};
+use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewVerdict};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewView};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
@@ -43,6 +43,7 @@ fn composer<'a>(view: &'a Value, key: &str) -> Option<&'a Value> {
         .find(|c| c["key"] == key)
 }
 
+#[cfg(unix)]
 fn session_tab(dump: &Value, id: &str) -> bool {
     dump["shell"]["tabs"]["panes"]
         .as_array()
@@ -471,9 +472,14 @@ fn gpui_review() {
     let (submitted, _) = shell.wait(SETTLE, |d| {
         review(d)["submit"].is_null() && review(d)["delivering"] == json!(false)
     });
+    // The delivery's mark lands before its re-read, so wait for what each platform ends on.
+    let ends_on = if cfg!(unix) {
+        "Changes requested"
+    } else {
+        "Not delivered · Resend"
+    };
     let (settled, dump) = shell.wait(SETTLE, |d| {
-        let status = &review(d)["status"];
-        *status == json!("Not delivered · Resend") || *status == json!("Changes requested")
+        review(d)["status"] == json!(ends_on) && review(d)["delivering"] == json!(false)
     });
     let after = read(&io, &client, &ws);
     let round = after.rounds.last().cloned();
@@ -498,7 +504,7 @@ fn gpui_review() {
         j.note("implement_turns", json!(turns.len()));
         copies == 1
             && round.as_ref().is_some_and(|r| r.delivered)
-            && after.status == ReviewStatus::ChangesRequested
+            && after.status == hyprlayer_core::models::review::ReviewStatus::ChangesRequested
             && review(&dump)["status"] == json!("Changes requested")
             && session_tab(&dump, &implement)
     };
