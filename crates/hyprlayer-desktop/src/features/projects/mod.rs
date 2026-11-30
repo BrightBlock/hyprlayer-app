@@ -7,6 +7,7 @@ use gpui::{
     Styled as _, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use hyprlayer_core::repos::RepoPathStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_server::rpc::WorkstreamView;
@@ -642,9 +643,15 @@ impl Navigation {
         .detach();
     }
 
+    /// A non-git folder imports as a folder project; git setup stays AddProjectDialog's opt-in.
     pub fn import_project(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.rpc(
-            move |c| async move { c.import_project(path, None, None, None, None, None).await },
+            move |c| async move {
+                match c.inspect_repo_path(path.clone()).await? {
+                    RepoPathStatus::NonGit => c.import_local_folder(path, None).await,
+                    _ => c.import_project(path, None, None, None, None, None).await,
+                }
+            },
             |this, result, _, cx| match result {
                 Ok(project) => this.go(Route::project(&project.path), cx),
                 Err(e) => this.fail(&e, cx),

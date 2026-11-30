@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::WindowExt as _;
-use hyprlayer_models::{Stage, WorktreeMode};
+use hyprlayer_models::{ProjectSource, Stage, WorktreeMode};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
@@ -105,8 +105,8 @@ impl Navigation {
         });
     }
 
-    /// `createWorkstream` on a new branch from the project's default base, then its tabs are
-    /// seeded and it opens.
+    /// `createWorkstream` on a new branch from the default base (in place for a folder project),
+    /// then its tabs are seeded and it opens.
     pub fn create_workstream(
         &mut self,
         project: &str,
@@ -114,10 +114,15 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // `CreateWorkstreamDialog`: a folder project has no branch to make.
+        let mode = match self.project(project, cx).map(|p| p.source) {
+            Some(ProjectSource::Folder) => WorktreeMode::Folder,
+            _ => WorktreeMode::Isolated,
+        };
         let (project, title) = (project.to_string(), title.to_string());
         self.rpc(
             move |c| async move {
-                c.create_workstream(project, title, None, WorktreeMode::Isolated, None, None)
+                c.create_workstream(project, title, None, mode, None, None)
                     .await
             },
             |this, result, _, cx| match result {
@@ -305,10 +310,14 @@ impl Navigation {
                 let Some((id, stage)) = this.pending_stage.clone() else {
                     return;
                 };
+                let sent = (id.clone(), stage);
                 this.rpc(
                     move |c| async move { c.set_workstream_stage(id, stage).await },
-                    |this, result, _, cx| {
-                        this.pending_stage = None;
+                    move |this, result, _, cx| {
+                        // A press during the write has queued a newer stage; keep it.
+                        if this.pending_stage.as_ref() == Some(&sent) {
+                            this.pending_stage = None;
+                        }
                         match result {
                             Ok(()) => this.workstreams.update(cx, |q, cx| q.invalidate(cx)),
                             Err(e) => this.fail(&e, cx),

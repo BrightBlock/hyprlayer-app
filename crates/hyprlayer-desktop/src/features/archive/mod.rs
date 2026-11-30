@@ -68,7 +68,7 @@ fn size(bytes: Option<f64>) -> Option<String> {
 
 /// `lossOnDelete`: what deleting would throw away.
 fn loss(a: &ArchivedWorkstreamView) -> Option<String> {
-    if !a.archive_exists {
+    if !a.item.app_owns_worktree() || !a.archive_exists {
         return None;
     }
     match (a.info.uncommitted, a.info.unpushed) {

@@ -18,6 +18,7 @@ use crate::navigation::Navigation;
 /// The dock's ask field, kept across renders.
 pub struct LeadAsk {
     pub input: Entity<InputState>,
+    pub sending: bool,
     _sent: Subscription,
 }
 
@@ -34,20 +35,24 @@ impl LeadAsk {
         let sent = cx.subscribe_in(
             &input,
             window,
-            move |_, input, event: &InputEvent, window, cx| {
-                if !matches!(event, InputEvent::PressEnter { .. }) {
+            move |this, input, event: &InputEvent, window, cx| {
+                if !matches!(event, InputEvent::PressEnter { .. }) || this.sending {
                     return;
                 }
                 let text = input.read(cx).value().trim().to_string();
                 if text.is_empty() {
                     return;
                 }
-                input.update(cx, |i, cx| i.set_value("", window, cx));
-                let project = project.clone();
-                let _ = nav.update(cx, |n, cx| n.message_lead(project, text, window, cx));
+                this.sending = true;
+                let (project, ask) = (project.clone(), cx.weak_entity());
+                let _ = nav.update(cx, |n, cx| n.message_lead(project, text, ask, window, cx));
             },
         );
-        Self { input, _sent: sent }
+        Self {
+            input,
+            sending: false,
+            _sent: sent,
+        }
     }
 }
 
@@ -292,12 +297,20 @@ impl Navigation {
         &mut self,
         project: String,
         text: String,
+        ask: gpui::WeakEntity<LeadAsk>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.rpc(
             move |c| async move { c.message_lead(project, text).await },
-            |this, result, _, cx| {
+            move |this, result, window, cx| {
+                let sent = result.is_ok();
+                let _ = ask.update(cx, |a, cx| {
+                    a.sending = false;
+                    if sent {
+                        a.input.update(cx, |i, cx| i.set_value("", window, cx));
+                    }
+                });
                 if let Err(e) = result {
                     this.fail(&e, cx);
                 }
@@ -354,7 +367,14 @@ impl Navigation {
         let Some(lead) = self.lead_for(project, cx) else {
             return Value::Null;
         };
+        let ask = self
+            .lead_ask
+            .as_ref()
+            .filter(|(p, _)| p == project)
+            .map(|(_, a)| a.read(cx));
         json!({
+            "ask": ask.map(|a| a.input.read(cx).value().to_string()),
+            "sending": ask.is_some_and(|a| a.sending),
             "workstream": lead.workstream_id,
             "session": lead.session_id,
             "driving": lead.driving,

@@ -1,5 +1,6 @@
 //! The search palette (`SearchPalette.tsx`, `useSearchSources.ts`, `fuzzy.ts`): actions,
-//! workstreams, agents, files and documents, ranked per group and at most eight each.
+//! workstreams, agents and documents, ranked per group and at most eight each. File hits are
+//! left out: `SearchPalette.tsx` lists them but picking one does nothing.
 
 use std::time::Duration;
 
@@ -27,13 +28,13 @@ const DEBOUNCE: Duration = Duration::from_millis(120);
 const MIN_DOC_QUERY: usize = 3;
 
 /// `fuzzy.ts`: greedy, case-insensitive; contiguous runs, word starts and a prefix score higher.
-pub fn fuzzy(query: &str, text: &str) -> Option<f32> {
+pub fn fuzzy(query: &str, text: &str) -> Option<f64> {
     let q: Vec<char> = query.to_lowercase().chars().collect();
     if q.is_empty() {
         return Some(0.0);
     }
     let t: Vec<char> = text.to_lowercase().chars().collect();
-    let (mut score, mut run, mut qi, mut last) = (0.0f32, 0.0f32, 0, None::<usize>);
+    let (mut score, mut run, mut qi, mut last) = (0.0f64, 0.0f64, 0, None::<usize>);
     for (i, c) in t.iter().enumerate() {
         if qi == q.len() {
             break;
@@ -60,7 +61,7 @@ pub fn fuzzy(query: &str, text: &str) -> Option<f32> {
     if text.to_lowercase().starts_with(&query.to_lowercase()) {
         score += 5.0;
     }
-    Some(score - 0.01 * t.len() as f32)
+    Some(score - 0.01 * t.len() as f64)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +69,6 @@ enum Group {
     Actions,
     Workstreams,
     Agents,
-    Files,
     Documents,
 }
 
@@ -78,7 +78,6 @@ impl Group {
             Self::Actions => "Actions",
             Self::Workstreams => "Workstreams",
             Self::Agents => "Agents",
-            Self::Files => "Files",
             Self::Documents => "Documents",
         }
     }
@@ -88,7 +87,6 @@ impl Group {
             Self::Actions => Key::Run,
             Self::Workstreams => Key::Branch,
             Self::Agents => Key::Console,
-            Self::Files => Key::Folder,
             Self::Documents => Key::Library,
         }
     }
@@ -108,7 +106,6 @@ enum Pick {
         stage: String,
     },
     Doc,
-    File,
 }
 
 #[derive(Clone, Debug)]
@@ -118,7 +115,7 @@ struct Hit {
     title: String,
     subtitle: String,
     tag: Option<String>,
-    score: f32,
+    score: f64,
     pick: Pick,
 }
 
@@ -127,13 +124,12 @@ pub struct SearchPalette {
     input: Entity<InputState>,
     index: usize,
     docs: Vec<DocMeta>,
-    files: Vec<String>,
     _debounce: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 /// `ActiveSession` state as `useSearchSources`' activity rank; needs-you first.
-fn rank(state: SessionState, working: bool) -> f32 {
+fn rank(state: SessionState, working: bool) -> f64 {
     match state {
         SessionState::AwaitingPermission | SessionState::AwaitingQuestion => 5.0,
         _ if working => 4.0,
@@ -166,7 +162,6 @@ impl SearchPalette {
             input,
             index: 0,
             docs: Vec::new(),
-            files: Vec::new(),
             _debounce: None,
             _subscriptions: vec![subscription],
         }
@@ -180,7 +175,7 @@ impl SearchPalette {
         self.input.read(cx).value().trim().to_string()
     }
 
-    /// Documents and files read the input after a 120 ms pause.
+    /// Documents read the input after a 120 ms pause.
     fn schedule(&mut self, cx: &mut Context<Self>) {
         self._debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
@@ -193,13 +188,9 @@ impl SearchPalette {
         let Some(nav) = self.nav.upgrade() else {
             return;
         };
-        let (client, io, workstream) = {
+        let (client, io) = {
             let n = nav.read(cx);
-            (
-                n.connection.read(cx).client(),
-                n.io.clone(),
-                n.route.item().map(str::to_string),
-            )
+            (n.connection.read(cx).client(), n.io.clone())
         };
         let Some(client) = client else { return };
         let docs = (query.chars().count() >= MIN_DOC_QUERY).then(|| {
@@ -218,21 +209,8 @@ impl SearchPalette {
                     .unwrap_or_default()
             })
         });
-        let files = workstream.filter(|_| !query.is_empty()).map(|id| {
-            let text = query.clone();
-            io.spawn(async move {
-                client
-                    .worktree_search_files(id, text, 12)
-                    .await
-                    .unwrap_or_default()
-            })
-        });
         cx.spawn(async move |this, cx| {
             let docs = match docs {
-                Some(rx) => rx.await.unwrap_or_default(),
-                None => Vec::new(),
-            };
-            let files = match files {
                 Some(rx) => rx.await.unwrap_or_default(),
                 None => Vec::new(),
             };
@@ -242,7 +220,6 @@ impl SearchPalette {
                     return;
                 }
                 this.docs = docs;
-                this.files = files;
                 cx.notify();
             });
         })
@@ -288,7 +265,7 @@ impl SearchPalette {
         for w in nav.workstreams.read(cx).last().into_iter().flatten() {
             let text = format!("{} {} {}", w.item.title, w.item.branch, w.item.project_path);
             let score = if query.is_empty() {
-                Some(-(w.item.updated_at as f32) / 1e13)
+                Some(-w.item.updated_at / 1e13)
             } else {
                 fuzzy(&query, &text)
             };
@@ -315,10 +292,7 @@ impl SearchPalette {
                 a.session.stage.as_str()
             );
             let score = if query.is_empty() {
-                Some(
-                    rank(a.session.state, a.session.working) * 100.0
-                        - (a.session.started_at as f32) / 1e13,
-                )
+                Some(rank(a.session.state, a.session.working) * 100.0 - a.session.started_at / 1e13)
             } else {
                 fuzzy(&query, &text)
             };
@@ -339,18 +313,6 @@ impl SearchPalette {
                 });
             }
         }
-        for (i, path) in self.files.iter().enumerate() {
-            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-            hits.push(Hit {
-                group: Group::Files,
-                key: format!("search:file:{path}"),
-                title: name.into(),
-                subtitle: dir.into(),
-                tag: None,
-                score: 1000.0 - i as f32,
-                pick: Pick::File,
-            });
-        }
         for (i, doc) in self.docs.iter().enumerate() {
             let kind = doc.fm.doc_type.clone();
             hits.push(Hit {
@@ -363,7 +325,7 @@ impl SearchPalette {
                     .collect::<Vec<_>>()
                     .join(" · "),
                 tag: kind,
-                score: 1000.0 - i as f32,
+                score: 1000.0 - i as f64,
                 pick: Pick::Doc,
             });
         }
@@ -372,7 +334,6 @@ impl SearchPalette {
             Group::Actions,
             Group::Workstreams,
             Group::Agents,
-            Group::Files,
             Group::Documents,
         ] {
             let mut mine: Vec<Hit> = hits.iter().filter(|h| h.group == group).cloned().collect();
@@ -425,7 +386,6 @@ impl SearchPalette {
                     nav.select_agent_tab(&workstream, &session, &stage, cx);
                 }
                 Pick::Doc => nav.go(Route::Library, cx),
-                Pick::File => {}
             }
         });
     }
