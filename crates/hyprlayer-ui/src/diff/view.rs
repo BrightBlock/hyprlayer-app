@@ -66,6 +66,9 @@ pub struct DiffView {
     rows: Rows,
     list: ListState,
     on_add: Option<OnAdd>,
+    /// Per side, the last line offered a "+": the server anchors to `str::lines()`, which has no
+    /// empty line after a final newline.
+    commentable: [u32; 2],
     blocks: Vec<(Side, u32, AnyView)>,
     /// Row index to the blocks under it, each at its clamped line.
     placed: BTreeMap<usize, Vec<(Side, u32, AnyView)>>,
@@ -91,6 +94,7 @@ impl DiffView {
             rows: Rows::Unified(Vec::new()),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             on_add: None,
+            commentable: commentable(original, modified),
             blocks: Vec::new(),
             placed: BTreeMap::new(),
             painted: Rc::default(),
@@ -124,6 +128,7 @@ impl DiffView {
     /// New text for the same file; collapsed ids restart with the new diff.
     pub fn set_sides(&mut self, original: &str, modified: &str, cx: &mut Context<Self>) {
         self.diff = model::diff(original, modified);
+        self.commentable = commentable(original, modified);
         self.syntax = [
             syntax(self.language, original),
             syntax(self.language, modified),
@@ -424,7 +429,11 @@ impl DiffView {
                 .child(number.map(|n| n.to_string()).unwrap_or_default())
         });
         let (accent, accent_ink) = (t.accent, t.accent_ink);
+        let offered = n <= self.commentable[side_ix(side)];
         let add = self.on_add.clone().map(|on_add| {
+            if !offered {
+                return div().flex_none().w(px(GUTTER)).into_any_element();
+            }
             tracked(
                 format!("diff-add:{tag}:{n}"),
                 div()
@@ -451,6 +460,7 @@ impl DiffView {
                     )
                     .on_click(move |_, window, cx| on_add(side, n, window, cx)),
             )
+            .into_any_element()
         });
         let (text, highlights) = self.styled(line, side, n, mark, cx);
         tracked(
@@ -561,6 +571,10 @@ impl Render for DiffView {
                 .size_full(),
             )
     }
+}
+
+fn commentable(original: &str, modified: &str) -> [u32; 2] {
+    [original.lines().count() as u32, modified.lines().count() as u32]
 }
 
 fn syntax(language: Option<&str>, text: &str) -> Option<Syntax> {
