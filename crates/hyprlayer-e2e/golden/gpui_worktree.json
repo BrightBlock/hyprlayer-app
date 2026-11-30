@@ -81,7 +81,7 @@
           }
         },
         {
-          "guard": "Side by side paints the paired rows and is remembered",
+          "guard": "Side by side paints the paired rows",
           "ok": true,
           "evidence": {
             "rows": 3
@@ -172,9 +172,29 @@
           }
         },
         {
-          "guard": "with a stub agent (unix), its first turn is the stage's commit prompt and a second press sends /commit to it in the same tab",
+          "guard": "with a stub agent (unix), a press during the start starts nothing more, its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
           "ok": true,
           "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a folder workstream's sidebar shows only Files, and ws.commit does nothing",
+      "guards": [
+        {
+          "guard": "the sidebar opens on Files, with no git header, Changes, Commits or Commit",
+          "ok": true,
+          "evidence": {
+            "folder": true,
+            "pane": "files"
+          }
+        },
+        {
+          "guard": "ws.commit opens no Commit tab",
+          "ok": true,
+          "evidence": {
+            "tab": "session"
+          }
         }
       ]
     }

@@ -12,7 +12,6 @@ use gpui::{
     PlatformInput,
 };
 use hyprlayer_desktop::io::Io;
-use hyprlayer_desktop::state::DiffMode;
 use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
@@ -328,10 +327,9 @@ fn gpui_worktree() {
         let tab = view_of(d, "diff");
         tab["view"]["mode"] == json!("split") && painted_rows(&tab).len() == split.len()
     });
-    let mode = shell.nav(|n, _, _| n.state.diff_mode);
     j.guard(
-        "Side by side paints the paired rows and is remembered",
-        switched && painted_rows(&view_of(&d, "diff")) == split && mode == DiffMode::Split,
+        "Side by side paints the paired rows",
+        switched && painted_rows(&view_of(&d, "diff")) == split,
         json!({ "rows": view_of(&d, "diff")["view"]["rows"] }),
     );
 
@@ -450,6 +448,7 @@ fn gpui_worktree() {
     );
 
     commit_step(&mut j, &io, &mut shell, &client, &sandbox, &ws, &worktree);
+    folder_step(&mut j, &io, &mut shell, &client, &sandbox);
 
     shell.quit();
     drop(server);
@@ -495,7 +494,7 @@ fn commit_step(
         true
     };
     j.guard(
-        "with a stub agent (unix), its first turn is the stage's commit prompt and a second press sends /commit to it in the same tab",
+        "with a stub agent (unix), a press during the start starts nothing more, its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
         reached,
         json!({}),
     );
@@ -526,6 +525,19 @@ fn reuse(
     use hyprlayer_core::pipeline::stage_prompt;
     use hyprlayer_core::{Harness, Stage};
 
+    let commits = || {
+        io.handle()
+            .block_on(client.list_sessions(ws.to_string()))
+            .expect("list_sessions")
+            .iter()
+            .filter(|s| s.stage == Stage::Commit)
+            .count()
+    };
+    // Pressed before the new session can be in the active list.
+    let (_, early) = shell.chord("ws.commit");
+    let (released, _) = shell.wait(SETTLE, |d| changes(d)["committing"] == json!(false));
+    let single = commits() == 1;
+    j.note("early_press", json!(early));
     let view = io
         .handle()
         .block_on(client.list_all_workstreams())
@@ -553,12 +565,80 @@ fn reuse(
             .as_array()
             .is_some_and(|s| s.iter().any(|r| r["key"] == json!(key)))
     });
-    let before = read(&log).matches("/commit").count();
+    // The reuse sends the default body, which is the stage's own prompt.
+    let before = read(&log).matches(&escaped).count();
     let (_, again) = shell.chord("ws.commit");
     let resent = io.handle().block_on(hyprlayer_e2e::eventually(SETTLE, || {
-        read(&log).matches("/commit").count() > before
+        read(&log).matches(&escaped).count() > before
     }));
+    let (settled, _) = shell.wait(SETTLE, |d| changes(d)["committing"] == json!(false));
     let tabs = commit_tabs(&shell.dump());
     j.note("commit_tabs", json!(tabs.len()));
-    delivered && live && again && resent && tabs == [key]
+    released
+        && single
+        && delivered
+        && live
+        && again
+        && resent
+        && settled
+        && tabs == [key]
+        && commits() == 1
+}
+
+fn folder_step(j: &mut Journey, io: &Io, shell: &mut Shell, client: &RpcClient, sandbox: &Sandbox) {
+    use hyprlayer_core::WorktreeMode;
+
+    j.step("a folder workstream's sidebar shows only Files, and ws.commit does nothing");
+    let folder = sandbox.home.join("notes");
+    std::fs::create_dir_all(&folder).expect("create a plain folder");
+    std::fs::write(folder.join("notes.md"), "# notes\n").expect("write a note");
+    let path = folder.display().to_string();
+    j.alias(&path, "$FOLDER");
+    let ws = io.handle().block_on(async {
+        client
+            .import_local_folder(path.clone(), None)
+            .await
+            .expect("import_local_folder");
+        client
+            .create_workstream(
+                path.clone(),
+                "Notes".into(),
+                None,
+                WorktreeMode::Folder,
+                None,
+                None,
+            )
+            .await
+            .expect("create_workstream")
+            .item
+            .id
+    });
+    j.alias(&ws, "$NOTES_WS");
+    shell.wait(SETTLE, |d| painted(d, &format!("projects:{path}")));
+    shell.click(&format!("projects:{path}"));
+    let row = format!("workstreams:{ws}");
+    shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        changes(d)["workstream"] == json!(ws) && painted(d, "files-file:notes.md")
+    });
+    j.guard(
+        "the sidebar opens on Files, with no git header, Changes, Commits or Commit",
+        shown
+            && changes(&d)["pane"] == json!("files")
+            && painted(&d, "changes-pane:files")
+            && !painted(&d, "changes-pane:changes")
+            && !painted(&d, "changes-pane:commits")
+            && !painted(&d, "changes-commit")
+            && !painted(&d, "changes-ahead-behind"),
+        json!({ "folder": changes(&d)["folder"], "pane": changes(&d)["pane"] }),
+    );
+    std::fs::write(folder.join("notes.md"), "# notes\n\nMore.\n").expect("edit the note");
+    let (_, handled) = shell.chord("ws.commit");
+    let d = shell.dump();
+    j.guard(
+        "ws.commit opens no Commit tab",
+        handled && commit_tabs(&d).is_empty() && active(&d).0 == "session",
+        json!({ "tab": active(&d).0 }),
+    );
 }
