@@ -6,7 +6,6 @@ mod parts;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -38,8 +37,7 @@ use self::model::{
 };
 pub use self::model::{is_system, visible_agents, AgentTab};
 use self::parts::{
-    badge, context_menu, empty_state, folder_color, menu_item, toast_card, ComboEvent, FolderCombo,
-    Toast, Tone, TOAST_MS,
+    badge, context_menu, empty_state, folder_color, menu_item, ComboEvent, FolderCombo, Tone,
 };
 use crate::error::UiError;
 use crate::features::plan::widgets::toggle;
@@ -148,8 +146,6 @@ pub struct AgentLibrary {
     probe: Entity<Query<(), ClaudeProbe>>,
     saving: bool,
     menu: Option<Menu>,
-    toast: Option<Toast>,
-    shown: u64,
     fields: HashMap<Field, (FieldState, Subscription)>,
     folder_combo: Option<(Entity<FolderCombo>, Subscription)>,
     _agents: Subscription,
@@ -215,8 +211,6 @@ impl AgentLibrary {
             probe,
             saving: false,
             menu: None,
-            toast: None,
-            shown: 0,
             fields: HashMap::new(),
             folder_combo: None,
             _agents: agents,
@@ -373,27 +367,10 @@ impl AgentLibrary {
     }
 
     fn show(&mut self, title: &str, message: String, bad: bool, cx: &mut Context<Self>) {
-        self.shown += 1;
-        let shown = self.shown;
-        self.toast = Some(Toast {
-            title: title.into(),
-            message,
-            bad,
-            shown,
-        });
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(TOAST_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.toast.as_ref().is_some_and(|t| t.shown == shown) {
-                    this.toast = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
+        let title = title.to_string();
+        self.scope
+            .toast
+            .update(cx, |t, cx| t.show(title, message, bad, cx));
     }
 
     fn flash(&mut self, message: String, cx: &mut Context<Self>) {
@@ -1495,12 +1472,6 @@ impl AgentLibrary {
             "search": self.search.read(cx).value().to_string(),
             "editor": editor,
             "menu": self.menu.as_ref().map(Menu::kind),
-            "toast": self.toast.as_ref().map(|t| json!({
-                "title": t.title,
-                "message": t.message,
-                "bad": t.bad,
-                "shown": t.shown,
-            })),
         })
     }
 }
@@ -1556,31 +1527,7 @@ impl Render for AgentLibrary {
             None => empty_state("Select an agent", cx).into_any_element(),
         };
         let menu = self.render_menu(window, cx);
-        let toast = self.toast.clone().map(|toast| {
-            let view = cx.entity();
-            let lost = matches!(
-                self.services.connection.read(cx).status(),
-                crate::connection::Status::Lost { .. }
-            );
-            toast_card(
-                &toast,
-                lost,
-                move |_, cx| {
-                    view.update(cx, |this, cx| {
-                        this.toast = None;
-                        cx.notify();
-                    })
-                },
-                cx,
-            )
-        });
-        tracked(
-            id,
-            frame(list, detail, cx)
-                .relative()
-                .children(menu)
-                .children(toast),
-        )
+        tracked(id, frame(list, detail, cx).relative().children(menu))
     }
 }
 

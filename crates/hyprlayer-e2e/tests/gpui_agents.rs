@@ -34,7 +34,7 @@ fn editor(dump: &Value) -> &Value {
 }
 
 fn toast(dump: &Value) -> &Value {
-    &library(dump)["toast"]
+    &dump["shell"]["workshop"]["toast"]
 }
 
 fn select_all() -> &'static str {
@@ -480,7 +480,7 @@ fn gpui_agents() {
         shown(d) > after && toast(d)["title"] == "Save failed" && toast(d)["bad"] == true
     });
     let bounds = |id: &str| shell.cx.read(|cx| Tracker::find(cx, id));
-    let (card, notice) = (bounds("agent-toast"), bounds("recovery"));
+    let (card, notice) = (bounds("workshop-toast"), bounds("recovery"));
     let beside = card.zip(notice).is_some_and(|(c, n)| !c.intersects(&n));
     j.guard(
         "Save says it failed and why, the draft stays, and the file's bytes are the same",

@@ -297,7 +297,6 @@ impl PromptLibrary {
                 cx,
             )
         });
-        let notice = self.notice.clone().map(|n| self.render_notice(n, cx));
         let editor = self.render_editor(settings, window, cx);
         let preview = self.render_preview(settings, window, cx);
         let info = self.render_run_info(settings, cx);
@@ -310,50 +309,10 @@ impl PromptLibrary {
             .flex_col()
             .gap(px(16.0))
             .children(error)
-            .children(notice)
             .child(editor)
             .child(preview)
             .child(info)
             .into_any_element()
-    }
-
-    fn render_notice(&self, n: super::library::Notice, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
-        let (edge, bg, ink) = if n.bad {
-            (t.bad.opacity(0.3), t.bad.opacity(0.1), t.bad)
-        } else {
-            (t.edge, t.panel_2, t.ink)
-        };
-        tracked(
-            "prompt-notice",
-            div()
-                .relative()
-                .flex()
-                .items_start()
-                .gap(px(8.0))
-                .rounded(px(3.0))
-                .border_1()
-                .border_color(edge)
-                .bg(bg)
-                .p(px(12.0))
-                .typed(Type::Body)
-                .child(div().flex_1().min_w_0().text_color(ink).child(n.message))
-                .child(tracked(
-                    "prompt-notice-dismiss",
-                    div()
-                        .id("prompt-notice-dismiss")
-                        .relative()
-                        .cursor_pointer()
-                        .text_color(t.ink_dim)
-                        .hover(move |s| s.text_color(t.ink))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notice = None;
-                            cx.notify();
-                        }))
-                        .child(icon(Key::Close, Size::Xs)),
-                )),
-        )
-        .into_any_element()
     }
 
     fn render_editor(

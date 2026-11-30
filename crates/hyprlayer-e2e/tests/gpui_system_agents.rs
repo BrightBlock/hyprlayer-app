@@ -26,7 +26,7 @@ fn editor(dump: &Value) -> &Value {
 }
 
 fn toast(dump: &Value) -> &Value {
-    &library(dump)["toast"]
+    &dump["shell"]["workshop"]["toast"]
 }
 
 /// A right click on a tracked element, as `drive::click` sends a left one.

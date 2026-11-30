@@ -1,5 +1,5 @@
 //! `parts.tsx`, `editorForm.tsx` and the `ui.tsx` pieces the agent library draws: badges, callouts,
-//! the tab strip, form rows, radio rows, the point-anchored menu, the toast and `FolderCombo`.
+//! the tab strip, form rows, radio rows, the point-anchored menu and `FolderCombo`.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -389,115 +389,6 @@ pub fn context_menu(
             .with_priority(2),
         )
         .into_any_element()
-}
-
-/// The last action's toast, as `useToast().show(title, message, { tone })` shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Toast {
-    pub title: String,
-    pub message: String,
-    pub bad: bool,
-    /// Which `show` this is, so an older timer never hides a newer toast.
-    pub shown: u64,
-}
-
-pub const TOAST_MS: u64 = 5000;
-
-/// The lost-link card's right inset and width, which the toast sits left of while it shows.
-const BESIDE_RECOVERY: f32 = 12.0 + 340.0 + 12.0;
-
-/// `Toast.tsx`'s card with its dismiss pill; it hides itself after `TOAST_MS`.
-pub fn toast_card(
-    toast: &Toast,
-    lost: bool,
-    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    let t = tokens(cx);
-    let (glyph, bg) = if toast.bad {
-        (Key::Close, t.bad)
-    } else {
-        (Key::Check, t.ok)
-    };
-    tracked(
-        "agent-toast",
-        div()
-            .absolute()
-            .right(px(if lost { BESIDE_RECOVERY } else { 24.0 }))
-            .bottom(px(24.0))
-            .flex()
-            .items_start()
-            .child(tracked(
-                "agent-toast-dismiss",
-                div()
-                    .id("agent-toast-dismiss")
-                    .relative()
-                    .mr(px(-16.0))
-                    .mt(px(8.0))
-                    .h(px(24.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel_2)
-                    .px(px(8.0))
-                    .text_color(t.ink_dim)
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(t.ink))
-                    .on_click(move |_, window, cx| on_dismiss(window, cx))
-                    .child(icon(Key::Close, Size::Xs)),
-            ))
-            .child(
-                div()
-                    .min_w(px(288.0))
-                    .max_w(px(384.0))
-                    .flex()
-                    .items_start()
-                    .gap(px(12.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .px(px(16.0))
-                    .py(px(14.0))
-                    .shadow_md()
-                    .child(
-                        div()
-                            .size(px(24.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(bg)
-                            .text_color(t.surface)
-                            .child(icon(glyph, Size::Xs)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .typed(Type::Body)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.ink)
-                                    .child(toast.title.clone()),
-                            )
-                            .when(!toast.message.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .mt(px(2.0))
-                                        .typed(Type::Ui)
-                                        .text_color(t.ink_dim)
-                                        .child(toast.message.clone()),
-                                )
-                            }),
-                    ),
-            ),
-    )
-    .into_any_element()
 }
 
 /// `EmptyState`.

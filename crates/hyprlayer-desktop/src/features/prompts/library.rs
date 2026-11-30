@@ -28,6 +28,7 @@ use super::preview::Preview;
 use crate::features::workshop::chrome::{
     frame, list_card_row, list_header, nav_filter_row, nav_group_label, Card,
 };
+use crate::features::workshop::toast::Toast;
 use crate::features::workshop::WorkshopRequest;
 use crate::services::Services;
 
@@ -126,13 +127,6 @@ pub(super) enum Menu {
     PreviewTarget,
 }
 
-/// Stands in for the webview's toasts until the shell has a seam a Workshop view can reach.
-#[derive(Clone, Debug)]
-pub(super) struct Notice {
-    pub message: String,
-    pub bad: bool,
-}
-
 pub struct PromptLibrary {
     pub services: Services,
     pub(super) filter: Filter,
@@ -148,7 +142,7 @@ pub struct PromptLibrary {
     pub(super) recording: Option<Recording>,
     pub(super) menu: Option<Menu>,
     pub(super) preview: Preview,
-    pub(super) notice: Option<Notice>,
+    pub(super) toast: Entity<Toast>,
     pub(super) importing: bool,
     pub(super) exporting: bool,
     pub(super) export: Option<Entity<super::share::ExportState>>,
@@ -169,7 +163,12 @@ fn new_id() -> String {
 }
 
 impl PromptLibrary {
-    pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        services: Services,
+        toast: Entity<Toast>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Prompt name"));
         let body = cx.new(|cx| {
@@ -210,7 +209,7 @@ impl PromptLibrary {
             recording: None,
             menu: None,
             preview: Preview::default(),
-            notice: None,
+            toast,
             importing: false,
             exporting: false,
             export: None,
@@ -730,7 +729,6 @@ impl PromptLibrary {
             "pending": self.pending.is_some(),
             "saving": store.pending(),
             "error": store.error.as_ref().map(|e| &e.message),
-            "notice": self.notice.as_ref().map(|n| json!({ "message": n.message, "bad": n.bad })),
             "importing": self.importing,
             "exporting": self.exporting,
             "share": self.share_dump(cx),

@@ -4,6 +4,7 @@
 pub mod bundle;
 pub mod chrome;
 pub mod skills;
+pub mod toast;
 
 use std::sync::Arc;
 
@@ -26,6 +27,7 @@ use serde_json::{json, Value};
 use self::bundle::BundleFooter;
 use self::chrome::{bordered_row, NAV_WIDTH};
 use self::skills::SkillLibrary;
+use self::toast::Toast;
 use crate::error::UiError;
 use crate::features::agents::{visible_agents, AgentLibrary, AgentTab};
 use crate::features::prompts::{custom_prompts, PromptLibrary, BUILTIN_PROMPTS};
@@ -84,10 +86,17 @@ pub struct Scope {
     pub project: Option<String>,
     pub agents: AgentFiles,
     pub skills: SkillFiles,
+    /// The page's toast; it outlives a scope change.
+    pub toast: Entity<Toast>,
 }
 
 impl Scope {
-    fn read<V: 'static>(services: &Services, project: Option<String>, cx: &mut Context<V>) -> Self {
+    fn read<V: 'static>(
+        services: &Services,
+        project: Option<String>,
+        toast: Entity<Toast>,
+        cx: &mut Context<V>,
+    ) -> Self {
         let agents = services.query(
             project.clone(),
             &[],
@@ -108,6 +117,7 @@ impl Scope {
             project,
             agents,
             skills,
+            toast,
         }
     }
 }
@@ -160,20 +170,22 @@ pub struct WorkshopPage {
     /// Leaving a section drops its view, as leaving it clears the webview's selection params.
     view: Option<Current>,
     footer: Option<Entity<BundleFooter>>,
-    _reads: [Subscription; 2],
+    _reads: [Subscription; 3],
     _settings: Subscription,
 }
 
-fn observe_reads(scope: &Scope, cx: &mut Context<WorkshopPage>) -> [Subscription; 2] {
+fn observe_reads(scope: &Scope, cx: &mut Context<WorkshopPage>) -> [Subscription; 3] {
     [
         cx.observe(&scope.agents, |_, _, cx| cx.notify()),
         cx.observe(&scope.skills, |_, _, cx| cx.notify()),
+        cx.observe(&scope.toast, |_, _, cx| cx.notify()),
     ]
 }
 
 impl WorkshopPage {
     pub fn new(services: Services, cx: &mut Context<Self>) -> Self {
-        let scope = Scope::read(&services, None, cx);
+        let toast = cx.new(|_| Toast::default());
+        let scope = Scope::read(&services, None, toast, cx);
         let reads = observe_reads(&scope, cx);
         let settings = cx.observe(&services.settings, |this, _, cx| this.drop_gone_project(cx));
         Self {
@@ -217,7 +229,7 @@ impl WorkshopPage {
         if project == self.scope.project {
             return;
         }
-        self.scope = Scope::read(&self.services, project, cx);
+        self.scope = Scope::read(&self.services, project, self.scope.toast.clone(), cx);
         self._reads = observe_reads(&self.scope, cx);
         let scope = self.scope.clone();
         match self.view.as_ref().map(|c| c.shown.clone()) {
@@ -320,8 +332,8 @@ impl WorkshopPage {
                 (follow(&view, window, cx), Shown::Skills(view))
             }
             Section::Prompts => {
-                let services = self.services.clone();
-                let view = cx.new(|cx| PromptLibrary::new(services, window, cx));
+                let (services, toast) = (self.services.clone(), self.scope.toast.clone());
+                let view = cx.new(|cx| PromptLibrary::new(services, toast, window, cx));
                 (follow(&view, window, cx), Shown::Prompts(view))
             }
         };
@@ -615,6 +627,7 @@ impl WorkshopPage {
             "scopeOpen": self.scope_open,
             "counts": { "agents": agents, "system": system, "skills": skills, "prompts": prompts },
             "view": view,
+            "toast": self.scope.toast.read(cx).dump(),
             "footer": self.footer.as_ref().map(|f| f.read(cx).dump(cx)),
         })
     }
@@ -706,6 +719,11 @@ impl Render for WorkshopPage {
             Shown::Skills(v) => v.into_any_element(),
             Shown::Prompts(v) => v.into_any_element(),
         };
+        let lost = matches!(
+            self.services.connection.read(cx).status(),
+            crate::connection::Status::Lost { .. }
+        );
+        let toast = toast::card(&self.scope.toast, lost, cx);
         tracked(
             "workshop",
             div()
@@ -714,7 +732,8 @@ impl Render for WorkshopPage {
                 .min_h_0()
                 .flex()
                 .children(nav)
-                .child(div().flex_1().min_w_0().min_h_0().flex().child(body)),
+                .child(div().flex_1().min_w_0().min_h_0().flex().child(body))
+                .children(toast),
         )
     }
 }

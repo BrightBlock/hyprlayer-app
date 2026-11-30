@@ -278,7 +278,7 @@ fn gpui_skills() {
     j.guard(
         "the install reports each step, writes the lock and links both targets to the store",
         installed
-            && view(&d)["toast"]["title"] == "Skill added"
+            && workshop(&d)["toast"]["title"] == "Skill added"
             && global_locks == ["global:demo"]
             && linked
             && std::fs::read_to_string(demo_store.join("SKILL.md"))
@@ -290,7 +290,7 @@ fn gpui_skills() {
             "locks": global_locks,
             "lock": lock_entry(&global_lock, "demo"),
             "linked": linked,
-            "toast": view(&d)["toast"],
+            "toast": workshop(&d)["toast"],
         }),
     );
     shell.click("skill-add-done");
@@ -458,14 +458,14 @@ fn gpui_skills() {
             && menu
             && asked
             && removed
-            && view(&d)["toast"]["title"] == "Skill removed"
+            && workshop(&d)["toast"]["title"] == "Skill removed"
             && after == ["global:demo"]
             && cleared
             && demo_store.join("SKILL.md").is_file(),
         json!({
             "locks": after,
             "cleared": cleared,
-            "toast": view(&d)["toast"],
+            "toast": workshop(&d)["toast"],
             "flow": [shown, menu, asked, removed],
         }),
     );

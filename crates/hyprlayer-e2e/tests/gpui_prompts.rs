@@ -93,11 +93,8 @@ fn saved_all(dump: &Value) -> bool {
     library(dump)["pending"] == false && library(dump)["saving"] == 0
 }
 
-fn notice(dump: &Value) -> String {
-    library(dump)["notice"]["message"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string()
+fn toast(dump: &Value) -> &Value {
+    &dump["shell"]["workshop"]["toast"]
 }
 
 #[test]
@@ -286,7 +283,7 @@ fn gpui_prompts() {
     let one = out.join("review");
     pick(&mut shell, &one);
     shell.click("prompt-editor:export");
-    let (exported, d) = shell.wait(SETTLE, |d| notice(d).starts_with("Exported"));
+    let (exported, d) = shell.wait(SETTLE, |d| toast(d)["title"] == "Prompt exported");
     let file = out.join("review.hlprompts");
     let s = custom(&settings(&io, &mut j, &client));
     let want = rendered(
@@ -303,7 +300,7 @@ fn gpui_prompts() {
     j.guard(
         "a path with no extension gets .hlprompts, and the bytes are the server's rendering",
         exported && wrote == want && !one.exists() && library(&d)["exporting"] == false,
-        json!({ "notice": notice(&d), "file": file.exists() }),
+        json!({ "toast": toast(&d), "file": file.exists() }),
     );
     shell.click("prompt-library:export");
     let (dialog, d) = shell.wait(SETTLE, |d| library(d)["share"]["export"].is_object());
@@ -315,9 +312,9 @@ fn gpui_prompts() {
     pick(&mut shell, &out.join("all.json"));
     shell.click("prompt-export:run");
     let (refused, d) = shell.wait(SETTLE, |d| {
-        notice(d).starts_with("Export failed") && library(d)["exporting"] == false
+        toast(d)["title"] == "Export failed" && library(d)["exporting"] == false
     });
-    let refusal = notice(&d);
+    let refusal = toast(&d).clone();
     let kept_open = library(&d)["share"]["export"].is_object();
     j.guard(
         "the dialog lists the custom prompt only, and refuses another extension without writing",
@@ -326,12 +323,12 @@ fn gpui_prompts() {
             && refused
             && kept_open
             && !out.join("all.json").exists(),
-        json!({ "entries": listed, "notice": refusal, "open": kept_open }),
+        json!({ "entries": listed, "toast": refusal, "open": kept_open }),
     );
     pick(&mut shell, &out.join("all.hlprompts"));
     shell.click("prompt-export:run");
     let (written, d) = shell.wait(SETTLE, |d| {
-        library(d)["share"]["export"].is_null() && notice(d).starts_with("Exported 1 prompt")
+        library(d)["share"]["export"].is_null() && toast(d)["title"] == "Prompts exported"
     });
     let want = rendered(
         &io,
@@ -347,7 +344,7 @@ fn gpui_prompts() {
     j.guard(
         "the ticked prompt is written without its shortcut or override, and the dialog closes",
         written && wrote == want && !wrote.contains("mod+alt+j"),
-        json!({ "notice": notice(&d) }),
+        json!({ "toast": toast(&d) }),
     );
 
     j.step("Import previews the file, and merges only what stays ticked");
@@ -383,7 +380,7 @@ fn gpui_prompts() {
     );
     shell.click("prompt-import:run");
     let (imported, d) = shell.wait(SETTLE, |d| {
-        notice(d).starts_with("Imported")
+        toast(d)["title"] == "Prompts imported"
             && library(d)["editor"]["name"] == "Summarize"
             && saved_all(d)
     });
@@ -402,7 +399,7 @@ fn gpui_prompts() {
                 .is_some_and(|p| p.chord.is_none() && p.body == "Summarize {{changed_files}}")
             && library(&d)["share"]["import"].is_null(),
         json!({
-            "notice": notice(&d),
+            "toast": toast(&d),
             "names": s.iter().map(|p| &p.name).collect::<Vec<_>>(),
             "selected": library(&d)["selected"],
             "editing": library(&d)["editor"]["name"],

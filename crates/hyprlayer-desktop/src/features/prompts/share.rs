@@ -25,7 +25,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::chord;
-use super::library::{Notice, PromptLibrary, Selected};
+use super::library::{PromptLibrary, Selected};
 use super::model::{
     conflict_actions, default_export_name, export_entries, export_file_name, export_request,
     file_name, first_line, import_notes, import_rows, is_builtin_modified, read_import,
@@ -225,9 +225,9 @@ impl PromptLibrary {
         .detach();
     }
 
-    fn note(&mut self, message: String, bad: bool, cx: &mut Context<Self>) {
-        self.notice = Some(Notice { message, bad });
-        cx.notify();
+    fn toast(&mut self, title: &'static str, message: String, bad: bool, cx: &mut Context<Self>) {
+        self.toast
+            .update(cx, |t, cx| t.show(title, message, bad, cx));
     }
 
     /// `exportTo`: picks a path, renders through the server, writes the file here.
@@ -236,6 +236,7 @@ impl PromptLibrary {
         suggested: String,
         entries: Vec<ExportEntry>,
         opts: ExportOptions,
+        title: &'static str,
         done: impl FnOnce(&Path) -> String + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -272,9 +273,9 @@ impl PromptLibrary {
                             if this.export.take().is_some() {
                                 window.close_dialog(cx);
                             }
-                            this.note(done(&path), false, cx);
+                            this.toast(title, done(&path), false, cx);
                         }
-                        Err(e) => this.note(format!("Export failed. {}", e.message), true, cx),
+                        Err(e) => this.toast("Export failed", e.message, true, cx),
                     }
                 });
             })
@@ -305,6 +306,7 @@ impl PromptLibrary {
             export_file_name(&entry.name),
             vec![entry],
             opts,
+            "Prompt exported",
             move |path| format!("Exported “{name}” → {}.", file_name(path)),
             window,
             cx,
@@ -465,6 +467,7 @@ impl PromptLibrary {
                             default_export_name(),
                             selected,
                             opts,
+                            "Prompts exported",
                             move |path| format!("Exported {} → {}.", plural_prompts(n), file_name(path)),
                             window,
                             cx,
@@ -656,7 +659,7 @@ impl PromptLibrary {
                             };
                             this.open_import(state, window, cx);
                         }
-                        Err(e) => this.note(format!("Import failed. {}", e.message), true, cx),
+                        Err(e) => this.toast("Import failed", e.message, true, cx),
                     }
                     cx.notify();
                 });
@@ -1022,14 +1025,15 @@ impl PromptLibrary {
                                 this.selected = Selected::Custom(id);
                                 this.scope = None;
                             }
-                            this.note(
+                            this.toast(
+                                "Prompts imported",
                                 format!("Imported {} from {file}.", plural_prompts(imported)),
                                 false,
                                 cx,
                             );
                         }
                     }
-                    Err(e) => this.note(format!("Import failed. {}", e.message), true, cx),
+                    Err(e) => this.toast("Import failed", e.message, true, cx),
                 }
                 cx.notify();
             },
