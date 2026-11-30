@@ -181,6 +181,7 @@ impl SkillSourceBrowse {
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let query = self.debounced.clone();
         if self.search.answered.as_deref() == Some(query.as_str()) && self.search.error.is_none() {
+            self.search.loading = None;
             return;
         }
         self.search.loading = Some(query.clone());

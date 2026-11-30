@@ -803,6 +803,9 @@ impl SkillLibrary {
         ]);
         self.scope = scope;
         self.updates = Updates::Unchecked;
+        // A queue or restore for the old scope drops its result, so nothing would clear these.
+        self.updating = false;
+        self.restoring = false;
         self.error = None;
         self.select(None, cx);
         if let Some(browse) = &self.browse {
