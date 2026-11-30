@@ -34,6 +34,17 @@ fn tabs(dump: &Value) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// The unstarted session tab's start composer text.
+fn start_text(dump: &Value) -> Option<String> {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()?
+        .iter()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .find(|t| t["view"]["unstarted"] == true)?["view"]["composer"]["text"]
+        .as_str()
+        .map(str::to_string)
+}
+
 fn poll<T>(within: Duration, mut read: impl FnMut() -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + within;
     loop {
@@ -131,7 +142,7 @@ fn gpui_agent_tab() {
     let shown = open(&mut shell, &fresh);
     let (composer, _) = shell.wait(SETTLE, |d| painted(d, "composer:input"));
     shell.type_text("E2E_FIRST hello");
-    let typed = shell.dump()["session"]["composer"]["text"] == "E2E_FIRST hello";
+    let typed = start_text(&shell.dump()).as_deref() == Some("E2E_FIRST hello");
     shell.key("enter");
     let (keyed, d) = shell.wait(START, |d| {
         tabs(d)

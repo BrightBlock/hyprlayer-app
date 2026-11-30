@@ -130,7 +130,14 @@ impl TabKind for SessionTabs {
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
-        SessionTab::of(view).map_or(Value::Null, |tab| tab.read(cx).dump(cx))
+        let Some(tab) = SessionTab::of(view) else {
+            return Value::Null;
+        };
+        let tab = tab.read(cx);
+        match &tab.start {
+            Some(start) => start.read(cx).dump(cx),
+            None => tab.dump(cx),
+        }
     }
 }
 
@@ -386,10 +393,7 @@ impl SessionTab {
         match (&self.view, &self.model) {
             (Some(view), _) => view.read(cx).dump(cx),
             (None, Some(model)) => model.read(cx).dump(),
-            (None, None) => self
-                .start
-                .as_ref()
-                .map_or(Value::Null, |s| s.read(cx).dump(cx)),
+            (None, None) => Value::Null,
         }
     }
 }
