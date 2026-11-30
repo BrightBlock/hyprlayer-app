@@ -140,16 +140,16 @@ impl Navigation {
         let child = self
             .workstream(workstream, cx)
             .is_some_and(|w| w.item.parent_workstream_id.is_some());
-        let mut specs = first_tabs(running, workstream, child).into_iter();
-        let Some(first) = specs.next() else {
+        let specs = first_tabs(running, workstream, child);
+        let Some((first, rest)) = specs.split_first() else {
             return;
         };
         let tabs = self.tabs(workstream);
         let id = tabs.tabs[0].id;
-        tabs.tabs[0].spec = first;
-        for spec in specs {
-            tabs.append(spec);
-        }
+        tabs.tabs[0].spec = first.clone();
+        rest.iter().for_each(|spec| {
+            tabs.append(spec.clone());
+        });
         tabs.focus_tab(id);
         self.save();
     }

@@ -115,18 +115,22 @@ impl TabKind for SessionTabs {
             return false;
         };
         let tab = tab.read(cx);
-        if let Some(composer) = tab.view.as_ref().map(|v| v.read(cx).composer.clone()) {
-            window.defer(cx, move |window, cx| {
-                composer.update(cx, |c, cx| c.focus(window, cx))
-            });
-        } else if let Some(start) = tab.start.clone() {
-            window.defer(cx, move |window, cx| {
-                start.update(cx, |s, cx| s.focus(window, cx))
-            });
-        } else {
-            return false;
+        match (tab.view.as_ref(), tab.start.clone()) {
+            (Some(view), _) => {
+                let composer = view.read(cx).composer.clone();
+                window.defer(cx, move |window, cx| {
+                    composer.update(cx, |c, cx| c.focus(window, cx))
+                });
+                true
+            }
+            (None, Some(start)) => {
+                window.defer(cx, move |window, cx| {
+                    start.update(cx, |s, cx| s.focus(window, cx))
+                });
+                true
+            }
+            (None, None) => false,
         }
-        true
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
@@ -254,14 +258,13 @@ impl SessionTab {
             );
             cx.new(|cx| Start::new(ws, connection, io, window, cx))
         });
-        let mut model = Vec::new();
-        if let Some(start) = &start {
-            model.push(
+        let model = (start.iter())
+            .map(|start| {
                 cx.subscribe_in(start, window, |this, _, started: &Started, window, cx| {
                     this.started(started.0.clone(), window, cx)
-                }),
-            );
-        }
+                })
+            })
+            .collect();
         let mut this = Self {
             shared,
             place,
