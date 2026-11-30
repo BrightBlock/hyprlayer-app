@@ -188,12 +188,17 @@ IME composes. Frames carry the program's kitty keyboard flags and modifyOtherKey
 in the encoding the program asked for.
 
 Tabs are the `terminal` kind of G9's `tabs::kinds`. The spec's key is what the tab runs (`shell`,
-`agent:<engine>`, `script:<kind>`), then `@<terminal id>` once started, so a relaunch reattaches.
-GPUI runs a matching binding before the view's key handler, so the focused terminal takes any bound
-chord it encodes, as xterm does in the Tauri app: ctrl+r, ctrl+w and Escape reach the program on
-Linux and Windows. `terminal.*` stays the app's, so zoom works from a terminal. `terminal.open`
-opens a shell tab and `scripts.run` starts or stops the Run script; `terminal.toggleFullscreen` has
-no dock to act on.
+`agent:<engine>`, `script:<kind>`), then `@<terminal id>` once started, so a relaunch reattaches
+while the PTY lives and says it ended otherwise. The focused pane's shown tab takes keyboard focus
+when it changes (`TabKind::focus`), or the shell does, since GPUI leaves focus on a hidden view.
+
+GPUI runs a matching binding before the view's key handler. The shown terminal takes a bound chord
+only where the Tauri app's xterm consumes it (`Keyboard.ts`'s `evaluateKeyboardEvent`: ctrl+letter,
+ctrl+space, ctrl+3 to 8 and ctrl+[ \ ], Alt off macOS, and named keys such as Escape and Tab), plus
+its own copy and paste. So on Linux and Windows ctrl+r and ctrl+w are the program's, while ctrl+1 to
+9, ctrl+shift chords and ctrl+comma stay the app's. `terminal.*` is always the app's, as Tauri keeps
+ctrl+_ for zoom. `terminal.open` opens a shell tab and `scripts.run` starts or stops the Run script;
+`terminal.toggleFullscreen` has no dock to act on.
 
 ## Open items
 

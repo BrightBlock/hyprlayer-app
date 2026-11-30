@@ -214,7 +214,7 @@
       "step": "keys follow the program's kitty flags and modifyOtherKeys, which frames carry",
       "guards": [
         {
-          "guard": "Esc and Ctrl+Shift+A go out as CSI u under kitty; Ctrl+1 and Ctrl+Shift+A as CSI 27 under modifyOtherKeys 2",
+          "guard": "Esc and Ctrl+Shift+X go out as CSI u under kitty; Ctrl+; and Ctrl+Shift+X as CSI 27 under modifyOtherKeys 2",
           "ok": true,
           "evidence": {
             "ready": [
@@ -222,9 +222,9 @@
               true,
               true
             ],
-            "kitty": "1b5b3237751b5b39373b3675",
-            "other": "1b5b32373b353b34397e1b5b32373b363b36357e",
-            "legacy": "1b5b39373b3675"
+            "kitty": "1b5b3237751b5b3132303b3675",
+            "other": "1b5b32373b353b35397e1b5b32373b363b38387e",
+            "legacy": "1b5b3132303b3675"
           }
         }
       ]
@@ -314,6 +314,21 @@
           "ok": true,
           "evidence": {
             "stopped": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "switching tabs moves focus: the shown terminal types, a hidden one takes no chord",
+      "guards": [
+        {
+          "guard": "the reselected shell takes typing; sidebar chords work from the agent tab and after a close",
+          "ok": true,
+          "evidence": {
+            "typed": true,
+            "collapsed": true,
+            "closed": true,
+            "restored": true
           }
         }
       ]

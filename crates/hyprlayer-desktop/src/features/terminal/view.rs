@@ -648,14 +648,9 @@ impl TerminalView {
     /// chord to the app's keymap.
     fn key(&mut self, k: &Keystroke, held: bool, cx: &mut Context<Self>) -> bool {
         let m = &k.modifiers;
-        let chord = if cfg!(target_os = "macos") {
-            m.platform && !m.control && !m.alt && !m.shift
-        } else {
-            m.control && m.shift && !m.alt && !m.platform
-        };
-        if chord && (k.key == "c" || k.key == "v") {
+        if let Some(key) = clipboard(k) {
             self.acted();
-            if k.key == "c" {
+            if key == "c" {
                 self.copy(cx);
             } else {
                 self.paste(cx);
@@ -958,18 +953,71 @@ impl TerminalView {
     }
 }
 
-/// A bound chord the focused terminal takes before the keymap, as xterm consumes the keys it
-/// encodes in the Tauri app; `terminal.*` stays the app's, so zoom works from inside a terminal.
+/// A bound chord the shown, focused terminal takes before the keymap: its copy and paste, and what
+/// the Tauri app's xterm consumes. `terminal.*` stays the app's, as that app keeps ctrl+_ for zoom.
 fn program_wins(keystroke: &Keystroke, context: &[gpui::KeyContext], cx: &App) -> bool {
+    if !context.iter().any(|c| c.contains("Terminal")) {
+        return false;
+    }
     let (bindings, _) = cx
         .key_bindings()
         .borrow()
         .bindings_for_input(std::slice::from_ref(keystroke), context);
-    bindings.first().is_some_and(|binding| {
+    let bound = bindings.first().is_some_and(|binding| {
         !COMMANDS
             .iter()
             .any(|c| c.id.starts_with("terminal.") && (c.action)().partial_eq(binding.action()))
-    })
+    });
+    bound && (clipboard(keystroke).is_some() || xterm_takes(keystroke))
+}
+
+/// Whether `Keyboard.ts`'s `evaluateKeyboardEvent` turns the key into input, so the Tauri app's
+/// keymap never sees it.
+fn xterm_takes(k: &Keystroke) -> bool {
+    let (m, key) = (&k.modifiers, k.key.as_str());
+    if m.platform {
+        return false;
+    }
+    let named = matches!(
+        key,
+        "escape"
+            | "tab"
+            | "enter"
+            | "backspace"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "insert"
+            | "delete"
+    ) || key
+        .strip_prefix('f')
+        .is_some_and(|n| n.parse::<u8>().is_ok());
+    let control = m.control
+        && !m.shift
+        && !m.alt
+        && (matches!(
+            key,
+            "space" | "3" | "4" | "5" | "6" | "7" | "8" | "[" | "\\" | "]"
+        ) || (key.len() == 1 && key.as_bytes()[0].is_ascii_lowercase()));
+    // Option composes text on macOS; elsewhere Alt sends ESC and the key.
+    let alt = m.alt && !cfg!(target_os = "macos");
+    named || control || alt
+}
+
+/// The terminal's own copy (`c`) and paste (`v`) chords.
+fn clipboard(k: &Keystroke) -> Option<&str> {
+    let m = &k.modifiers;
+    let chord = if cfg!(target_os = "macos") {
+        m.platform && !m.control && !m.alt && !m.shift
+    } else {
+        m.control && m.shift && !m.alt && !m.platform
+    };
+    (chord && matches!(k.key.as_str(), "c" | "v")).then_some(k.key.as_str())
 }
 
 async fn open(

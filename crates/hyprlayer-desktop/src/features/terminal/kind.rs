@@ -1,8 +1,6 @@
 //! The `terminal` tab kind, and the shell's terminal commands: `terminal.open`, `scripts.run`
 //! and the font zoom.
 
-use std::collections::HashSet;
-
 use gpui::{AnyView, App, AppContext as _, Context, Entity, Focusable as _, Global, Window};
 use hyprlayer_models::ScriptKind;
 use serde_json::Value;
@@ -34,12 +32,6 @@ fn zoom(size: f32, cx: &mut App) {
     cx.set_global(Font(size.clamp(FONT_MIN, FONT_MAX)));
     cx.refresh_windows();
 }
-
-/// Tabs opened here that take focus once their view exists.
-#[derive(Default)]
-struct Focus(HashSet<(String, u32)>);
-
-impl Global for Focus {}
 
 /// A tab's `TabSpec::key`: what it runs, then `@` and its PTY's id once started, so a relaunch
 /// reattaches rather than starting another.
@@ -97,13 +89,17 @@ impl TabKind for TerminalKind {
                 (Kind::Shell { workstream }, None)
             });
         let (connection, io, at) = (self.connection.clone(), self.io.clone(), place.clone());
-        let view = cx.new(|cx| TerminalView::new(kind, terminal, at, connection, io, window, cx));
-        let opened = (place.workstream.clone(), place.tab);
-        if cx.default_global::<Focus>().0.remove(&opened) {
-            let focus = view.focus_handle(cx);
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
-        }
-        view.into()
+        cx.new(|cx| TerminalView::new(kind, terminal, at, connection, io, window, cx))
+            .into()
+    }
+
+    fn focus(&self, view: &AnyView, window: &mut Window, cx: &mut App) -> bool {
+        let Ok(view) = view.clone().downcast::<TerminalView>() else {
+            return false;
+        };
+        let focus = view.focus_handle(cx);
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        true
     }
 
     fn close(&self, _: &TabPlace, view: &AnyView, _: bool, cx: &mut App) {
@@ -129,20 +125,14 @@ pub fn active(nav: &Navigation) -> Option<Entity<TerminalView>> {
 }
 
 impl Navigation {
-    /// A new terminal tab on `workstream`'s page, focused once it opens.
+    /// A new terminal tab on `workstream`'s page; as the shown tab it takes focus.
     pub fn open_terminal(&mut self, workstream: &str, kind: Kind, cx: &mut Context<Self>) -> bool {
         let spec = TabSpec {
             kind: TERMINAL.into(),
             key: Some(key(&kind, None)),
             title: kind.label(),
         };
-        let Some(tab) = self.open_tab(workstream, spec, cx) else {
-            return false;
-        };
-        cx.default_global::<Focus>()
-            .0
-            .insert((workstream.to_string(), tab));
-        true
+        self.open_tab(workstream, spec, cx).is_some()
     }
 
     /// `terminal.open`: a shell tab, as the tabbed shell has no dock to toggle.

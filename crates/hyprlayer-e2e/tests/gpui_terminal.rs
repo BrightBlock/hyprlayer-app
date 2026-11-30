@@ -640,9 +640,9 @@ stty sane
     key(&mut cx, any, "enter");
     let mut ready = Vec::new();
     for (banner, mode, keys) in [
-        ("KITTY_READY", (1, false), &["escape", "ctrl-shift-a"][..]),
-        ("OTHER_READY", (0, true), &["ctrl-1", "ctrl-shift-a"][..]),
-        ("LEGACY_READY", (0, false), &["ctrl-shift-a"][..]),
+        ("KITTY_READY", (1, false), &["escape", "ctrl-shift-x"][..]),
+        ("OTHER_READY", (0, true), &["ctrl-;", "ctrl-shift-x"][..]),
+        ("LEGACY_READY", (0, false), &["ctrl-shift-x"][..]),
     ] {
         let (up, _) = wait(&mut cx, &desktop, SETTLE, |d| {
             let t = tab(d, 1);
@@ -667,13 +667,13 @@ stty sane
     };
     let (kitty, other, legacy) = (heard("KITTY "), heard("OTHER "), heard("LEGACY "));
     j.guard(
-        "Esc and Ctrl+Shift+A go out as CSI u under kitty; Ctrl+1 and Ctrl+Shift+A as CSI 27 under modifyOtherKeys 2",
+        "Esc and Ctrl+Shift+X go out as CSI u under kitty; Ctrl+; and Ctrl+Shift+X as CSI 27 under modifyOtherKeys 2",
         ready.iter().all(|&r| r)
             && read
-            // CSI 27 u, CSI 97;6 u
-            && kitty == "1b5b3237751b5b39373b3675"
-            // CSI 27;5;49 ~, CSI 27;6;65 ~
-            && other == "1b5b32373b353b34397e1b5b32373b363b36357e"
+            // CSI 27 u, CSI 120;6 u
+            && kitty == "1b5b3237751b5b3132303b3675"
+            // CSI 27;5;59 ~, CSI 27;6;88 ~
+            && other == "1b5b32373b353b35397e1b5b32373b363b38387e"
             && !legacy.is_empty(),
         json!({ "ready": ready, "kitty": kitty, "other": other, "legacy": legacy }),
     );
@@ -850,6 +850,37 @@ printf '\033[?2004l'; stty sane
         "the Run tab's script exits",
         stopped,
         json!({ "stopped": stopped }),
+    );
+
+    j.step("switching tabs moves focus: the shown terminal types, a hidden one takes no chord");
+    chord(&mut cx, any, "tab.select3");
+    for k in [
+        "e", "c", "h", "o", "space", "shift-b", "a", "c", "k", "enter",
+    ] {
+        key(&mut cx, any, k);
+    }
+    let (typed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        lines(tab(d, 1), "painted")
+            .iter()
+            .any(|l| l.trim() == "Back")
+    });
+    // To the agent tab, which takes no focus, so the shell's chords land.
+    chord(&mut cx, any, "tab.select1");
+    chord(&mut cx, any, "view.toggleProjectSidebar");
+    let (collapsed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["sidebarCollapsed"] == json!(true)
+    });
+    chord(&mut cx, any, "tab.selectLast");
+    chord(&mut cx, any, "tab.close");
+    let (closed, _) = wait(&mut cx, &desktop, SETTLE, |d| tab(d, 5).is_null());
+    chord(&mut cx, any, "view.toggleProjectSidebar");
+    let (restored, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["sidebarCollapsed"] == json!(false)
+    });
+    j.guard(
+        "the reselected shell takes typing; sidebar chords work from the agent tab and after a close",
+        typed && collapsed && closed && restored,
+        json!({ "typed": typed, "collapsed": collapsed, "closed": closed, "restored": restored }),
     );
 
     cx.update(|cx| cx.quit());
