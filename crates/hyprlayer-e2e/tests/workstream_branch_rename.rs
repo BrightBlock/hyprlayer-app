@@ -1,6 +1,5 @@
 //! Renaming a workstream can rename its app-made branch while that branch is local and PR-less;
 //! once pushed, taken, or switched away from, the rename is refused and the branch is untouched.
-#![cfg(unix)]
 
 use std::path::Path;
 

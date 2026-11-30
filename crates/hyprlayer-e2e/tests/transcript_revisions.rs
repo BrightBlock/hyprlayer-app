@@ -1,7 +1,7 @@
 //! Sessions carry a persisted `rev`: every committed turn advances it, a
 //! catch-up read pages through history at any revision, and a send naming a
 //! stale `base_rev` is refused before it ever reaches the harness.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

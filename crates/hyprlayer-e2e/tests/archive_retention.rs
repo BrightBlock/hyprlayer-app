@@ -1,7 +1,7 @@
 //! Archived worktrees: what the list reports about each archive, Keep, the
 //! retention sweep across a restart, restoring to a new path, and purging a
 //! merged archive by id.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

@@ -3,7 +3,7 @@
 //! iteration between, two failed turns, or a relaunch that cannot start pause it.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

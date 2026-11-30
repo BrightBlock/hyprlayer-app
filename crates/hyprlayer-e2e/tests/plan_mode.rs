@@ -2,7 +2,7 @@
 //! reaches the client as a mode change, stays out of the stored log, and the
 //! server adopts it so a resume in the new mode does not relaunch. A resume
 //! never relaunches; restart does.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

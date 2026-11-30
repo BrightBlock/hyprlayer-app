@@ -4,7 +4,7 @@
 //!
 //! Every guard is independent of where the CLI puts bundle links under
 //! `CLAUDE_CONFIG_DIR`.
-#![cfg(unix)]
+#![cfg(unix)] // windows: needs ssh and a Docker Linux host
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

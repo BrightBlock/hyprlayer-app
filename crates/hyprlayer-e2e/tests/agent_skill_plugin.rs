@@ -3,7 +3,7 @@
 //! skill root); nothing at `off`, and nothing when the plugin can't be written.
 //!
 //! The harnesses are `goal_stub`'s claude and `agent_stub`'s PTY claude and codex.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::settings::LeadRuleScope;

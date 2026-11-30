@@ -4,7 +4,7 @@
 //!
 //! Every agent is `goal_stub`'s claude stand-in, driven through `hyprlayer-server mcp` under its
 //! own launch env; nothing here covers the real binary.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::{Duration, Instant};
 

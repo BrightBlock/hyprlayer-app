@@ -5,7 +5,7 @@
 //! program wrote; frame desktops C and D must show what that model holds, cells and history.
 //! Each frame desktop also feeds a `FrameScreen` (`hyprlayer-client`), whose cells and history
 //! must equal the model's exactly.
-#![cfg(unix)]
+#![cfg(unix)] // windows: times frames with libc's thread CPU clock and drives /bin/sh in a PTY
 
 use std::path::PathBuf;
 use std::process::Stdio;

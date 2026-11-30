@@ -1,7 +1,7 @@
 //! Two devices on one server, each watching a worktree: each hears the
 //! workstream it watches and nothing else, a shared watch survives one device
 //! moving off it, and a device leaving releases only its own watches.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: drops a raw Unix socket connection
 
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;

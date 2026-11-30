@@ -1,7 +1,7 @@
 //! Cloud sign-in end to end against stub Cognito and API servers. The test plays the
 //! desktop (core's real loopback) and the browser; the server keeps the PKCE verifier,
 //! the tokens and `account.json`, and only announced clients hear `AccountChanged`.
-#![cfg(unix)]
+#![cfg(unix)] // windows: asserts Unix file modes on account.json
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;

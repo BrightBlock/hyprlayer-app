@@ -1,7 +1,7 @@
 //! `/compact` and `/clear` change the context without a usage report. The client
 //! gets what claude does say: the post-compaction size and summary, or the new
 //! conversation's id, so the meter never keeps a fill from before.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

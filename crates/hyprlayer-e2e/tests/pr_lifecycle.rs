@@ -9,7 +9,7 @@
 //! The run leaves a merged PR behind. GitHub has no API for deleting a pull
 //! request at any scope, so the fixture repo accumulates them by design; the
 //! branch is cleaned up, `main` is never written to except through a merge.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: live GitHub test (ADR-0012)
 
 use std::path::Path;
 

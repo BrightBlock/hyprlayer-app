@@ -1,7 +1,7 @@
 //! A start that never reaches a harness ends as a visible failure that survives a
 //! reload: the log keeps the prompt and the reason, whichever step broke. Retrying
 //! it starts the harness fresh and sends that prompt, rather than resuming nothing.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 

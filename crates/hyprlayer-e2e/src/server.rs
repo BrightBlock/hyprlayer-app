@@ -98,7 +98,7 @@ impl Server {
     }
 
     pub async fn connect_announcing(&self, features: Features) -> Arc<RpcClient> {
-        let stream = tokio::net::UnixStream::connect(&self.socket)
+        let stream = hyprlayer_server::socket::connect(&self.socket)
             .await
             .expect("connect to hyprlayer-server");
         RpcClient::connect_announcing(stream, features)
@@ -111,6 +111,11 @@ impl Server {
         RpcClient::connect_socket(&self.socket)
             .await
             .expect("connect to hyprlayer-server")
+    }
+
+    /// SIGKILL on Unix, `TerminateProcess` on Windows: the server writes nothing on its way out.
+    pub async fn kill(&mut self) -> bool {
+        self.child.start_kill().is_ok() && self.exited(Duration::from_secs(10)).await.is_some()
     }
 
     /// How the server ended, if it exits on its own within `within`.

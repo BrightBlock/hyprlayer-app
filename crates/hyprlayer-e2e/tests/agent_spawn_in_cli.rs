@@ -4,7 +4,7 @@
 //! guardrails, an unhooked TUI for a non-bypass caller, or the setting off keeps a session.
 //!
 //! The lead is `goal_stub`'s claude stand-in and the engine `agent_stub`'s PTY claude.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

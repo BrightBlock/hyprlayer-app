@@ -1,7 +1,7 @@
 //! A harness whose credentials were rejected: its error text carries an auth flag
 //! live and in the stored log, and once signed in a restart resumes the session,
 //! unannounced since the server outlived the harness, and the resent message lands.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
