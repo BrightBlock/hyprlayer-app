@@ -235,7 +235,7 @@ pub enum DetailEvent {
     Tab(SkillTab),
     Removed,
     OpenAgent(String, AgentTab),
-    Review(SkillInstallPreview, SkillScope),
+    Review(Box<SkillInstallPreview>, SkillScope),
 }
 
 /// `ConfirmDialog` for Remove: open while `Some`, latched while busy.
@@ -411,7 +411,7 @@ impl SkillDetail {
             move |this: &mut Self, result, cx| {
                 this.previewing = false;
                 match result {
-                    Ok(preview) => cx.emit(DetailEvent::Review(preview, scope)),
+                    Ok(preview) => cx.emit(DetailEvent::Review(Box::new(preview), scope)),
                     Err(e) => this.preview_error = Some(e),
                 }
                 cx.notify();

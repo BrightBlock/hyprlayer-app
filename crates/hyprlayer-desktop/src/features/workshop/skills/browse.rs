@@ -63,7 +63,7 @@ struct Search {
 /// The pick's preview: its token is what the add dialog installs.
 enum PickPreview {
     Loading,
-    Ready(SkillInstallPreview),
+    Ready(Box<SkillInstallPreview>),
     Failed(UiError),
 }
 
@@ -297,7 +297,7 @@ impl SkillSourceBrowse {
                     return;
                 };
                 pick.preview = match result {
-                    Ok(preview) => PickPreview::Ready(preview),
+                    Ok(preview) => PickPreview::Ready(Box::new(preview)),
                     Err(e) => PickPreview::Failed(e),
                 };
                 cx.notify();
@@ -322,7 +322,7 @@ impl SkillSourceBrowse {
                 self.services.clone(),
                 self.place.clone(),
                 self.refresh.clone(),
-                preview.clone(),
+                (**preview).clone(),
             );
             cx.new(|cx| InstallFlow::new(services, place, refresh, preview, Mode::Add, cx))
         };
@@ -486,7 +486,7 @@ impl SkillSourceBrowse {
         let result = pick.result.clone();
         let installed = self.installed(&result, cx);
         let preview = match &pick.preview {
-            PickPreview::Ready(p) => Some(p.clone()),
+            PickPreview::Ready(p) => Some((**p).clone()),
             _ => None,
         };
         let mut badges = vec![badge("skills.sh", Tone::Dim, cx)];

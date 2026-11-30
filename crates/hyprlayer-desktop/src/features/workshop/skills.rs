@@ -401,7 +401,7 @@ pub fn grouped(n: f64) -> String {
     let digits = (n.max(0.0).round() as u64).to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -681,7 +681,7 @@ impl SkillLibrary {
         if toast.read(cx).shown.is_some() {
             self._toast_timer = Some(cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(TOAST_FOR).await;
-                let _ = toast.update(cx, |t, cx| {
+                toast.update(cx, |t, cx| {
                     if t.generation == generation {
                         t.shown = None;
                         cx.notify();
@@ -944,7 +944,7 @@ impl SkillLibrary {
                     tab: *tab,
                 }),
                 DetailEvent::Review(preview, scope) => {
-                    this.open_review(preview.clone(), *scope, Vec::new(), None, window, cx)
+                    this.open_review((**preview).clone(), *scope, Vec::new(), None, window, cx)
                 }
             },
         );
