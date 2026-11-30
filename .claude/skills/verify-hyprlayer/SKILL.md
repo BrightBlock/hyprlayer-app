@@ -9,6 +9,8 @@ The surface is the Tauri desktop app's webview. Only a debug `tauri dev` build i
 
 The GPUI client is driven differently: see [The GPUI client](#the-gpui-client-hyprlayer-native).
 
+A server a live check starts runs in a Docker container, and so does a remote host; the client runs on the real machine (plan Decision 27). See [Test servers in containers](#test-servers-in-containers).
+
 Helper: `.claude/skills/verify-hyprlayer/verify.sh launch isolated|shared|attach <app-data-dir> | doctor <run-dir> | cleanup <run-dir>`. Run it from the repo root. It runs on macOS and Linux.
 
 ## Platform paths and keys
@@ -116,44 +118,69 @@ Write everything to the `EVIDENCE` dir from `<run-dir>/run.env`, which is `targe
 ```
 It kills only the process tree under the recorded pnpm pid. For isolated and attach runs it stops that profile's own server (servers outlive the app by design; an attach run has none) and removes the identifier's config, data and log dirs. It also deletes the run dir, including the seed. It copies `dev.log` into the evidence dir first, and evidence is never removed. Run it after every failed iteration too. Afterwards nothing should listen on the Vite port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`, or `ss -ltn` on Linux). Never `pkill Hyprlayer` or free port 1430: that kills the user's app.
 
+## Test servers in containers
+
+A live check never starts `hyprlayer-server` on the machine itself. `container.sh` runs it in a container built from the E2E container tier's images (`crates/hyprlayer-e2e/containers/`), with the server and the stub claude (`goal_claude`) built from this tree in the tier's builder. The container's only mount is the run dir, `/tmp/hlc-XXXXXX`, so the server can't write the machine's profiles or home. The client runs on the machine and draws real windows. Run it from the repo root:
+
+```bash
+C=.claude/skills/verify-hyprlayer/container.sh
+$C build                      # images, then the server and goal_claude into target/e2e/linux[-amd64]/release
+$C start ssh                  # or: start socket (Linux). Prints the run dir and the client's command line
+$C attach <run>               # prints that command line again
+$C sh <run> '<script>'        # runs in the container as the server's user, from its home
+$C rpc <run> <cmd> '<json>'   # one raw RPC; cmd start takes {"ws","input"} and starts a claude session
+$C drive <run> '<op>'...      # the client's drive bridge, one reply per op
+$C serve <run>                # socket mode: start the server again after a kill
+$C stop <run>                 # refuses while the client runs; saves logs, removes the container by name, audits ~, removes the run dir
+```
+
+- Every container is named `hl-verify-<suffix>` and labelled `hyprlayer-verify=1` and `hyprlayer-verify.run=<run dir>`. Every subcommand checks the label against the run dir before acting, and `stop` removes only that exact name. List your own with `docker ps --filter label=hyprlayer-verify=1`. Leave other labels alone: `hyprlayer-e2e=1` is the tier, and other agents use their own.
+- The client gets `TMPDIR` and `XDG_CACHE_HOME` inside the run dir. `TMPDIR` holds its drive socket and ssh control sockets. Without `XDG_CACHE_HOME`, Mesa's Vulkan driver writes `~/.cache/radv_builtin_shaders` on nexus.
+- `start` touches `<run>/audit.stamp` first. `stop` lists every path under `~` changed since then (a metadata walk, `find -newer`) into `$EV/audit-*.txt`. It skips `node_modules`, `target` and, on macOS, the TCC-protected folders, whose access would put a prompt on the user's screen. It prints two counts that must be zero: paths naming the run, and `~/.ssh`, `~/.hyprlayer`, Saved Application State and Mesa's shader caches. Other agents and apps write under `~` all the time, so attribute every other line in the list; the PR's `attribution.md` files show how.
+- Seed a project the way `remote_host` does. Onboard first, because a launch needs the CLI config, which lands in the container:
+  ```bash
+  H=$(sed -n 's/^HHOME=//p' <run>/run.env)
+  $C sh <run> 'mkdir -p notes && printf hi > notes/README'
+  $C rpc <run> init_thoughts_repo "{\"user\":\"verify\",\"source\":{\"Create\":{\"path\":\"$H/thoughts\"}}}"
+  $C rpc <run> import_local_folder "{\"path\":\"$H/notes\",\"directory_name\":null}"
+  $C rpc <run> create_workstream "{\"project_path\":\"$H/notes\",\"title\":\"Check\",\"base\":null,\"mode\":\"folder\",\"branch\":null,\"branch_prefix\":null}"
+  $C rpc <run> start '{"ws":"<id>","input":"bump the counter"}'   # the stub answers "counter is 1"
+  ```
+  Then click `projects:$H/notes`, `workstreams:<id>`, `status-sessions` and `sessions:<id>`, and read `state.session.rows`.
+
+**macOS: `start ssh`.** Docker Desktop doesn't carry a Unix socket across its VM, so the client reaches the container over the path it takes to any remote host: `ssh <host> "$HOME/.hyprlayer/server/<version>/hyprlayer-server" relay`. `start` publishes sshd on `127.0.0.1` only. It installs the server at the version-keyed path and writes `<run>/client/config/hosts.json` with the container as the active host. It also stages the same binary in the client's `server-cache`, so `provision::inspect` compares the host's bytes with its own. `HYPRLAYER_SSH` points the client at a wrapper running `ssh -F <run>/ssh/config`, so `~/.ssh/config`, `known_hosts` and the user's agent never take part. The client relays only to Linux x86_64 (`triple_for_uname`), so Apple silicon runs the amd64 image under emulation. The first `build` takes minutes; a rebuild takes seconds.
+- This covers the real supervisor, ssh, provisioning check, relay and handshake, as a remote host does. It doesn't cover what only a local server does: spawning and evicting it, the `.server-socket` handoff, the local CLI config, `SSH_AUTH_SOCK`/`DISPLAY` in the env overlay (dropped for a remote), local paths in the Files pane, and opening an editor or a folder on this machine. A change in those needs nexus's socket mode or the E2E tier.
+- The client's ssh ControlMaster outlives the client until `stop` removes the container.
+
+**Linux (nexus): `start socket`.** `start` bind-mounts `<run>/srv` at the same path in the container and runs `serve` there as your uid, with `HOME` and the three `HYPRLAYER_APP_*_DIR` inside it and `XDG_RUNTIME_DIR` unset. The socket and `.server-socket` land in `<run>/srv/data` and mean the same on both sides, so `--attach <run>/srv/data` and `rpc` reach it directly. This covers the local attach path. `start ssh` works on Linux too. To restart the server, take its pid from `docker top <name> -o pid,args`, `kill -9` that pid, then run `$C serve <run>`.
+- Build the client from a bundle in a scratch clone under `/var/tmp`, never the user's checkout, with `CARGO_TARGET_DIR` beside it and `ZIG=~/.local/share/mise/installs/zig/0.16.0/zig`. `/tmp` is a 14 GB tmpfs, too small for a target dir.
+- Two runs' `hlverify` rules both match class `Hyprlayer-Debug`, so a window can land on another agent's silent workspace. It still stays off the user's, so check `hyprctl activeworkspace` before and after.
+
+**Tauri parity captures.** `verify.sh launch isolated` still spawns its own server on the machine, under a throwaway identifier that `cleanup` removes. On Linux, `verify.sh launch attach <run>/srv/data` makes it a client of a socket-mode container instead. On macOS the Tauri client takes the ssh route through the same `hosts.json` and `HYPRLAYER_SSH`, but `verify.sh` doesn't write them yet: unproven.
+
 ## The GPUI client (`hyprlayer-native`)
 
 A debug build serves a drive bridge: newline JSON on a Unix socket, or a named pipe on Windows, with the ops in ADR-0013 ("Drive bridge"). A release build serves it only with the `drive-bridge` feature. There is no MCP server and no `verify.sh` mode for it. Windows is [below](#windows-nexus-win).
 
-Never run it bare. Its default profile is `.dev`, and its supervisor replaces a `.dev` server built from another tree. Always pass `--profile-dir`, and `--attach` to a server you started. The binary ignores `HYPRLAYER_APP_*_DIR`, but a server you start by hand reads them, so set all three. Keep the run dir under `$TMPDIR`: a socket path over ~104 bytes fails to bind.
+Never run it bare. Its default profile is `.dev`, and its supervisor replaces a `.dev` server built from another tree. Always pass `--profile-dir` in the run dir, and point it at a container server (above): `--attach <run>/srv/data` in socket mode, `hosts.json` in ssh mode. Launch it with the command line `container.sh start` prints, which also sets `TMPDIR` and `XDG_CACHE_HOME`:
 
 ```bash
-node scripts/build-server-sidecar.mjs --debug
-cargo build -p hyprlayer-desktop -p hyprlayer-server
-R=$(mktemp -d "${TMPDIR:-/tmp}/hl-verify-native-XXXX"); mkdir -p $R/home $R/tmp $R/srv/config $R/srv/data $R/srv/logs
-# Starts the server and waits until it listens: on Unix it records its socket in .server-socket on bind.
-serve() { rm -f $R/srv/data/.server-socket
-  env -i HOME=$R/home PATH=/usr/bin:/bin TMPDIR=$R/tmp USER=verify \
-  HYPRLAYER_APP_CONFIG_DIR=$R/srv/config HYPRLAYER_APP_DATA_DIR=$R/srv/data HYPRLAYER_APP_LOG_DIR=$R/srv/logs \
-  target/debug/hyprlayer-server serve 2> $R/srv/stderr.log & echo $! > $R/server.pid
-  for _ in $(seq 1 120); do [ -S "$(cat $R/srv/data/.server-socket 2>/dev/null)" ] && return; sleep 0.5; done; echo "server did not listen"; }
-serve
-target/debug/hyprlayer-native --identifier ai.brightblock.hyprlayer.verify-native --profile-dir $R/client --attach $R/srv/data 2> $R/client.log &
-echo $! > $R/client.pid
-drive() { python3 -I - "$R/client/data" "$@" <<'EOF'
-import socket, sys
-s = socket.socket(socket.AF_UNIX); s.settimeout(30)
-s.connect(open(sys.argv[1] + "/native-drive-socket").read().strip())
-f = s.makefile("rw")
-for op in sys.argv[2:]:
-    f.write(op + "\n"); f.flush(); print(f.readline().strip())
-EOF
-}
+cargo build -p hyprlayer-desktop --bin hyprlayer-native
+C=.claude/skills/verify-hyprlayer/container.sh
+$C build
+R=$($C start ssh | sed -n 's/^run: //p')    # macOS; on Linux, start socket
+$C attach $R                                 # run the printed command; it writes $R/client.pid
+drive() { $C drive $R "$@"; }
 until [ -f $R/client/data/native-drive-socket ]; do sleep 0.5; done
-drive '{"op":"state"}' '{"op":"ids"}'
+drive '{"op":"state"}' '{"op":"ids"}'        # connection.state "connected"
 ```
 
 - Tracked ids: `projects`, `workstreams`, `sessions`, a row as `projects:<path>`, `workstreams:<id>` or `sessions:<id>`, `status`, and on the recovery screen `recovery`, `recovery-title`, `recovery-message`, `recovery-remedy` and `recovery-retry`. A list in `state` is `null` unless it was read on the live connection.
 - A session (click `sessions:<id>`): `row:<item id>` per transcript row, `transcript:older`, `plan:<tool use id>`, `preview` and `preview:close`, `permission:<request id>:allow|session|deny`, `auth:<row id>` and `auth:<row id>:retry` (the sign-in card; its row carries `auth: true` in `state.session.rows`), `question:<request id>:option:<n>|other|back|submit|skip`, `queued:<n>:cancel`, and the composer's `composer:input`, `composer:send`, `composer:stop` (while a turn runs), `composer:attach`, `composer:suggestion:<n>`, `composer:attachment:<n>:remove`, `composer:pull`, `composer:send-anyway` and `composer:dismiss`. `state.session.rows` is what the transcript painted (`painted` says whether the last frame drew the newest), `composer` its text, menu, notice and question. `{"op":"type","text":…}` then `{"op":"key","keystroke":"enter"}` sends; `cmd-enter`/`ctrl-enter` steers and `escape` interrupts. `paste` pastes the clipboard into the composer and `clipboard {image}` stages one, overwriting the user's clipboard, so save it first.
 - A click hits the last frame's hitboxes: after `type`, send with `key enter`, or let a frame draw before clicking `composer:send`, which the last frame drew disabled. A covered macOS window draws no frames, so a click there lands on stale hitboxes while keys still reach the focused input.
-- Server restart: `kill -9 $(cat $R/server.pid)`. `state` shows `lost` and `painted` lists `recovery`. Run `serve` again. The client retries 1, 2, 5 and 15 s after the drop, then every 30 s, so `state` turns `connected` within 30 s, with `connects` risen and the lists back. `drive '{"op":"click","id":"recovery-retry"}'` retries at once. The server also stops on its own when its last client leaves and no `claude` is installed, so restart it after quitting the client.
-- `drive '{"op":"quit"}'` quits cleanly: it saves `$R/client/config/native-window.json` and ends any ssh relay. Then stop the server by its pid, and remove the bridge's socket dir, which lives outside `$R`, before `$R` itself: `S=$(cat $R/client/data/native-drive-socket) && rm -rf "${S%/drive.sock}"; rm -rf "$R"`.
-- Without `--attach` the client starts its own server on `$R/client/data`, as a release launch does. Stop that one with `hyprlayer-server stop` under `HYPRLAYER_APP_CONFIG_DIR=$R/client/config`, `HYPRLAYER_APP_DATA_DIR=$R/client/data` and `HYPRLAYER_APP_LOG_DIR=$R/client/logs`.
+- Server restart (socket mode): `kill -9` the server's pid from `docker top <name> -o pid,args`. `state` shows `lost` and `painted` lists `recovery`. Run `$C serve $R`. The client retries 1, 2, 5 and 15 s after the drop, then every 30 s, so `state` turns `connected` within 30 s, with `connects` risen and the lists back. `drive '{"op":"click","id":"recovery-retry"}'` retries at once. The server also stops on its own when its last client leaves and no `claude` is installed, so restart it after quitting the client.
+- `drive '{"op":"quit"}'` quits cleanly: it saves `$R/client/config/native-window.json` and ends any ssh relay. Wait for `$R/client.pid` to exit, then `$C stop $R`.
+- Never launch it without `--attach` or an active host in `hosts.json`: it would spawn a server on this machine, as a release launch does.
 - A second launch with the same `--profile-dir` exits and brings the first window forward.
 - `state` answers `visible`, the window's `bounds` and `renders`, a count of drawn frames that stands still while the window is idle. When `visible` is `false` (the window is covered, minimised, hidden or on another Space), the window draws no frames on its own; `ids`, `find`, `click` and `state` draw one in place first, so `painted` is current. On macOS, launch the same command again to bring the window forward. An agent session behind a full-screen app may never get a visible window, so check `visible` before asserting `painted`. On Wayland `visible` stays `true` while the output is off (DPMS or a lock screen), so check `hyprctl monitors -j` too; `capture` there grabs whatever covers the window's rectangle, the lock screen included.
 - macOS `capture` answers the window number it gave `screencapture -l`.
@@ -173,7 +200,7 @@ drive '{"op":"state"}' '{"op":"ids"}'
   plutil -insert CFBundleShortVersionString -string 0.1.0 $A/Info.plist
   plutil -insert CFBundleVersion -string 1 $A/Info.plist
   codesign -s - --force --deep $A/..
-  $A/MacOS/hyprlayer-native --identifier ai.brightblock.hyprlayer.verify-native --profile-dir $R/client --attach $R/srv/data &
+  TMPDIR=$R/tmp XDG_CACHE_HOME=$R/cache HYPRLAYER_SSH=$R/ssh/ssh $A/MacOS/hyprlayer-native --identifier ai.brightblock.hyprlayer.verify-native --profile-dir $R/client &
   ```
 - Linux (Hyprland): a throwaway identifier's window class is `Hyprlayer-Debug`, so the `hlverify` rule above routes it. `.dev` is `Hyprlayer-Dev` and the release is `Hyprlayer`. `capture` runs `grim -g` on the geometry `hyprctl clients -j` gives for the app's pid. A copy check needs `{"op":"key","keystroke":"ctrl-c","mode":"compositor","focus":true}`, because an in-app key has no input serial. `focus` moves keyboard focus, and may switch the visible workspace, to the app's window; the G1 probe focused first. Only a single modifier is proven. Both need `HYPRLAND_INSTANCE_SIGNATURE` and `WAYLAND_DISPLAY` in the app's environment.
 - Omarchy: `state.theme` reports the installed `mode`, the Omarchy theme name (`null` when following the OS), `surface` and gpui-component's `titleBar`, which match while the chrome follows. Never touch the user's own theme. On Linux, launch the client with `XDG_STATE_HOME` pointing at a throwaway dir, which `dirs::state_dir` honours when absolute. On macOS that var is ignored, so give the client `HOME=$R/chome` and use `$R/chome/Library/Application Support/omarchy` in place of `$X/omarchy`. `theme.name` must exist before launch, or nothing is watched:
@@ -181,7 +208,7 @@ drive '{"op":"state"}' '{"op":"ids"}'
   X=$R/xdg-state; T=~/.local/share/omarchy/themes; ls $T/tokyo-night/colors.toml $T/catppuccin-latte/colors.toml
   mkdir -p $X/omarchy/current
   echo tokyo-night > $X/omarchy/current/theme.name; ln -sfn $T/tokyo-night $X/omarchy/current/theme
-  XDG_STATE_HOME=$X target/debug/hyprlayer-native --identifier ai.brightblock.hyprlayer.verify-omarchy --profile-dir $R/client --attach $R/srv/data 2> $R/client.log &
+  TMPDIR=$R/tmp XDG_CACHE_HOME=$R/cache XDG_STATE_HOME=$X target/debug/hyprlayer-native --identifier ai.brightblock.hyprlayer.verify-omarchy --profile-dir $R/client --attach $R/srv/data 2> $R/client.log &
   until [ -f $R/client/data/native-drive-socket ]; do sleep 0.5; done
   drive '{"op":"state"}'    # theme.omarchy "tokyo-night", mode "dark"
   ln -sfn $T/catppuccin-latte $X/omarchy/current/theme; echo catppuccin-latte > $X/omarchy/current/theme.name
@@ -192,14 +219,14 @@ drive '{"op":"state"}' '{"op":"ids"}'
   If `ls` finds no `colors.toml`, set `T=$PWD/crates/hyprlayer-core/tests/fixtures/omarchy`. Capture before and after for the PNGs.
 - Terminal tabs: `drive '{"op":"terminal-spawn","command":"bash"}'` answers a `terminal` id that needs no workstream; `{"op":"terminal-open","kind":"attach","terminal":"<id>"}` opens it as a tab on the shown workstream's page (`shell`, `agent` and `script` too; pass `workstream` to name another, and the page opens). Every tab needs a workstream, so a project-less throwaway profile can't open one: serve a kept E2E sandbox instead (`HYPRLAYER_E2E_KEEP=1` on `gpui_terminal`, then G5's `mac-seam-15e3cd51/serve.sh` in the plan's assets). Type through `key` to test the key path, or `terminal-type` for raw bytes. Each terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` has `painted` (what the grid drew) beside `screen` (its `FrameScreen`); a live program like `top` changes between the two. Its `cell` is the grid's pixel cell, so a click lands at `terminal-grid`'s origin plus `cell` × (col + 0.5, row + 0.5). Mouse goes to a program that tracks it unless `shift` is set on `drag` and `scroll`. A shell with bracketed paste (zsh, bash 5.3) holds a pasted line until Enter.
 - macOS draws no frames for a covered window, so the bridge's reads draw one in place without raising or moving it. That updates `painted`, not the screen: bring the window forward before a `capture`. Never send `resize` to force a frame: a run that flipped the width 1280↔1281 before each read made the window visibly jiggle on the user's screen. `capture` needs Screen Recording; without it, state dumps are the evidence.
-- Never run `claude` in a tab against the real home. On Unix give the server a throwaway `HOME`. On Windows set `CLAUDE_CONFIG_DIR` and `USERPROFILE` in the tab's own shell, not inside a nested `pwsh -Command`, where the outer shell expands the variables first: a G5 run started claude on the real profile that way, and its account sync rewrote credentials and synced skills.
+- Never run `claude` in a tab against the real home. On Unix the container server's `HOME` is throwaway. On Windows set `CLAUDE_CONFIG_DIR` and `USERPROFILE` in the tab's own shell, not inside a nested `pwsh -Command`, where the outer shell expands the variables first: a G5 run started claude on the real profile that way, and its account sync rewrote credentials and synced skills.
 - The repeatable version of these checks is `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`. The terminal's is `--test gpui_terminal`, and an idle window's (no frames, fixed bounds, a covered window's read in place) is `--test gpui_idle`.
 
 ### Windows (`nexus-win`)
 
 The scripts are in `windows/`, from the G5, G7, G10 and G11 runs. After any edit, run `windows-check.sh` on the Mac: it builds `hlwin.cs` as C# 5 against .NET Framework 4.8 (the box's `csc`), checks every `.ps1` against Windows PowerShell 5.1 syntax and ASCII, and exercises `wrun.sh`'s helpers. These are rules, not tips. A run that can't keep one stops.
 
-1. **Never start claude, codex or a server on the user's real profile.** Every process you start in the session gets `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_{CONFIG,DATA,STATE,CACHE}_HOME` and the three `HYPRLAYER_APP_*_DIR` inside the run dir. `hlwin.exe start` sets them, prints each as an `env` line, and refuses a start whose env leaves the run dir or names a dir that doesn't exist. `build-helper.ps1` makes those dirs, and `run\home\AppData\{Roaming,Local}`: the CLI config resolves through `USERPROFILE`'s `AppData\Roaming`, and without it the server reads `.\hyprlayer\config.json` from its cwd. `e2e.ps1` moves the home and temp variables, and the harness sandboxes the servers it starts. Each var is there because a run leaked without it: claude's MCP log cache went to the real `%LOCALAPPDATA%\claude-cli-nodejs` (G7), and the server's codex version probe wrote `~\.codex\tmp\arg0-windows` (G7k).
+1. **Never start claude, codex or a server on the user's real profile.** A live check's server runs in a Linux container (Decision 27; [Container server](#container-server-on-nexus-win) below). Every process you start in the session gets `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_{CONFIG,DATA,STATE,CACHE}_HOME` and the three `HYPRLAYER_APP_*_DIR` inside the run dir. `hlwin.exe start` sets them, prints each as an `env` line, and refuses a start whose env leaves the run dir or names a dir that doesn't exist. `build-helper.ps1` makes those dirs, and `run\home\AppData\{Roaming,Local}`: the CLI config resolves through `USERPROFILE`'s `AppData\Roaming`, and without it the server reads `.\hyprlayer\config.json` from its cwd. `e2e.ps1` moves the home and temp variables, and the harness sandboxes the servers it starts. Each var is there because a run leaked without it: claude's MCP log cache went to the real `%LOCALAPPDATA%\claude-cli-nodejs` (G7), and the server's codex version probe wrote `~\.codex\tmp\arg0-windows` (G7k).
 2. **Never open a console window in the user's session.** Start in-session processes only through `hlwin.exe`, a winexe that starts children with `CreateNoWindow`. A task whose action is `powershell` or `cmd` flashes Windows Terminal, even with `-WindowStyle Hidden`; one flashed over a game. The client's own window is the only window a run opens.
 3. **Over SSH, run a binary directly or `powershell -NoProfile -ExecutionPolicy Bypass -File`; never `-Command`.** A nested `pwsh -Command` expanded the paths in the outer shell and started claude on the real profile. `wrun.sh`'s `ps1` and `bps1` wrap `-File`. Read and append files with `rf.ps1` and `af.ps1`. Every check runs before cleanup deletes the scripts; G11b and G11d each slipped to `-Command` for a pipe listing after that.
 4. **Run only while the user is idle, measured in their session.** `idle_ok` takes six `GetLastInputInfo` samples through the task and stops unless there are exactly six, each at least 2 min, with explorer in the foreground. An SSH-side check reads uptime, not input, and passed while the user was playing. Gate before anything starts, and before keep-awake, whose mouse moves reset input idle.
@@ -231,7 +258,20 @@ docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v "$PWD/target/win-liv
   -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server -p hyprlayer-e2e --bin hyprlayer-native --bin hyprlayer-server --bin goal_claude \
   && cp /target/x86_64-pc-windows-msvc/release/{hyprlayer-native,hyprlayer-server,goal_claude}.exe /out/'
 ```
-Then start the server and the client in the session. Each `wrun start` writes its `env` lines and a `pid` line to keep for cleanup:
+#### Container server on nexus-win
+
+Unproven: the box was offline when Decision 27 landed. A named pipe can't cross into a Linux container, so `--attach` can't reach a containerized server, and the route is ssh mode, as on the Mac. Run these read-only checks at its next boot, after the idle gate, and stop at the first failure:
+1. `docker version --format '{{.Server.Os}}'` prints `linux`: Docker Desktop on the WSL 2 backend. Try it over SSH and through `wrun start` (the engine's pipe may only answer in the user's session). With no Docker or no Linux engine, stop and ask the Lead; never install Docker Desktop or WSL.
+2. `C:\Windows\System32\OpenSSH\ssh.exe` exists.
+3. Under `hlwin`'s env, `ssh.exe -G hl-verify` reads `run\home\.ssh\config`. If it does, the client needs no `HYPRLAYER_SSH` wrapper. If it reads the real profile's, stop: a `.cmd` wrapper may open a console window (rule 2).
+
+Then the recipe:
+1. On the Mac, `container.sh build`. Copy `hyprlayer-e2e/remote-host:amd64` to the box (`docker save | gzip`, then `docker load` there) with `target/e2e/linux-amd64/release/{hyprlayer-server,goal_claude}`.
+2. On the box, do what `container.sh start ssh` does: `docker run` with `--label hyprlayer-verify=1`, `--publish 127.0.0.1::22` and no mounts, a fresh key in `run\home\.ssh`, the server at `~/.hyprlayer/server/<version>/` and `goal_claude` as `~/bin/claude` in the container, and the container's `settings.json`. Write `run\home\.ssh\config` with `IdentityAgent none` and a `UserKnownHostsFile` in the run dir, and `hosts.json` in `run\client\config`.
+3. Start only the client with `wrun start`, without `--attach`, then seed and drive as on the Mac. `rpc.cjs` takes a JSON argv as its first argument, so `["ssh.exe","hl-verify","\"$HOME/.hyprlayer/server/<version>/hyprlayer-server\" relay"]` reaches the container.
+4. Remove the container by its exact name and the image you loaded, then run the audit below.
+
+The in-session server below is how G5 to G11 ran. Use it only if the Lead says so after the checks above fail. Each `wrun start` writes its `env` lines and a `pid` line to keep for cleanup:
 ```bash
 scp -q target/win-live/hyprlayer-*.exe nexus-win:$N/
 ssh nexus-win "mkdir $N\\bin" && scp -q target/win-live/goal_claude.exe nexus-win:$N/bin/claude.exe
