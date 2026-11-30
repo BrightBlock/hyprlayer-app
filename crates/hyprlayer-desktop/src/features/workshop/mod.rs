@@ -332,7 +332,7 @@ impl WorkshopPage {
         shown
     }
 
-    fn footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<BundleFooter> {
+    pub fn footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<BundleFooter> {
         if let Some(footer) = &self.footer {
             return footer.clone();
         }
