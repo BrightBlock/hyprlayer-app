@@ -1,6 +1,6 @@
-//! The root view: plain lists of projects, workstreams and sessions, the session a row opens,
-//! the recovery screen while there is no server, and the state dump the drive bridge and the
-//! E2E tier read.
+//! The root view: the navigation shell, the recovery screen while the first connect fails, and
+//! the state dump the drive bridge and the E2E tier read. G7's session list and open session sit
+//! beside the shell until the session view moves onto the `tabs::kinds` seam.
 
 use std::collections::HashMap;
 
@@ -30,6 +30,7 @@ use crate::features::session::model::{SessionModel, SessionNotice, Watch};
 use crate::features::session::store::Unsent;
 use crate::features::session::view::SessionView;
 use crate::io::Io;
+use crate::navigation::Navigation;
 use crate::notify;
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
@@ -49,6 +50,7 @@ pub struct Desktop {
     /// Each closed session's sends, which outlive its model.
     kept: HashMap<String, Unsent>,
     io: Io,
+    pub navigation: Entity<Navigation>,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
@@ -98,6 +100,7 @@ impl Desktop {
         let (mode, t, terminal) = look(appearance, omarchy.as_ref());
         theme::install(mode, t, cx);
         let drafts = cx.new(|_| Drafts::load(&config.paths.config, io.clone()));
+        let config_dir = config.paths.config.clone();
         let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -121,6 +124,15 @@ impl Desktop {
             cx,
         );
         let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let navigation = cx.new(|cx| {
+            let (c, p, w, s) = (
+                connection.clone(),
+                projects.clone(),
+                workstreams.clone(),
+                sessions.clone(),
+            );
+            Navigation::new(c, io.clone(), p, w, s, &config_dir, cx)
+        });
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -169,6 +181,7 @@ impl Desktop {
             drafts,
             kept: HashMap::new(),
             io,
+            navigation,
             appearance,
             omarchy,
             _subscriptions: subscriptions,
@@ -347,6 +360,7 @@ impl Desktop {
             },
             "watches": self.watch.read(cx).sends(),
             "painted": painted,
+            "shell": self.navigation.read(cx).dump(cx),
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.omarchy.as_ref().map(|t| &t.name),
@@ -421,7 +435,9 @@ impl Render for Desktop {
             let c = self.connection.read(cx);
             (c.status().clone(), c.target().name(), c.attempting())
         };
-        let body = match Recovery::for_status(&status, &target) {
+        // Only a launch that never connected blocks; a dropped link keeps the shell.
+        let blocked = matches!(status, Status::Blocked { .. });
+        let body = match Recovery::for_status(&status, &target).filter(|_| blocked) {
             Some(recovery) => {
                 let connection = self.connection.clone();
                 let retry = move |_: &mut Window, cx: &mut App| {
@@ -433,8 +449,15 @@ impl Render for Desktop {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(self.section("projects", "Projects", self.project_rows(cx), cx))
-                .child(self.section("workstreams", "Workstreams", self.workstream_rows(cx), cx))
+                .child(
+                    div()
+                        .flex_grow(3.)
+                        .flex_basis(relative(0.6))
+                        .min_w_0()
+                        .min_h_0()
+                        .flex()
+                        .child(self.navigation.clone()),
+                )
                 .child(self.section("sessions", "Sessions", self.active_rows(cx), cx))
                 .when_some(self.view.clone(), |el, view| {
                     el.child(
@@ -447,11 +470,6 @@ impl Render for Desktop {
                     )
                 })
                 .into_any_element(),
-        };
-        let label = match status {
-            Status::Connected { .. } => format!("Connected to {target}"),
-            Status::Connecting => format!("Connecting to {target}"),
-            Status::Lost { .. } | Status::Blocked { .. } => format!("Not connected to {target}"),
         };
         div()
             .size_full()
@@ -469,19 +487,5 @@ impl Render for Desktop {
                 ),
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .child(tracked(
-                "status",
-                div()
-                    .relative()
-                    .h(px(22.0))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(t.edge)
-                    .typed(Type::Meta)
-                    .text_color(t.ink_dim)
-                    .child(label),
-            ))
     }
 }

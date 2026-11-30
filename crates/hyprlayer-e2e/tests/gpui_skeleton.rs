@@ -197,7 +197,7 @@ fn gpui_skeleton() {
         json!({ "connection": dump["connection"] }),
     );
 
-    j.step("the desktop shows recovery when its server is killed, then reconnects");
+    j.step("the desktop shows a lost-link notice when its server is killed, then reconnects");
     let connects = count(&dump, "connects");
     let killed = kill(&io, &mut server);
     let (recovering, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
@@ -205,8 +205,8 @@ fn gpui_skeleton() {
     });
     j.guard("the server is gone", killed, json!({}));
     j.guard(
-        "the recovery screen replaces the lists",
-        recovering && painted(&dump, "recovery-retry") && !painted(&dump, "projects"),
+        "a lost-link notice shows over the shell, which stays up",
+        recovering && painted(&dump, "recovery-retry") && painted(&dump, "projects"),
         json!({ "state": state(&dump) }),
     );
     j.guard(
@@ -241,12 +241,12 @@ fn gpui_skeleton() {
         json!({ "projects": keys(&dump, "projects"), "workstreams": labels(&dump, "workstreams") }),
     );
     j.guard(
-        "the recovery screen is gone",
+        "the notice is gone",
         !painted(&dump, "recovery") && painted(&dump, "projects"),
         json!({}),
     );
 
-    j.step("Retry on the recovery screen reconnects without waiting for the pacer");
+    j.step("Retry on the notice reconnects without waiting for the pacer");
     let connects = count(&dump, "connects");
     let killed = kill(&io, &mut server);
     let (recovering, _) = wait(&mut cx, &desktop, SETTLE, |d| {
@@ -274,7 +274,7 @@ fn gpui_skeleton() {
         json!({ "seconds_after_drop": lost_at.elapsed().as_secs_f64() }),
     );
     j.guard(
-        "the recovery screen shows Retry while the server is down",
+        "the notice shows Retry while the server is down",
         killed && recovering && clicked,
         json!({}),
     );

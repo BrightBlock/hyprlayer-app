@@ -19,13 +19,14 @@ sha2 = "0.10"
 tempfile = "3"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"], optional = true }
+gpui-component = { version = "=0.11.0", optional = true }
+hyprlayer-client = { path = "../hyprlayer-client", optional = true }
 hyprlayer-desktop = { path = "../hyprlayer-desktop", optional = true }
 hyprlayer-ui = { path = "../hyprlayer-ui", optional = true }
-gpui-component = { version = "=0.11.0", optional = true }
 
 [features]
 # The GPUI tier. Off by default so the server's release gate never builds GPUI.
-gpui = ["dep:gpui", "dep:gpui-component", "dep:hyprlayer-desktop", "dep:hyprlayer-ui"]
+gpui = ["dep:gpui", "dep:gpui-component", "dep:hyprlayer-client", "dep:hyprlayer-desktop", "dep:hyprlayer-ui"]
 
 [dev-dependencies]
 ghostty-vt.workspace = true
@@ -38,6 +39,22 @@ libc = "0.2"
 
 [[test]]
 name = "gpui_skeleton"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_workstreams"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_archive"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_project_surfaces"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_lead_ask"
 required-features = ["gpui"]
 
 [[test]]

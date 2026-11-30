@@ -7,6 +7,7 @@ pub enum Topic {
     Bootstrap,
     Workstreams,
     ActiveSessions,
+    LeadQueue,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
@@ -20,6 +21,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             ..
         } => &[Topic::Workstreams],
         E::SessionLifecycle { .. } => &[Topic::ActiveSessions],
+        E::LeadQueueChanged { .. } => &[Topic::LeadQueue],
         _ => &[],
     }
 }

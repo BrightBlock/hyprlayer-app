@@ -1,0 +1,436 @@
+//! The status bar (`StatusBar.tsx`): the workstream's branch and diff, the live sessions, and the
+//! server item. The bar says a word and a dot; versions and reasons live in its popover, and a
+//! dropped link gets a toast, never a modal (`feedback_server_status_ux`).
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+};
+use hyprlayer_client::server_version::MIN_SERVER_VERSION;
+use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use crate::connection::Status;
+use crate::navigation::Navigation;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Ok,
+    Warn,
+    Bad,
+}
+
+impl Tone {
+    fn color(self, t: Tokens) -> Hsla {
+        match self {
+            Self::Ok => t.ok,
+            Self::Warn => t.warn,
+            Self::Bad => t.bad,
+        }
+    }
+}
+
+/// "offline · 12s", then a compact age past a minute.
+fn age(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        _ => format!("{}h", secs / 3600),
+    }
+}
+
+impl Navigation {
+    fn server_label(&self, cx: &App) -> (String, Tone) {
+        let c = self.connection.read(cx);
+        match c.status() {
+            Status::Connected { outdated } => (
+                "connected".into(),
+                if *outdated { Tone::Warn } else { Tone::Ok },
+            ),
+            Status::Connecting => ("connecting".into(), Tone::Warn),
+            Status::Lost { .. } if c.attempting() => ("retrying".into(), Tone::Warn),
+            Status::Lost { .. } => {
+                let secs = self
+                    .lost_at
+                    .map(|at| at.elapsed().as_secs())
+                    .unwrap_or_default();
+                (format!("offline · {}", age(secs)), Tone::Warn)
+            }
+            Status::Blocked { .. } => ("offline".into(), Tone::Bad),
+        }
+    }
+
+    pub fn render_status_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = tokens(cx);
+        let (label, tone) = self.server_label(cx);
+        let repo = self
+            .route
+            .item()
+            .and_then(|id| self.workstream(id, cx))
+            .map(|w| {
+                let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon(Key::Branch, Size::Xs))
+                    .child(branch)
+                    .when(w.git.additions + w.git.deletions > 0, |el| {
+                        el.child(
+                            div()
+                                .text_color(t.ok)
+                                .child(format!("+{}", w.git.additions)),
+                        )
+                        .child(
+                            div()
+                                .text_color(t.bad)
+                                .child(format!("−{}", w.git.deletions)),
+                        )
+                    })
+            });
+        let live = self
+            .sessions
+            .read(cx)
+            .last()
+            .map(|s| s.len())
+            .unwrap_or_default();
+        let sessions = tracked(
+            "status-sessions",
+            div()
+                .id("status-sessions")
+                .relative()
+                .h_full()
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.panel_2))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.sessions_open = !this.sessions_open;
+                    this.status_open = false;
+                    cx.notify();
+                }))
+                .child(icon(Key::Agents, Size::Xs))
+                .child(live.to_string()),
+        );
+        let server = tracked(
+            "status",
+            div()
+                .id("status")
+                .relative()
+                .h_full()
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.panel_2))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.status_open = !this.status_open;
+                    this.sessions_open = false;
+                    cx.notify();
+                }))
+                .child(div().size(px(6.0)).rounded_full().bg(tone.color(t)))
+                .child(icon(Key::Server, Size::Xs))
+                .child(label),
+        );
+        let popover = if self.status_open {
+            Some(self.render_server_popover(window, cx))
+        } else if self.sessions_open {
+            Some(self.render_sessions_popover(cx))
+        } else {
+            None
+        };
+        div()
+            .relative()
+            .h(px(28.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(10.0))
+            .gap(px(8.0))
+            .border_t_1()
+            .border_color(t.edge)
+            .bg(t.panel)
+            .typed(Type::Meta)
+            .text_color(t.ink_dim)
+            .children(repo)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .border_l_1()
+                    .border_color(t.edge)
+                    .child(sessions)
+                    .child(server),
+            )
+            .children(popover)
+    }
+
+    fn panel(t: Tokens) -> gpui::Div {
+        div()
+            .absolute()
+            .right(px(8.0))
+            .bottom(px(32.0))
+            .w(px(320.0))
+            .p(px(10.0))
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel)
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .typed(Type::Ui)
+            .text_color(t.ink)
+    }
+
+    fn render_server_popover(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let c = self.connection.read(cx);
+        let target = c.target().name();
+        let client = c.client();
+        let detail = match &client {
+            Some(client) => format!(
+                "v{} · protocol {}",
+                client.server_semver().unwrap_or("unknown"),
+                client.server_version()
+            ),
+            None => "not connected".into(),
+        };
+        let reason = match c.status() {
+            Status::Lost { error: Some(e) } | Status::Blocked { error: e, .. } => {
+                Some(e.message.clone())
+            }
+            _ => None,
+        };
+        let live = client.is_some();
+        let line = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .justify_between()
+                .gap(px(8.0))
+                .child(div().text_color(t.ink_dim).child(label))
+                .child(div().typed(Type::Meta).child(value))
+        };
+        tracked(
+            "status-popover",
+            Self::panel(t)
+                .child(
+                    div()
+                        .typed(Type::Label)
+                        .text_color(t.ink_dim)
+                        .child("SERVER"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().size(px(6.0)).rounded_full().bg(if live {
+                            t.ok
+                        } else {
+                            t.warn
+                        }))
+                        .child(target)
+                        .child(div().flex_1())
+                        .child(div().typed(Type::Meta).text_color(t.ink_dim).child(detail)),
+                )
+                .child(line("This app", env!("CARGO_PKG_VERSION").into()))
+                .child(line(
+                    "Needs server",
+                    format!("{MIN_SERVER_VERSION} or newer"),
+                ))
+                .children(reason.map(|r| div().typed(Type::UiSm).text_color(t.bad_ink).child(r)))
+                .when(!live, |el| {
+                    el.child(tracked(
+                        "server-retry",
+                        button("server-retry", "Retry now", Variant::Subtle, cx).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.connection.update(cx, |c, cx| c.connect(cx))
+                            }),
+                        ),
+                    ))
+                }),
+        )
+        .into_any_element()
+    }
+
+    fn render_sessions_popover(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let sessions = self.sessions.read(cx).last().cloned().unwrap_or_default();
+        let mut panel = Self::panel(t).child(
+            div()
+                .typed(Type::Label)
+                .text_color(t.ink_dim)
+                .child("SESSIONS"),
+        );
+        if sessions.is_empty() {
+            panel = panel.child(div().text_color(t.ink_4).child("No sessions running."));
+        }
+        for a in sessions {
+            let key = format!("sessions:{}", a.session.id);
+            let (ws, project, session) = (
+                a.workstream.id.clone(),
+                a.workstream.project_path.clone(),
+                a.session.id.clone(),
+            );
+            let stage = a.session.stage.as_str().to_string();
+            panel = panel.child(tracked(
+                key.clone(),
+                hyprlayer_ui::rows::row(
+                    SharedString::from(key),
+                    hyprlayer_ui::rows::Tier::Compact,
+                    cx,
+                )
+                .gap(px(6.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.go(crate::navigation::Route::workstream(&project, &ws), cx);
+                    this.select_agent_tab(&ws, &session, &stage, cx);
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(a.workstream.title.clone()),
+                )
+                .child(
+                    div()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child(a.session.stage.as_str()),
+                ),
+            ));
+        }
+        tracked("sessions-popover", panel).into_any_element()
+    }
+
+    /// The lost-link notice (`ServerDisconnectedNotice`) and the last action's toast.
+    pub fn render_toast(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = tokens(cx);
+        let card = || {
+            div()
+                .absolute()
+                .right(px(12.0))
+                .bottom(px(40.0))
+                .w(px(340.0))
+                .p(px(12.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel)
+                .shadow_md()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+        };
+        let c = self.connection.read(cx);
+        if let Status::Lost { error } = c.status() {
+            let attempting = c.attempting();
+            let body = error
+                .as_ref()
+                .map(|e| e.message.clone())
+                .unwrap_or_else(|| {
+                    "Sessions and terminals keep running on it. Reconnecting…".into()
+                });
+            return Some(
+                tracked(
+                    "recovery",
+                    card()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_color(t.warn_ink)
+                                .child(icon(Key::Warning, Size::Sm))
+                                .child(tracked(
+                                    "recovery-title",
+                                    div()
+                                        .relative()
+                                        .typed(Type::Ui)
+                                        .text_color(t.ink)
+                                        .child("Lost connection to the Hyprlayer server"),
+                                )),
+                        )
+                        .child(tracked(
+                            "recovery-message",
+                            div()
+                                .relative()
+                                .typed(Type::UiSm)
+                                .text_color(t.ink_dim)
+                                .child(body),
+                        ))
+                        .child(tracked(
+                            "recovery-retry",
+                            button(
+                                "recovery-retry",
+                                if attempting {
+                                    "Reconnecting…"
+                                } else {
+                                    "Retry now"
+                                },
+                                Variant::Subtle,
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.connection.update(cx, |c, cx| c.connect(cx))
+                            })),
+                        )),
+                )
+                .into_any_element(),
+            );
+        }
+        let toast = self.toast.clone()?;
+        Some(
+            tracked(
+                "toast",
+                card()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .typed(Type::Ui)
+                            .text_color(if toast.bad { t.bad_ink } else { t.ink })
+                            .child(toast.message),
+                    )
+                    .child(
+                        div()
+                            .id("toast-dismiss")
+                            .cursor_pointer()
+                            .text_color(t.ink_4)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toast = None;
+                                cx.notify();
+                            }))
+                            .child(icon(Key::Close, Size::Xs)),
+                    ),
+            )
+            .into_any_element(),
+        )
+    }
+
+    pub fn status_dump(&self, cx: &App) -> Value {
+        let (label, tone) = self.server_label(cx);
+        json!({ "label": label, "tone": format!("{tone:?}").to_lowercase(), "popover": self.status_open })
+    }
+}
