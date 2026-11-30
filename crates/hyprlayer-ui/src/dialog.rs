@@ -1,7 +1,9 @@
 //! `Dialog` takes a named size, never a width (ADR-0006 "The Dialog API").
 
-use gpui::{px, Pixels};
+use gpui::{div, px, Div, FontWeight, ParentElement, Pixels, SharedString, Styled};
 use gpui_component::dialog::Dialog;
+
+use crate::type_scale::{Type, Typed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Size {
@@ -29,6 +31,15 @@ impl Size {
     }
 }
 
+/// Dialogs paint in Root's layer, outside the shell's `text-body`, so they set it themselves.
 pub fn sized(dialog: Dialog, size: Size) -> Dialog {
-    dialog.w(size.width())
+    dialog.w(size.width()).typed(Type::Body)
+}
+
+/// `Dialog`'s `text-body font-semibold` title; gpui-component's own is 16px.
+pub fn title(text: impl Into<SharedString>) -> Div {
+    div()
+        .typed(Type::Body)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
 }

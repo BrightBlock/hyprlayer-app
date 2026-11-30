@@ -2,7 +2,8 @@
 //! filled, and a destructive one is red (ADR-0006 "Icon buttons", the subtle-chrome rule).
 
 use gpui::{
-    div, px, App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful, Styled,
+    div, px, App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
+    Stateful, Styled,
 };
 
 use crate::theme::tokens;
@@ -15,7 +16,7 @@ pub enum Variant {
     Danger,
 }
 
-/// A positioned 28px button; the caller adds `on_click`.
+/// A positioned 28px button labelled like `Button size="sm"`; the caller adds `on_click`.
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -35,6 +36,7 @@ pub fn button(
         .gap(px(6.0))
         .rounded(px(3.0))
         .typed(Type::Ui)
+        .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .child(label.into());
     match variant {
