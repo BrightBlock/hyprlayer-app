@@ -1,10 +1,13 @@
+pub mod agents;
 pub mod archive;
 pub mod board;
 pub mod goals;
 pub mod lead;
 pub mod plan;
 pub mod projects;
+pub mod prompts;
 pub mod search;
 pub mod settings;
 pub mod statusbar;
+pub mod workshop;
 pub mod workstreams;

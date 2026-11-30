@@ -2,6 +2,8 @@
 //! stack, the sidebar, the page, the overlays and the status bar. One key context on the root
 //! names every scope the route has, so a chord works wherever focus sits, as `runCommand` does.
 
+mod workshop;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -40,6 +42,7 @@ pub enum Route {
     Home,
     Library,
     Settings,
+    Workshop,
     Project {
         path: String,
         /// The workstream shown; `None` shows the board.
@@ -81,6 +84,7 @@ impl Route {
             Self::Home => json!({ "page": "home" }),
             Self::Library => json!({ "page": "library" }),
             Self::Settings => json!({ "page": "settings" }),
+            Self::Workshop => json!({ "page": "workshop" }),
             Self::Project { path, item } => {
                 json!({ "page": if item.is_some() { "workstream" } else { "board" }, "project": path, "workstream": item })
             }
@@ -91,6 +95,10 @@ impl Route {
 pub enum Overlay {
     Search(Entity<SearchPalette>),
     Archive(Entity<ArchivePanel>),
+    Prompts(
+        Entity<crate::features::prompts::PromptPalette>,
+        Subscription,
+    ),
 }
 
 /// A status line from the last action, shown as a toast until replaced or dismissed.
@@ -106,6 +114,8 @@ pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 pub struct Navigation {
     pub connection: Entity<Connection>,
     pub io: Io,
+    pub services: crate::services::Services,
+    pub workshop: Option<Entity<crate::features::workshop::WorkshopPage>>,
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
@@ -153,6 +163,7 @@ fn list<T: Send + 'static>(
 
 impl Navigation {
     pub fn new(
+        services: crate::services::Services,
         connection: Entity<Connection>,
         io: Io,
         projects: Entity<Query<(), Vec<ProjectView>>>,
@@ -196,6 +207,8 @@ impl Navigation {
         Self {
             connection,
             io,
+            services,
+            workshop: None,
             projects,
             workstreams,
             sessions,
@@ -660,6 +673,10 @@ impl Navigation {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let (Route::Workshop, Some(page)) = (&self.route, &self.workshop) {
+            page.update(cx, |p, cx| p.toggle_nav(cx));
+            return;
+        }
         self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
         self.save();
         cx.notify();
@@ -690,6 +707,9 @@ impl Navigation {
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.workshop {
+            page.update(cx, |p, cx| p.dismiss(cx));
+        }
         self.close_overlay(window, cx);
     }
 
@@ -723,7 +743,7 @@ impl Navigation {
             })
         });
         json!({
-            "route": self.route.dump(),
+            "route": self.route_dump(cx),
             "back": self.back.len(),
             "sidebarCollapsed": self.state.sidebar_collapsed,
             "pins": self.state.pins,
@@ -736,12 +756,14 @@ impl Navigation {
             "overlay": match &self.overlay {
                 Some(Overlay::Search(p)) => p.read(cx).dump(cx),
                 Some(Overlay::Archive(p)) => p.read(cx).dump(self, cx),
+                Some(Overlay::Prompts(p, _)) => p.read(cx).dump(cx),
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
+            "workshop": self.workshop.as_ref().map(|p| p.read(cx).dump(cx)),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),
@@ -757,6 +779,7 @@ impl Navigation {
             Route::Settings => placeholder("Settings", cx),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
             Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),
+            Route::Workshop => self.workshop_page(cx).into_any_element(),
         }
     }
 }
@@ -783,6 +806,7 @@ impl Render for Navigation {
         let overlay = match &self.overlay {
             Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::Archive(p)) => Some(p.clone().into_any_element()),
+            Some(Overlay::Prompts(p, _)) => Some(p.clone().into_any_element()),
             None => None,
         };
         div()
@@ -795,6 +819,7 @@ impl Render for Navigation {
             .flex_col()
             .bg(t.surface)
             .on_action(cx.listener(Self::on_search))
+            .on_action(cx.listener(Self::on_prompts))
             .on_action(cx.listener(|this, _: &NavDashboard, _, cx| this.go(Route::Home, cx)))
             .on_action(cx.listener(|this, _: &NavLibrary, _, cx| {
                 let to = if this.route == Route::Library {

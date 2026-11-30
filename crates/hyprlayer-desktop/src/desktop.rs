@@ -115,7 +115,7 @@ impl Desktop {
             settings,
         };
         crate::features::plan::register(services.clone(), cx);
-        crate::features::goals::register(services, cx);
+        crate::features::goals::register(services.clone(), cx);
         let navigation = cx.new(|cx| {
             let (c, p, w, s) = (
                 connection.clone(),
@@ -123,7 +123,7 @@ impl Desktop {
                 workstreams.clone(),
                 sessions.clone(),
             );
-            Navigation::new(c, io.clone(), p, w, s, &config_dir, cx)
+            Navigation::new(services, c, io.clone(), p, w, s, &config_dir, cx)
         });
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
