@@ -1,0 +1,147 @@
+{
+  "scenario": "gpui_onboarding",
+  "steps": [
+    {
+      "step": "a missing CLI config opens setup in place of the shell",
+      "guards": [
+        {
+          "guard": "the wizard shows at its first step, over no sidebar or status bar",
+          "ok": true,
+          "evidence": {
+            "step": 1,
+            "config": "missing"
+          }
+        },
+        {
+          "guard": "the shell's commands and Help › Take the tour don't fire during setup",
+          "ok": true,
+          "evidence": {
+            "handled": false,
+            "tour": null
+          }
+        },
+        {
+          "guard": "the name is prefilled from the server's default",
+          "ok": true,
+          "evidence": {
+            "user": "e2e"
+          }
+        },
+        {
+          "guard": "nothing has written the CLI config",
+          "ok": true,
+          "evidence": {
+            "exists": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "Enter in the name continues to the CLI step, which finds the sandbox's CLI",
+      "guards": [
+        {
+          "guard": "the CLI step shows the pinned hyprlayer as installed",
+          "ok": true,
+          "evidence": {
+            "installed": true
+          }
+        },
+        {
+          "guard": "it found the version the sandbox runs",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the config appearing mid-setup leaves the wizard up",
+      "guards": [
+        {
+          "guard": "the wizard stays at its step once the config reads as ready",
+          "ok": true,
+          "evidence": {
+            "step": 2,
+            "config": "ready"
+          }
+        },
+        {
+          "guard": "and wrote nothing to it",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the agents step reads the shared install",
+      "guards": [
+        {
+          "guard": "Claude Code and Codex agents read as ready, with their counts",
+          "ok": true,
+          "evidence": {
+            "installed": true,
+            "platforms": [
+              "claude",
+              "codex"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the thoughts step offers a new repo at the default path",
+      "guards": [
+        {
+          "guard": "with no repo there, it proposes creating one",
+          "ok": true,
+          "evidence": {
+            "mode": "create",
+            "create": "$SANDBOX/home/thoughts"
+          }
+        },
+        {
+          "guard": "Skip and Set up are offered",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "Set up writes the config through the CLI and closes the wizard",
+      "guards": [
+        {
+          "guard": "the CLI config is unchanged from the step's start until Set up",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the wizard closes once the repo is set up",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the CLI config now names the user and the thoughts repo",
+          "ok": true,
+          "evidence": {
+            "user": "e2e"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a profile with no projects and no tour store starts first run",
+      "guards": [
+        {
+          "guard": "first run opens at its intro",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.intro",
+              "index": 0,
+              "total": 4
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
