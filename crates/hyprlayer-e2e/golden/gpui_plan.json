@@ -251,6 +251,61 @@
       ]
     },
     {
+      "step": "with the server gone, a goal sheet's start and both builds fail and keep their state",
+      "guards": [
+        {
+          "guard": "the goal tab stays open with its condition and work prompt, and says why",
+          "ok": true,
+          "evidence": {
+            "error": "Not connected to the Hyprlayer server.",
+            "busy": false,
+            "condition": "Phase 2 stays put",
+            "workPromptKept": true
+          }
+        },
+        {
+          "guard": "Build until met writes nothing, says why, and stays offered",
+          "ok": true,
+          "evidence": {
+            "error": "Not connected to the Hyprlayer server.",
+            "busy": {
+              "approving": false,
+              "starting": false,
+              "checking": []
+            },
+            "approve": {
+              "shown": true,
+              "blocked": null
+            }
+          }
+        },
+        {
+          "guard": "Approve & build writes nothing, says why, and stays offered",
+          "ok": true,
+          "evidence": {
+            "error": "Not connected to the Hyprlayer server.",
+            "busy": {
+              "approving": false,
+              "starting": false,
+              "checking": []
+            },
+            "approve": {
+              "shown": true,
+              "blocked": null
+            }
+          }
+        },
+        {
+          "guard": "back on a server, no goal was started",
+          "ok": true,
+          "evidence": {
+            "goals": 0,
+            "mode": "draft"
+          }
+        }
+      ]
+    },
+    {
       "step": "an active plan tracks its boxes and offers its goals",
       "guards": [
         {

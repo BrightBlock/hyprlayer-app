@@ -1,7 +1,8 @@
 //! The plan surface through the GPUI shell with no agent: a draft plan's header chip opens its
 //! tab without writing, Build until met derives per scope, an active plan tracks and checks a
-//! manual box off on disk, a phase's goal sheet validates and cancels, and a check-off with the
-//! server gone writes nothing. A goal sheet closing as the only tab leaves a fresh agent tab.
+//! manual box off on disk, a phase's goal sheet validates and cancels, and a goal start, a build
+//! or a check-off with the server gone writes nothing. A goal sheet closing as the only tab leaves
+//! a fresh agent tab.
 //! Needs `--features gpui`.
 
 use std::path::Path;
@@ -220,6 +221,113 @@ fn gpui_plan() {
         "deriving wrote nothing",
         before == after,
         json!({ "same": before == after }),
+    );
+
+    j.step("with the server gone, a goal sheet's start and both builds fail and keep their state");
+    let reviewed = shell.click("plan-review");
+    let (sheet, _) = shell.wait(SETTLE, |d| {
+        let g = view(d, "goal");
+        g["mode"] == "start" && g["ready"] == true && g["blocked"].is_null()
+    });
+    shell.click("goal-nav:goal");
+    shell.click("goal-condition");
+    shell.key(select_all());
+    shell.key("backspace");
+    shell.type_text("Phase 2 stays put");
+    let (edited, d) = shell.wait(SETTLE, |d| {
+        view(d, "goal")["fields"]["condition"] == "Phase 2 stays put"
+    });
+    let fields = view(&d, "goal")["fields"].clone();
+    let killed = io.handle().block_on(server.kill());
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    let submitted = shell.click("goal-submit");
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        view(d, "goal")["error"].is_string() && view(d, "goal")["busy"] == false
+    });
+    let g = view(&d, "goal");
+    j.guard(
+        "the goal tab stays open with its condition and work prompt, and says why",
+        reviewed
+            && sheet
+            && edited
+            && killed
+            && lost
+            && submitted
+            && failed
+            && active_kind(&d).as_deref() == Some("goal")
+            && g["fields"]["condition"] == fields["condition"]
+            && g["fields"]["workPrompt"] == fields["workPrompt"]
+            && painted(&d, "goal-error"),
+        json!({
+            "error": g["error"],
+            "busy": g["busy"],
+            "condition": g["fields"]["condition"],
+            "workPromptKept": g["fields"]["workPrompt"] == fields["workPrompt"],
+        }),
+    );
+    shell.click("goal-cancel");
+    let (back, d) = shell.wait(SETTLE, |d| {
+        view(d, "goal").is_null() && active_kind(d).as_deref() == Some("plan")
+    });
+    let v = view(&d, "plan");
+    let ready = back
+        && v["until"]["commands"] == json!([DIR_COMMAND])
+        && v["approve"] == json!({ "shown": true, "blocked": null });
+    let started = shell.click("plan-approve-until");
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        let v = view(d, "plan");
+        v["error"].is_string() && v["busy"]["starting"] == false
+    });
+    let v = view(&d, "plan");
+    j.guard(
+        "Build until met writes nothing, says why, and stays offered",
+        ready
+            && started
+            && failed
+            && on_disk(&plan) == before
+            && v["busy"]["approving"] == false
+            && v["approve"] == json!({ "shown": true, "blocked": null })
+            && v["until"]["commands"] == json!([DIR_COMMAND])
+            && painted(&d, "plan-error"),
+        json!({ "error": v["error"], "busy": v["busy"], "approve": v["approve"] }),
+    );
+    shell.click("plan-error-dismiss");
+    let (dismissed, _) = shell.wait(SETTLE, |d| view(d, "plan")["error"].is_null());
+    shell.click("plan-build-mode:once");
+    let approved = shell.click("plan-approve");
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        let v = view(d, "plan");
+        v["error"].is_string() && v["busy"]["approving"] == false
+    });
+    let v = view(&d, "plan");
+    j.guard(
+        "Approve & build writes nothing, says why, and stays offered",
+        dismissed
+            && approved
+            && failed
+            && on_disk(&plan) == before
+            && v["busy"]["starting"] == false
+            && v["approve"] == json!({ "shown": true, "blocked": null })
+            && painted(&d, "plan-error"),
+        json!({ "error": v["error"], "busy": v["busy"], "approve": v["approve"] }),
+    );
+    shell.click("plan-error-dismiss");
+    shell.click("plan-build-mode:until");
+    drop(server);
+    let mut server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    shell.click("recovery-retry");
+    let (connected, d) = shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected" && view(d, "plan")["error"].is_null()
+    });
+    let goals = io
+        .handle()
+        .block_on(client.list_goals(Some(ws.clone()), false))
+        .expect("list_goals");
+    j.guard(
+        "back on a server, no goal was started",
+        connected && goals.is_empty() && view(&d, "plan")["mode"] == "draft",
+        json!({ "goals": goals.len(), "mode": view(&d, "plan")["mode"] }),
     );
 
     j.step("an active plan tracks its boxes and offers its goals");
