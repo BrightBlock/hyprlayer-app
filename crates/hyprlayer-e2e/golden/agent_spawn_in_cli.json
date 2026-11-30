@@ -63,9 +63,10 @@
       "guards": [
         {
           "evidence": {
+            "neverAsked": true,
             "typed": "trust"
           },
-          "guard": "hyprlayer answers yes for its own worktree, then the prompt arrives",
+          "guard": "hyprlayer answers yes for its own worktree without ever showing the agent as needing you, then the prompt arrives",
           "ok": true
         }
       ],

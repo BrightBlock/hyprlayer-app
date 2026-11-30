@@ -204,14 +204,24 @@ async fn agent_spawn_in_cli() {
         .await,
     );
     j.alias(&trusted, "$OWNED");
+    let asked = wake_id(
+        &mcp.call(
+            "wake_when",
+            json!({ "condition": { "kind": "terminal", "terminalId": trusted, "until": "needs_you" } }),
+        )
+        .await,
+    );
     let stdin = launch_log(&sandbox, &trusted).join("stdin.log");
     let mut expected = vec!["trust".to_string()];
     expected.extend(delivered(&format!("E2E_OWNED\n\n{header}\n\n{note}")));
     let typed = eventually(IO, || lines(&stdin) == expected).await;
+    let pending = mcp.call("wake_when", json!({})).await;
+    let never_asked = tool_text(&pending).contains(&asked);
+    mcp.call("wake_when", json!({ "cancel": asked })).await;
     j.guard(
-        "hyprlayer answers yes for its own worktree, then the prompt arrives",
-        typed,
-        json!({ "typed": lines(&stdin).first() }),
+        "hyprlayer answers yes for its own worktree without ever showing the agent as needing you, then the prompt arrives",
+        typed && never_asked,
+        json!({ "typed": lines(&stdin).first(), "neverAsked": never_asked }),
     );
     mcp.call("kill_agent", json!({ "terminal_id": trusted }))
         .await;

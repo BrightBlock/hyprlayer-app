@@ -811,7 +811,8 @@ pub(super) fn folder_trust(rows: &[String], folder: &str) -> bool {
 }
 
 /// Moves claude's trust prompt to "Yes" and confirms it; `false` when it never highlighted "Yes".
-/// "No, exit" is the default, so Enter goes only on a screen that shows "Yes" highlighted.
+/// "No, exit" is the default, so Enter goes only on a screen that shows "Yes" highlighted. Returns
+/// once the prompt is gone, so the next screen read doesn't count it as a person's prompt.
 pub(super) async fn accept_folder_trust(screen: &Screen, pty: &PtySession) -> Result<bool> {
     let yes = |rows: &[String]| {
         rows.iter().any(|r| {
@@ -823,6 +824,15 @@ pub(super) async fn accept_folder_trust(screen: &Screen, pty: &PtySession) -> Re
     for _ in 0..MAX_PRESSES {
         if shows_yes() {
             pty.write_input(ENTER)?;
+            let shown = || {
+                screen
+                    .rows()
+                    .is_none_or(|rows| rows.iter().any(|r| r.contains(TRUST_YES)))
+            };
+            let deadline = Instant::now() + SCREEN_WAIT;
+            while shown() && Instant::now() < deadline {
+                tokio::time::sleep(POLL).await;
+            }
             return Ok(true);
         }
         pty.write_input(DOWN)?;
