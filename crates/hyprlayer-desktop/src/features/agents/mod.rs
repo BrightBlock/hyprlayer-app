@@ -1495,7 +1495,12 @@ impl AgentLibrary {
             "search": self.search.read(cx).value().to_string(),
             "editor": editor,
             "menu": self.menu.as_ref().map(Menu::kind),
-            "toast": self.toast.as_ref().map(|t| json!({ "title": t.title, "message": t.message, "bad": t.bad })),
+            "toast": self.toast.as_ref().map(|t| json!({
+                "title": t.title,
+                "message": t.message,
+                "bad": t.bad,
+                "shown": t.shown,
+            })),
         })
     }
 }
