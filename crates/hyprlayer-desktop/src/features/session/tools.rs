@@ -608,6 +608,7 @@ pub fn pretty_input(input: &str) -> String {
 
 /// `docKindForPath(path) === "plan"`.
 pub fn is_plan_path(path: &str) -> bool {
+    let path = path.replace('\\', "/");
     path.ends_with(".md") && (path.contains("/plans/") || path.contains("/plan/"))
 }
 
@@ -617,7 +618,7 @@ pub fn doc_title(path: &str) -> String {
         LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}[-_]?").expect("a valid pattern"));
     static SEPARATORS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[-_]+").expect("a valid pattern"));
-    let file = path.rsplit('/').next().unwrap_or(path);
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let stem = file
         .strip_suffix(".md")
         .or_else(|| file.strip_suffix(".MD"))
