@@ -1,0 +1,66 @@
+{
+  "scenario": "gpui_system_agents",
+  "steps": [
+    {
+      "step": "a managed agent opens read-only: no Save or More, and typing changes nothing",
+      "guards": [
+        {
+          "guard": "the server lists a managed agent, and its row opens the editor",
+          "ok": true,
+          "evidence": {
+            "managed": true
+          }
+        },
+        {
+          "guard": "the editor is read-only, with no Save, More actions or Cancel",
+          "ok": true,
+          "evidence": {
+            "readOnly": true,
+            "system": true,
+            "save": false,
+            "more": false,
+            "cancel": false
+          }
+        },
+        {
+          "guard": "typing into the name and flipping a tool leave the draft clean and the file's bytes alone",
+          "ok": true,
+          "evidence": {
+            "dirty": false,
+            "sameName": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "its menu has no Move or Delete, and Duplicate makes an editable copy of your own",
+      "guards": [
+        {
+          "guard": "the menu offers Open, Duplicate, Set as default and Export only",
+          "ok": true,
+          "evidence": {
+            "items": [
+              "open",
+              "duplicate",
+              "default",
+              "export"
+            ]
+          }
+        },
+        {
+          "guard": "the copy is a plain file in ~/.claude/agents that lists as yours, and the original is untouched",
+          "ok": true,
+          "evidence": {
+            "toast": "Duplicated 1 agent",
+            "copy": {
+              "path": "$COPY",
+              "managed": false,
+              "source": "user"
+            },
+            "plainFile": true
+          }
+        }
+      ]
+    }
+  ]
+}
