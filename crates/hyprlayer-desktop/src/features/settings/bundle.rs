@@ -77,16 +77,15 @@ fn needs_skills_cli_update(version: Option<&str>) -> bool {
     ) else {
         return true;
     };
-    for i in 0..found.len().max(floor.len()) {
-        let (a, b) = (
-            found.get(i).copied().unwrap_or(0),
-            floor.get(i).copied().unwrap_or(0),
-        );
-        if a != b {
-            return a < b;
-        }
-    }
-    false
+    (0..found.len().max(floor.len()))
+        .map(|i| {
+            (
+                found.get(i).copied().unwrap_or(0),
+                floor.get(i).copied().unwrap_or(0),
+            )
+        })
+        .find(|(a, b)| a != b)
+        .is_some_and(|(a, b)| a < b)
 }
 
 fn layout(status: Option<&AiStatus>, bundle: Option<&BundleStatus>) -> Option<Layout> {
@@ -156,12 +155,10 @@ fn relative(epoch_secs: f64) -> String {
     if seconds < 10 {
         return "just now".into();
     }
-    if seconds < 60 {
-        return format!("{seconds}s ago");
-    }
     let minutes = seconds / 60;
     let (hours, days) = (minutes / 60, minutes / 1440);
     let age = match () {
+        _ if seconds < 60 => format!("{seconds}s"),
         _ if minutes < 60 => format!("{minutes}m"),
         _ if hours < 24 => format!("{hours}h"),
         _ if days < 7 => format!("{days}d"),
@@ -548,23 +545,24 @@ impl HyprlayerCard {
             (Some(p), Some(b)) if pinned && p != b => Some(b.clone()),
             _ => None,
         };
-        let mut choices = version_choices(versions.and_then(|q| q.last()));
-        let listed = choices.len();
+        let listed_choices = version_choices(versions.and_then(|q| q.last()));
+        let listed = listed_choices.len();
         let (list_error, list_loaded) = versions.map_or((false, false), |q| {
             (q.error().is_some(), q.last().is_some())
         });
-        if choices.is_empty() {
-            let label = if list_error {
-                "Version list unavailable"
-            } else if list_loaded {
-                "No versions available"
-            } else {
-                "Loading versions…"
+        let choices = if listed_choices.is_empty() {
+            let label = match (list_error, list_loaded) {
+                (true, _) => "Version list unavailable",
+                (false, true) => "No versions available",
+                (false, false) => "Loading versions…",
             };
-            let mut placeholder = Choice::new("", label);
-            placeholder.disabled = true;
-            choices.push(placeholder);
-        }
+            vec![Choice {
+                disabled: true,
+                ..Choice::new("", label)
+            }]
+        } else {
+            listed_choices
+        };
         BundleView {
             layout: layout(Some(status), bundle),
             value: self.choice.clone().unwrap_or(current),
@@ -663,12 +661,14 @@ impl HyprlayerCard {
             Some(Err(e)) => error_note(e, cx),
             Some(Ok(r)) if r.ok => text("hyprlayer updated.", t.ok),
             Some(Ok(r)) => {
-                let mut head = format!("The update failed{}.", exit(r.exit_code));
-                if let Some(hint) = hint {
-                    head.push_str(&format!(
-                        " Run {hint} in a terminal — your package manager may need to prompt."
-                    ));
-                }
+                let run = hint
+                    .map(|hint| {
+                        format!(
+                            " Run {hint} in a terminal — your package manager may need to prompt."
+                        )
+                    })
+                    .unwrap_or_default();
+                let head = format!("The update failed{}.{run}", exit(r.exit_code));
                 panel(Some(t.bad), cx)
                     .child(text(head, t.bad_ink))
                     .child(cli_output(cli_failure_text(&r.stdout, &r.stderr), cx))
@@ -689,24 +689,22 @@ impl HyprlayerCard {
             _ if loading => {
                 text("Ensuring Claude Code and Codex agent links…", t.ink_dim).into_any_element()
             }
-            Some(s) if s.installed => {
-                if !s.platforms.is_empty() {
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(zpx(8.0))
-                        .children(s.platforms.iter().map(|p| {
-                            let label = p.location.clone().unwrap_or_else(|| p.name.clone());
-                            pill(p.installed, label, cx)
-                        }))
-                        .into_any_element()
-                } else if let Some(location) = s.location.clone() {
-                    pill(true, location, cx).into_any_element()
-                } else {
+            Some(s) if s.installed && !s.platforms.is_empty() => div()
+                .flex()
+                .flex_wrap()
+                .gap(zpx(8.0))
+                .children(s.platforms.iter().map(|p| {
+                    let label = p.location.clone().unwrap_or_else(|| p.name.clone());
+                    pill(p.installed, label, cx)
+                }))
+                .into_any_element(),
+            Some(s) if s.installed => match s.location.clone() {
+                Some(location) => pill(true, location, cx).into_any_element(),
+                None => {
                     let tool = s.agent_tool.clone().unwrap_or_else(|| "AI agents".into());
                     text(tool, t.ink_dim).into_any_element()
                 }
-            }
+            },
             _ => {
                 let broken: Vec<&str> = status
                     .map(|s| {
@@ -779,39 +777,34 @@ impl HyprlayerCard {
                 )
             });
 
-        let mut span = Vec::new();
-        if let Some(r) = repaired.filter(|r| !r.is_empty()) {
+        let relinked = repaired.filter(|r| !r.is_empty()).map(|r| {
             let (replaced, kept) = (r.replaced.len(), r.backed_up.len());
-            span.push(
-                panel(None, cx)
-                    .child(text("Relinked Claude and Codex.", t.ok))
-                    .when(replaced > 0, |el| {
-                        el.child(ui::copy(
-                            format!(
-                                "Removed {replaced} stale {} that already matched the bundle.",
-                                copies(replaced)
-                            ),
-                            cx,
-                        ))
-                    })
-                    .when(kept > 0, |el| {
-                        el.child(ui::copy(
-                            format!(
-                                "Kept {kept} edited {} — moved aside as .bak-, not deleted.",
-                                copies(kept)
-                            ),
-                            cx,
-                        ))
-                    })
-                    .into_any_element(),
-            );
-        }
-        if let Some(e) = error {
-            span.push(error_note(e, cx).into_any_element());
-        }
-        match &self.repair {
-            Some(Err(e)) if !running => span.push(error_note(e, cx).into_any_element()),
-            Some(Ok(r)) if !r.ok && !running => span.push(
+            panel(None, cx)
+                .child(text("Relinked Claude and Codex.", t.ok))
+                .when(replaced > 0, |el| {
+                    el.child(ui::copy(
+                        format!(
+                            "Removed {replaced} stale {} that already matched the bundle.",
+                            copies(replaced)
+                        ),
+                        cx,
+                    ))
+                })
+                .when(kept > 0, |el| {
+                    el.child(ui::copy(
+                        format!(
+                            "Kept {kept} edited {} — moved aside as .bak-, not deleted.",
+                            copies(kept)
+                        ),
+                        cx,
+                    ))
+                })
+                .into_any_element()
+        });
+        let failed = match &self.repair {
+            _ if running => None,
+            Some(Err(e)) => Some(error_note(e, cx).into_any_element()),
+            Some(Ok(r)) if !r.ok => Some(
                 panel(Some(t.bad), cx)
                     .child(text(
                         format!(
@@ -823,8 +816,16 @@ impl HyprlayerCard {
                     .child(cli_output(cli_failure_text(&r.stdout, &r.stderr), cx))
                     .into_any_element(),
             ),
-            _ => {}
-        }
+            _ => None,
+        };
+        let span = [
+            relinked,
+            error.map(|e| error_note(e, cx).into_any_element()),
+            failed,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         card_row("Agent targets", false, body, actions, span, cx)
     }
 
@@ -938,52 +939,43 @@ impl HyprlayerCard {
             });
         // G11c: "Manage" opens the workshop.
 
-        let mut span: Vec<AnyElement> = Vec::new();
-        match v.layout {
-            Some(Layout::Legacy) => span.push(self.legacy_note(status, cx).into_any_element()),
-            Some(Layout::Unpaired) => span.push(unpaired_note(status, cx).into_any_element()),
-            _ => {}
+        let layout_note = match v.layout {
+            Some(Layout::Legacy) => Some(self.legacy_note(status, cx).into_any_element()),
+            Some(Layout::Unpaired) => Some(unpaired_note(status, cx).into_any_element()),
+            _ => None,
+        };
+        let dim = |s: &'static str| text(s, t.ink_dim).into_any_element();
+        let installing = (!quiet)
+            .then(|| dim("Installing the bundle pair and switching the Claude and Codex links…"));
+        let list_note = match (versioned && quiet, v.list_error) {
+            (false, _) => None,
+            (true, true) => Some(
+                "Could not reach GitHub for the version list, so there is nothing to choose from right now. The installed version above is still accurate.",
+            ),
+            (true, false) => (v.list_loaded && v.listed == 0)
+                .then_some("No recent release publishes an agent bundle for this tool."),
         }
-        if !quiet {
-            span.push(
-                text(
-                    "Installing the bundle pair and switching the Claude and Codex links…",
-                    t.ink_dim,
-                )
-                .into_any_element(),
-            );
-        }
-        if versioned && quiet && v.list_error {
-            span.push(
-                text(
-                    "Could not reach GitHub for the version list, so there is nothing to choose from right now. The installed version above is still accurate.",
-                    t.ink_dim,
-                )
-                .into_any_element(),
-            );
-        } else if versioned && quiet && v.list_loaded && v.listed == 0 {
-            span.push(
-                text(
-                    "No recent release publishes an agent bundle for this tool.",
-                    t.ink_dim,
-                )
-                .into_any_element(),
-            );
-        }
-        if quiet {
-            if let Some((asked, r)) = &self.install {
-                span.push(match r {
-                    Err(e) => error_note(e, cx).into_any_element(),
-                    Ok(r) => install_outcome(r, asked.is_none(), cx),
-                });
-            }
-            if let Some((target, r)) = &self.update {
-                span.push(match r {
-                    Err(e) => error_note(e, cx).into_any_element(),
-                    Ok(r) => update_outcome(r, target, cx),
-                });
-            }
-        }
+        .map(dim);
+        let install = self
+            .install
+            .as_ref()
+            .filter(|_| quiet)
+            .map(|(asked, r)| match r {
+                Err(e) => error_note(e, cx).into_any_element(),
+                Ok(r) => install_outcome(r, asked.is_none(), cx),
+            });
+        let update = self
+            .update
+            .as_ref()
+            .filter(|_| quiet)
+            .map(|(target, r)| match r {
+                Err(e) => error_note(e, cx).into_any_element(),
+                Ok(r) => update_outcome(r, target, cx),
+            });
+        let span = [layout_note, installing, list_note, install, update]
+            .into_iter()
+            .flatten()
+            .collect();
         card_row("Agent bundle", true, body, actions, span, cx).pb(zpx(16.0))
     }
 

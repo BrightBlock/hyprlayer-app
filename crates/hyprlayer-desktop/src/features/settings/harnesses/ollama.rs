@@ -128,11 +128,12 @@ impl OllamaTab {
     }
 
     fn toggle(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
-        let mut next = self.selected(cx);
-        next.retain(|m| m != id);
-        if on {
-            next.push(id.to_string());
-        }
+        let next: Vec<String> = self
+            .selected(cx)
+            .into_iter()
+            .filter(|m| m != id)
+            .chain(on.then(|| id.to_string()))
+            .collect();
         self.wanted = Some(next.clone());
         if !self.models.busy {
             self.send(next, cx);
@@ -195,16 +196,14 @@ impl OllamaTab {
         let fetching = !q.settled();
         let status = q.last().cloned();
         let reachable = status.as_ref().is_some_and(|s| s.reachable);
-        let badge = if fetching {
-            ui::badge("Checking…", ui::Tone::Dim, cx)
-        } else if let Some(s) = status.filter(|s| s.reachable) {
-            ui::badge(
+        let badge = match (fetching, status.filter(|s| s.reachable)) {
+            (true, _) => ui::badge("Checking…", ui::Tone::Dim, cx),
+            (false, Some(s)) => ui::badge(
                 format!("Connected · {} models", s.models.len()),
                 ui::Tone::Ok,
                 cx,
-            )
-        } else {
-            ui::badge("Not reachable", ui::Tone::Warn, cx)
+            ),
+            (false, None) => ui::badge("Not reachable", ui::Tone::Warn, cx),
         };
         let local = installed(binary(&self.ctx, BinaryKind::Ollama, cx).as_ref());
         ui::card(cx)
@@ -333,13 +332,13 @@ impl OllamaTab {
                 ))
         });
         let choices = || {
-            let mut all = vec![Choice::new("", "No default")];
-            all.extend(
-                selected
-                    .iter()
-                    .map(|id| Choice::new(format!("ollama/{id}"), id.clone())),
-            );
-            all
+            std::iter::once(Choice::new("", "No default"))
+                .chain(
+                    selected
+                        .iter()
+                        .map(|id| Choice::new(format!("ollama/{id}"), id.clone())),
+                )
+                .collect()
         };
         let default = ollama.default_model.clone();
         let ctx = self.ctx.clone();

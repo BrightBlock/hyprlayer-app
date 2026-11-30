@@ -127,12 +127,14 @@ impl Default for Appearance {
 
 impl Appearance {
     /// What a hand-edited or older file can hold, clamped.
-    pub fn normalized(mut self) -> Self {
-        self.zoom = self.zoom.min(ZOOM_LEVELS);
-        self.terminal_font_size = self
-            .terminal_font_size
-            .clamp(TERMINAL_FONT_MIN, TERMINAL_FONT_MAX);
-        self
+    pub fn normalized(self) -> Self {
+        Self {
+            zoom: self.zoom.min(ZOOM_LEVELS),
+            terminal_font_size: self
+                .terminal_font_size
+                .clamp(TERMINAL_FONT_MIN, TERMINAL_FONT_MAX),
+            ..self
+        }
     }
 
     pub fn zoom_factor(&self) -> f32 {
@@ -153,11 +155,11 @@ impl Appearance {
         if self.explicit {
             return;
         }
-        match (status.installed, &status.theme) {
-            (false, _) if self.theme == ThemeMode::Omarchy => self.theme = ThemeMode::System,
-            (true, Some(_)) if self.theme == ThemeMode::System => self.theme = ThemeMode::Omarchy,
-            _ => {}
-        }
+        self.theme = match (status.installed, &status.theme, self.theme) {
+            (false, _, ThemeMode::Omarchy) => ThemeMode::System,
+            (true, Some(_), ThemeMode::System) => ThemeMode::Omarchy,
+            (_, _, theme) => theme,
+        };
     }
 }
 

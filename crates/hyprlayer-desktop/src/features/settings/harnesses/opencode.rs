@@ -23,6 +23,7 @@ use super::super::models::opencode_catalog;
 use super::super::store;
 use super::super::ui::{self, Choice};
 use super::super::Ctx;
+use super::models::unique;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::providers_dialog::{self, ProviderPicker};
 use super::sign_in::{self, Settles, SignIn};
@@ -170,26 +171,26 @@ impl OpenCodeTab {
     /// Supported providers with a key or sign-in, by catalog id.
     fn configured(&self, cx: &App) -> Vec<String> {
         let providers = self.catalog_providers(cx);
-        let mut ids: Vec<String> = Vec::new();
-        for e in self.auth.read(cx).last().into_iter().flatten() {
-            if !is_supported_provider(&e.provider) {
-                continue;
-            }
-            let id = providers
-                .iter()
-                .find(|p| p.id.eq_ignore_ascii_case(&e.provider))
-                .map_or_else(|| e.provider.to_lowercase(), |p| p.id.clone());
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
-        ids
+        unique(
+            self.auth
+                .read(cx)
+                .last()
+                .into_iter()
+                .flatten()
+                .filter(|e| is_supported_provider(&e.provider))
+                .map(|e| {
+                    providers
+                        .iter()
+                        .find(|p| p.id.eq_ignore_ascii_case(&e.provider))
+                        .map_or_else(|| e.provider.to_lowercase(), |p| p.id.clone())
+                }),
+        )
     }
 
     /// `ModelPickerModal`: configured providers first; others offer only their free models.
     fn groups(&self, cx: &App) -> Vec<Group> {
         let configured = self.configured(cx);
-        let mut groups: Vec<(bool, Group)> = self
+        let (usable, rest): (Vec<_>, Vec<_>) = self
             .catalog_providers(cx)
             .into_iter()
             .map(|p| {
@@ -215,9 +216,8 @@ impl OpenCodeTab {
                 )
             })
             .filter(|(_, g)| !g.models.is_empty())
-            .collect();
-        groups.sort_by_key(|(usable, _)| !usable);
-        groups.into_iter().map(|(_, g)| g).collect()
+            .partition(|(usable, _)| *usable);
+        usable.into_iter().chain(rest).map(|(_, g)| g).collect()
     }
 
     fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
@@ -265,9 +265,7 @@ impl OpenCodeTab {
         patch(&self.ctx, cx, move |p| {
             let o = &mut p.opencode;
             o.selected_models = next.clone();
-            if o.default_model.as_ref().is_some_and(|d| !next.contains(d)) {
-                o.default_model = None;
-            }
+            o.default_model = o.default_model.take().filter(|d| next.contains(d));
         });
         if clears {
             // Queued behind any default write in flight, so the clear is never dropped.
@@ -394,14 +392,11 @@ impl OpenCodeTab {
             let supported = is_supported_provider(&e.provider);
             let remedy = e.remedy.clone().filter(|_| supported);
             let can_sign_in = remedy.is_some() && !self.methods_for(&e.provider, cx).is_empty();
-            let badge = if !supported {
-                ui::badge("unsupported", ui::Tone::Warn, cx)
-            } else if remedy.is_some() {
-                ui::badge("not usable", ui::Tone::Warn, cx)
-            } else if e.kind == "signIn" {
-                ui::badge("signed in", ui::Tone::Dim, cx)
-            } else {
-                ui::badge("key set", ui::Tone::Dim, cx)
+            let badge = match (supported, remedy.is_some(), e.kind.as_str()) {
+                (false, _, _) => ui::badge("unsupported", ui::Tone::Warn, cx),
+                (true, true, _) => ui::badge("not usable", ui::Tone::Warn, cx),
+                (true, false, "signIn") => ui::badge("signed in", ui::Tone::Dim, cx),
+                (true, false, _) => ui::badge("key set", ui::Tone::Dim, cx),
             };
             let removing = self.removing.as_deref() == Some(e.provider.as_str());
             let (sign_in, remove) = (e.provider.clone(), e.provider.clone());
@@ -531,13 +526,13 @@ impl OpenCodeTab {
             )
         });
         let choices = || {
-            let mut all = vec![Choice::new("", "OpenCode default")];
-            all.extend(
-                selected
-                    .iter()
-                    .map(|id| Choice::new(id.clone(), self.model_name(id, cx))),
-            );
-            all
+            std::iter::once(Choice::new("", "OpenCode default"))
+                .chain(
+                    selected
+                        .iter()
+                        .map(|id| Choice::new(id.clone(), self.model_name(id, cx))),
+                )
+                .collect()
         };
         let default = opencode.default_model.clone();
         let ctx = self.ctx.clone();

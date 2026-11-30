@@ -14,7 +14,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_core::branch_prefix;
 use hyprlayer_core::runtime::projects::BootstrapResult;
-use hyprlayer_core::settings::AppSettings;
+use hyprlayer_core::settings::{AppSettings, GitSettings};
 use hyprlayer_proto::WireError;
 use serde_json::{json, Value};
 
@@ -225,16 +225,20 @@ impl Settings {
 }
 
 /// The checks Tauri's `set_app_settings` makes before the RPC: trimmed prefixes, validated if changed.
-fn prepared(mut next: AppSettings, current: &AppSettings) -> Result<AppSettings, UiError> {
-    next.git.branch_prefix = next.git.branch_prefix.map(|p| p.trim().to_string());
-    next.git.prefixes = next.git.prefixes.map(branch_prefix::normalize_prefixes);
+fn prepared(next: AppSettings, current: &AppSettings) -> Result<AppSettings, UiError> {
+    let next = AppSettings {
+        git: GitSettings {
+            branch_prefix: next.git.branch_prefix.map(|p| p.trim().to_string()),
+            prefixes: next.git.prefixes.map(branch_prefix::normalize_prefixes),
+            ..next.git
+        },
+        ..next
+    };
     let invalid = |e| UiError::from(AppError::from(e));
-    if next.git.branch_prefix.as_deref().map(str::trim)
-        != current.git.branch_prefix.as_deref().map(str::trim)
-    {
-        if let Some(p) = next.git.branch_prefix.as_deref() {
-            branch_prefix::validate_prefix(p).map_err(invalid)?;
-        }
+    let prefix_changed = next.git.branch_prefix.as_deref().map(str::trim)
+        != current.git.branch_prefix.as_deref().map(str::trim);
+    if let Some(p) = next.git.branch_prefix.as_deref().filter(|_| prefix_changed) {
+        branch_prefix::validate_prefix(p).map_err(invalid)?;
     }
     if next.git.prefixes != current.git.prefixes {
         branch_prefix::validate_prefixes(next.git.prefixes.as_deref().unwrap_or(&[]))

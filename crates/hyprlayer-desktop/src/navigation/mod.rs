@@ -304,13 +304,13 @@ impl Navigation {
     }
 
     fn settings_page(&mut self, cx: &mut Context<Self>) -> Entity<SettingsPage> {
-        if let Some(page) = &self.settings {
-            return page.clone();
-        }
-        let (nav, store) = (cx.weak_entity(), self.settings_store.clone());
-        let page = cx.new(|cx| SettingsPage::new(nav, store, cx));
-        self.settings = Some(page.clone());
-        page
+        let store = &self.settings_store;
+        self.settings
+            .get_or_insert_with(|| {
+                let (nav, store) = (cx.weak_entity(), store.clone());
+                cx.new(|cx| SettingsPage::new(nav, store, cx))
+            })
+            .clone()
     }
 
     /// Settings at `section`, and `harness`'s tab: what G7's sign-in card opens.
@@ -954,11 +954,12 @@ impl Render for Navigation {
                 this.go(to, cx)
             }))
             .on_action(cx.listener(|this, _: &NavSettings, _, cx| {
-                if this.route == Route::Settings {
-                    this.go(Route::Home, cx)
+                let to = if this.route == Route::Settings {
+                    Route::Home
                 } else {
-                    this.go(Route::Settings, cx)
-                }
+                    Route::Settings
+                };
+                this.go(to, cx)
             }))
             .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))

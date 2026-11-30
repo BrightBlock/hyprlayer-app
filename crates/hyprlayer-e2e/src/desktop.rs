@@ -74,13 +74,15 @@ impl Shell {
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let mut config = Config::new(
-            "ai.brightblock.hyprlayer.e2e".into(),
-            paths,
-            Some(Target::LocalProfile(proxy_dir)),
-        )
-        .expect("prepare the desktop's profile");
-        config.omarchy = omarchy;
+        let config = Config {
+            omarchy,
+            ..Config::new(
+                "ai.brightblock.hyprlayer.e2e".into(),
+                paths,
+                Some(Target::LocalProfile(proxy_dir)),
+            )
+            .expect("prepare the desktop's profile")
+        };
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);

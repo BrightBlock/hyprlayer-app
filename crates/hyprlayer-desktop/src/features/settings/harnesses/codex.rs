@@ -22,7 +22,7 @@ use super::super::binaries::BinaryCard;
 use super::super::store;
 use super::super::ui::{self, Choice, Pick};
 use super::super::Ctx;
-use super::models::codex_efforts;
+use super::models::{codex_efforts, unique};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     auth_card, binary, binary_card, call_in, counted_title, detail_rows, disclosure, docs,
@@ -94,13 +94,11 @@ impl CodexTab {
             cx.observe(&q, |this, q, cx| {
                 let method = q.read(cx).last().and_then(|p| p.auth.method.clone());
                 if method != this.seen_method {
-                    if let Some(m) = &method {
-                        this.mode = if m == "apiKey" {
-                            Mode::ApiKey
-                        } else {
-                            Mode::ChatGpt
-                        };
-                    }
+                    this.mode = match method.as_deref() {
+                        Some("apiKey") => Mode::ApiKey,
+                        Some(_) => Mode::ChatGpt,
+                        None => this.mode,
+                    };
                     this.seen_method = method;
                 }
                 cx.notify();
@@ -218,12 +216,10 @@ impl CodexTab {
         let signed_in = probe
             .and_then(|q| q.last())
             .is_some_and(|p| p.auth.signed_in());
-        let badge = if checking {
-            spinning("Checking…", cx)
-        } else if signed_in {
-            ui::badge("Connected", ui::Tone::Ok, cx)
-        } else {
-            ui::badge("Not signed in", ui::Tone::Warn, cx)
+        let badge = match (checking, signed_in) {
+            (true, _) => spinning("Checking…", cx),
+            (false, true) => ui::badge("Connected", ui::Tone::Ok, cx),
+            (false, false) => ui::badge("Not signed in", ui::Tone::Warn, cx),
         };
         div()
             .flex()
@@ -436,24 +432,21 @@ impl CodexTab {
                 cx,
             )
         });
-        let mut offered: Vec<String> = Vec::new();
-        for e in available
-            .iter()
-            .filter(|m| ids.contains(&m.id))
-            .flat_map(|m| m.supported_efforts.iter())
-        {
-            if !offered.contains(e) {
-                offered.push(e.clone());
-            }
-        }
+        let offered = unique(
+            available
+                .iter()
+                .filter(|m| ids.contains(&m.id))
+                .flat_map(|m| m.supported_efforts.iter().cloned()),
+        );
         let efforts = codex_efforts(&offered);
         let models: Vec<Choice> = ids
             .iter()
             .map(|id| Choice::new(id.clone(), name(id)))
             .collect();
         let select = |id: &str, value: &Option<String>, choices: &[Choice], field: Field| {
-            let mut all = vec![Choice::new("", "Codex default")];
-            all.extend_from_slice(choices);
+            let all = std::iter::once(Choice::new("", "Codex default"))
+                .chain(choices.iter().cloned())
+                .collect();
             ui::select(
                 format!("settings:harness:codex:{id}"),
                 value.as_deref().unwrap_or(""),

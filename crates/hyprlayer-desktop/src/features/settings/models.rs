@@ -180,9 +180,10 @@ fn strip_date(id: &str) -> &str {
     };
     let b = base.as_bytes();
     if b.len() >= 9 && b[b.len() - 9] == b'-' && b[b.len() - 8..].iter().all(u8::is_ascii_digit) {
-        return &base[..base.len() - 9];
+        &base[..base.len() - 9]
+    } else {
+        id
     }
-    id
 }
 
 fn one_million(ids: &[Option<&str>]) -> bool {
@@ -204,29 +205,33 @@ fn preset_key_by_name(m: &ClaudeModel, one_million: bool) -> Option<&'static str
 }
 
 fn live_model_options(models: &[ClaudeModel]) -> Vec<ModelOption> {
-    let mut keys: Vec<Option<String>> = vec![None; models.len()];
-    let mut taken = HashSet::new();
-    for (i, m) in models.iter().enumerate() {
-        if let Some(k) = preset_key_by_flag(m).filter(|k| !taken.contains(*k)) {
-            keys[i] = Some(k.to_string());
-            taken.insert(k.to_string());
-        }
-    }
-    for (i, m) in models.iter().enumerate() {
-        if keys[i].is_some() {
-            continue;
-        }
-        let wide = one_million(&[m.flag.as_deref(), m.resolved_model.as_deref()]);
-        let by_name = preset_key_by_name(m, wide).map(str::to_string);
-        let key = [by_name, m.flag.clone(), m.resolved_model.clone()]
-            .into_iter()
-            .flatten()
-            .find(|c| !c.is_empty() && !taken.contains(c));
-        if let Some(k) = key {
-            taken.insert(k.clone());
-            keys[i] = Some(k);
-        }
-    }
+    // Every flag key is claimed before any model falls back to a name, flag or id.
+    let by_flag: Vec<Option<String>> = models
+        .iter()
+        .scan(HashSet::new(), |taken, m| {
+            Some(
+                preset_key_by_flag(m)
+                    .filter(|k| taken.insert(*k))
+                    .map(str::to_string),
+            )
+        })
+        .collect();
+    let taken: HashSet<String> = by_flag.iter().flatten().cloned().collect();
+    let keys: Vec<Option<String>> = models
+        .iter()
+        .zip(by_flag)
+        .scan(taken, |taken, (m, key)| {
+            Some(key.or_else(|| {
+                let wide = one_million(&[m.flag.as_deref(), m.resolved_model.as_deref()]);
+                let by_name = preset_key_by_name(m, wide).map(str::to_string);
+                [by_name, m.flag.clone(), m.resolved_model.clone()]
+                    .into_iter()
+                    .flatten()
+                    .find(|c| !c.is_empty() && !taken.contains(c))
+                    .inspect(|k| _ = taken.insert(k.clone()))
+            }))
+        })
+        .collect();
     models
         .iter()
         .zip(keys)
@@ -272,22 +277,20 @@ fn strip_disabled(name: &str) -> &str {
 /// presets it doesn't list.
 pub(super) fn claude_models(live: Option<&[ClaudeModel]>) -> Vec<ModelOption> {
     let live = live.filter(|l| !l.is_empty());
-    let mut current = match live {
+    let current: Vec<ModelOption> = match live {
         Some(models) => live_model_options(models),
         None => FALLBACK_MODELS.iter().map(preset_option).collect(),
     };
     let flags: HashSet<Option<String>> = current.iter().map(|m| m.flag.clone()).collect();
     let keys: HashSet<String> = current.iter().map(|m| m.key.clone()).collect();
-    current.extend(
-        LEGACY_MODELS
-            .iter()
-            .filter(|p| !flags.contains(&p.3.map(str::to_string)) && !keys.contains(p.0))
-            .map(|p| ModelOption {
-                unlisted: live.is_some(),
-                ..preset_option(p)
-            }),
-    );
-    current
+    let legacy = LEGACY_MODELS
+        .iter()
+        .filter(|p| !flags.contains(&p.3.map(str::to_string)) && !keys.contains(p.0))
+        .map(|p| ModelOption {
+            unlisted: live.is_some(),
+            ..preset_option(p)
+        });
+    current.into_iter().chain(legacy).collect()
 }
 
 /// The select value for "no pin": core then follows the default harness.
@@ -357,22 +360,34 @@ pub(super) fn title_model_choices(
 
     let resolved =
         TabTitleSettings::default_model_for(settings.providers.default_harness.as_deref());
-    let mut choices = vec![Choice::new(FOLLOW_HARNESS, "Follow harness")];
-    let mut listed = false;
-    for (group, options) in [("Claude", claude), ("Codex", codex), ("OpenCode", opencode)] {
-        for (i, (value, label)) in options.into_iter().enumerate() {
-            let label = if value == resolved {
-                format!("{label} (default)")
-            } else {
-                label
-            };
-            listed |= pinned == Some(value.as_str());
-            let choice = Choice::new(value, label);
-            choices.push(if i == 0 { choice.group(group) } else { choice });
-        }
-    }
-    if let Some(pin) = pinned.filter(|p| !p.trim().is_empty() && !listed) {
-        choices.push(Choice::new(pin, pin).group("Pinned"));
-    }
-    choices
+    let groups = [("Claude", claude), ("Codex", codex), ("OpenCode", opencode)];
+    let listed = groups
+        .iter()
+        .flat_map(|(_, options)| options)
+        .any(|(value, _)| pinned == Some(value.as_str()));
+    let catalogs = groups.into_iter().flat_map(|(group, options)| {
+        options
+            .into_iter()
+            .enumerate()
+            .map(move |(i, (value, label))| {
+                let label = if value == resolved {
+                    format!("{label} (default)")
+                } else {
+                    label
+                };
+                let choice = Choice::new(value, label);
+                if i == 0 {
+                    choice.group(group)
+                } else {
+                    choice
+                }
+            })
+    });
+    let pin = pinned
+        .filter(|p| !p.trim().is_empty() && !listed)
+        .map(|pin| Choice::new(pin, pin).group("Pinned"));
+    std::iter::once(Choice::new(FOLLOW_HARNESS, "Follow harness"))
+        .chain(catalogs)
+        .chain(pin)
+        .collect()
 }

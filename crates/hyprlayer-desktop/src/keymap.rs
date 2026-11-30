@@ -416,28 +416,33 @@ pub fn is_reserved(chord: &str, mac: bool) -> bool {
 /// The command bindings, each override in place of its command's defaults.
 fn command_bindings(overrides: &Overrides, cx: &App) -> Vec<KeyBinding> {
     let mac = cfg!(target_os = "macos");
-    let mut bindings = Vec::new();
-    for cmd in COMMANDS {
-        let custom = overrides.contains_key(cmd.id);
-        let chords: Vec<String> = if custom {
-            effective_chord(cmd, overrides, mac).into_iter().collect()
-        } else {
-            chords(cmd, mac).into_iter().map(str::to_string).collect()
-        };
-        for chord in chords {
+    COMMANDS
+        .iter()
+        .flat_map(|cmd| {
+            let custom = overrides.contains_key(cmd.id);
+            let chords: Vec<String> = if custom {
+                effective_chord(cmd, overrides, mac).into_iter().collect()
+            } else {
+                chords(cmd, mac).into_iter().map(str::to_string).collect()
+            };
+            chords.into_iter().map(move |chord| (cmd, custom, chord))
+        })
+        .filter_map(|(cmd, custom, chord)| {
             let ks = keystroke(&chord, mac);
             let predicate = KeyBindingContextPredicate::parse(&context(cmd, &chord))
                 .map(Rc::new)
                 .ok();
             match KeyBinding::load(&ks, (cmd.action)(), predicate, false, None, cx) {
-                Ok(binding) => bindings.push(binding),
+                Ok(binding) => Some(binding),
                 // An override is the user's data, so a bad one is skipped rather than fatal.
-                Err(e) if custom => log::warn!("{} skips the override {chord}: {e}", cmd.id),
+                Err(e) if custom => {
+                    log::warn!("{} skips the override {chord}: {e}", cmd.id);
+                    None
+                }
                 Err(e) => panic!("{} binds {ks}: {e}", cmd.id),
             }
-        }
-    }
-    bindings
+        })
+        .collect()
 }
 
 /// The overrides the keymap was last built from.
@@ -447,13 +452,13 @@ struct Applied(Overrides);
 impl Global for Applied {}
 
 pub fn bind(cx: &mut App) {
+    let commands = command_bindings(&Overrides::new(), cx);
     // The shell's own popovers close on Escape too; a deeper handler (an input, a dialog) wins.
-    let mut bindings = vec![
+    let dismiss = [
         KeyBinding::new("escape", Dismiss, Some("Overlay")),
         KeyBinding::new("escape", Dismiss, Some("Desktop")),
     ];
-    bindings.extend(command_bindings(&Overrides::new(), cx));
-    cx.bind_keys(bindings);
+    cx.bind_keys(dismiss.into_iter().chain(commands));
     cx.set_global(Applied::default());
 }
 

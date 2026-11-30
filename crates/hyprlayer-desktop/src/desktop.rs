@@ -201,12 +201,12 @@ impl Desktop {
     fn follow(&mut self, status: OmarchyStatus, cx: &mut Context<Self>) {
         self.navigation.update(cx, |n, cx| {
             n.set_appearance(|a| a.follow_omarchy(&status), cx);
-            match (status.installed, status.theme) {
-                (false, _) => n.omarchy = None,
+            n.omarchy = match (status.installed, status.theme) {
+                (false, _) => None,
                 // A palette that fails to parse, often mid-write, keeps the last one.
-                (true, None) => {}
-                (true, Some(theme)) => n.omarchy = Some(theme),
-            }
+                (true, None) => n.omarchy.take(),
+                (true, Some(theme)) => Some(theme),
+            };
         });
         self.restyle(cx);
     }

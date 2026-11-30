@@ -86,24 +86,26 @@ pub fn open(spec: Spec, on_save: OnSave, window: &mut Window, cx: &mut App) -> W
 impl Picker {
     fn new(spec: Spec, on_save: OnSave, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(spec.search));
-        let mut subs = vec![cx.subscribe(&query, |_, _, e: &InputEvent, cx| {
+        let edits = cx.subscribe(&query, |_, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 cx.notify();
             }
-        })];
-        let custom = spec.custom.map(|placeholder| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-            subs.push(cx.subscribe_in(
-                &input,
-                window,
-                |this, _, e: &InputEvent, window, cx| match e {
-                    InputEvent::PressEnter { .. } => this.add_typed(window, cx),
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                },
-            ));
-            input
         });
+        let (custom, custom_edits) =
+            spec.custom
+                .map(|placeholder| {
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                    let sub =
+                        cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| {
+                            match e {
+                                InputEvent::PressEnter { .. } => this.add_typed(window, cx),
+                                InputEvent::Change => cx.notify(),
+                                _ => {}
+                            }
+                        });
+                    (input, sub)
+                })
+                .unzip();
         Self {
             id: spec.id,
             empty: spec.empty,
@@ -114,7 +116,7 @@ impl Picker {
             query,
             custom,
             on_save,
-            _subs: subs,
+            _subs: std::iter::once(edits).chain(custom_edits).collect(),
         }
     }
 
@@ -125,42 +127,43 @@ impl Picker {
     }
 
     fn all_groups(&self) -> Vec<Group> {
-        let mut groups = self.groups.clone();
-        if !self.added.is_empty() {
-            groups.push(Group {
-                key: "__added".into(),
-                label: Some("Added".into()),
-                models: self
-                    .added
-                    .iter()
-                    .map(|id| Row {
-                        id: id.clone(),
-                        name: id.clone(),
-                        detail: None,
-                    })
-                    .collect(),
-            });
-        }
-        groups
+        let added = (!self.added.is_empty()).then(|| Group {
+            key: "__added".into(),
+            label: Some("Added".into()),
+            models: self
+                .added
+                .iter()
+                .map(|id| Row {
+                    id: id.clone(),
+                    name: id.clone(),
+                    detail: None,
+                })
+                .collect(),
+        });
+        self.groups.iter().cloned().chain(added).collect()
     }
 
     fn filtered(&self, cx: &App) -> Vec<Group> {
         let q = self.query.read(cx).value().trim().to_lowercase();
         self.all_groups()
             .into_iter()
-            .map(|mut g| {
-                if !q.is_empty() {
-                    let in_label = g
-                        .label
+            .map(|g| {
+                let keep_all = q.is_empty()
+                    || g.label
                         .as_deref()
                         .is_some_and(|l| l.to_lowercase().contains(&q));
-                    g.models.retain(|m| {
-                        in_label
-                            || m.name.to_lowercase().contains(&q)
-                            || m.id.to_lowercase().contains(&q)
-                    });
+                Group {
+                    models: g
+                        .models
+                        .into_iter()
+                        .filter(|m| {
+                            keep_all
+                                || m.name.to_lowercase().contains(&q)
+                                || m.id.to_lowercase().contains(&q)
+                        })
+                        .collect(),
+                    ..g
                 }
-                g
             })
             .filter(|g| !g.models.is_empty())
             .collect()

@@ -151,15 +151,17 @@ fn efforts(model: &ModelOption, live: bool) -> Vec<(String, String)> {
             .find(|(k, _)| *k == key)
             .map_or(key.to_string(), |(_, l)| l.to_string())
     };
-    let mut tiers: Vec<(String, String)> = model
+    let ultracode = model
+        .efforts
+        .iter()
+        .any(|k| k == "xhigh")
+        .then(|| ("ultracode".into(), "Ultracode".into()));
+    model
         .efforts
         .iter()
         .map(|k| (k.clone(), label(k)))
-        .collect();
-    if model.efforts.iter().any(|k| k == "xhigh") {
-        tiers.push(("ultracode".into(), "Ultracode".into()));
-    }
-    tiers
+        .chain(ultracode)
+        .collect()
 }
 
 fn slashes(path: &str) -> String {
@@ -179,16 +181,15 @@ fn scope_id(scope: LeadRuleScope) -> &'static str {
 impl AgentControl {
     pub fn new(ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = ctx.settings.read(cx).view();
-        let mut subscriptions =
-            vec![cx.observe_in(&ctx.settings, window, |this, _, window, cx| {
-                this.follow(window, cx);
-                cx.notify();
-            })];
-        if let Some(nav) = ctx.nav.upgrade() {
+        let follow = cx.observe_in(&ctx.settings, window, |this, _, window, cx| {
+            this.follow(window, cx);
+            cx.notify();
+        });
+        let leads = ctx.nav.upgrade().map(|nav| {
             let leads = nav.read(cx).leads.clone();
-            subscriptions.push(cx.observe(&leads, |_, _, cx| cx.notify()));
-        }
-        let limits = Limit::ALL
+            cx.observe(&leads, |_, _, cx| cx.notify())
+        });
+        let (limits, commits): (Vec<_>, Vec<_>) = Limit::ALL
             .into_iter()
             .map(|which| {
                 let saved = view
@@ -197,15 +198,19 @@ impl AgentControl {
                     .map(|n| n.to_string())
                     .unwrap_or_default();
                 let field = cx.new(|cx| Field::new(&saved, "", false, window, cx));
-                subscriptions.push(cx.subscribe_in(
+                let commit = cx.subscribe_in(
                     &field,
                     window,
                     move |this, _, Committed(text), window, cx| {
                         this.commit_limit(which, text, window, cx)
                     },
-                ));
-                (which, field)
+                );
+                ((which, field), commit)
             })
+            .unzip();
+        let subscriptions = std::iter::once(follow)
+            .chain(leads)
+            .chain(commits)
             .collect();
         Self {
             ctx: ctx.clone(),
@@ -234,10 +239,12 @@ impl AgentControl {
             return;
         };
         let idle = store.pending() == 0;
-        for (which, field) in &self.limits {
-            if let Some(n) = which.get(&view) {
-                field.update(cx, |f, cx| f.sync(&n.to_string(), window, cx));
-            }
+        let stored = self
+            .limits
+            .iter()
+            .filter_map(|(which, field)| which.get(&view).map(|n| (n, field)));
+        for (n, field) in stored {
+            field.update(cx, |f, cx| f.sync(&n.to_string(), window, cx));
         }
         if let Some(id) = self.adding.as_ref().filter(|_| idle) {
             let landed = view
@@ -393,14 +400,13 @@ impl AgentControl {
         let live = probe.is_some_and(|p| !p.models.is_empty());
         let catalog = models::claude_models(probe.map(|p| p.models.as_slice()));
         let value = lead.model.clone().unwrap_or_default();
-        let mut choices: Vec<Choice> = catalog
+        let listed = catalog
             .iter()
             .filter(|m| !m.disabled)
-            .map(|m| Choice::new(m.flag.clone().unwrap_or_default(), m.display()))
-            .collect();
-        if !choices.iter().any(|c| c.value == value) {
-            choices.push(Choice::new(value.clone(), value.clone()));
-        }
+            .map(|m| Choice::new(m.flag.clone().unwrap_or_default(), m.display()));
+        let unlisted = (!listed.clone().any(|c| c.value == value))
+            .then(|| Choice::new(value.clone(), value.clone()));
+        let choices: Vec<Choice> = listed.chain(unlisted).collect();
         let tiers = catalog
             .iter()
             .find(|m| m.flag.clone().unwrap_or_default() == value)
@@ -433,8 +439,9 @@ impl AgentControl {
         );
         let effort = (!tiers.is_empty()).then(|| {
             let current = lead.effort.clone().unwrap_or_default();
-            let mut choices = vec![Choice::new("", "Default")];
-            choices.extend(tiers.iter().map(|(k, l)| Choice::new(k.clone(), l.clone())));
+            let choices = std::iter::once(Choice::new("", "Default"))
+                .chain(tiers.iter().map(|(k, l)| Choice::new(k.clone(), l.clone())))
+                .collect();
             let (this, shown) = (self.this.clone(), current.clone());
             ui::select(
                 "settings:agent-control:lead:effort",
@@ -739,12 +746,7 @@ impl Render for AgentControl {
             return div();
         };
         let error = store.error.as_ref().map(|e| e.message.clone());
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .gap(zpx(14.0))
-            .child(self.render_limits(&a, error, cx));
-        if let Some(lead) = &a.agent_control.lead {
+        let lead = a.agent_control.lead.as_ref().map(|lead| {
             let this = self.this.clone();
             let header = div()
                 .flex()
@@ -780,11 +782,19 @@ impl Render for AgentControl {
                         .into_any_element()
                 }))
                 .collect::<Vec<_>>();
-            page = page
-                .child(self.render_lead(lead, a.agent_control.max_live_children, cx))
-                .child(ui::card(cx).child(header).child(ui::rows(rows, cx)));
-        }
-        page
+            (
+                self.render_lead(lead, a.agent_control.max_live_children, cx),
+                ui::card(cx).child(header).child(ui::rows(rows, cx)),
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(14.0))
+            .child(self.render_limits(&a, error, cx))
+            .when_some(lead, |page, (lead, guardrails)| {
+                page.child(lead).child(guardrails)
+            })
     }
 }
 

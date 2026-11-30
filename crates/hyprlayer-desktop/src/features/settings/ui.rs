@@ -409,9 +409,11 @@ impl Choice {
         }
     }
 
-    pub fn group(mut self, group: impl Into<String>) -> Self {
-        self.group = Some(group.into());
-        self
+    pub fn group(self, group: impl Into<String>) -> Self {
+        Self {
+            group: Some(group.into()),
+            ..self
+        }
     }
 }
 
@@ -458,34 +460,28 @@ pub fn select_as(
         let (menus, id) = (menus.clone(), id.clone());
         move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
             menus.update(cx, |m, cx| {
-                m.open = if m.open.as_ref() == Some(&id) {
-                    None
-                } else {
-                    Some(id.clone())
-                };
+                m.open = (m.open.as_ref() != Some(&id)).then(|| id.clone());
                 cx.notify();
             })
         }
     };
     let list = open.then(|| {
-        let mut items: Vec<AnyElement> = Vec::new();
-        for c in choices {
-            if let Some(group) = &c.group {
-                items.push(
+        let items: Vec<AnyElement> = choices
+            .into_iter()
+            .flat_map(|c| {
+                let header = c.group.as_ref().map(|group| {
                     div()
                         .px(zpx(10.0))
                         .pt(zpx(6.0))
                         .typed(Type::Label)
                         .text_color(t.ink_4)
                         .child(group.to_uppercase())
-                        .into_any_element(),
-                );
-            }
-            let key: SharedString = format!("{id}:{}", c.value).into();
-            let (on, menus, v) = (on.clone(), menus.clone(), c.value.clone());
-            let selected = c.value == value;
-            items.push(
-                tracked(
+                        .into_any_element()
+                });
+                let key: SharedString = format!("{id}:{}", c.value).into();
+                let (on, menus, v) = (on.clone(), menus.clone(), c.value.clone());
+                let selected = c.value == value;
+                let row = tracked(
                     key.clone(),
                     div()
                         .id(ElementId::Name(key))
@@ -510,9 +506,10 @@ pub fn select_as(
                         })
                         .child(c.label),
                 )
-                .into_any_element(),
-            );
-        }
+                .into_any_element();
+                header.into_iter().chain([row])
+            })
+            .collect();
         let menus = menus.clone();
         deferred(
             div()
@@ -602,11 +599,11 @@ impl Field {
                 .default_value(saved.to_string())
         });
         let events = cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let text = input.read(cx).value().to_string();
-                if text.trim() != this.saved.trim() {
-                    cx.emit(Committed(text));
-                }
+            let committed = matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                .then(|| input.read(cx).value().to_string())
+                .filter(|text| text.trim() != this.saved.trim());
+            if let Some(text) = committed {
+                cx.emit(Committed(text));
             }
         });
         Self {

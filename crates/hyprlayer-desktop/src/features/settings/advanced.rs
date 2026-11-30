@@ -48,7 +48,7 @@ pub struct Advanced {
 /// `resolveMultiplexer`: stored engines with blanks filled, then any missing built-in.
 fn resolved(m: &MultiplexerSettings) -> MultiplexerSettings {
     let builtins = Engine::builtins();
-    let mut engines: Vec<Engine> = if m.engines.is_empty() {
+    let stored: Vec<Engine> = if m.engines.is_empty() {
         builtins.clone()
     } else {
         m.engines
@@ -74,11 +74,11 @@ fn resolved(m: &MultiplexerSettings) -> MultiplexerSettings {
             })
             .collect()
     };
-    for b in builtins {
-        if !engines.iter().any(|e| e.id == b.id) {
-            engines.push(b);
-        }
-    }
+    let missing: Vec<Engine> = builtins
+        .into_iter()
+        .filter(|b| !stored.iter().any(|e| e.id == b.id))
+        .collect();
+    let engines = stored.into_iter().chain(missing).collect();
     MultiplexerSettings {
         engines,
         ..m.clone()
@@ -129,20 +129,17 @@ impl Advanced {
     }
 
     fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.is_none() {
-            let input = |placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
+        let d = self.draft.get_or_insert_with(|| {
+            let mut input = |placeholder: &str| {
                 let placeholder = placeholder.to_string();
                 cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
             };
-            self.draft = Some(Draft {
-                label: input("My CLI", window, cx),
-                command: input("my-cli", window, cx),
-                args: input("--flag value", window, cx),
-            });
-        }
-        let Some(d) = &self.draft else {
-            return;
-        };
+            Draft {
+                label: input("My CLI"),
+                command: input("my-cli"),
+                args: input("--flag value"),
+            }
+        });
         let (label, command, args) = (d.label.clone(), d.command.clone(), d.args.clone());
         let this = self.this.clone();
         let focus = std::rc::Rc::new(std::cell::Cell::new(true));
@@ -415,16 +412,7 @@ impl Render for Advanced {
             )
             .child(self.switch("multiplexer", m.enabled, |m, v| m.enabled = v, cx));
 
-        let mut mux = div()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(zpx(8.0))
-            .border_1()
-            .border_color(t.accent.opacity(0.4))
-            .bg(t.accent.opacity(0.05))
-            .child(header);
-        if m.enabled {
+        let panel = m.enabled.then(|| {
             let this = self.this.clone();
             let add = tracked(
                 "settings:advanced:engine-add",
@@ -524,49 +512,59 @@ impl Render for Advanced {
                 }),
                 cx,
             );
-            mux = mux.child(
-                div()
-                    .px(zpx(16.0))
-                    .border_t_1()
-                    .border_color(t.accent.opacity(0.2))
-                    .child(ui::rows(
-                        [
-                            engines.into_any_element(),
-                            ui::row(
-                                "Default engine",
-                                Some(if mac {
-                                    "What a new agent tab launches with (⌘T)."
-                                } else {
-                                    "What a new agent tab launches with (Ctrl+T)."
-                                }),
-                                default_engine.min_w(zpx(176.0)),
+            div()
+                .px(zpx(16.0))
+                .border_t_1()
+                .border_color(t.accent.opacity(0.2))
+                .child(ui::rows(
+                    [
+                        engines.into_any_element(),
+                        ui::row(
+                            "Default engine",
+                            Some(if mac {
+                                "What a new agent tab launches with (⌘T)."
+                            } else {
+                                "What a new agent tab launches with (Ctrl+T)."
+                            }),
+                            default_engine.min_w(zpx(176.0)),
+                            cx,
+                        )
+                        .into_any_element(),
+                        ui::row(
+                            "Commit, Ship and other app actions open in",
+                            None,
+                            actions.min_w(zpx(176.0)),
+                            cx,
+                        )
+                        .into_any_element(),
+                        ui::row(
+                            "Notify when an agent is blocked",
+                            Some(
+                                "Badge the tab + system notification when a CLI needs your input.",
+                            ),
+                            self.switch(
+                                "notify-on-blocked",
+                                m.notify_on_blocked,
+                                |m, v| m.notify_on_blocked = v,
                                 cx,
-                            )
-                            .into_any_element(),
-                            ui::row(
-                                "Commit, Ship and other app actions open in",
-                                None,
-                                actions.min_w(zpx(176.0)),
-                                cx,
-                            )
-                            .into_any_element(),
-                            ui::row(
-                                "Notify when an agent is blocked",
-                                Some("Badge the tab + system notification when a CLI needs your input."),
-                                self.switch(
-                                    "notify-on-blocked",
-                                    m.notify_on_blocked,
-                                    |m, v| m.notify_on_blocked = v,
-                                    cx,
-                                ),
-                                cx,
-                            )
-                            .into_any_element(),
-                        ],
-                        cx,
-                    )),
-            );
-        }
+                            ),
+                            cx,
+                        )
+                        .into_any_element(),
+                    ],
+                    cx,
+                ))
+        });
+        let mux = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(zpx(8.0))
+            .border_1()
+            .border_color(t.accent.opacity(0.4))
+            .bg(t.accent.opacity(0.05))
+            .child(header)
+            .children(panel);
 
         let settings_entity = self.ctx.settings.clone();
         let dev_tools = settings.dev_tools;

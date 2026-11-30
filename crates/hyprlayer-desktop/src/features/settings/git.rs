@@ -82,9 +82,8 @@ type RowError = (Option<String>, Option<String>);
 fn prefix_rule(prefix: &str) -> Option<String> {
     validate_prefix(prefix).err().map(|e| {
         let e = e.to_string();
-        let mut chars = e.chars();
-        chars.next().map_or(e.clone(), |c| {
-            format!("{}{}.", c.to_uppercase(), chars.as_str())
+        e.chars().next().map_or(e.clone(), |c| {
+            format!("{}{}.", c.to_uppercase(), &e[c.len_utf8()..])
         })
     })
 }
@@ -100,14 +99,12 @@ fn row_errors(rows: &[Row]) -> Vec<RowError> {
                 .trim()
                 .is_empty()
                 .then(|| "Every branch type needs a label.".to_string());
-            let prefix = if prefix.is_empty() {
-                Some("This branch type needs a prefix.".to_string())
-            } else if let Some(why) = prefix_rule(prefix) {
-                Some(why)
-            } else if !seen.insert(prefix.to_string()) {
-                Some("Another branch type already uses this prefix.".to_string())
-            } else {
-                None
+            let prefix = match prefix {
+                "" => Some("This branch type needs a prefix.".to_string()),
+                p => prefix_rule(p).or_else(|| {
+                    (!seen.insert(p.to_string()))
+                        .then(|| "Another branch type already uses this prefix.".to_string())
+                }),
             };
             (label, prefix)
         })
@@ -438,8 +435,7 @@ impl Git {
         if !self.can_add(&row) || self.ctx.settings.read(cx).pending() > 0 {
             return;
         }
-        let mut rows = self.rows.clone();
-        rows.push(row);
+        let rows = self.rows.iter().cloned().chain([row]).collect();
         self.adding = None;
         self.change(rows, cx);
     }
@@ -583,12 +579,12 @@ impl Git {
             };
             let swap = move |delta: isize| {
                 move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                    let j = i as isize + delta;
-                    if j < 0 || j as usize >= this.rows.len() {
+                    let Some(j) = i.checked_add_signed(delta).filter(|j| *j < this.rows.len())
+                    else {
                         return;
-                    }
+                    };
                     let mut rows = this.rows.clone();
-                    rows.swap(i, j as usize);
+                    rows.swap(i, j);
                     this.change(rows, cx);
                 }
             };
@@ -622,9 +618,14 @@ impl Git {
                             Key::Close,
                             disabled,
                             self.act(move |this, _, cx| {
-                                let mut rows = this.rows.clone();
-                                if i < rows.len() {
-                                    rows.remove(i);
+                                if i < this.rows.len() {
+                                    let rows = this
+                                        .rows
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(j, _)| *j != i)
+                                        .map(|(_, r)| r.clone())
+                                        .collect();
                                     this.change(rows, cx);
                                 }
                             }),

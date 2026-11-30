@@ -50,24 +50,23 @@ pub fn model_option(key: &str, catalog: &[ModelOption]) -> ModelOption {
         })
 }
 
-pub fn known_model_keys(catalog: &[ModelOption]) -> Vec<String> {
-    let mut keys: Vec<String> = Vec::new();
-    for key in catalog.iter().chain(&presets()).map(|m| &m.key) {
-        if !keys.contains(key) {
-            keys.push(key.clone());
+/// The items in first-seen order, without repeats.
+pub fn unique<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    items.into_iter().fold(Vec::new(), |mut out, item| {
+        if !out.contains(&item) {
+            out.push(item);
         }
-    }
-    keys
+        out
+    })
+}
+
+pub fn known_model_keys(catalog: &[ModelOption]) -> Vec<String> {
+    unique(catalog.iter().chain(&presets()).map(|m| m.key.clone()))
 }
 
 /// Known keys in catalog order, then the custom ones in the order given.
 pub fn normalize_visible_model_keys(keys: &[String], catalog: &[ModelOption]) -> Vec<String> {
-    let mut seen: Vec<&String> = Vec::new();
-    for k in keys.iter().filter(|k| !k.is_empty()) {
-        if !seen.contains(&k) {
-            seen.push(k);
-        }
-    }
+    let seen = unique(keys.iter().filter(|k| !k.is_empty()));
     let known = known_model_keys(catalog);
     let custom: Vec<String> = seen
         .iter()
@@ -84,10 +83,9 @@ pub fn normalize_visible_model_keys(keys: &[String], catalog: &[ModelOption]) ->
 pub fn model_choices(catalog: &[ModelOption]) -> Vec<Choice> {
     catalog
         .iter()
-        .map(|m| {
-            let mut c = Choice::new(m.key.clone(), m.display());
-            c.disabled = m.disabled;
-            c
+        .map(|m| Choice {
+            disabled: m.disabled,
+            ..Choice::new(m.key.clone(), m.display())
         })
         .collect()
 }

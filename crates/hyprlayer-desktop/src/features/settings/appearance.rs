@@ -129,12 +129,12 @@ impl Render for AppearanceTab {
                             .on_click(move |_, _, cx| set(&nav, |a| a.set_theme(mode), cx)),
                     )
                 });
-        let mut about = "“System” follows your OS light/dark setting.".to_string();
-        if show_omarchy {
-            about.push_str(
-                " “Omarchy” follows your Linux desktop's active theme and updates automatically when it changes.",
-            );
-        }
+        let omarchy_about = if show_omarchy {
+            " “Omarchy” follows your Linux desktop's active theme and updates automatically when it changes."
+        } else {
+            ""
+        };
+        let about = format!("“System” follows your OS light/dark setting.{omarchy_about}");
 
         let nav = self.nav.clone();
         let zoom = ui::stepper(

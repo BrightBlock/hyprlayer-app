@@ -43,10 +43,9 @@ enum Mode {
 
 impl Mode {
     fn of(c: &ClaudeSettings) -> Self {
-        if c.auth_mode.as_deref() == Some("apiKey") {
-            Self::ApiKey
-        } else {
-            Self::Cli
+        match c.auth_mode.as_deref() {
+            Some("apiKey") => Self::ApiKey,
+            _ => Self::Cli,
         }
     }
 
@@ -167,24 +166,23 @@ impl ClaudeTab {
             name: name(m),
             detail: Some(detail(m)),
         };
-        let mut groups = vec![Group {
-            key: "listed".into(),
-            label: None,
-            models: catalog
-                .iter()
-                .filter(|m| !m.unlisted && !m.disabled)
-                .map(row)
-                .collect(),
-        }];
-        if catalog.iter().any(|m| m.unlisted) {
-            groups.push(Group {
+        let unlisted: Vec<Row> = catalog.iter().filter(|m| m.unlisted).map(row).collect();
+        let groups = [
+            Some(Group {
+                key: "listed".into(),
+                label: None,
+                models: catalog
+                    .iter()
+                    .filter(|m| !m.unlisted && !m.disabled)
+                    .map(row)
+                    .collect(),
+            }),
+            (!unlisted.is_empty()).then(|| Group {
                 key: "unlisted".into(),
                 label: Some("Not listed by the CLI".into()),
-                models: catalog.iter().filter(|m| m.unlisted).map(row).collect(),
-            });
-        }
-        if !custom.is_empty() {
-            groups.push(Group {
+                models: unlisted,
+            }),
+            (!custom.is_empty()).then(|| Group {
                 key: "custom".into(),
                 label: Some("Custom".into()),
                 models: custom
@@ -195,8 +193,11 @@ impl ClaudeTab {
                         detail: None,
                     })
                     .collect(),
-            });
-        }
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let spec = Spec {
             id: "settings:harness:claude:picker".into(),
             search: "Filter Claude Code models",
@@ -228,12 +229,10 @@ impl ClaudeTab {
         let q = status.read(cx);
         let data = q.last().cloned();
         let connected = data.as_ref().is_some_and(|d| d.connected);
-        let badge = if loading(q) {
-            spinning("Checking…", cx)
-        } else if connected {
-            ui::badge("Connected", ui::Tone::Ok, cx)
-        } else {
-            ui::badge("Not signed in", ui::Tone::Warn, cx)
+        let badge = match (loading(q), connected) {
+            (true, _) => spinning("Checking…", cx),
+            (false, true) => ui::badge("Connected", ui::Tone::Ok, cx),
+            (false, false) => ui::badge("Not signed in", ui::Tone::Warn, cx),
         };
         let refresh = {
             let status = status.clone();
@@ -459,16 +458,15 @@ impl ClaudeTab {
         let explicit = shown_keys(claude, catalog);
         let rows = explicit.iter().map(|k| {
             let m = model_option(k, catalog);
-            let mut badges = Vec::new();
-            if !known.contains(&m.key) {
-                badges.push(ui::badge("custom", ui::Tone::Dim, cx));
-            }
-            if m.unlisted {
-                badges.push(ui::badge("unlisted", ui::Tone::Dim, cx));
-            }
-            if m.disabled {
-                badges.push(ui::badge("disabled by org policy", ui::Tone::Warn, cx));
-            }
+            let badges = [
+                (!known.contains(&m.key), "custom", ui::Tone::Dim),
+                (m.unlisted, "unlisted", ui::Tone::Dim),
+                (m.disabled, "disabled by org policy", ui::Tone::Warn),
+            ]
+            .into_iter()
+            .filter(|(shown, ..)| *shown)
+            .map(|(_, text, tone)| ui::badge(text, tone, cx))
+            .collect();
             let next: Vec<String> = explicit.iter().filter(|e| *e != k).cloned().collect();
             let (ctx, catalog) = (self.ctx.clone(), catalog.to_vec());
             item_row(
