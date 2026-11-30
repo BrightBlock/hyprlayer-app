@@ -152,6 +152,35 @@
       ]
     },
     {
+      "step": "a row's menu duplicates an agent, makes the copy the default, and moves it to a folder",
+      "guards": [
+        {
+          "guard": "Duplicate writes a second file in ~/.claude/agents with the original's settings, and the original stays",
+          "ok": true,
+          "evidence": {
+            "copy": {
+              "path": "$COPY_AGENT",
+              "name": "e2e-scoped copy"
+            }
+          }
+        },
+        {
+          "guard": "Set as default stores the copy's path as the default agent",
+          "ok": true,
+          "evidence": {
+            "default": "$COPY_AGENT"
+          }
+        },
+        {
+          "guard": "Move to folder writes the folder into the copy's file, and the server lists it there",
+          "ok": true,
+          "evidence": {
+            "category": "Review"
+          }
+        }
+      ]
+    },
+    {
       "step": "deleting an agent asks first, then removes its file",
       "guards": [
         {
@@ -176,7 +205,7 @@
               "title": "Agents",
               "message": "Deleted 1 agent",
               "bad": false,
-              "shown": 6
+              "shown": 9
             },
             "exists": false
           }
@@ -194,7 +223,7 @@
               "title": "Save failed",
               "message": "Not connected to the Hyprlayer server.",
               "bad": true,
-              "shown": 7
+              "shown": 10
             },
             "editor": {
               "path": "$PROJECT_AGENT",

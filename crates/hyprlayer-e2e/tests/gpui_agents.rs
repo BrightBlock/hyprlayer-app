@@ -1,6 +1,6 @@
 //! The Workshop's agent library against the real server: a new agent in Global and in a project,
-//! an edit, a plugin's System agent saved as a copy and reset, a delete behind its confirm, and
-//! Save with the server gone. Each write is checked on disk and in `list_agent_files`.
+//! an edit, a plugin's System agent saved as a copy and reset, a row menu's Duplicate, Set as
+//! default and Move to folder, a delete behind its confirm, and Save with the server gone. Each write is checked on disk and in `list_agent_files`.
 //! Needs `--features gpui`.
 
 use std::path::{Path, PathBuf};
@@ -389,9 +389,88 @@ fn gpui_agents() {
         json!({ "toast": toast(&d), "copyExists": copy_path.exists() }),
     );
 
-    j.step("deleting an agent asks first, then removes its file");
+    j.step(
+        "a row's menu duplicates an agent, makes the copy the default, and moves it to a folder",
+    );
     shell.click("workshop-section:agents");
     shell.wait(SETTLE, |d| painted(d, &home_row_id));
+    let paths: Vec<String> = list(&io, &mut j, &client, None)
+        .into_iter()
+        .map(|a| a.path)
+        .collect();
+    let after = shown(&shell.dump());
+    shell.right_click(&home_row_id);
+    shell.wait(SETTLE, |d| painted(d, "agent-menu:duplicate"));
+    shell.click("agent-menu:duplicate");
+    let (duplicated, _) = wait_toast(&mut shell, after, "Agents", "Duplicated 1 agent");
+    let copy = list(&io, &mut j, &client, None)
+        .into_iter()
+        .find(|a| !paths.contains(&a.path));
+    let copy_path = copy.as_ref().map(|a| a.path.clone()).unwrap_or_default();
+    j.alias(&copy_path, "$COPY_AGENT");
+    let copy_file = read(Path::new(&copy_path));
+    j.guard(
+        "Duplicate writes a second file in ~/.claude/agents with the original's settings, and the original stays",
+        duplicated
+            && copy.as_ref().is_some_and(|a| {
+                a.source == "user" && a.description == "Checks scopes, edited."
+            })
+            && Path::new(&copy_path).parent() == Path::new(&home_path).parent()
+            && copy_file.as_deref().is_some_and(|f| {
+                f.contains("model: haiku")
+                    && f.contains("memory: project")
+                    && f.contains("You check scopes.")
+            })
+            && read(Path::new(&home_path)) == rewritten,
+        json!({ "copy": copy.as_ref().map(|a| json!({ "path": a.path, "name": a.name })) }),
+    );
+    let copy_row = format!("agent-row:{copy_path}");
+    shell.wait(SETTLE, |d| painted(d, &copy_row));
+    let after = shown(&shell.dump());
+    shell.right_click(&copy_row);
+    shell.wait(SETTLE, |d| painted(d, "agent-menu:default"));
+    shell.click("agent-menu:default");
+    let (defaulted, _) = wait_toast(&mut shell, after, "Agents", "Default agent updated");
+    let mut default = None;
+    for _ in 0..100 {
+        default = settings(&io, &mut j, &client).agents.default_agent;
+        if default.as_deref() == Some(copy_path.as_str()) {
+            break;
+        }
+        shell.wait(Duration::from_millis(100), |_| false);
+    }
+    j.guard(
+        "Set as default stores the copy's path as the default agent",
+        defaulted && default.as_deref() == Some(copy_path.as_str()),
+        json!({ "default": default }),
+    );
+    let after = shown(&shell.dump());
+    shell.right_click(&copy_row);
+    shell.wait(SETTLE, |d| painted(d, "agent-menu:move"));
+    shell.click("agent-menu:move");
+    let (asked, _) = shell.wait(SETTLE, |d| painted(d, "agent-move-submit"));
+    shell.click("agent-move-target");
+    shell.type_text("Review");
+    shell.click("agent-move-submit");
+    let (moved, _) = wait_toast(&mut shell, after, "Agents", "Moved to Review");
+    let moved_file = read(Path::new(&copy_path));
+    let filed = list(&io, &mut j, &client, None)
+        .into_iter()
+        .find(|a| a.path == copy_path);
+    j.guard(
+        "Move to folder writes the folder into the copy's file, and the server lists it there",
+        asked
+            && moved
+            && moved_file
+                .as_deref()
+                .is_some_and(|f| f.contains("category: Review"))
+            && filed
+                .as_ref()
+                .is_some_and(|a| a.category.as_deref() == Some("Review")),
+        json!({ "category": filed.as_ref().map(|a| &a.category) }),
+    );
+
+    j.step("deleting an agent asks first, then removes its file");
     let menu_opened = shell.right_click(&home_row_id);
     let (menu, d) = shell.wait(SETTLE, |d| {
         library(d)["menu"] == "agent" && painted(d, "agent-menu:delete")
