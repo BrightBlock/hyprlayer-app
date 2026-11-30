@@ -472,6 +472,10 @@ pub struct SpawnPtyAgentRequest {
     pub workstream_id: String,
     pub engine_id: String,
     #[serde(default)]
+    pub stage: Option<Stage>,
+    #[serde(default)]
+    pub attached_docs: Vec<String>,
+    #[serde(default)]
     pub prompt: Option<String>,
     #[serde(default)]
     pub bypass: bool,

@@ -67,21 +67,36 @@ pub struct TabUpdate {
     pub title: Option<String>,
 }
 
+/// What a kind's view asks of the tabs; applied in order on the shell's next render.
+#[derive(Clone, Debug)]
+pub enum Change {
+    Update(TabUpdate),
+    /// Focuses the tab whose spec matches in the view's workstream, or appends one.
+    Open(TabSpec),
+    /// The view's own tab.
+    Close,
+}
+
 #[derive(Default)]
-struct Updates(Vec<(TabPlace, TabUpdate)>);
+struct Changes(Vec<(TabPlace, Change)>);
 
-impl Global for Updates {}
+impl Global for Changes {}
 
-/// How a kind's view writes back to its tab: queued here and applied on the shell's next render.
+/// How a kind's view writes back to its tab.
 pub fn update(place: &TabPlace, update: TabUpdate, cx: &mut App) {
-    cx.default_global::<Updates>()
+    request(place, Change::Update(update), cx);
+}
+
+/// Queued, never applied in place: a view's handler runs while the shell may be mid-update.
+pub fn request(place: &TabPlace, change: Change, cx: &mut App) {
+    cx.default_global::<Changes>()
         .0
-        .push((place.clone(), update));
+        .push((place.clone(), change));
     cx.refresh_windows();
 }
 
-pub fn take_updates(cx: &mut App) -> Vec<(TabPlace, TabUpdate)> {
-    std::mem::take(&mut cx.default_global::<Updates>().0)
+pub fn take_changes(cx: &mut App) -> Vec<(TabPlace, Change)> {
+    std::mem::take(&mut cx.default_global::<Changes>().0)
 }
 
 pub fn get(kind: &str, cx: &App) -> Option<Rc<dyn TabKind>> {

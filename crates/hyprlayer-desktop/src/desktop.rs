@@ -103,6 +103,14 @@ impl Desktop {
             &io,
             cx,
         );
+        let services = crate::services::Services {
+            connection: connection.clone(),
+            io: io.clone(),
+            workstreams: workstreams.clone(),
+            sessions: sessions.clone(),
+        };
+        crate::features::plan::register(services.clone(), cx);
+        crate::features::goals::register(services, cx);
         let navigation = cx.new(|cx| {
             let (c, p, w, s) = (
                 connection.clone(),

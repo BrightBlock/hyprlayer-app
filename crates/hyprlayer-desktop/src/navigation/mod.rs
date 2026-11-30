@@ -16,7 +16,7 @@ use gpui::{
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{LeadQueueItem, LeadView};
+use hyprlayer_models::{LeadQueueItem, LeadView, WorkstreamDoc};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
@@ -32,7 +32,7 @@ use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
 use crate::state::{ClientState, HostState};
-use crate::tabs::kinds::{self, TabPlace};
+use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +101,7 @@ pub struct Toast {
 }
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
+pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
 pub struct Navigation {
     pub connection: Entity<Connection>,
@@ -112,6 +113,8 @@ pub struct Navigation {
     pub leads: Entity<Query<(), Vec<LeadView>>>,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    /// The shown workstream's docs, for its header's plan chips.
+    pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
@@ -202,6 +205,7 @@ impl Navigation {
             leads,
             lead_queue: None,
             lead_ask: None,
+            docs: None,
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -339,6 +343,22 @@ impl Navigation {
         self.lead_queue = Some((path, queue));
     }
 
+    /// Read-only: a doc counts as a plan by its role or its directory, never by attaching it.
+    pub fn follow_docs(&mut self, workstream: &str, cx: &mut Context<Self>) -> WorkstreamDocs {
+        if let Some((_, docs, _)) = self.docs.as_ref().filter(|(id, _, _)| id == workstream) {
+            return docs.clone();
+        }
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let read =
+            fetch(|c: Arc<RpcClient>, id: String| async move { c.list_workstream_docs(id).await });
+        let topics = &[Topic::Docs, Topic::Workstreams];
+        let docs =
+            cx.new(|cx| Query::new(workstream.to_string(), topics, read, connection, io, cx));
+        let observed = cx.observe(&docs, |_, _, cx| cx.notify());
+        self.docs = Some((workstream.to_string(), docs.clone(), observed));
+        docs
+    }
+
     // Tabs
 
     /// The shown workstream's tabs, seeded on first sight as `seedWorkstreamTabs` does.
@@ -461,22 +481,40 @@ impl Navigation {
         }
     }
 
-    fn apply_tab_updates(&mut self, cx: &mut Context<Self>) {
-        let updates = kinds::take_updates(cx);
-        if updates.is_empty() {
+    fn apply_tab_changes(&mut self, cx: &mut Context<Self>) {
+        let changes = kinds::take_changes(cx);
+        if changes.is_empty() {
             return;
         }
-        for (place, update) in updates {
-            let tab = self
-                .state
-                .tabs
-                .get_mut(&place.workstream)
-                .and_then(|t| t.tabs.iter_mut().find(|t| t.id == place.tab));
-            if let Some(tab) = tab {
-                tab.spec.key = update.key.or(tab.spec.key.take());
-                if let Some(title) = update.title {
-                    tab.spec.title = title;
+        for (place, change) in changes {
+            let Some(tabs) = self.state.tabs.get_mut(&place.workstream) else {
+                continue;
+            };
+            let closed = match change {
+                Change::Update(update) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.key = update.key.or(tab.spec.key.take());
+                        if let Some(title) = update.title {
+                            tab.spec.title = title;
+                        }
+                    }
+                    None
                 }
+                Change::Open(spec) => {
+                    tabs.open(spec);
+                    None
+                }
+                Change::Close => {
+                    // `close` keeps the last tab, so a view closing itself leaves a fresh one.
+                    if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {
+                        let title = tabs.new_agent_title();
+                        tabs.append(TabSpec::agent(title));
+                    }
+                    tabs.close(place.tab)
+                }
+            };
+            if let Some(tab) = closed {
+                self.drop_view(&place.workstream, tab, cx);
             }
         }
         self.save();
@@ -522,25 +560,14 @@ impl Navigation {
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
         let Some(client) = self.connection.read(cx).client() else {
-            let error = UiError {
-                code: "server_disconnected".into(),
-                message: "Not connected to the Hyprlayer server.".into(),
-                remedy: None,
-            };
-            done(self, Err(error), window, cx);
+            done(self, Err(UiError::disconnected()), window, cx);
             return;
         };
         let landed = self
             .io
             .spawn(async move { call(client).await.map_err(UiError::from) });
         cx.spawn_in(window, async move |this, cx| {
-            let result = landed.await.unwrap_or_else(|_| {
-                Err(UiError {
-                    code: "cancelled".into(),
-                    message: "The call was cancelled.".into(),
-                    remedy: None,
-                })
-            });
+            let result = landed.await.unwrap_or_else(|_| Err(UiError::cancelled()));
             let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
         })
         .detach();
@@ -795,7 +822,7 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.apply_tab_updates(cx);
+        self.apply_tab_changes(cx);
         if self.route.item().is_none() {
             self.shown = None;
         }
