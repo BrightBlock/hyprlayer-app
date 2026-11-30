@@ -33,6 +33,9 @@ impl FrameScreen {
         // libghostty reflows only with autowrap on, and frames leave it off; the server's
         // screen reflows, so history would drift from it.
         let wrap = self.terminal.mode_get(AUTOWRAP)?;
+        // The reflow prunes too, so it runs under the narrower width's larger limit.
+        let narrowest = cols.min(self.terminal.cols()?);
+        self.terminal.set_scrollback_lines(line_limit(narrowest))?;
         self.terminal.mode_set(AUTOWRAP, true)?;
         let resized = self.terminal.resize(cols.max(1), rows.max(1), 0, 0);
         self.terminal.mode_set(AUTOWRAP, wrap)?;
