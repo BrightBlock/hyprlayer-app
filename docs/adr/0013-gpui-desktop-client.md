@@ -91,6 +91,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, the installed `theme`) and whether the window is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
+| `resize {width, height}` | sets the window's content size, clamped to the app's minimum (`MIN_W`×`MIN_H`, 1180×620) |
 | `quit` | quits after answering |
 
 Tracked ids are cleared at the top of each root render and recorded in prepaint, clipped to the

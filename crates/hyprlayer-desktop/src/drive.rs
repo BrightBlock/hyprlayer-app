@@ -17,6 +17,8 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::sync::oneshot;
 
+use hyprlayer_client::geometry::{MIN_H, MIN_W};
+
 use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
@@ -227,10 +229,12 @@ fn answer(
             let (Some(w), Some(h)) = (n("width"), n("height")) else {
                 return Answer::Now(failed("resize needs width and height"));
             };
+            // `window.resize` skips the window's minimum, so a script can't squash it below the app's.
+            let (w, h) = (w.max(gpui::px(MIN_W as f32)), h.max(gpui::px(MIN_H as f32)));
             let done = window
                 .update(cx, |_, window, _| window.resize(gpui::size(w, h)))
                 .is_ok();
-            json!({ "ok": done })
+            json!({ "ok": done, "width": f32::from(w), "height": f32::from(h) })
         }
         // Answers first: quitting now would close the socket before the reply is written.
         "quit" => {
