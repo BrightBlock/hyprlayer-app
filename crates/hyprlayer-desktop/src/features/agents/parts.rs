@@ -15,7 +15,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::folder_suggestions;
-use crate::features::workshop::chrome::text_input;
+use crate::features::workshop::chrome::{editor_at_least, text_input};
 
 /// `PHASE_COLOR`'s stage colours per mode; any other folder gets the muted dot.
 pub fn folder_color(folder: &str, cx: &App) -> Hsla {
@@ -77,17 +77,19 @@ pub fn editor_section(
         .children(head)
 }
 
-/// `FormRow`: a 168px label beside its control, with the hint under the control.
+/// `FormRow`: a 168px label beside its control from a 560px editor, above it below that; the
+/// hint sits under the control.
 pub fn form_row(label: &str, control: impl IntoElement, hint: Option<AnyElement>, cx: &App) -> Div {
     let t = tokens(cx);
+    let beside = editor_at_least(560.0, cx);
     div()
         .flex()
-        .gap(px(16.0))
+        .when(!beside, |el| el.flex_col().gap(px(6.0)))
+        .when(beside, |el| el.gap(px(16.0)))
         .py(px(8.0))
         .child(
             div()
-                .w(px(168.0))
-                .flex_none()
+                .when(beside, |el| el.w(px(168.0)).flex_none())
                 .pt(px(6.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)

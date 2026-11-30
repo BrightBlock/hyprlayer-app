@@ -364,7 +364,9 @@ impl Render for PromptPalette {
             .items_start()
             .justify_center()
             .pt(window.viewport_size().height * 0.12)
-            .bg(t.surface.opacity(0.6))
+            // `bg-surface/60 backdrop-blur-sm`: GPUI can't blur what is behind an element, and 80% leaves
+            // the background the contrast the webview's scrim and blur leave (measured on both captures).
+            .bg(t.surface.opacity(0.8))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Close)),

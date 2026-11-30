@@ -267,6 +267,13 @@ struct DetailWidth(Option<f32>);
 
 impl Global for DetailWidth {}
 
+/// The agent editor's `@container` at `px-7`: whether its content box is at least `width`.
+pub fn editor_at_least(width: f32, cx: &App) -> bool {
+    cx.try_global::<DetailWidth>()
+        .and_then(|w| w.0)
+        .is_none_or(|w| w - 56.0 >= width)
+}
+
 pub fn detail_width(window: &Window, cx: &App) -> f32 {
     cx.try_global::<DetailWidth>()
         .and_then(|w| w.0)

@@ -26,8 +26,8 @@ use super::model::{
 use super::parts::{chip, editor_section, form_row, radio_row, FolderCombo};
 use super::{follow_combo, AgentLibrary, Field, FieldState, Menu};
 use crate::features::workshop::chrome::{
-    badge, callout, segmented, strip_tab, text_area, text_input, toggle, with_code, Btn, Segment,
-    Tone,
+    badge, callout, editor_at_least, segmented, strip_tab, text_area, text_input, toggle,
+    with_code, Btn, Segment, Tone,
 };
 
 /// `max-w-6xl`, the editor's centred column.
@@ -1330,9 +1330,14 @@ impl AgentLibrary {
         .child(
             div()
                 .grid()
-                .grid_cols(2)
-                .gap_x(px(10.0))
                 .gap_y(px(2.0))
+                .map(|el| {
+                    if editor_at_least(560.0, cx) {
+                        el.grid_cols(2).gap_x(px(10.0))
+                    } else {
+                        el.grid_cols(1)
+                    }
+                })
                 .children(modes),
         )
         .children(bypass)
