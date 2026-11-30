@@ -118,6 +118,37 @@ platform/protocol constraint, safety invariant, or tool directive, briefly, abov
 code. Never narrate control flow, restate a signature, add section banners, or keep
 implementation history.
 
+## Rust style
+
+Functional first:
+
+- **Expressions over statements:** `match` / `if let` / `if` as values, not if/else
+  chains assigning a `let mut`.
+- **Option/Result combinators** (`map`, `and_then`, `ok_or`, `unwrap_or_else`,
+  `filter`, `zip`, `?`) over nested if/else and `is_some()` then `unwrap`.
+- **Iterator chains** (`filter_map`, `fold`, `any`, `find`, `collect`, and
+  `collect::<Result<_>>` for fallible loops) over index loops and push-into-`mut Vec`.
+- **Immutable by default;** `let mut` only where a value really mutates.
+- **Small pure functions** over long imperative blocks.
+- A plain loop or early return is fine when the functional form reads worse (an
+  async loop with `.await`s, a complex `break`).
+
+```rust
+// before
+let mut names = Vec::new();
+for (branch, _) in branches.flatten() {
+    if let Ok(Some(name)) = branch.name() {
+        if !name.ends_with("/HEAD") { names.push(name.to_string()); }
+    }
+}
+// after
+let names: Vec<String> = branches
+    .flatten()
+    .filter_map(|(branch, _)| branch.name().ok().flatten().map(str::to_string))
+    .filter(|name| !name.ends_with("/HEAD"))
+    .collect();
+```
+
 ## ADRs
 
 The decisions in `docs/adr/` are binding. They are long, so they are not loaded

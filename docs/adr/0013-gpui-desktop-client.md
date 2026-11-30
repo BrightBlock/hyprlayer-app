@@ -86,12 +86,15 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw a frame in place when the window isn't visible |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
-| `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
+| `type {text}` | text typed into the open session's composer, which it focuses |
+| `paste` | the composer's paste with the clipboard's contents: an image or a copied file attaches, text is typed |
+| `clipboard {image?, text?}` | puts an image file or text on the clipboard, overwriting it, and answers what it holds |
+| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
@@ -140,7 +143,7 @@ shell keeps the label an AUMID's first toast showed, so the key must exist befor
 
 `scripts/release.sh` runs nextest with `--exclude hyprlayer-ui --exclude hyprlayer-desktop`,
 so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
-`cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`. The `gpui` feature makes
+`cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton --test gpui_session`. The `gpui` feature makes
 `hyprlayer-desktop` an optional dependency of the E2E crate, so no default build pulls GPUI in.
 `scripts/check-server-compat.mjs` reads both GPUI crates, so their RPC calls meet
 `MIN_SERVER_VERSION`.
@@ -179,8 +182,9 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   advances. GPUI rounds line boxes where WebKit truncates them, so `typed()` sets the truncated
   pixel height outside Windows. `gpui_fonts` checks every token's face.
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
-  display link and draws nothing on its own. A read (`ids`, `find`, `click`, `state`) draws a
-  frame in place first, so `painted` is current; the screen shows it only once the window does.
+  display link and draws nothing on its own, and on Hyprland a locked session holds the window's
+  frames while `visible` stays true. So every read (`ids`, `find`, `click`, `state`) draws one
+  frame in place first, and `painted` is current; the screen shows it only once the window does.
 - The client follows Omarchy as the Tauri app's default `system` mode does. It has no theme
   picker, so a parsed palette always wins over the OS appearance, a palette that fails to parse
   keeps the last one, and removing `theme.name` falls back to the OS. It polls `theme.name` and
@@ -219,7 +223,7 @@ ctrl+_ for zoom. `terminal.open` opens a shell tab and `scripts.run` starts or s
 - Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
   after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows
   toasts read "Windows PowerShell" until G13's installer registers the AUMID.
-- On Wayland, `visible` stays true while the output is off, so `painted` can be stale.
+- On Wayland, `visible` stays true while the output is off.
 - Tauri's Appearance alternates (Geist, Geist Mono, IBM Plex Sans, Fira Code) are not embedded.
 - On macOS a volatile `AppleFontSmoothing = 0` stops GPUI's glyph dilation, but CoreGraphics' own
   smoothing stays on, so light text draws a little heavier than Tauri's `antialiased`.

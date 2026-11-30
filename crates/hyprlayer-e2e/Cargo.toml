@@ -51,6 +51,10 @@ name = "gpui_fonts"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_session"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_workstreams"
 required-features = ["gpui"]
 

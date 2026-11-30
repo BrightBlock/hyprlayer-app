@@ -1,0 +1,1511 @@
+{
+  "scenario": "gpui_session",
+  "steps": [
+    {
+      "step": "the desktop attaches",
+      "guards": [
+        {
+          "guard": "it attaches with transcript sync",
+          "ok": true,
+          "evidence": {
+            "connection": {
+              "state": "connected",
+              "outdated": false
+            },
+            "transcriptSync": true
+          }
+        },
+        {
+          "guard": "it announces its own native client id",
+          "ok": true,
+          "evidence": {
+            "file": "native-client-id"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a session row opens its model, which folds the log and attaches",
+      "guards": [
+        {
+          "guard": "the row opens the session, attached to its live harness",
+          "ok": true,
+          "evidence": {
+            "link": "attached",
+            "live": true
+          }
+        },
+        {
+          "guard": "its first turn shows",
+          "ok": true,
+          "evidence": {
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a permission ask is answered from its card, with a message the composer queued behind it",
+      "guards": [
+        {
+          "guard": "the composer's send button sends what was typed",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the ask parks the turn",
+          "ok": true,
+          "evidence": {
+            "state": "awaiting_permission",
+            "tool": "Bash"
+          }
+        },
+        {
+          "guard": "a message sent meanwhile waits in the queue",
+          "ok": true,
+          "evidence": {
+            "queued": 1
+          }
+        },
+        {
+          "guard": "the card's Allow once is clicked",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the answer resumes the turn, and its end sends the queued message",
+          "ok": true,
+          "evidence": {
+            "users": [
+              "E2E_PROMPT_ONE",
+              "ASK_PERMISSION please",
+              "E2E_QUEUED"
+            ],
+            "decisions": [
+              "allow"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 7,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 6,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a question is answered from its card",
+      "guards": [
+        {
+          "guard": "the question parks the turn",
+          "ok": true,
+          "evidence": {
+            "state": "awaiting_question",
+            "header": "Ship"
+          }
+        },
+        {
+          "guard": "its Yes option and Submit are clicked",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the chosen option reaches the provider",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 9,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 8,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a drag across the transcript selects every row it crosses, and copy takes them in order",
+      "guards": [
+        {
+          "guard": "the clipboard holds each crossed row's text, in order",
+          "ok": true,
+          "evidence": {
+            "kinds": [
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "copied": "E2E_REPLY_3\n\nASK_QUESTION please\n\nE2E_REPLY_4"
+          }
+        }
+      ]
+    },
+    {
+      "step": "another device's turn waits for a pull",
+      "guards": [
+        {
+          "guard": "the desktop holds it: behind, and none of it shown",
+          "ok": true,
+          "evidence": {
+            "phase": "behind"
+          }
+        },
+        {
+          "guard": "a pull applies it",
+          "ok": true,
+          "evidence": {
+            "users": [
+              "E2E_PROMPT_ONE",
+              "ASK_PERMISSION please",
+              "E2E_QUEUED",
+              "ASK_QUESTION please",
+              "E2E_FOREIGN"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 11,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 10,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Stop on an idle session interrupts without a kill",
+      "guards": [
+        {
+          "guard": "the session is still live after the check",
+          "ok": true,
+          "evidence": {
+            "state": "running"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 12,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 11,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the server counts the GPUI client a viewer",
+      "guards": [
+        {
+          "guard": "watch_sessions names the desktop's client id",
+          "ok": true,
+          "evidence": {
+            "viewers": [
+              "desktop",
+              "e2e-oracle"
+            ]
+          }
+        },
+        {
+          "guard": "the desktop sent the watch itself",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "an agent-spawned session's closed tab only detaches, and its reopen folds to the same items, hash for hash",
+      "guards": [
+        {
+          "guard": "tab.close's chord closes the spawned session's tab, and the server still runs it",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "closed": true,
+            "live": true
+          }
+        },
+        {
+          "guard": "the reopen attaches, and its snapshot items equal the oracle's",
+          "ok": true,
+          "evidence": {
+            "items": 2
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a kill through the model ends the stream",
+      "guards": [
+        {
+          "guard": "the exit detaches the stream and ends the view",
+          "ok": true,
+          "evidence": {
+            "state": "killed",
+            "link": "detached"
+          }
+        }
+      ]
+    },
+    {
+      "step": "two parallel asks for one tool open in the model",
+      "guards": [
+        {
+          "guard": "both asks are open, each its own card",
+          "ok": true,
+          "evidence": {
+            "open": [
+              "req-a",
+              "req-b"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "answering one leaves the other waiting",
+      "guards": [
+        {
+          "guard": "only the answered call returns; the session still waits on the other",
+          "ok": true,
+          "evidence": {
+            "results": [
+              "toolu_a"
+            ],
+            "state": "awaiting_permission"
+          }
+        },
+        {
+          "guard": "the second call returns and the turn ends",
+          "ok": true,
+          "evidence": {
+            "results": [
+              "toolu_a",
+              "toolu_b"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 5,
+            "kinds": [
+              "user",
+              "tool",
+              "tool",
+              "permission",
+              "permission"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "group"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "an MCP server's ask for input is declined",
+      "guards": [
+        {
+          "guard": "the call returns and the turn ends",
+          "ok": true,
+          "evidence": {
+            "results": [
+              "toolu_a",
+              "toolu_b",
+              "toolu_e"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 7,
+            "kinds": [
+              "user",
+              "tool",
+              "tool",
+              "permission",
+              "permission",
+              "user",
+              "tool"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 4,
+            "kinds": [
+              "user",
+              "group",
+              "user",
+              "tool"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a plan-mode session opens in plan mode",
+      "guards": [
+        {
+          "guard": "the model takes the session's own mode",
+          "ok": true,
+          "evidence": {
+            "mode": "plan"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the agent's ExitPlanMode is allowed through the model",
+      "guards": [
+        {
+          "guard": "ExitPlanMode asks first",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a message queued behind the ask outlives a switch to another session and back",
+      "guards": [
+        {
+          "guard": "it is still queued, behind the same ask, when the session opens again",
+          "ok": true,
+          "evidence": {
+            "queued": 1,
+            "state": "awaiting_permission"
+          }
+        },
+        {
+          "guard": "the model hears the harness leave plan mode",
+          "ok": true,
+          "evidence": {
+            "mode": "default"
+          }
+        },
+        {
+          "guard": "the ask's turn ends and sends the kept message once",
+          "ok": true,
+          "evidence": {
+            "logged": 1,
+            "users": [
+              "E2E_PROMPT_ONE",
+              "EXIT_PLAN now",
+              "E2E_KEPT"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 7,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "permission",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 6,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "an image pasted into the composer is saved and goes out with the next message",
+      "guards": [
+        {
+          "guard": "the paste saves the clipboard's image through the server and attaches it",
+          "ok": true,
+          "evidence": {
+            "name": "pasted-image.png",
+            "kind": "image"
+          }
+        },
+        {
+          "guard": "the message carries it, and the log names the stored file",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "an implement turn that changed the worktree ends with the ready card",
+      "guards": [
+        {
+          "guard": "the card names the plan and the review's diff, after the turn that made it",
+          "ok": true,
+          "evidence": {
+            "title": "Ship hello",
+            "files": 1,
+            "additions": 1,
+            "deletions": 0,
+            "notes": 0,
+            "base": "main"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 3,
+            "kinds": [
+              "user",
+              "tool",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 3,
+            "kinds": [
+              "user",
+              "plan",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "cmd/ctrl-Enter steers a message into the desktop's running turn",
+      "guards": [
+        {
+          "guard": "it goes out at once, a chip with its message id until the harness takes it in",
+          "ok": true,
+          "evidence": {
+            "queued": 1
+          }
+        },
+        {
+          "guard": "the harness takes it in once, and the log holds it once, under the chip's id",
+          "ok": true,
+          "evidence": {
+            "taken": 1,
+            "stored": [
+              "$STEERED"
+            ]
+          }
+        },
+        {
+          "guard": "the chip settles into its echo, after the running tool's result and before the reply that heard it",
+          "ok": true,
+          "evidence": {
+            "order": [
+              "toolResult",
+              "steered",
+              "heard"
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 6,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 6,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a dropped link resyncs the session from its cursor, with the turns another device sent meanwhile",
+      "guards": [
+        {
+          "guard": "the cut loses the server, and the session's stream with it",
+          "ok": true,
+          "evidence": {
+            "connection": "lost",
+            "link": "detached"
+          }
+        },
+        {
+          "guard": "another device's turns end while the desktop is away",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "it reconnects on its own and reattaches the session",
+          "ok": true,
+          "evidence": {
+            "connection": "connected",
+            "link": "attached"
+          }
+        },
+        {
+          "guard": "those turns show without a pull, each once and in order",
+          "ok": true,
+          "evidence": {
+            "users": [
+              "E2E_HELLO",
+              "E2E_STEER run the slow tool",
+              "E2E_MIDTURN also mention lemons",
+              "E2E_AWAY_ONE",
+              "E2E_AWAY_TWO"
+            ]
+          }
+        },
+        {
+          "guard": "its cursor reaches the log's last row: no seq skipped or applied twice",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 10,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 10,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "after a switch to another tab and back, with no click, the composer takes typing and session.stop's chord ends a running turn",
+      "guards": [
+        {
+          "guard": "the shown tab's composer takes typing and Enter, and the chord stops the turn without a kill",
+          "ok": true,
+          "evidence": {
+            "back": true,
+            "typed": true,
+            "handled": true,
+            "state": "running"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 13,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 13,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "after the route leaves the tab and nav.back returns, with no click, session.stop's chord lands",
+      "guards": [
+        {
+          "guard": "nav.back's chord is handled after the tab was hidden, and the shown tab's composer takes Enter and session.stop",
+          "ok": true,
+          "evidence": {
+            "back": true,
+            "handled": true
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "tab.close's chord ends a composer session on the server",
+      "guards": [
+        {
+          "guard": "the server no longer runs it, and its row is not archived",
+          "ok": true,
+          "evidence": {
+            "closed": true,
+            "ended": true
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "tab.archive's chord on a working session asks first, then ends and archives it",
+      "guards": [
+        {
+          "guard": "the confirm keeps the tab until Stop and archive, and the server ends and archives the session",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "confirmed": true,
+            "ended": true
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "an expired login's reply shows the sign-in card",
+      "guards": [
+        {
+          "guard": "the flagged reply, and only it, carries the card with its Retry",
+          "ok": true,
+          "evidence": {
+            "cards": 1,
+            "flagged": 1
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a login made outside the card clears it once another device's turn gets through",
+      "guards": [
+        {
+          "guard": "the card is gone, the old reply keeps its flag, and the new turn's reply is unflagged",
+          "ok": true,
+          "evidence": {
+            "cards": 0,
+            "last": [
+              "E2E_REPLY_2",
+              false
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 4,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 4,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the card's Retry relaunches the harness and sends the stopped message again",
+      "guards": [
+        {
+          "guard": "the next signed-out turn opens a new card",
+          "ok": true,
+          "evidence": {
+            "cards": 1
+          }
+        },
+        {
+          "guard": "it relaunches the harness on its session, resends the message once, and the card clears",
+          "ok": true,
+          "evidence": {
+            "retried": true,
+            "relaunches": 1,
+            "resent": 2,
+            "last": [
+              "E2E_REPLY_1",
+              false
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 9,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 8,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a sign-in made elsewhere, with no turn and no Retry, retries once on its own",
+      "guards": [
+        {
+          "guard": "the poll sees the login, relaunches once and resends; the card clears",
+          "ok": true,
+          "evidence": {
+            "card": true,
+            "relaunches": 1,
+            "resent": 2,
+            "last": [
+              "E2E_REPLY_1",
+              false
+            ]
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 14,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 12,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a sign-in whose retry fails again retries no more",
+      "guards": [
+        {
+          "guard": "it relaunches once, the new card starts from the login it saw, and two polls later nothing more ran",
+          "ok": true,
+          "evidence": {
+            "relaunches": 1,
+            "cards": 1
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 19,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "shutdown",
+      "guards": [
+        {
+          "guard": "shutdown stops the server cleanly",
+          "ok": true,
+          "evidence": {
+            "exit": 0
+          }
+        }
+      ]
+    }
+  ]
+}

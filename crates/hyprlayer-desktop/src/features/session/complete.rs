@@ -1,0 +1,313 @@
+//! Ports of `ComposerAutocomplete.tsx`'s triggers and filters and `prompts.ts`'s custom prompt
+//! matching, so the composer offers what the webview's does. GPUI-free.
+
+use std::sync::LazyLock;
+
+use hyprlayer_core::settings::CustomPrompt;
+use hyprlayer_core::skills::{SlashCommand, SlashKind};
+use hyprlayer_core::Harness;
+use hyprlayer_server::rpc::PromptContext;
+use regex::Regex;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerKind {
+    Command,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trigger {
+    pub kind: TriggerKind,
+    /// Byte offset of the sigil.
+    pub start: usize,
+    pub query: String,
+}
+
+impl Trigger {
+    pub fn key(&self) -> String {
+        format!("{:?}:{}:{}", self.kind, self.start, self.query)
+    }
+}
+
+/// The `/` or `@` token the caret (a byte offset) ends.
+pub fn detect_trigger(text: &str, caret: usize) -> Option<Trigger> {
+    let caret = caret.min(text.len());
+    let before = text.get(..caret)?;
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let token = &before[start..];
+    let kind = match token.chars().next()? {
+        '/' => TriggerKind::Command,
+        '@' => TriggerKind::File,
+        _ => return None,
+    };
+    Some(Trigger {
+        kind,
+        start,
+        query: token[1..].to_string(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub value: String,
+    pub label: String,
+    pub detail: String,
+    pub badge: Option<&'static str>,
+    pub sigil: String,
+}
+
+/// Prefix matches first, then substring matches, each in list order.
+pub fn filter_commands<'a>(all: &'a [Command], query: &str) -> Vec<&'a Command> {
+    let q = query.to_lowercase();
+    if q.is_empty() {
+        return all.iter().collect();
+    }
+    let (mut prefix, mut substr) = (Vec::new(), Vec::new());
+    for c in all {
+        let name = c.name.to_lowercase();
+        if name.starts_with(&q) {
+            prefix.push(c);
+        } else if name.contains(&q) {
+            substr.push(c);
+        }
+    }
+    prefix.extend(substr);
+    prefix
+}
+
+/// A slash command or an offered custom prompt, as the dropdown lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    pub name: String,
+    pub description: String,
+    pub prompt: bool,
+    pub skill: bool,
+}
+
+pub fn skill_sigil(harness: Option<Harness>, model: Option<&str>) -> &'static str {
+    match harness {
+        None | Some(Harness::Claude) => "/",
+        Some(Harness::Opencode) if model.is_some_and(is_claude_family) => "/",
+        _ => "$",
+    }
+}
+
+fn is_claude_family(model: &str) -> bool {
+    let id = model.to_lowercase();
+    id.starts_with("anthropic/") || id.contains("claude")
+}
+
+pub fn resolves_in_harness(command: &SlashCommand, harness: Option<Harness>) -> bool {
+    // The server's orchestration plugin reaches claude and codex launches only.
+    if command.source == "agent-control" {
+        return matches!(harness, None | Some(Harness::Claude | Harness::Codex));
+    }
+    harness != Some(Harness::Codex) || matches!(command.kind, SlashKind::Skill)
+}
+
+pub fn prompt_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            slug.push(c);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_matches('-').to_string()
+}
+
+pub fn effective_body<'a>(prompt: &'a CustomPrompt, project: &str) -> &'a str {
+    prompt
+        .overrides
+        .get(project)
+        .map_or(prompt.body.as_str(), String::as_str)
+}
+
+/// `offeredPrompts`: runnable prompts by slug, skipping a name the harness already takes.
+pub fn offered<'a>(
+    prompts: &'a [CustomPrompt],
+    project: &str,
+    taken: &[SlashCommand],
+) -> Vec<(String, &'a CustomPrompt)> {
+    let mut out: Vec<(String, &CustomPrompt)> = Vec::new();
+    for p in prompts {
+        let slug = prompt_slug(&p.name);
+        if slug.is_empty()
+            || taken.iter().any(|c| c.name == slug)
+            || out.iter().any(|(s, _)| *s == slug)
+            || effective_body(p, project).trim().is_empty()
+        {
+            continue;
+        }
+        out.push((slug, p));
+    }
+    out
+}
+
+/// Offered prompts first, then the harness's commands.
+pub fn commands(
+    offered: &[(String, &CustomPrompt)],
+    project: &str,
+    slash: &[SlashCommand],
+    harness: Option<Harness>,
+) -> Vec<Command> {
+    let prompts = offered.iter().map(|(slug, p)| Command {
+        name: slug.clone(),
+        description: effective_body(p, project)
+            .split('\n')
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        prompt: true,
+        skill: true,
+    });
+    let slash = slash
+        .iter()
+        .filter(|c| resolves_in_harness(c, harness))
+        .map(|c| Command {
+            name: c.name.clone(),
+            description: c.description.clone(),
+            prompt: false,
+            skill: matches!(c.kind, SlashKind::Skill),
+        });
+    prompts.chain(slash).collect()
+}
+
+static COMPOSER_PROMPT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/([a-z0-9-]+)(?:\s+([\s\S]*))?$").expect("a valid pattern"));
+
+/// `matchComposerPrompt`: an offered prompt the draft runs, and what was typed after it.
+pub fn match_prompt<'a>(
+    draft: &str,
+    offered: &[(String, &'a CustomPrompt)],
+) -> Option<(&'a CustomPrompt, String)> {
+    let m = COMPOSER_PROMPT.captures(draft.trim())?;
+    let prompt = offered.iter().find(|(s, _)| s == &m[1])?.1;
+    let typed = m.get(2).map_or("", |t| t.as_str()).trim().to_string();
+    Some((prompt, typed))
+}
+
+static INPUT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{\{input(?::([^}]*))?\}\}").expect("a valid pattern"));
+
+/// `promptInputs`: each distinct `{{input}}` token with its label.
+pub fn prompt_inputs(body: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for m in INPUT.captures_iter(body) {
+        let token = m[0].to_string();
+        if out.iter().any(|(t, _)| *t == token) {
+            continue;
+        }
+        let label = m.get(1).map_or("", |l| l.as_str()).trim().to_string();
+        out.push((token, label));
+    }
+    out
+}
+
+/// `pendingComposerArg`: the label of the one argument a typed-less prompt still needs.
+pub fn pending_arg(prompt: &CustomPrompt, typed: &str, project: &str) -> Option<String> {
+    if !typed.is_empty() {
+        return None;
+    }
+    let inputs = prompt_inputs(effective_body(prompt, project));
+    (inputs.len() == 1).then(|| {
+        let label = &inputs[0].1;
+        if label.is_empty() {
+            "argument".into()
+        } else {
+            label.clone()
+        }
+    })
+}
+
+const VARS: [&str; 5] = [
+    "{{branch}}",
+    "{{base_branch}}",
+    "{{changed_files}}",
+    "{{diff}}",
+    "{{last_commit}}",
+];
+
+pub fn has_vars(body: &str) -> bool {
+    VARS.iter().any(|v| body.contains(v))
+}
+
+/// `substituteTokens`: one left-to-right pass, so a value is never substituted again.
+fn substitute(body: &str, pairs: &[(String, String)]) -> String {
+    let (mut out, mut rest) = (String::new(), body);
+    loop {
+        let next = pairs
+            .iter()
+            .filter_map(|(token, value)| rest.find(token.as_str()).map(|i| (i, token, value)))
+            .min_by_key(|(i, _, _)| *i);
+        let Some((i, token, value)) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..i]);
+        out.push_str(value);
+        rest = &rest[i + token.len()..];
+    }
+}
+
+const TITLE_ARG_MAX: usize = 60;
+
+pub struct Resolved {
+    pub text: String,
+    pub title: String,
+}
+
+/// `resolveCustomPrompt` for a prompt with at most one argument, typed after its name.
+pub fn resolve(
+    prompt: &CustomPrompt,
+    typed: &str,
+    project: &str,
+    ctx: Option<&PromptContext>,
+) -> Resolved {
+    let body = effective_body(prompt, project);
+    let inputs = prompt_inputs(body);
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if let Some(ctx) = ctx {
+        let values = [
+            &ctx.branch,
+            &ctx.base_branch,
+            &ctx.changed_files,
+            &ctx.diff,
+            &ctx.last_commit,
+        ];
+        pairs.extend(
+            VARS.iter()
+                .zip(values)
+                .map(|(t, v)| (t.to_string(), v.clone())),
+        );
+    }
+    for (i, (token, _)) in inputs.iter().enumerate() {
+        let value = if i == 0 { typed } else { "" };
+        pairs.push((token.clone(), value.to_string()));
+    }
+    let resolved = substitute(body, &pairs);
+    let text = if inputs.is_empty() && !typed.is_empty() {
+        format!("{resolved}\n\n{typed}")
+    } else {
+        resolved
+    };
+    let name = if prompt.name.is_empty() {
+        "Prompt"
+    } else {
+        prompt.name.as_str()
+    };
+    let title = if typed.is_empty() {
+        name.to_string()
+    } else if typed.chars().count() > TITLE_ARG_MAX {
+        let short: String = typed.chars().take(TITLE_ARG_MAX - 1).collect();
+        format!("{name}: {short}…")
+    } else {
+        format!("{name}: {typed}")
+    };
+    Resolved { text, title }
+}

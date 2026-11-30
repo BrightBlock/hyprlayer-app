@@ -371,6 +371,16 @@ impl Navigation {
         Some((id, self.state.tabs.get(id)?))
     }
 
+    /// `isSessionVisible`'s tab half: the workstream is shown and the tab is a pane's active one.
+    pub fn shows(&self, workstream: &str, tab: u32) -> bool {
+        self.route.item() == Some(workstream)
+            && self
+                .state
+                .tabs
+                .get(workstream)
+                .is_some_and(|t| t.active.values().any(|id| *id == tab))
+    }
+
     fn with_tabs(
         &mut self,
         cx: &mut Context<Self>,
@@ -645,15 +655,31 @@ impl Navigation {
         });
     }
 
-    fn on_archive_tab(&mut self, _: &TabArchive, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_archive_tab(&mut self, _: &TabArchive, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .current_tabs()
+            .and_then(|(_, t)| t.active_tab())
+            .cloned()
+        else {
+            return;
+        };
+        let working = self.active_view().is_some_and(|view| {
+            kinds::get(&tab.spec.kind, cx).is_some_and(|kind| kind.working(&view, cx))
+        });
+        if working {
+            self.stop_agent_dialog(tab.id, tab.spec.title, window, cx);
+        } else {
+            self.archive_tab(tab.id, cx);
+        }
+    }
+
+    pub fn archive_tab(&mut self, id: u32, cx: &mut Context<Self>) {
         self.with_tabs(cx, |t, closed| {
-            let Some(id) = t.active_tab().map(|tab| tab.id) else {
+            let Some(tab) = t.tabs.iter().find(|tab| tab.id == id) else {
                 return false;
             };
             // Viewer and terminal tabs close; only agent tabs are kept to reopen.
-            let agent = t
-                .active_tab()
-                .is_some_and(|tab| tab.spec.kind == crate::tabs::tree::SESSION);
+            let agent = tab.spec.kind == crate::tabs::tree::SESSION;
             let taken = if agent { t.archive(id) } else { t.close(id) };
             closed.extend(taken.clone());
             taken.is_some()
@@ -823,8 +849,10 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_tab_changes(cx);
-        if self.route.item().is_none() {
-            self.shown = None;
+        // Leaving the tabs' page hides the focused tab, whose focus no chord would reach.
+        if self.route.item().is_none() && self.shown.take().is_some() {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
         if window.focused(cx).is_none() {
             let focus = self.focus.clone();
