@@ -537,6 +537,7 @@ fn specimen_rows() -> Value {
 }
 
 pub fn specimen(t: Tokens) -> gpui::AnyElement {
+    use gpui::prelude::FluentBuilder as _;
     use gpui::{IntoElement as _, ParentElement as _, Styled as _};
     gpui::div()
         .size_full()
@@ -544,12 +545,12 @@ pub fn specimen(t: Tokens) -> gpui::AnyElement {
         .bg(t.surface)
         .text_color(t.ink)
         .children(SPECIMEN.iter().map(|&(token, weight, tabular, text)| {
-            let row = gpui::div().whitespace_nowrap().typed(token);
-            let row = match weight {
-                Some(w) => row.font_weight(gpui::FontWeight(w)),
-                None => row,
-            };
-            if tabular { row.tabular() } else { row }.child(text)
+            gpui::div()
+                .whitespace_nowrap()
+                .typed(token)
+                .when_some(weight, |row, w| row.font_weight(gpui::FontWeight(w)))
+                .when(tabular, |row| row.tabular())
+                .child(text)
         }))
         .into_any_element()
 }
@@ -578,8 +579,11 @@ fn fonts(cx: &App) -> Value {
             })
         })
         .collect();
-    let mut families = ts.all_font_names();
-    families.retain(|f| f.starts_with("Hyprlayer "));
+    let families: Vec<String> = ts
+        .all_font_names()
+        .into_iter()
+        .filter(|f| f.starts_with("Hyprlayer "))
+        .collect();
     json!({ "ok": true, "families": families, "tokens": tokens })
 }
 
