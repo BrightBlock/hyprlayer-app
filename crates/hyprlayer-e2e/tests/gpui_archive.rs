@@ -146,6 +146,11 @@ fn gpui_archive() {
                 .map(|a| a.item.worktree_path)
         })
         .unwrap_or(moved_path);
+    // An empty or relative path would squat the test's working directory.
+    assert!(
+        std::path::Path::new(&moved_path).is_absolute(),
+        "the archived worktree path is absolute: {moved_path:?}"
+    );
     std::fs::create_dir_all(&moved_path).expect("squat the old worktree path");
     std::fs::write(
         std::path::Path::new(&moved_path).join("squatter.txt"),
