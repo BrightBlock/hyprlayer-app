@@ -17,7 +17,9 @@ use hyprlayer_core::docs::frontmatter::{FmPatch, FmValue};
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalTarget, StartGoalRequest};
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_models::{Goal, GoalCheck, GoalSource, GoalSpec, GoalStatus, SessionState, Stage};
+use hyprlayer_models::{
+    Goal, GoalCheck, GoalDetail, GoalSource, GoalSpec, GoalStatus, SessionState, Stage,
+};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::button::{button, Variant};
@@ -35,6 +37,7 @@ use super::tracker::{
 use super::widgets::{chip, error_note, segment, segmented, task_box};
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::goals::checks::{command_outcomes, criterion_outcome, CommandOutcome};
 use crate::features::goals::sheet::Unit;
 use crate::features::goals::{
     harness_label, permission_label, stage_permission, GoalRequest, Launch, StartRequest, Target,
@@ -120,6 +123,7 @@ struct Until {
 }
 
 type DocQuery = Entity<Query<String, Document>>;
+type GoalQuery = Entity<Query<String, GoalDetail>>;
 
 pub struct PlanView {
     services: Services,
@@ -129,10 +133,12 @@ pub struct PlanView {
     goals: Entity<Query<String, Vec<Goal>>>,
     settings: Entity<Query<(), AppSettings>>,
     plan: Option<PlanDoc>,
-    parsed_at: Option<u64>,
+    parsed: Option<u64>,
     titled: Option<String>,
     build: Build,
     until: Option<Until>,
+    /// The live goal's detail, for each check's last outcome.
+    goal: Option<(String, GoalQuery, Subscription)>,
     /// Phases flipped from their default, reset when the current phase moves.
     flipped: BTreeSet<String>,
     epoch: Option<(Mode, Option<usize>)>,
@@ -298,7 +304,11 @@ impl PlanView {
         );
         let subscriptions = vec![
             cx.observe(&doc, |this, _, cx| this.reparse(cx)),
-            cx.observe(&goals, |_, _, cx| cx.notify()),
+            // Not from render: a plan tab behind another still follows its goal.
+            cx.observe(&goals, |this, _, cx| {
+                this.follow_goal(cx);
+                cx.notify();
+            }),
             cx.observe(&settings, |_, _, cx| cx.notify()),
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
             cx.observe(&services.sessions, |_, _, cx| cx.notify()),
@@ -311,10 +321,11 @@ impl PlanView {
             goals,
             settings,
             plan: None,
-            parsed_at: None,
+            parsed: None,
             titled: None,
             build: Build::Once,
             until: None,
+            goal: None,
             flipped: BTreeSet::new(),
             epoch: None,
             completed_flipped: false,
@@ -327,21 +338,14 @@ impl PlanView {
         }
     }
 
-    /// Once per read, so a render never parses.
+    /// Once per distinct content, so a render never parses.
     fn reparse(&mut self, cx: &mut Context<Self>) {
-        let parsed = {
-            let query = self.doc.read(cx);
-            let fetches = query.fetches();
-            (self.parsed_at != Some(fetches))
-                .then(|| {
-                    query
-                        .last()
-                        .map(|d| (fetches, doc::parse(&d.content, &self.path)))
-                })
-                .flatten()
-        };
-        if let Some((fetches, plan)) = parsed {
-            self.parsed_at = Some(fetches);
+        let parsed = self.doc.read(cx).last().and_then(|d| {
+            let stamp = doc::stamp(&d.content);
+            (self.parsed != Some(stamp)).then(|| (stamp, doc::parse(&d.content, &self.path)))
+        });
+        if let Some((stamp, plan)) = parsed {
+            self.parsed = Some(stamp);
             if self.titled.as_deref() != Some(plan.title.as_str()) {
                 self.titled = Some(plan.title.clone());
                 let update = TabUpdate {
@@ -391,6 +395,11 @@ impl PlanView {
             .map(|p| tracker::track(p, self.signal(cx)))
     }
 
+    /// One build at a time, whichever button started it.
+    fn building(&self) -> bool {
+        self.approving || self.starting
+    }
+
     fn launch(&self, cx: &App) -> Launch {
         Launch::from_settings(self.settings.read(cx).last())
     }
@@ -400,6 +409,32 @@ impl PlanView {
             matches!(g.status, GoalStatus::Running | GoalStatus::Paused)
                 && g.source_ref.as_deref() == Some(self.path.as_str())
         })
+    }
+
+    /// The detail follows the plan's live goal, and goes with it.
+    fn follow_goal(&mut self, cx: &mut Context<Self>) {
+        let live = self.live_goal(cx).map(|g| g.id.clone());
+        if self.goal.as_ref().map(|(id, _, _)| id) == live.as_ref() {
+            return;
+        }
+        self.goal = live.map(|id| {
+            let query = self.services.query(
+                id.clone(),
+                &[Topic::Goals],
+                fetch(|c: Arc<RpcClient>, id: String| async move { c.get_goal(id).await }),
+                cx,
+            );
+            let observed = cx.observe(&query, |_, _, cx| cx.notify());
+            (id, query, observed)
+        });
+    }
+
+    fn outcomes(&self, cx: &App) -> Vec<CommandOutcome> {
+        self.goal
+            .as_ref()
+            .and_then(|(_, q, _)| q.read(cx).last())
+            .map(command_outcomes)
+            .unwrap_or_default()
     }
 
     fn open_tab(&self, spec: TabSpec, cx: &mut App) {
@@ -422,7 +457,7 @@ impl PlanView {
     /// `approvePlan` for a thoughts doc: starts the implement session with the plan attached,
     /// and only once it launched marks a draft active.
     fn approve(&mut self, cx: &mut Context<Self>) {
-        if self.approving {
+        if self.building() || self.settings.read(cx).last().is_none() {
             return;
         }
         self.approving = true;
@@ -479,7 +514,7 @@ impl PlanView {
 
     /// `approvePlanUntilMet`: the derived goal starts its own implement session.
     fn approve_until(&mut self, spec: GoalSpec, cx: &mut Context<Self>) {
-        if self.starting {
+        if self.building() {
             return;
         }
         self.starting = true;
@@ -720,6 +755,7 @@ impl PlanView {
         phase: &TrackedPhase,
         tracked: &Tracked,
         action: Option<AnyElement>,
+        outcomes: &[CommandOutcome],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -790,6 +826,14 @@ impl PlanView {
                 }
                 for row in rows {
                     let done = row.state == TaskState::Done;
+                    let outcome = match row.kind {
+                        RowKind::Check(group) => criterion_outcome(
+                            &row.title,
+                            group == Some(CheckGroup::Manual),
+                            outcomes,
+                        ),
+                        RowKind::Task => None,
+                    };
                     group = group.child(
                         div()
                             .flex()
@@ -804,7 +848,8 @@ impl PlanView {
                                     .text_color(if done { t.ink_4 } else { t.ink_2 })
                                     .when(done && tracking, |el| el.line_through())
                                     .child(row.title.clone()),
-                            ),
+                            )
+                            .children(outcome.map(|o| outcome_tag(o, cx))),
                     );
                 }
                 body = body.child(group);
@@ -899,7 +944,7 @@ impl PlanView {
             );
         }
         for (i, phase) in tracked.phases.iter().enumerate() {
-            col = col.child(self.render_phase(i, phase, tracked, None, cx));
+            col = col.child(self.render_phase(i, phase, tracked, None, &[], cx));
         }
         col.into_any_element()
     }
@@ -994,6 +1039,7 @@ impl PlanView {
         }
 
         let actions = self.phase_actions(tracked, cx);
+        let outcomes = self.outcomes(cx);
         let current = tracked.current_phase.unwrap_or(1) - 1;
         let open: Vec<usize> = (0..tracked.phases.len())
             .filter(|i| tracked.phases[*i].state != PhaseState::Done)
@@ -1017,7 +1063,7 @@ impl PlanView {
         for i in remaining.iter().copied() {
             let phase = &tracked.phases[i];
             let action = actions.then(|| self.phase_action(phase, tracked, cx));
-            phases = phases.child(self.render_phase(i, phase, tracked, action, cx));
+            phases = phases.child(self.render_phase(i, phase, tracked, action, &outcomes, cx));
         }
         if !completed.is_empty() {
             let collapsed = !remaining.is_empty() != self.completed_flipped;
@@ -1057,8 +1103,14 @@ impl PlanView {
                 ));
             if !collapsed {
                 for i in completed {
-                    section =
-                        section.child(self.render_phase(i, &tracked.phases[i], tracked, None, cx));
+                    section = section.child(self.render_phase(
+                        i,
+                        &tracked.phases[i],
+                        tracked,
+                        None,
+                        &outcomes,
+                        cx,
+                    ));
                 }
             }
             phases = phases.child(section);
@@ -1190,8 +1242,9 @@ impl PlanView {
             Approval::Ready => None,
             Approval::Blocked(reason) => Some(reason),
         };
-        let busy = self.approving;
-        let label = if busy {
+        // Settings name the harness; until they land, a launch would fall back to Claude.
+        let busy = self.building() || self.settings.read(cx).last().is_none();
+        let label = if self.approving {
             "Approving…"
         } else {
             "Approve & build"
@@ -1470,10 +1523,9 @@ impl PlanView {
             None => change.opacity(0.5),
         };
 
-        let starting = self.starting;
         let go = button(
             "plan-approve-until",
-            if starting {
+            if self.starting {
                 "Starting…"
             } else {
                 "Approve & build until met"
@@ -1481,7 +1533,7 @@ impl PlanView {
             Variant::Primary,
             cx,
         );
-        let go = match (&spec, starting) {
+        let go = match (&spec, self.building()) {
             (Some(spec), false) => {
                 let spec = spec.clone();
                 go.on_click(cx.listener(move |this, _, _, cx| this.approve_until(spec.clone(), cx)))
@@ -1544,6 +1596,7 @@ impl PlanView {
             Mode::Draft => approval(self.indexed(cx), plan.status.as_deref(), self.signal(cx)),
             Mode::Tracking => Approval::Hidden,
         };
+        let outcomes = self.outcomes(cx);
         let phases: Vec<Value> = tracked
             .phases
             .iter()
@@ -1555,6 +1608,11 @@ impl PlanView {
                     "state": p.state.as_str(),
                     "collapsed": self.phase_collapsed(i, p, &tracked),
                     "rows": p.rows.iter().map(|r| json!({
+                        "outcome": match r.kind {
+                            RowKind::Check(group) => criterion_outcome(&r.title, group == Some(CheckGroup::Manual), &outcomes)
+                                .map(|o| o.outcome.as_str()),
+                            RowKind::Task => None,
+                        },
                         "key": r.key,
                         "title": r.title,
                         "state": r.state.as_str(),
@@ -1620,6 +1678,26 @@ impl PlanView {
             "error": self.error.as_ref().map(|e| e.message.clone()),
         })
     }
+}
+
+fn outcome_tag(outcome: &CommandOutcome, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    let pass = outcome.outcome == hyprlayer_models::GoalCheckOutcome::Pass;
+    let text = match (pass, outcome.exit_code) {
+        (true, _) => "passed".to_string(),
+        (false, Some(code)) => format!("exit {code}"),
+        (false, None) => outcome.outcome.as_str().to_string(),
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .typed(Type::Meta)
+        .text_color(if pass { t.ok } else { t.bad_ink })
+        .child(icon(if pass { Key::Check } else { Key::Warning }, Size::Xs))
+        .child(text)
+        .into_any_element()
 }
 
 /// Tasks first and unlabeled, then each run of checks under its group's label.

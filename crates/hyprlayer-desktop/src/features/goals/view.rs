@@ -136,7 +136,7 @@ pub struct GoalView {
     source: Source,
     plan_doc: Option<(String, DocQuery, Subscription)>,
     plan: Option<PlanDoc>,
-    plan_read: Option<u64>,
+    plan_parsed: Option<u64>,
     spec: Option<GoalSpec>,
     form: Option<GoalForm>,
     page: Option<Page>,
@@ -197,7 +197,7 @@ impl GoalView {
             source,
             plan_doc: None,
             plan: None,
-            plan_read: None,
+            plan_parsed: None,
             spec: None,
             form: None,
             page: None,
@@ -321,18 +321,12 @@ impl GoalView {
 
     fn reparse(&mut self, cx: &mut Context<Self>) {
         let parsed = self.plan_doc.as_ref().and_then(|(path, query, _)| {
-            let query = query.read(cx);
-            let fetches = query.fetches();
-            (self.plan_read != Some(fetches))
-                .then(|| {
-                    query
-                        .last()
-                        .map(|d| (fetches, doc::parse(&d.content, path)))
-                })
-                .flatten()
+            let d = query.read(cx).last()?;
+            let stamp = doc::stamp(&d.content);
+            (self.plan_parsed != Some(stamp)).then(|| (stamp, doc::parse(&d.content, path)))
         });
-        if let Some((fetches, plan)) = parsed {
-            self.plan_read = Some(fetches);
+        if let Some((stamp, plan)) = parsed {
+            self.plan_parsed = Some(stamp);
             self.plan = Some(plan);
         }
         cx.notify();

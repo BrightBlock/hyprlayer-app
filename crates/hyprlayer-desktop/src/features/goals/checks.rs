@@ -3,7 +3,9 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use hyprlayer_models::{GoalCheck, GoalEndReason};
+use hyprlayer_models::{
+    GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalDetail, GoalEndReason,
+};
 
 /// The plan phases that list a check; the first one owns it.
 pub fn check_phases(check: &GoalCheck) -> Vec<&str> {
@@ -100,4 +102,72 @@ pub fn hit_limit(reason: Option<GoalEndReason>) -> Option<LimitField> {
         GoalEndReason::TimeLimit => Some(LimitField::Time),
         _ => None,
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandOutcome {
+    pub command: String,
+    pub outcome: GoalCheckOutcome,
+    pub exit_code: Option<i32>,
+}
+
+/// Results carry a label, not the command: the runner emits one per command check, in check
+/// order. An explicit label that no longer matches means the checks were edited since that run.
+fn command_results(checks: &[GoalCheck], results: &[GoalCheckResult]) -> Vec<CommandOutcome> {
+    let commands: Vec<(&String, Option<&str>)> = checks
+        .iter()
+        .filter_map(|c| match c {
+            GoalCheck::Command { command, label, .. } => Some((command, label.as_deref())),
+            _ => None,
+        })
+        .collect();
+    results
+        .iter()
+        .filter(|r| r.kind == GoalCheckKind::Command)
+        .enumerate()
+        .filter_map(|(i, result)| {
+            let (command, label) = commands.get(i)?;
+            let label = label.map(str::trim).filter(|l| !l.is_empty());
+            if label.is_some_and(|l| l != result.label) {
+                return None;
+            }
+            Some(CommandOutcome {
+                command: (*command).clone(),
+                outcome: result.outcome,
+                exit_code: result.exit_code,
+            })
+        })
+        .collect()
+}
+
+/// The newest outcome of each command, over every finished iteration.
+pub fn command_outcomes(detail: &GoalDetail) -> Vec<CommandOutcome> {
+    let mut newest: Vec<CommandOutcome> = Vec::new();
+    for iteration in &detail.iterations {
+        for outcome in command_results(&detail.goal.checks, &iteration.results) {
+            match newest.iter_mut().find(|o| o.command == outcome.command) {
+                Some(kept) => *kept = outcome,
+                None => newest.push(outcome),
+            }
+        }
+    }
+    newest
+}
+
+/// The longest command the title holds, so `pnpm test:e2e` never reads `pnpm test`'s outcome.
+pub fn criterion_outcome<'a>(
+    title: &str,
+    manual: bool,
+    outcomes: &'a [CommandOutcome],
+) -> Option<&'a CommandOutcome> {
+    if manual {
+        return None;
+    }
+    outcomes
+        .iter()
+        .filter(|o| !o.command.is_empty() && title.contains(o.command.as_str()))
+        .fold(None, |best: Option<&CommandOutcome>, o| match best {
+            Some(b) if b.command.len() >= o.command.len() => Some(b),
+            _ => Some(o),
+        })
 }

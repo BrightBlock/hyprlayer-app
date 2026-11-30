@@ -86,6 +86,14 @@ static FM_TITLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^title:\s*(.*)$"));
 static FM_STATUS: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^status:\s*(.*)$"));
 static FM_AUTHOR: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^author:\s*(.*)$"));
 
+/// What a parse is keyed on: a re-read of unchanged bytes is not parsed again.
+pub fn stamp(content: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    content.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn is_draft(status: Option<&str>) -> bool {
     status.is_none_or(|s| s.is_empty() || s.to_lowercase() == "draft")
 }
