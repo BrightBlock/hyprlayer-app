@@ -261,6 +261,20 @@ async fn lead_stage_spawn() {
     let id = text(&parsed(&spawned), "/sessionId");
     j.alias(&id, "$CHILD_PLAN_DEFAULT");
     let launch = first_launch(&sandbox, &id).await;
+    let engine_spawn = mcp
+        .call(
+            "spawn_agent",
+            json!({
+                "prompt": "E2E_ENGINE_PLAN_DEFAULT",
+                "stage": "plan",
+                "terminal_engine": "claude-code",
+                "workstream_id": ws,
+            }),
+        )
+        .await;
+    let term = text(&parsed(&engine_spawn), "/terminalId");
+    j.alias(&term, "$ENGINE_PLAN_DEFAULT");
+    let engine = pty_plan_launch(&sandbox, &term, refusal(&engine_spawn)).await;
     let up = refusal(
         &mcp.call(
             "spawn_agent",
@@ -275,14 +289,18 @@ async fn lead_stage_spawn() {
         .await,
     );
     j.guard(
-        "the plan child launches in default, not plan's own acceptEdits, and an acceptEdits ask is refused",
+        "the plan child, in a session or claude-code, launches in default, not plan's own acceptEdits, and an acceptEdits ask is refused",
         refusal(&spawned) == "ok"
             && flag(&launch, "--permission-mode") == "default"
+            && engine["spawn"] == json!("ok")
+            && engine["opened"] == json!(true)
+            && engine["permissionMode"] == json!(["default"])
             && up.starts_with("agent_control_denied: ")
             && up.contains("above this agent's own default"),
         json!({
             "spawn": refusal(&spawned),
             "permissionMode": flag(&launch, "--permission-mode"),
+            "engine": engine,
             "acceptEdits": up,
         }),
     );

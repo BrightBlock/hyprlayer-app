@@ -713,9 +713,9 @@ Lead sessions). Both RPCs are closed to agents. `ProjectService::remove` archive
 when it holds a Lead session and no other workstream is active.
 
 PTY agents: `spawn_pty_agent(&AgentIdentity, SpawnPtyAgentRequest) -> PtyAgent` refuses an
-engine id that is neither configured nor builtin, runs the
-spawn checks (bypass only from a bypass caller), launches through `launch_agent` at 120×32,
-sends `UiRequested { OpenTerminalTab }`, and pastes an optional first prompt once the TUI is
+engine id that is neither configured nor builtin, or a stage other than General on an engine
+other than claude-code, runs the spawn checks for its stage (bypass only from a bypass caller), launches through `launch_agent` at 120×32,
+sends `UiRequested { OpenTerminalTab }`, and pastes an optional first prompt, opening on the stage's command, once the TUI is
 ready (its first idle when hooked, 3 s of quiet otherwise). `send_pty_message(&AgentIdentity,
 &str, &str)` pastes a headed message into a descendant PTY agent as a bracketed paste, then
 Enter 100 ms later; it counts a hop, never a human turn, and refuses while the target is

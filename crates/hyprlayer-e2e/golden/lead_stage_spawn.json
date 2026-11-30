@@ -179,10 +179,21 @@
         {
           "evidence": {
             "acceptEdits": "agent_control_denied: agent control refused this: a child cannot run in accept-edits mode, above this agent's own default",
+            "engine": {
+              "disallowedTools": [
+                "Bash(git push:*)",
+                "EnterPlanMode"
+              ],
+              "opened": true,
+              "permissionMode": [
+                "default"
+              ],
+              "spawn": "ok"
+            },
             "permissionMode": "default",
             "spawn": "ok"
           },
-          "guard": "the plan child launches in default, not plan's own acceptEdits, and an acceptEdits ask is refused",
+          "guard": "the plan child, in a session or claude-code, launches in default, not plan's own acceptEdits, and an acceptEdits ask is refused",
           "ok": true
         }
       ],
