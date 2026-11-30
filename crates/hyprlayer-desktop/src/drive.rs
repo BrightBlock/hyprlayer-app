@@ -1,15 +1,17 @@
 //! The debug-only drive bridge: newline JSON over a Unix socket or a named pipe so a script can
-//! find, click and key tracked elements, read the state dump, capture the window and post a
-//! notification. Each line is `{"op": …}`; each answer is one line with `"ok"`. Ops are listed in
-//! `answer`. Release builds have it only with the `drive-bridge` feature.
+//! find, click and key tracked elements, type into and paste into the composer, read the state
+//! dump, capture the window and post a notification. Each line is `{"op": …}`; each answer is one
+//! line with `"ok"`. Ops are listed in `answer`. Release builds have it only with the
+//! `drive-bridge` feature.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Window,
+    AnyWindowHandle, App, ClipboardEntry, ClipboardItem, Entity, Image, ImageFormat, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem,
+    PlatformInput, Window,
 };
 use hyprlayer_ui::track::Tracker;
 use serde_json::{json, Value};
@@ -283,6 +285,65 @@ fn answer(
                 .is_ok();
             json!({ "ok": done })
         }
+        "type" => {
+            let text = text(request, "text").unwrap_or_default().to_string();
+            match composer(desktop, cx) {
+                Some(composer) => {
+                    let typed = window
+                        .update(cx, |_, window, cx| {
+                            composer.update(cx, |c, cx| c.type_text(&text, window, cx))
+                        })
+                        .is_ok();
+                    json!({ "ok": typed })
+                }
+                None => failed("no session is open"),
+            }
+        }
+        // What cmd/ctrl-V does in the composer: images and files attach, text is typed.
+        "paste" => {
+            let Some(composer) = composer(desktop, cx) else {
+                return Answer::Now(failed("no session is open"));
+            };
+            let Some(item) = cx.read_from_clipboard() else {
+                return Answer::Now(failed("the clipboard is empty"));
+            };
+            let attached = composer.update(cx, |c, cx| c.paste(&item, cx));
+            if !attached {
+                if let Some(text) = item.text() {
+                    let _ = window.update(cx, |_, window, cx| {
+                        composer.update(cx, |c, cx| c.type_text(&text, window, cx))
+                    });
+                }
+            }
+            json!({ "ok": true, "attached": attached })
+        }
+        // Overwrites the user's clipboard: a script saves it first and puts it back after.
+        "clipboard" => {
+            if let Some(path) = text(request, "image") {
+                let format = match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+                    Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+                    Some("tif" | "tiff") => ImageFormat::Tiff,
+                    Some("gif") => ImageFormat::Gif,
+                    Some("bmp") => ImageFormat::Bmp,
+                    Some("webp") => ImageFormat::Webp,
+                    _ => ImageFormat::Png,
+                };
+                match std::fs::read(path) {
+                    Ok(bytes) => cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes))),
+                    Err(e) => return Answer::Now(failed(&format!("{path}: {e}"))),
+                }
+            } else if let Some(set) = text(request, "text") {
+                cx.write_to_clipboard(ClipboardItem::new_string(set.to_string()));
+            }
+            let item = cx.read_from_clipboard();
+            let images = item.as_ref().map_or(0, |i| {
+                i.entries()
+                    .iter()
+                    .filter(|e| matches!(e, ClipboardEntry::Image(_)))
+                    .count()
+            });
+            json!({ "ok": true, "text": item.and_then(|i| i.text()), "images": images })
+        }
         "resize" => {
             let n = |key: &str| request.get(key).and_then(Value::as_f64).map(|v| gpui::px(v as f32));
             let (Some(w), Some(h)) = (n("width"), n("height")) else {
@@ -292,12 +353,6 @@ fn answer(
                 .update(cx, |_, window, _| window.resize(gpui::size(w, h)))
                 .is_ok();
             json!({ "ok": done })
-        }
-        "clipboard" => {
-            if let Some(text) = text(request, "text") {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
-            }
-            json!({ "ok": true, "text": cx.read_from_clipboard().and_then(|c| c.text()) })
         }
         // Answers first: quitting now would close the socket before the reply is written.
         "quit" => {
@@ -311,7 +366,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
         )),
     })
 }
@@ -636,4 +691,12 @@ async fn compositor_key(keystroke: String, focus: bool) -> Value {
     done["dispatched"] = json!(lua);
     done["focus"] = focused;
     done
+}
+
+fn composer(
+    desktop: &Entity<Desktop>,
+    cx: &App,
+) -> Option<Entity<crate::features::session::composer::Composer>> {
+    let view = desktop.read(cx).session_tab(cx)?.read(cx).view.clone()?;
+    Some(view.read(cx).composer.clone())
 }

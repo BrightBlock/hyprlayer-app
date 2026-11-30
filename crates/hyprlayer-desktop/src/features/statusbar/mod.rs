@@ -302,6 +302,8 @@ impl Navigation {
                 )
                 .gap(px(6.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    // `go` leaves it open when the row's workstream is already shown.
+                    this.sessions_open = false;
                     this.go(crate::navigation::Route::workstream(&project, &ws), cx);
                     this.select_agent_tab(&ws, &session, &stage, cx);
                 }))

@@ -232,6 +232,44 @@ impl Navigation {
         });
     }
 
+    /// `StopAgentDialog`: archiving a working agent stops its turn.
+    pub fn stop_agent_dialog(
+        &mut self,
+        tab: u32,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let nav = cx.entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let confirm = {
+                let nav = nav.clone();
+                move |window: &mut Window, cx: &mut gpui::App| {
+                    window.close_dialog(cx);
+                    nav.update(cx, |n, cx| n.archive_tab(tab, cx));
+                }
+            };
+            sized(dialog, Size::Md)
+                .title("Stop agent?")
+                .child(
+                    div()
+                        .typed(Type::Body)
+                        .text_color(tokens(cx).ink_dim)
+                        .child(format!(
+                            "{title} is still working. Archiving it stops the current turn."
+                        )),
+                )
+                .footer(footer(
+                    |w, cx| w.close_dialog(cx),
+                    "stop-archive-confirm",
+                    "Stop and archive",
+                    Variant::Danger,
+                    confirm,
+                    cx,
+                ))
+        });
+    }
+
     pub fn archive_workstream(
         &mut self,
         id: &str,

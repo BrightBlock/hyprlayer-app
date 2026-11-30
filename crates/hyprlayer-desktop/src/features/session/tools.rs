@@ -1,0 +1,635 @@
+//! Port of `toolDisplay.ts`'s naming and summaries: how a tool call reads collapsed, as Claude
+//! Code's own transcript writes it. GPUI-free.
+
+use std::sync::LazyLock;
+
+use hyprlayer_core::Harness;
+use regex::Regex;
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+/// `ToolNaming`: the session's harness, its MCP servers and its worktree.
+#[derive(Clone, Copy, Default)]
+pub struct Naming<'a> {
+    pub harness: Option<Harness>,
+    pub mcp_servers: &'a [String],
+    pub cwd: Option<&'a str>,
+}
+
+fn codex(naming: Naming) -> bool {
+    naming.harness == Some(Harness::Codex)
+}
+
+pub fn parse_input(input: &str) -> Option<Map<String, Value>> {
+    match serde_json::from_str(input).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+/// JS `String(value)` for scalars, else empty.
+fn text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn field(obj: &Map<String, Value>, key: &str) -> String {
+    text(obj.get(key))
+}
+
+fn first_non_empty(values: impl IntoIterator<Item = String>) -> String {
+    values
+        .into_iter()
+        .find(|v| !v.is_empty())
+        .unwrap_or_default()
+}
+
+fn first_line(value: &str) -> String {
+    let trimmed = value.trim();
+    match trimmed.split_once('\n') {
+        Some((head, _)) => format!("{} …", head.trim()),
+        None => trimmed.to_string(),
+    }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+// Claude Code's own limits for the collapsed Bash header (P3s in 2.1.300).
+const COMMAND_MAX_LINES: usize = 2;
+const COMMAND_MAX_CHARS: usize = 160;
+const ARGS_MAX_CHARS: usize = 160;
+
+fn command_summary(value: &str) -> String {
+    let command = value.trim();
+    let lines: Vec<&str> = command.split('\n').take(COMMAND_MAX_LINES).collect();
+    let clipped = clip(&lines.join("\n"), COMMAND_MAX_CHARS);
+    if clipped.chars().count() < command.chars().count() {
+        format!("{}…", clipped.trim())
+    } else {
+        command.to_string()
+    }
+}
+
+fn args_summary(obj: &Map<String, Value>) -> String {
+    let text = obj
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if text.chars().count() > ARGS_MAX_CHARS {
+        format!("{}…", clip(&text, ARGS_MAX_CHARS).trim())
+    } else {
+        text
+    }
+}
+
+fn mcp_id_segment(server: &str) -> String {
+    let id: String = server
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !server.starts_with("claude.ai ") {
+        return id;
+    }
+    let mut squeezed = String::new();
+    for c in id.chars() {
+        if !(c == '_' && squeezed.ends_with('_')) {
+            squeezed.push(c);
+        }
+    }
+    squeezed.trim_matches('_').to_string()
+}
+
+fn mcp_parts(name: &str, naming: Naming) -> Option<(String, String)> {
+    let mut parts = name.split("__");
+    let (prefix, server) = (parts.next()?, parts.next()?);
+    let tool = parts.collect::<Vec<_>>().join("__");
+    if prefix != "mcp" || server.is_empty() || tool.is_empty() {
+        return None;
+    }
+    if codex(naming) {
+        return Some((server.into(), tool));
+    }
+    let named = naming
+        .mcp_servers
+        .iter()
+        .find(|s| mcp_id_segment(s) == server)
+        .cloned();
+    Some((named.unwrap_or_else(|| server.into()), tool))
+}
+
+/// Claude Code 2.1.300's `userFacingName` for its built-in tools.
+const DISPLAY_NAMES: [(&str, &str); 8] = [
+    ("Grep", "Search"),
+    ("Glob", "Search"),
+    ("Edit", "Update"),
+    ("MultiEdit", "Update"),
+    ("NotebookEdit", "Edit Notebook"),
+    ("WebFetch", "Fetch"),
+    ("WebSearch", "Web Search"),
+    ("TaskStop", "Stop Task"),
+];
+
+pub fn display_name(name: &str, naming: Naming) -> String {
+    match mcp_parts(name, naming) {
+        Some((server, tool)) if codex(naming) => format!("{server}.{tool}"),
+        Some((server, tool)) => format!("{server} - {tool} (MCP)"),
+        None => DISPLAY_NAMES
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map_or(name, |(_, v)| v)
+            .to_string(),
+    }
+}
+
+const BOOKKEEPING: [&str; 7] = [
+    "ToolSearch",
+    "ScheduleWakeup",
+    "TodoWrite",
+    "TaskCreate",
+    "TaskGet",
+    "TaskUpdate",
+    "TaskList",
+];
+
+/// Calls Claude Code leaves out of its transcript unless they fail.
+pub fn is_hidden(name: &str, failed: bool) -> bool {
+    BOOKKEEPING.contains(&name) && !failed
+}
+
+fn relative_path(path: &str, cwd: Option<&str>) -> String {
+    let Some(root) = cwd.map(|c| c.trim_end_matches(['/', '\\'])) else {
+        return path.into();
+    };
+    if root.is_empty() || !path.starts_with(root) {
+        return path.into();
+    }
+    let rest = &path[root.len()..];
+    if rest.is_empty() {
+        return ".".into();
+    }
+    match rest.strip_prefix(['/', '\\']) {
+        Some(rel) => rel.into(),
+        None => path.into(),
+    }
+}
+
+/// One shell word with its quotes removed; `None` if anything follows it.
+fn shell_word(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut i) = (String::new(), 0);
+    while i < chars.len() && !chars[i].is_whitespace() {
+        match chars[i] {
+            '\'' => {
+                let end = chars[i + 1..].iter().position(|&c| c == '\'')? + i + 1;
+                out.extend(&chars[i + 1..end]);
+                i = end + 1;
+            }
+            '"' => {
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    if chars[i] == '\\' && chars.get(i + 1).is_some_and(|c| "\"\\$`\n".contains(*c))
+                    {
+                        i += 1;
+                    }
+                    out.push(chars[i]);
+                    i += 1;
+                }
+                if i >= chars.len() {
+                    return None;
+                }
+                i += 1;
+            }
+            '\\' => {
+                if let Some(c) = chars.get(i + 1) {
+                    out.push(*c);
+                }
+                i += 2;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    let rest: String = chars.get(i..).unwrap_or_default().iter().collect();
+    rest.trim().is_empty().then_some(out)
+}
+
+// codex reports a command as one shlex-joined `bash -lc <script>` string.
+static SHELL_WRAPPER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:\S*/)?(?:ba|z)?sh\s+-l?c\s+").expect("a valid pattern"));
+
+fn shell_command(obj: &Map<String, Value>, naming: Naming) -> String {
+    let command = field(obj, "command");
+    if !codex(naming) {
+        return command;
+    }
+    SHELL_WRAPPER
+        .find(&command)
+        .and_then(|m| shell_word(&command[m.end()..]))
+        .filter(|w| !w.is_empty())
+        .unwrap_or(command)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Explore {
+    Read,
+    Search,
+    List,
+    Mcp(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    List,
+    Read,
+    Search,
+    Ignore,
+}
+
+// Claude Code's read-only command classes for collapsing Bash; codex's `sed -n`/`nl`/`cd` reads join them.
+fn command_class(name: &str) -> Option<Class> {
+    Some(match name {
+        "find" | "grep" | "rg" | "ag" | "ack" | "locate" | "which" | "whereis" => Class::Search,
+        "cat" | "head" | "tail" | "less" | "more" | "wc" | "stat" | "file" | "strings" | "jq"
+        | "awk" | "cut" | "sort" | "uniq" | "tr" | "sed" | "nl" => Class::Read,
+        "ls" | "tree" | "du" => Class::List,
+        "echo" | "printf" | "true" | "false" | ":" | "cd" | "pwd" => Class::Ignore,
+        _ => return None,
+    })
+}
+
+fn rank(class: Class) -> u8 {
+    match class {
+        Class::List => 1,
+        Class::Read => 2,
+        Class::Search => 3,
+        Class::Ignore => 0,
+    }
+}
+
+static WRITING_FLAGS: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
+    let re = |p: &str| Regex::new(p).expect("a valid pattern");
+    [
+        ("find", re(r"^-(exec|execdir|ok|okdir|delete|fprint)")),
+        ("sed", re(r"^(-i|--in-place)")),
+        ("sort", re(r"^(-o|--output)")),
+    ]
+});
+static SAFE_REDIRECT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\d?>&\d|\d?>\s*/dev/null").expect("a valid pattern"));
+static UNSAFE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[`<>]|\$\(").expect("a valid pattern"));
+static SEPARATOR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"&&|\|\||[;|\n]").expect("a valid pattern"));
+static TOKEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"'[^']*'|"[^"]*"|\S+"#).expect("a valid pattern"));
+
+fn command_name(token: &str) -> &str {
+    let bare = token.trim_start_matches(['\'', '"']);
+    let bare = bare.strip_suffix(['\'', '"']).unwrap_or(bare);
+    base_name(bare)
+}
+
+fn shell_explore(command: &str) -> Option<Explore> {
+    if UNSAFE.is_match(&SAFE_REDIRECT.replace_all(command, "")) {
+        return None;
+    }
+    let mut kind: Option<Class> = None;
+    for part in SEPARATOR.split(command) {
+        let tokens: Vec<&str> = TOKEN.find_iter(part).map(|m| m.as_str()).collect();
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        let name = command_name(first);
+        let class = command_class(name)?;
+        let writes = WRITING_FLAGS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .is_some_and(|(_, re)| tokens.iter().any(|t| re.is_match(t)));
+        if writes {
+            return None;
+        }
+        if class != Class::Ignore && kind.is_none_or(|k| rank(class) > rank(k)) {
+            kind = Some(class);
+        }
+    }
+    match kind? {
+        Class::Read => Some(Explore::Read),
+        Class::Search => Some(Explore::Search),
+        Class::List => Some(Explore::List),
+        Class::Ignore => None,
+    }
+}
+
+/// How a read-only call counts toward a collapsed run, or `None` when it can't fold.
+pub fn explore_kind(name: &str, input: &str, naming: Naming) -> Option<Explore> {
+    match name {
+        "Read" => Some(Explore::Read),
+        "Grep" | "Glob" => Some(Explore::Search),
+        "Bash" => {
+            let obj = parse_input(input)?;
+            if obj.get("run_in_background") == Some(&Value::Bool(true)) {
+                return None;
+            }
+            shell_explore(&shell_command(&obj, naming))
+        }
+        _ => mcp_parts(name, naming).map(|(server, _)| Explore::Mcp(server)),
+    }
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Claude Code's one-line summary of a collapsed run of reads, searches and MCP calls.
+pub fn explore_label(kinds: &[Explore], active: bool) -> String {
+    let (mut read, mut search, mut list) = (0, 0, 0);
+    let mut servers: Vec<(String, usize)> = Vec::new();
+    for k in kinds {
+        match k {
+            Explore::Read => read += 1,
+            Explore::Search => search += 1,
+            Explore::List => list += 1,
+            Explore::Mcp(server) => match servers.iter_mut().find(|(s, _)| s == server) {
+                Some((_, n)) => *n += 1,
+                None => servers.push((server.clone(), 1)),
+            },
+        }
+    }
+    let verb = |now: &str, done: &str| if active { now } else { done }.to_string();
+    let mut parts = Vec::new();
+    if read > 0 {
+        parts.push(format!(
+            "{} {}",
+            verb("reading", "read"),
+            count(read, "file", "files")
+        ));
+    }
+    if search > 0 {
+        parts.push(format!(
+            "{} for {}",
+            verb("searching", "searched"),
+            count(search, "pattern", "patterns")
+        ));
+    }
+    if list > 0 {
+        parts.push(format!(
+            "{} {}",
+            verb("listing", "listed"),
+            count(list, "directory", "directories")
+        ));
+    }
+    for (server, n) in servers {
+        let times = if n > 1 {
+            format!(" {n} times")
+        } else {
+            String::new()
+        };
+        parts.push(format!("{} {server}{times}", verb("calling", "called")));
+    }
+    let text = parts.join(", ");
+    let mut chars = text.chars();
+    let head: String = chars
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default();
+    format!("{head}{}{}", chars.as_str(), if active { "…" } else { "" })
+}
+
+pub fn summary(name: &str, input: &str, naming: Naming) -> String {
+    let Some(obj) = parse_input(input) else {
+        return String::new();
+    };
+    let f = |key| field(&obj, key);
+    match name {
+        "Bash" | "BashOutput" => command_summary(&shell_command(&obj, naming)),
+        "Read" | "Write" | "NotebookEdit" => {
+            first_non_empty([f("file_path"), f("path"), f("notebook_path")])
+        }
+        "Edit" | "MultiEdit" => f("file_path"),
+        "Glob" => {
+            let path = f("path");
+            let at = if path.is_empty() {
+                String::new()
+            } else {
+                format!("  ({})", relative_path(&path, naming.cwd))
+            };
+            format!("{}{at}", f("pattern"))
+        }
+        "Grep" => {
+            let path = relative_path(&f("path"), naming.cwd);
+            if path.is_empty() {
+                f("pattern")
+            } else {
+                format!("{}  in {path}", f("pattern"))
+            }
+        }
+        "Task" | "Agent" => first_non_empty([f("description"), f("subagent_type")]),
+        "Workflow" => first_non_empty([workflow_label(&f("script")), f("description")]),
+        "Skill" => {
+            let args = first_line(&f("args"));
+            if args.is_empty() {
+                f("skill")
+            } else {
+                format!("{}  {args}", f("skill"))
+            }
+        }
+        "WebFetch" => f("url"),
+        "WebSearch" => f("query"),
+        "TodoWrite" => match obj.get("todos") {
+            Some(Value::Array(todos)) => format!("{} items", todos.len()),
+            _ => String::new(),
+        },
+        "AskUserQuestion" => {
+            let questions = match obj.get("questions") {
+                Some(Value::Array(q)) => q.as_slice(),
+                _ => &[],
+            };
+            let first = first_line(&text(questions.first().and_then(|q| q.get("question"))));
+            if questions.len() > 1 {
+                format!("{first} (+{} more)", questions.len() - 1)
+            } else {
+                first
+            }
+        }
+        "KillBash" => f("shell_id"),
+        _ => args_summary(&obj),
+    }
+}
+
+fn workflow_label(script: &str) -> String {
+    let head = clip(script, 600);
+    let find = |key: &str| {
+        let re = Regex::new(&format!(r#"\b{key}\s*:\s*(?:'([^']*)'|"([^"]*)")"#))
+            .expect("a valid pattern");
+        re.captures(&head)
+            .and_then(|c| c.get(1).or_else(|| c.get(2)))
+            .map(|m| m.as_str().to_string())
+            .unwrap_or_default()
+    };
+    first_non_empty([find("description"), find("name")])
+}
+
+pub fn subagent_type(name: &str, input: &str) -> String {
+    if name != "Agent" && name != "Task" {
+        return String::new();
+    }
+    parse_input(input).map_or_else(String::new, |o| field(&o, "subagent_type"))
+}
+
+pub fn file_path(name: &str, input: &str) -> Option<String> {
+    if !["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"].contains(&name) {
+        return None;
+    }
+    let obj = parse_input(input)?;
+    let path = first_non_empty([
+        field(&obj, "file_path"),
+        field(&obj, "path"),
+        field(&obj, "notebook_path"),
+    ]);
+    (!path.is_empty()).then_some(path)
+}
+
+pub fn base_name(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let cut = trimmed.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    let base = &trimmed[cut..];
+    if base.is_empty() {
+        trimmed
+    } else {
+        base
+    }
+}
+
+fn result_preview(content: &str, is_error: bool) -> String {
+    let fallback = if is_error { "(error)" } else { "(no output)" };
+    let Some(line) = content.split('\n').find(|l| !l.trim().is_empty()) else {
+        return fallback.into();
+    };
+    static LINE_NUMBER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*\d+\t").expect("a valid pattern"));
+    let cleaned = LINE_NUMBER.replace(line, "");
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        fallback.into()
+    } else {
+        cleaned.into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResultLine {
+    pub text: String,
+    pub more: usize,
+}
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+// claude appends pagination and truncation notes in brackets or parens after the matches.
+fn is_listing(line: &str) -> bool {
+    let t = line.trim_start();
+    !line.trim().is_empty() && !t.starts_with(['[', '('])
+}
+
+/// The `⎿` line under a tool call, summarized the way Claude Code's own transcript does.
+pub fn result_line(name: &str, input: &str, content: &str, is_error: bool) -> ResultLine {
+    let lines: Vec<&str> = content
+        .split('\n')
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if !is_error {
+        let obj = parse_input(input);
+        let get = |k: &str| obj.as_ref().map(|o| field(o, k)).unwrap_or_default();
+        let background = obj
+            .as_ref()
+            .is_some_and(|o| o.get("run_in_background") == Some(&Value::Bool(true)));
+        if name == "Bash" && background {
+            return ResultLine {
+                text: "Running in the background".into(),
+                more: 0,
+            };
+        }
+        if name == "Glob"
+            && lines
+                .first()
+                .is_some_and(|l| !l.starts_with("No files found"))
+        {
+            let n = lines.iter().filter(|l| is_listing(l)).count();
+            return ResultLine {
+                text: format!("Found {}", plural(n, "file")),
+                more: 0,
+            };
+        }
+        if name == "Grep" {
+            let matches = get("output_mode") == "content"
+                && !lines
+                    .first()
+                    .is_some_and(|l| l.starts_with("No matches found"));
+            let text = if matches {
+                let n = lines.iter().filter(|l| is_listing(l)).count();
+                format!("Found {}", plural(n, "line"))
+            } else {
+                result_preview(content, false)
+            };
+            return ResultLine { text, more: 0 };
+        }
+    }
+    let content = content
+        .replace("<tool_use_error>", "")
+        .replace("</tool_use_error>", "");
+    ResultLine {
+        text: result_preview(&content, is_error),
+        more: lines.len().saturating_sub(1),
+    }
+}
+
+pub fn pretty_input(input: &str) -> String {
+    serde_json::from_str::<Value>(input)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_else(|| input.to_string())
+}
+
+/// `docKindForPath(path) === "plan"`.
+pub fn is_plan_path(path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    path.ends_with(".md") && (path.contains("/plans/") || path.contains("/plan/"))
+}
+
+/// `docTitle`: a doc's file name without its date prefix.
+pub fn doc_title(path: &str) -> String {
+    static DATE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\d{4}-\d{2}-\d{2}[-_]?").expect("a valid pattern"));
+    static SEPARATORS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[-_]+").expect("a valid pattern"));
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let stem = file
+        .strip_suffix(".md")
+        .or_else(|| file.strip_suffix(".MD"))
+        .unwrap_or(file);
+    let title = SEPARATORS
+        .replace_all(&DATE.replace(stem, ""), " ")
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        file.into()
+    } else {
+        title
+    }
+}

@@ -13,6 +13,7 @@ pub enum Key {
     Archive,
     ArrowDown,
     ArrowUp,
+    Attachment,
     Branch,
     Check,
     ChevronDown,
@@ -21,6 +22,7 @@ pub enum Key {
     Console,
     Copy,
     Delete,
+    Device,
     Doc,
     Edit,
     Folder,
@@ -30,12 +32,20 @@ pub enum Key {
     Lead,
     Library,
     Loading,
+    Lock,
     More,
+    Permissions,
     Pin,
+    Pull,
+    Question,
+    Queued,
     Restore,
     Retry,
+    Review,
+    Rewind,
     Run,
     Search,
+    Send,
     Server,
     Settings,
     Sidebar,
@@ -64,14 +74,19 @@ impl Size {
     }
 }
 
+/// Lucide's lock, which the embedded subset lacks.
+const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
+
 impl Key {
-    fn glyph(self) -> IconName {
-        match self {
+    fn glyph(self) -> Icon {
+        let name = match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
             Self::Archive => IconName::Inbox,
             Self::ArrowDown => IconName::ArrowDown,
             Self::ArrowUp => IconName::ArrowUp,
+            // Lucide's Paperclip isn't in the embedded subset.
+            Self::Attachment => IconName::File,
             Self::Branch => IconName::Network,
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
@@ -80,6 +95,7 @@ impl Key {
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
+            Self::Device => IconName::User,
             Self::Doc => IconName::FileText,
             // The bundled subset has no pen; `edit` opens a check's settings.
             Self::Edit => IconName::Settings2,
@@ -91,22 +107,31 @@ impl Key {
             Self::Lead => IconName::CircleUser,
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
+            Self::Lock => return Icon::default().data(LOCK),
             Self::More => IconName::Ellipsis,
+            Self::Permissions => IconName::CircleAlert,
             Self::Pin => IconName::Star,
+            Self::Pull => IconName::ArrowDown,
+            Self::Question => IconName::CircleAlert,
+            Self::Queued => IconName::Inbox,
             Self::Restore => IconName::Undo2,
             Self::Retry => IconName::RotateCw,
+            Self::Review => IconName::Eye,
+            Self::Rewind => IconName::Undo2,
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
+            Self::Send => IconName::ArrowRight,
             Self::Server => IconName::HardDrive,
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
             Self::Stop => IconName::Square,
             Self::Warning => IconName::TriangleAlert,
-        }
+        };
+        Icon::new(name)
     }
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
-    Icon::new(key.glyph()).size(size.px())
+    key.glyph().size(size.px())
 }

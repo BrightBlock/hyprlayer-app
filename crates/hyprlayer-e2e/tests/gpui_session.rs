@@ -1,0 +1,1762 @@
+//! A chat session in the GPUI client against the real server: the stub agents of
+//! `session_lifecycle`, `parallel_permission_asks`, `plan_mode`, `mid_turn_messages` and
+//! `auth_required`, and an implement turn for the ready card, opened as tabs from the status bar's
+//! session rows and driven through each tab's session model in a `TestAppContext`, attached
+//! through a proxy that can cut its link. At each
+//! rest the model's items, and the rows its transcript painted, are checked against an
+//! independent fold of the whole log read by a second client. Needs `--features gpui`.
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    point, px, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Image, ImageFormat,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    TestAppContext, VisualTestContext,
+};
+use gpui_component::Root;
+use hyprlayer_client::client_identity::NATIVE_CLIENT_ID;
+use hyprlayer_client::hosts::Target;
+use hyprlayer_client::paths::AppPaths;
+use hyprlayer_client::session::replay::{canon, fold_log, snapshot};
+use hyprlayer_client::session::transcript::{
+    ItemKind, PermissionDecision, SessionView, TranscriptItem,
+};
+use hyprlayer_core::models::AgentControlLevel;
+use hyprlayer_core::models::{LogCursor, SessionLogEntry};
+use hyprlayer_core::{Harness, PermissionMode, SessionEvent, Stage};
+use hyprlayer_desktop::config::Config;
+use hyprlayer_desktop::desktop::Desktop;
+use hyprlayer_desktop::drive;
+use hyprlayer_desktop::features::session::composer::Composer;
+use hyprlayer_desktop::features::session::model::SessionModel;
+use hyprlayer_desktop::features::session::rows::{self, Row};
+use hyprlayer_desktop::features::session::store;
+use hyprlayer_desktop::features::session::tab::SessionTab;
+use hyprlayer_desktop::features::session::tools::Naming;
+use hyprlayer_desktop::features::session::transcript::harness_label;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::keymap;
+use hyprlayer_desktop::shell;
+use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::proxy::Proxy;
+use hyprlayer_e2e::{
+    claude_stubs, eventually, json, text, Journey, Request, Sandbox, Server, Value,
+};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::events::TARGETED_EVENTS;
+use hyprlayer_server::rpc::WatchedSession;
+use hyprlayer_server::streams::StreamStartOpts;
+use hyprlayer_ui::track::Tracker;
+
+const SETTLE: Duration = Duration::from_secs(30);
+
+/// An implement turn that presents an inline plan, edits the worktree from the shell and ends.
+const READY_STUB: &str = r##"#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id) sid="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
+while IFS= read -r line; do
+  case "$line" in
+    *control_response*) continue ;;
+  esac
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_plan","name":"ExitPlanMode","input":{"plan":"# Ship hello\\n\\n1. Append to the README"}}]},"session_id":"%s"}\n' "$sid"
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_plan","content":"approved","is_error":false}]},"session_id":"%s"}\n' "$sid"
+  printf 'ready\n' >> README.md
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_BUILT"}]},"session_id":"%s"}\n' "$sid"
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_BUILT","session_id":"%s","num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$sid"
+done
+"##;
+const ORACLE_ID: &str = "e2e-oracle";
+
+struct Run {
+    io: Io,
+    cx: TestAppContext,
+    window: AnyWindowHandle,
+    desktop: Entity<Desktop>,
+    /// Starts the sessions, as the scenarios do; it never announces, so its turns are unattributed.
+    client: Arc<RpcClient>,
+    /// Announced as another device: it reads the log, watches, and sends a foreign turn.
+    oracle: Arc<RpcClient>,
+    desktop_id: String,
+    /// Each session's worktree, which the rows' relative paths are read against.
+    worktrees: BTreeMap<String, String>,
+}
+
+impl Run {
+    /// Pumps the foreground until `done` holds or `within` passes; returns the last dump.
+    fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> (bool, Value) {
+        let deadline = Instant::now() + within;
+        loop {
+            self.cx.run_until_parked();
+            let dump = self.dump();
+            if done(&dump) {
+                return (true, dump);
+            }
+            if Instant::now() >= deadline {
+                return (false, dump);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// One frame, so what the list was last given is what it painted.
+    fn draw(&mut self) {
+        self.cx.run_until_parked();
+        let _ = self.window.update(&mut self.cx, |_, window, cx| {
+            let _ = window.draw(cx);
+        });
+    }
+
+    /// The rows the transcript painted last frame; `None` before it painted the latest ones.
+    fn painted(&mut self) -> Option<Vec<Row>> {
+        let tab = self.tab()?;
+        self.cx.read(|cx| {
+            let view = tab.read(cx).view.clone()?;
+            let transcript = view.read(cx).transcript.clone();
+            transcript.read(cx).painted_rows().map(<[Row]>::to_vec)
+        })
+    }
+
+    /// The rows an independent fold gives, for a desktop at rest with this client's id.
+    fn expected(&self, id: &str, folded: &SessionView) -> Vec<Row> {
+        let cwd = self.worktrees.get(id).map(String::as_str);
+        let ctx = rows::Ctx {
+            self_id: Some(&self.desktop_id),
+            busy: false,
+            naming: Naming {
+                harness: Some(Harness::Claude),
+                mcp_servers: &folded.mcp_servers,
+                cwd,
+            },
+            harness_label: harness_label(Some(Harness::Claude)),
+            auth_open: store::open_auth_prompt(folded),
+        };
+        rows::build(&folded.items, None, ctx).rows
+    }
+
+    fn dump(&mut self) -> Value {
+        let desktop = self.desktop.clone();
+        self.cx.read(|cx| desktop.read(cx).dump(cx))
+    }
+
+    /// The session tab shown in the focused pane.
+    fn tab(&mut self) -> Option<Entity<SessionTab>> {
+        let desktop = self.desktop.clone();
+        self.cx.read(|cx| desktop.read(cx).session_tab(cx))
+    }
+
+    fn model(&mut self) -> Entity<SessionModel> {
+        let tab = self.tab().expect("a session tab is shown");
+        self.cx
+            .read(|cx| tab.read(cx).model().cloned())
+            .expect("its session is open")
+    }
+
+    fn act(&mut self, f: impl FnOnce(&mut SessionModel, &mut gpui::Context<SessionModel>)) {
+        let model = self.model();
+        model.update(&mut self.cx, f);
+        self.cx.run_until_parked();
+    }
+
+    /// Pumps until the model's items satisfy `done`.
+    fn until(&mut self, done: impl Fn(&[TranscriptItem]) -> bool) -> (bool, Value) {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let (_, dump) = self.wait(Duration::ZERO, |_| true);
+            let ok = done(&self.items());
+            if ok || Instant::now() >= deadline {
+                return (ok, dump);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn items(&mut self) -> Vec<TranscriptItem> {
+        let model = self.model();
+        self.cx.read(|cx| {
+            model
+                .read(cx)
+                .entry()
+                .map(|e| e.view.items.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    fn composer(&mut self) -> Option<Entity<Composer>> {
+        let tab = self.tab()?;
+        self.cx.read(|cx| {
+            let view = tab.read(cx).view.clone()?;
+            Some(view.read(cx).composer.clone())
+        })
+    }
+
+    fn type_text(&mut self, text: &str) -> bool {
+        let Some(composer) = self.composer() else {
+            return false;
+        };
+        self.window
+            .update(&mut self.cx, |_, window, cx| {
+                composer.update(cx, |c, cx| c.type_text(text, window, cx))
+            })
+            .is_ok()
+    }
+
+    /// Types `text` into the open session's composer and clicks its send button.
+    fn compose(&mut self, text: &str) -> bool {
+        self.type_text(text) && self.press("composer:send")
+    }
+
+    /// Types `text` and presses cmd/ctrl-Enter. The dump is read before anything else runs, so
+    /// the chip shows before its echo can settle it.
+    fn steer(&mut self, text: &str) -> Value {
+        if !self.type_text(text) {
+            return Value::Null;
+        }
+        self.draw();
+        let steer = if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        };
+        // Its return says only whether a handler stopped propagation; the chip is the evidence.
+        let _ = self.window.update(&mut self.cx, |_, window, cx| {
+            window.dispatch_keystroke(Keystroke::parse(steer).expect("a steer keystroke"), cx)
+        });
+        let dump = self.dump();
+        self.cx.run_until_parked();
+        dump
+    }
+
+    /// A `commands.ts` command's default chord, through the keymap; whether a handler took it.
+    fn chord(&mut self, id: &str) -> bool {
+        let mac = cfg!(target_os = "macos");
+        let cmd = keymap::command(id).expect("a command id");
+        let chord = keymap::chords(cmd, mac)[0];
+        let keystroke = keymap::keystroke(chord, mac);
+        let os = if mac {
+            gpui::OperatingSystem::Mac
+        } else {
+            gpui::OperatingSystem::Linux
+        };
+        let key = Keystroke::parse_with_os(&keystroke, os).expect("a keystroke");
+        let handled = self
+            .window
+            .update(&mut self.cx, |_, window, cx| {
+                window.dispatch_keystroke(key, cx)
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        handled
+    }
+
+    /// Typed into whatever has focus, as an IME commit would arrive.
+    fn input(&mut self, text: &str) {
+        VisualTestContext::from_window(self.window, &self.cx).simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
+    /// A keystroke to whatever has focus; whether a handler took it.
+    fn key(&mut self, keystroke: &'static str) -> bool {
+        let key = Keystroke::parse(keystroke).expect("a keystroke");
+        let handled = self
+            .window
+            .update(&mut self.cx, |_, window, cx| {
+                window.dispatch_keystroke(key, cx)
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        handled
+    }
+
+    /// Clicks a tracked element once a frame has painted it.
+    fn press(&mut self, id: &str) -> bool {
+        self.draw();
+        let pressed = self.click(id);
+        self.cx.run_until_parked();
+        pressed
+    }
+
+    fn click(&mut self, id: &str) -> bool {
+        let bounds = self.cx.read(|cx| Tracker::find(cx, id));
+        bounds.is_some_and(|b| {
+            self.window
+                .update(&mut self.cx, |_, window, cx| {
+                    drive::click(window, b.center(), cx)
+                })
+                .is_ok()
+        })
+    }
+
+    /// cmd/ctrl-V of a one-pixel PNG in the focused composer, as a screenshot paste is.
+    fn paste_image(&mut self) -> bool {
+        let Some(composer) = self.composer() else {
+            return false;
+        };
+        let png = hyprlayer_client::attachments::encode_png(1, 1, &[255, 0, 0, 255])
+            .expect("encode a pixel");
+        self.cx
+            .write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+                ImageFormat::Png,
+                png,
+            )));
+        let paste = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        let pasted = self
+            .window
+            .update(&mut self.cx, |_, window, cx| {
+                composer.update(cx, |c, cx| c.focus(window, cx));
+                window.dispatch_keystroke(Keystroke::parse(paste).expect("a paste keystroke"), cx)
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        pasted
+    }
+
+    /// Drags from inside `from`'s first line to inside `to`'s last, then copies as a user would.
+    fn select_and_copy(&mut self, from: &str, to: &str) -> Option<String> {
+        self.draw();
+        let (a, b) = self
+            .cx
+            .read(|cx| Some((Tracker::find(cx, from)?, Tracker::find(cx, to)?)))?;
+        let start = a.origin + point(px(1.), px(4.));
+        let end = point(b.left() + px(100.), b.bottom() - px(4.));
+        let copy = if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        };
+        self.cx
+            .write_to_clipboard(ClipboardItem::new_string("nothing copied".into()));
+        self.window
+            .update(&mut self.cx, |_, window, cx| {
+                let (modifiers, button) = (Modifiers::default(), MouseButton::Left);
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position: start,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: end,
+                        pressed_button: Some(button),
+                        modifiers,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position: end,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })
+            .ok()?;
+        self.draw();
+        self.window
+            .update(&mut self.cx, |_, window, cx| {
+                let key = Keystroke::parse(copy).expect("a copy keystroke");
+                window.dispatch_keystroke(key, cx)
+            })
+            .ok()?;
+        self.cx.run_until_parked();
+        self.cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    /// Opens or focuses a session's tab from the status bar's row once it is listed, and waits
+    /// for the attach.
+    fn open(&mut self, id: &str) -> (bool, Value) {
+        let (row, popover) = (format!("sessions:{id}"), "sessions-popover");
+        self.draw();
+        if !painted(&self.dump(), popover) {
+            self.press("status-sessions");
+        }
+        let (listed, _) = self.wait(SETTLE, |d| painted(d, &row));
+        let clicked = listed && self.press(&row);
+        let (attached, dump) = self.wait(SETTLE, |d| {
+            d["session"]["id"] == id && d["session"]["link"] == "attached"
+        });
+        (clicked && attached, dump)
+    }
+
+    fn log(&self, id: &str) -> Vec<SessionLogEntry> {
+        let (oracle, id) = (self.oracle.clone(), id.to_string());
+        self.io.handle().block_on(async move {
+            let mut rows = Vec::new();
+            let mut cursor = LogCursor::Empty;
+            loop {
+                let page = oracle
+                    .list_session_turns(id.clone(), cursor, 500)
+                    .await
+                    .expect("list_session_turns");
+                rows.extend(page.entries);
+                cursor = page.next_cursor;
+                if page.remaining == 0 {
+                    return rows;
+                }
+            }
+        })
+    }
+
+    fn folded(&self, id: &str) -> SessionView {
+        fold_log(&self.log(id), |_, _| {})
+    }
+
+    /// Waits for the model to rest with its items equal to the oracle's fold (`projection`) and
+    /// its transcript to paint the rows that fold gives.
+    fn settle(&mut self, id: &str, rest: impl Fn(&Value) -> bool) -> Settled {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            self.draw();
+            let (_, dump) = self.wait(Duration::ZERO, |_| true);
+            let resting = rest(&dump["session"]);
+            if resting || Instant::now() >= deadline {
+                let folded = self.folded(id);
+                let settled = Settled {
+                    live: self.items(),
+                    painted: self.painted(),
+                    expected: self.expected(id, &folded),
+                    folded: folded.items,
+                    dump,
+                };
+                if (resting && settled.equal() && settled.rows_equal())
+                    || Instant::now() >= deadline
+                {
+                    return settled;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn start(
+        &mut self,
+        j: &mut Journey,
+        ws: &str,
+        stage: Stage,
+        input: &str,
+        mode: Option<PermissionMode>,
+    ) -> String {
+        let client = self.client.clone();
+        self.io.handle().block_on(async {
+            let (session, _prompt, _stream, events) = client
+                .start_stage_session_stream(
+                    ws.to_string(),
+                    stage,
+                    input.into(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        permission_mode: mode,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("start_stage_session");
+            j.call(
+                &client,
+                Request::LaunchAndConverse {
+                    session_id: session.id.clone(),
+                },
+            )
+            .await
+            .expect("launch_and_converse");
+            drop(events);
+            session.id
+        })
+    }
+
+    /// The ids the server runs now.
+    fn live(&self) -> Vec<String> {
+        let oracle = self.oracle.clone();
+        self.io.handle().block_on(async move {
+            let rows = oracle
+                .list_active_sessions()
+                .await
+                .expect("list_active_sessions");
+            rows.into_iter().map(|a| a.session.id).collect()
+        })
+    }
+
+    /// Waits for the server to stop running `id`; whether its row is archived after.
+    fn ended(&mut self, ws: &str, id: &str, archived: bool) -> bool {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            self.cx.run_until_parked();
+            let (oracle, ws) = (self.oracle.clone(), ws.to_string());
+            let rows = self
+                .io
+                .handle()
+                .block_on(async move { oracle.list_sessions(ws).await.expect("list_sessions") });
+            let row_archived = rows
+                .iter()
+                .find(|s| s.id == id)
+                .is_some_and(|s| s.archived_at.is_some());
+            if !self.live().iter().any(|l| l == id) && row_archived == archived {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// A child `parent` spawns through `spawn_agent`, under the parent's launch env.
+    fn spawn_child(&self, sandbox: &Sandbox, parent: &str) -> String {
+        self.io.handle().block_on(async {
+            let token =
+                || !env_var(&agent_env(sandbox, parent), "HYPRLAYER_AGENT_TOKEN").is_empty();
+            eventually(SETTLE, token).await;
+            let mut mcp = McpDriver::start(&agent_env(sandbox, parent), false);
+            mcp.initialize("2025-06-18").await;
+            let args = json!({ "prompt": "E2E_CHILD", "title": "Child" });
+            let spawned = mcp.call("spawn_agent", args).await;
+            let spawned: Value = serde_json::from_str(&tool_text(&spawned)).unwrap_or_default();
+            text(&spawned, "/sessionId")
+        })
+    }
+
+    /// The new workstream's id and worktree.
+    fn workstream(&mut self, j: &mut Journey, project: &str, title: &str) -> (String, String) {
+        let client = self.client.clone();
+        let view = self
+            .io
+            .handle()
+            .block_on(create_workstream(j, &client, project, title));
+        (text(&view, "/item/id"), text(&view, "/item/worktreePath"))
+    }
+
+    /// The viewers the server reports for `id`, polled until the desktop is among them.
+    fn viewers(&self, id: &str, desktop: &str) -> Vec<String> {
+        let (oracle, id, desktop) = (self.oracle.clone(), id.to_string(), desktop.to_string());
+        self.io.handle().block_on(async move {
+            let deadline = tokio::time::Instant::now() + SETTLE;
+            loop {
+                let replies = oracle
+                    .watch_sessions(vec![WatchedSession {
+                        session_id: id.clone(),
+                        rev: 0,
+                    }])
+                    .await
+                    .expect("watch_sessions");
+                let mut viewers: Vec<String> = replies
+                    .iter()
+                    .flat_map(|r| r.viewers.iter().map(|v| v.client_id.clone()))
+                    .collect();
+                viewers.sort();
+                if viewers.contains(&desktop) || tokio::time::Instant::now() >= deadline {
+                    return viewers;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+    }
+}
+
+struct Settled {
+    live: Vec<TranscriptItem>,
+    folded: Vec<TranscriptItem>,
+    /// What the transcript painted, and what the oracle's fold gives.
+    painted: Option<Vec<Row>>,
+    expected: Vec<Row>,
+    dump: Value,
+}
+
+impl Settled {
+    fn equal(&self) -> bool {
+        projection(&self.live) == projection(&self.folded)
+    }
+
+    fn rows_equal(&self) -> bool {
+        self.painted.as_ref() == Some(&self.expected)
+    }
+
+    /// Kinds and the window on success; both row lists on a mismatch.
+    fn row_evidence(&self) -> Value {
+        let kinds = |rows: &[Row]| rows.iter().map(Row::kind).collect::<Vec<_>>();
+        let mut ev = json!({
+            "rows": self.expected.len(),
+            "kinds": kinds(&self.expected),
+            "window": { "start": self.dump["session"]["window"]["start"] },
+        });
+        if !self.rows_equal() {
+            ev["painted"] = json!(self.painted);
+            ev["expected"] = json!(self.expected);
+        }
+        ev
+    }
+
+    /// The seqs the model shows are the log's: the projection leaves them out.
+    fn seqs_agree(&self) -> bool {
+        self.live.len() == self.folded.len()
+            && self
+                .live
+                .iter()
+                .zip(&self.folded)
+                .all(|(l, f)| l.seq.is_none_or(|seq| f.seq == Some(seq)))
+    }
+
+    fn evidence(&self) -> Value {
+        let mut ev = json!({ "items": self.live.len(), "kinds": kinds(&self.live) });
+        if !self.equal() {
+            ev["live"] = json!(projection(&self.live));
+            ev["folded"] = json!(projection(&self.folded));
+        }
+        ev
+    }
+
+    fn hashes(&self) -> Value {
+        json!({ "live": self.dump["session"]["items"], "folded": hashes(&self.folded) })
+    }
+}
+
+/// An item as the oracle can know it. A live row the desktop sent or streamed keeps no seq, its
+/// own clock and no author (TS's reducer does the same), so those three are left out.
+fn projection(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .map(|it| {
+            let mut value = serde_json::to_value(it).expect("encode an item");
+            let map = value.as_object_mut().expect("an item is an object");
+            for key in ["seq", "createdAt", "author"] {
+                map.remove(key);
+            }
+            canon(&value)
+        })
+        .collect()
+}
+
+fn hashes(items: &[TranscriptItem]) -> Value {
+    let mut view = hyprlayer_client::session::SessionView::new(hyprlayer_core::SessionState::Idle);
+    view.items = items.to_vec();
+    json!(snapshot(&view).items)
+}
+
+fn kinds(items: &[TranscriptItem]) -> Vec<&'static str> {
+    items
+        .iter()
+        .map(hyprlayer_desktop::features::session::model::kind)
+        .collect()
+}
+
+fn painted(dump: &Value, id: &str) -> bool {
+    dump["painted"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|p| p.as_str() == Some(id)))
+}
+
+/// Idle on a live stream: nothing queued, asked or held.
+fn at_rest(s: &Value) -> bool {
+    s["link"] == "attached"
+        && s["streaming"] == false
+        && matches!(s["state"].as_str(), Some("running" | "idle"))
+        && s["queued"].as_array().is_some_and(Vec::is_empty)
+        && s["phase"] == "inSync"
+        && s["pendingPermission"].is_null()
+        && s["pendingQuestion"].is_null()
+}
+
+fn user_texts(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::User { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn open_asks(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Permission {
+                request_id,
+                decision: None,
+                ..
+            } => Some(request_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn decisions(items: &[TranscriptItem]) -> Vec<Option<PermissionDecision>> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Permission { decision, .. } => Some(*decision),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tool_results(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Tool {
+                tool_use_id,
+                result: Some(_),
+                ..
+            } => Some(tool_use_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The log holds `text`'s user row and a turn end after it.
+fn turn_ended(log: &[SessionLogEntry], text: &str) -> bool {
+    log.iter()
+        .skip_while(
+            |row| !matches!(&row.event, SessionEvent::UserMessage { text: t, .. } if t == text),
+        )
+        .any(|row| matches!(row.event, SessionEvent::TurnDone { .. }))
+}
+
+/// The rows painted with a sign-in card, each with its card and Retry tracked.
+fn auth_cards(run: &mut Run) -> Vec<String> {
+    run.draw();
+    let dump = run.dump();
+    dump["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["auth"] == true)
+        .filter_map(|r| r["id"].as_str())
+        .filter(|id| {
+            painted(&dump, &format!("auth:{id}")) && painted(&dump, &format!("auth:{id}:retry"))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Sends `text` signed out and waits for its card and the check that saw no login under it.
+fn signed_out_card(run: &mut Run, id: &str, text: &str) -> Option<String> {
+    let sent = run.compose(text);
+    run.settle(id, |s| at_rest(s) && s["authSeen"] == json!([]));
+    let cards = auth_cards(run);
+    (sent && cards.len() == 1).then(|| cards[0].clone())
+}
+
+fn sent_count(log: &[SessionLogEntry], text: &str) -> usize {
+    log.iter()
+        .filter(|row| matches!(&row.event, SessionEvent::UserMessage { text: t, .. } if t == text))
+        .count()
+}
+
+fn flagged_ids(items: &[TranscriptItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|it| {
+            matches!(
+                it.kind,
+                ItemKind::Assistant {
+                    auth_required: true,
+                    ..
+                }
+            )
+        })
+        .map(|it| it.id.clone())
+        .collect()
+}
+
+/// The last reply's text and auth flag.
+fn last_reply(items: &[TranscriptItem]) -> Option<(String, bool)> {
+    items.iter().rev().find_map(|it| match &it.kind {
+        ItemKind::Assistant {
+            text,
+            auth_required,
+            ..
+        } => Some((text.clone(), *auth_required)),
+        _ => None,
+    })
+}
+
+/// A new inode, so a stub still running from the last scenario keeps reading its own script.
+fn restage(path: &Path, script: &str) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, script).expect("write the next stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755))
+            .expect("make the stub executable");
+    }
+    std::fs::rename(&next, path).expect("swap the stub in");
+}
+
+fn restage_bin(path: &Path, exe: &Path) {
+    let next = path.with_extension("next");
+    std::fs::copy(exe, &next).expect("copy the next stub");
+    std::fs::rename(&next, path).expect("swap the stub in");
+}
+
+fn compare(j: &mut Journey, what: &str, settled: &Settled) {
+    j.note(what, settled.hashes());
+    j.guard(
+        "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+        settled.equal(),
+        settled.evidence(),
+    );
+    j.guard(
+        "every seq it shows is the log's",
+        settled.seqs_agree(),
+        json!({}),
+    );
+    j.guard(
+        "its transcript paints, from the top, the rows that fold gives",
+        settled.rows_equal(),
+        settled.row_evidence(),
+    );
+}
+
+#[test]
+fn gpui_session() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_session", &sandbox);
+    let claude = sandbox.stage_tool("claude", claude_stubs::SESSION_LIFECYCLE);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let oracle = io.handle().block_on(async {
+        let oracle = server.connect().await;
+        // Unannounced, answer rows are withheld from its reads, as from an old desktop's.
+        let decodes = TARGETED_EVENTS.into_iter().map(str::to_string).collect();
+        oracle
+            .announce_client(ORACLE_ID.into(), "oracle".into(), decodes)
+            .await
+            .expect("announce the oracle");
+        oracle
+    });
+
+    let proxy_dir = sandbox.root.join("proxy");
+    let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+    let desktop_dir = sandbox.root.join("desktop");
+    let paths = AppPaths {
+        config: desktop_dir.join("config"),
+        data: desktop_dir.join("data"),
+        log: desktop_dir.join("logs"),
+    };
+    let config = Config::new(
+        "ai.brightblock.hyprlayer.e2e".into(),
+        paths,
+        Some(Target::LocalProfile(proxy_dir)),
+    )
+    .expect("prepare the desktop's profile");
+    let desktop_id = config.identity.client_id.clone();
+    j.alias(&desktop_id, "$DESKTOP");
+
+    let mut cx = TestAppContext::single();
+    // The io thread wakes foreground tasks, which the test scheduler allows only once parking is.
+    cx.executor().allow_parking();
+    cx.update(shell::init);
+    // TextView selection and copy go through gpui-component's Root, as `shell::open` sets it up.
+    let window = cx.add_window(|window, cx| {
+        let desktop = cx.new(|cx| Desktop::new(config, io.clone(), window, cx));
+        Root::new(desktop, window, cx)
+    });
+    let root = window.root(&mut cx).expect("the window's root view");
+    let desktop = root.read_with(&cx, |root, _| {
+        root.view()
+            .clone()
+            .downcast::<Desktop>()
+            .expect("the root holds the desktop")
+    });
+    let mut run = Run {
+        io: io.clone(),
+        cx,
+        window: window.into(),
+        desktop,
+        client: client.clone(),
+        oracle,
+        desktop_id: desktop_id.clone(),
+        worktrees: BTreeMap::new(),
+    };
+
+    j.step("the desktop attaches");
+    let (connected, dump) = run.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    j.guard(
+        "it attaches with transcript sync",
+        connected && dump["transcriptSync"] == true,
+        json!({ "connection": dump["connection"], "transcriptSync": dump["transcriptSync"] }),
+    );
+    let id_file = desktop_dir.join("config").join(NATIVE_CLIENT_ID);
+    j.guard(
+        "it announces its own native client id",
+        std::fs::read_to_string(&id_file).is_ok_and(|id| id.trim() == desktop_id),
+        json!({ "file": NATIVE_CLIENT_ID }),
+    );
+
+    // session_lifecycle
+    let (ws, worktree) = run.workstream(&mut j, &project, "Session work");
+    let s1 = run.start(&mut j, &ws, Stage::General, "E2E_PROMPT_ONE", None);
+    run.worktrees.insert(s1.clone(), worktree);
+    j.alias(&s1, "$SESSION_1");
+
+    j.step("a session row opens its model, which folds the log and attaches");
+    let (opened, _) = run.open(&s1);
+    let first = run.settle(&s1, at_rest);
+    j.guard(
+        "the row opens the session, attached to its live harness",
+        opened && first.dump["session"]["live"] == true,
+        json!({ "link": first.dump["session"]["link"], "live": first.dump["session"]["live"] }),
+    );
+    j.guard(
+        "its first turn shows",
+        user_texts(&first.live) == ["E2E_PROMPT_ONE"] && kinds(&first.live).contains(&"assistant"),
+        json!({ "kinds": kinds(&first.live) }),
+    );
+    compare(&mut j, "lifecycle.first", &first);
+
+    j.step(
+        "a permission ask is answered from its card, with a message the composer queued behind it",
+    );
+    let sent = run.compose("ASK_PERMISSION please");
+    let (asked, dump) = run.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
+    j.guard(
+        "the composer's send button sends what was typed",
+        sent && dump["session"]["composer"]["text"] == "",
+        json!({}),
+    );
+    let request = dump["session"]["pendingPermission"]["requestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.guard(
+        "the ask parks the turn",
+        asked && dump["session"]["state"] == "awaiting_permission",
+        json!({ "state": dump["session"]["state"], "tool": dump["session"]["pendingPermission"]["toolName"] }),
+    );
+    let queued = run.compose("E2E_QUEUED");
+    let dump = run.dump();
+    j.guard(
+        "a message sent meanwhile waits in the queue",
+        queued
+            && dump["session"]["queued"]
+                .as_array()
+                .is_some_and(|q| q.len() == 1 && q[0]["text"] == "E2E_QUEUED"),
+        json!({ "queued": dump["session"]["queued"].as_array().map(Vec::len) }),
+    );
+    let allowed = run.press(&format!("permission:{request}:allow"));
+    j.guard("the card's Allow once is clicked", allowed, json!({}));
+    let answered = run.settle(&s1, at_rest);
+    j.guard(
+        "the answer resumes the turn, and its end sends the queued message",
+        decisions(&answered.live) == [Some(PermissionDecision::Allow)]
+            && user_texts(&answered.live).ends_with(&["E2E_QUEUED".to_string()]),
+        json!({ "users": user_texts(&answered.live), "decisions": decisions(&answered.live) }),
+    );
+    compare(&mut j, "lifecycle.permission", &answered);
+
+    j.step("a question is answered from its card");
+    run.act(|m, cx| m.send_message("ASK_QUESTION please".into(), vec![], None, false, cx));
+    let (asked, dump) = run.wait(SETTLE, |d| !d["session"]["pendingQuestion"].is_null());
+    let question = &dump["session"]["pendingQuestion"];
+    let request = question["requestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let header = question["questions"][0]["header"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.guard(
+        "the question parks the turn",
+        asked && dump["session"]["state"] == "awaiting_question" && header == "Ship",
+        json!({ "state": dump["session"]["state"], "header": header }),
+    );
+    let yes = question["questions"][0]["options"]
+        .as_array()
+        .and_then(|o| o.iter().position(|o| o["label"] == "Yes"));
+    let picked = yes.is_some_and(|i| run.press(&format!("question:{request}:option:{i}")));
+    let submitted = picked && run.press(&format!("question:{request}:submit"));
+    j.guard(
+        "its Yes option and Submit are clicked",
+        submitted,
+        json!({}),
+    );
+    let questioned = run.settle(&s1, at_rest);
+    let harness_log = std::fs::read_to_string(sandbox.root.join("harness.log")).unwrap_or_default();
+    j.guard(
+        "the chosen option reaches the provider",
+        harness_log.contains("Yes"),
+        json!({}),
+    );
+    compare(&mut j, "lifecycle.question", &questioned);
+
+    j.step(
+        "a drag across the transcript selects every row it crosses, and copy takes them in order",
+    );
+    let rows = questioned.painted.clone().unwrap_or_default();
+    let text_of = |r: &Row| match &r.body {
+        rows::Body::Assistant { text, .. } => Some(text.clone()),
+        rows::Body::User(u) => Some(u.text.clone()),
+        _ => None,
+    };
+    let last = rows.iter().rposition(|r| r.kind() == "assistant");
+    let first = last.and_then(|l| {
+        rows[..l.saturating_sub(1)]
+            .iter()
+            .rposition(|r| r.kind() == "assistant")
+    });
+    let span: Vec<&Row> = match (first, last) {
+        (Some(f), Some(l)) => rows[f..=l].iter().collect(),
+        _ => Vec::new(),
+    };
+    let copied = match (span.first(), span.last()) {
+        (Some(a), Some(b)) => run
+            .select_and_copy(&format!("row:{}", a.id), &format!("row:{}", b.id))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let mut at = 0;
+    let in_order = !span.is_empty()
+        && span
+            .iter()
+            .filter_map(|r| text_of(r))
+            .all(|t| match copied[at..].find(&t) {
+                Some(i) => {
+                    at += i + t.len();
+                    true
+                }
+                None => false,
+            });
+    j.guard(
+        "the clipboard holds each crossed row's text, in order",
+        in_order,
+        json!({ "kinds": span.iter().map(|r| r.kind()).collect::<Vec<_>>(), "copied": copied }),
+    );
+
+    j.step("another device's turn waits for a pull");
+    let before = run.items().len();
+    io.handle()
+        .block_on(run.oracle.send_user_message(
+            s1.clone(),
+            "E2E_FOREIGN".into(),
+            vec![],
+            None,
+            None,
+            None,
+        ))
+        .expect("the oracle sends");
+    let ended = |run: &Run| {
+        run.log(&s1)
+            .iter()
+            .rev()
+            .take_while(|row| !matches!(row.event, SessionEvent::UserMessage { .. }))
+            .any(|row| matches!(row.event, SessionEvent::TurnDone { .. }))
+    };
+    let deadline = Instant::now() + SETTLE;
+    while !ended(&run) && Instant::now() < deadline {
+        run.wait(Duration::from_millis(100), |_| false);
+    }
+    let (behind, dump) = run.wait(SETTLE, |d| d["session"]["phase"] == "behind");
+    j.guard(
+        "the desktop holds it: behind, and none of it shown",
+        behind && run.items().len() == before,
+        json!({ "phase": dump["session"]["phase"] }),
+    );
+    run.act(|m, cx| m.pull_now(cx));
+    let pulled = run.settle(&s1, at_rest);
+    j.guard(
+        "a pull applies it",
+        user_texts(&pulled.live).ends_with(&["E2E_FOREIGN".to_string()]),
+        json!({ "users": user_texts(&pulled.live) }),
+    );
+    compare(&mut j, "lifecycle.foreign", &pulled);
+
+    j.step("Stop on an idle session interrupts without a kill");
+    run.act(|m, cx| m.stop(cx));
+    // Past the escalation, pumped, so its check runs.
+    run.wait(Duration::from_secs(4), |_| false);
+    let stopped = run.settle(&s1, at_rest);
+    j.guard(
+        "the session is still live after the check",
+        stopped.dump["session"]["live"] == true && stopped.dump["session"]["link"] == "attached",
+        json!({ "state": stopped.dump["session"]["state"] }),
+    );
+    compare(&mut j, "lifecycle.stop", &stopped);
+
+    j.step("the server counts the GPUI client a viewer");
+    let viewers = run.viewers(&s1, &desktop_id);
+    // Named before sorting: the desktop's id is random, so its raw order is too.
+    let mut named: Vec<&str> = viewers
+        .iter()
+        .map(|v| {
+            if *v == desktop_id {
+                "desktop"
+            } else {
+                v.as_str()
+            }
+        })
+        .collect();
+    named.sort();
+    j.guard(
+        "watch_sessions names the desktop's client id",
+        viewers.contains(&desktop_id),
+        json!({ "viewers": named }),
+    );
+    let dump = run.dump();
+    j.guard(
+        "the desktop sent the watch itself",
+        dump["watches"].as_u64().is_some_and(|n| n > 0),
+        json!({}),
+    );
+
+    j.step("an agent-spawned session's closed tab only detaches, and its reopen folds to the same items, hash for hash");
+    restage_bin(&claude, Path::new(env!("CARGO_BIN_EXE_goal_claude")));
+    let client = run.client.clone();
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
+    let (ws, worktree) = run.workstream(&mut j, &project, "Spawns");
+    let parent = run.start(&mut j, &ws, Stage::General, "E2E_PARENT", None);
+    j.alias(&parent, "$PARENT");
+    let child = run.spawn_child(&sandbox, &parent);
+    j.alias(&child, "$CHILD");
+    run.worktrees.insert(child.clone(), worktree);
+    let (opened, _) = run.open(&child);
+    let closed = run.chord("tab.close") && run.dump()["session"].is_null();
+    let live = run.live().contains(&child);
+    j.guard(
+        "tab.close's chord closes the spawned session's tab, and the server still runs it",
+        opened && closed && live,
+        json!({ "opened": opened, "closed": closed, "live": live }),
+    );
+    let (reopened, _) = run.open(&child);
+    let again = run.settle(&child, at_rest);
+    let hashes = again.hashes();
+    j.note("spawned.reopened", hashes.clone());
+    j.guard(
+        "the reopen attaches, and its snapshot items equal the oracle's",
+        reopened && hashes["live"] == hashes["folded"],
+        json!({ "items": again.live.len() }),
+    );
+    compare(&mut j, "spawned.reopened", &again);
+
+    j.step("a kill through the model ends the stream");
+    run.act(|m, cx| m.kill(cx));
+    let (ended, dump) = run.wait(SETTLE, |d| {
+        d["session"]["link"] == "detached" && d["session"]["live"] == false
+    });
+    j.guard(
+        "the exit detaches the stream and ends the view",
+        ended && dump["session"]["state"] == "killed",
+        json!({ "state": dump["session"]["state"], "link": dump["session"]["link"] }),
+    );
+
+    // parallel_permission_asks
+    restage(&claude, claude_stubs::PARALLEL_ASKS);
+    let (ws, worktree) = run.workstream(&mut j, &project, "Parallel asks");
+    let s2 = run.start(&mut j, &ws, Stage::General, "PARALLEL_ASKS", None);
+    run.worktrees.insert(s2.clone(), worktree);
+    j.alias(&s2, "$SESSION_2");
+
+    j.step("two parallel asks for one tool open in the model");
+    let (opened, _) = run.open(&s2);
+    let (asked, _) = run.until(|items| open_asks(items) == ["req-a", "req-b"]);
+    let open = open_asks(&run.items());
+    j.guard(
+        "both asks are open, each its own card",
+        opened && asked && open == ["req-a", "req-b"],
+        json!({ "open": open }),
+    );
+
+    j.step("answering one leaves the other waiting");
+    run.act(|m, cx| m.respond_permission("req-a", true, None, cx));
+    let (one, dump) = run.until(|items| tool_results(items) == ["toolu_a"]);
+    j.guard(
+        "only the answered call returns; the session still waits on the other",
+        one && dump["session"]["state"] == "awaiting_permission"
+            && open_asks(&run.items()) == ["req-b"],
+        json!({ "results": tool_results(&run.items()), "state": dump["session"]["state"] }),
+    );
+    run.act(|m, cx| m.respond_permission("req-b", true, None, cx));
+    let both = run.settle(&s2, at_rest);
+    j.guard(
+        "the second call returns and the turn ends",
+        tool_results(&both.live) == ["toolu_a", "toolu_b"],
+        json!({ "results": tool_results(&both.live) }),
+    );
+    compare(&mut j, "parallel.asks", &both);
+
+    j.step("an MCP server's ask for input is declined");
+    run.act(|m, cx| m.send_message("ELICIT".into(), vec![], None, false, cx));
+    let elicited = run.settle(&s2, |s| {
+        at_rest(s)
+            && s["kinds"]
+                .as_array()
+                .is_some_and(|k| k.len() > both.live.len())
+    });
+    j.guard(
+        "the call returns and the turn ends",
+        tool_results(&elicited.live).contains(&"toolu_e".to_string()),
+        json!({ "results": tool_results(&elicited.live) }),
+    );
+    compare(&mut j, "parallel.elicit", &elicited);
+
+    // plan_mode
+    restage(&claude, claude_stubs::PLAN_MODE);
+    let (ws, worktree) = run.workstream(&mut j, &project, "Plan work");
+    let s3 = run.start(
+        &mut j,
+        &ws,
+        Stage::General,
+        "E2E_PROMPT_ONE",
+        Some(PermissionMode::Plan),
+    );
+    run.worktrees.insert(s3.clone(), worktree);
+    j.alias(&s3, "$SESSION_3");
+
+    j.step("a plan-mode session opens in plan mode");
+    let (opened, _) = run.open(&s3);
+    let planned = run.settle(&s3, at_rest);
+    j.guard(
+        "the model takes the session's own mode",
+        opened && planned.dump["session"]["permissionMode"] == "plan",
+        json!({ "mode": planned.dump["session"]["permissionMode"] }),
+    );
+    compare(&mut j, "plan.first", &planned);
+
+    j.step("the agent's ExitPlanMode is allowed through the model");
+    run.act(|m, cx| m.send_message("EXIT_PLAN now".into(), vec![], None, false, cx));
+    let (asked, dump) = run.wait(SETTLE, |d| {
+        d["session"]["pendingPermission"]["toolName"] == "ExitPlanMode"
+    });
+    let request = dump["session"]["pendingPermission"]["requestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.guard("ExitPlanMode asks first", asked, json!({}));
+
+    j.step("a message queued behind the ask outlives a switch to another session and back");
+    let queued = run.compose("E2E_KEPT");
+    let (away, _) = run.open(&s2);
+    let (back, dump) = run.open(&s3);
+    let session = &dump["session"];
+    j.guard(
+        "it is still queued, behind the same ask, when the session opens again",
+        queued
+            && away
+            && back
+            && session["queued"]
+                .as_array()
+                .is_some_and(|q| q.len() == 1 && q[0]["text"] == "E2E_KEPT")
+            && session["pendingPermission"]["requestId"] == request.as_str(),
+        json!({ "queued": session["queued"].as_array().map(Vec::len), "state": session["state"] }),
+    );
+    run.act(|m, cx| m.respond_permission(&request, true, None, cx));
+    let exited = run.settle(&s3, |s| at_rest(s) && s["permissionMode"] == "default");
+    j.guard(
+        "the model hears the harness leave plan mode",
+        exited.dump["session"]["permissionMode"] == "default",
+        json!({ "mode": exited.dump["session"]["permissionMode"] }),
+    );
+    let logged = run
+        .log(&s3)
+        .iter()
+        .filter(|row| {
+            matches!(&row.event, SessionEvent::UserMessage { text, .. } if text == "E2E_KEPT")
+        })
+        .count();
+    j.guard(
+        "the ask's turn ends and sends the kept message once",
+        logged == 1 && user_texts(&exited.live).ends_with(&["E2E_KEPT".to_string()]),
+        json!({ "logged": logged, "users": user_texts(&exited.live) }),
+    );
+    compare(&mut j, "plan.exit", &exited);
+
+    j.step("an image pasted into the composer is saved and goes out with the next message");
+    let pasted = run.paste_image();
+    let (attached, dump) = run.wait(SETTLE, |d| {
+        d["session"]["composer"]["attachments"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1)
+    });
+    let attachment = &dump["session"]["composer"]["attachments"][0];
+    let stored = attachment["path"].as_str().unwrap_or_default().to_string();
+    j.guard(
+        "the paste saves the clipboard's image through the server and attaches it",
+        pasted
+            && attached
+            && attachment["kind"] == "image"
+            && std::path::Path::new(&stored).exists(),
+        json!({ "name": attachment["name"], "kind": attachment["kind"] }),
+    );
+    let before = exited.live.len();
+    let sent = run.compose("E2E_IMAGE");
+    // Waits on rest alone: the fold and the live view differ here (below).
+    run.wait(SETTLE, |d| {
+        at_rest(&d["session"])
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.len() > before + 1)
+    });
+    let (live, folded) = (run.items(), run.folded(&s3).items);
+    let carried = live.iter().any(|it| {
+        matches!(&it.kind, ItemKind::User { text, attachments, .. }
+            if text == "E2E_IMAGE" && attachments.iter().any(|a| a.path == stored))
+    });
+    // The server logs attachments as the prompt's "Relevant documents" list, so a fold shows
+    // them as text, as the webview's does; the live card and the log differ there by design.
+    let logged = folded.iter().any(|it| {
+        matches!(&it.kind, ItemKind::User { text, .. }
+            if text.starts_with("E2E_IMAGE") && text.contains(&stored))
+    });
+    j.guard(
+        "the message carries it, and the log names the stored file",
+        sent && carried && logged,
+        json!({}),
+    );
+
+    // ready card
+    restage(&claude, READY_STUB);
+    let (ws, worktree) = run.workstream(&mut j, &project, "Ready work");
+    let s4 = run.start(&mut j, &ws, Stage::Implement, "E2E_BUILD", None);
+    run.worktrees.insert(s4.clone(), worktree);
+    j.alias(&s4, "$SESSION_4");
+
+    j.step("an implement turn that changed the worktree ends with the ready card");
+    let (opened, _) = run.open(&s4);
+    let built = run.settle(&s4, |s| at_rest(s) && !s["ready"].is_null());
+    let card = &built.dump["session"]["ready"];
+    run.draw();
+    let shown = painted(&run.dump(), "ready");
+    j.guard(
+        "the card names the plan and the review's diff, after the turn that made it",
+        opened
+            && shown
+            && card["title"] == "Ship hello"
+            && card["files"] == 1
+            && card["additions"] == 1
+            && card["branch"].as_str().is_some_and(|b| !b.is_empty())
+            && built.dump["session"]["readyBefore"].is_null(),
+        json!({
+            "title": card["title"],
+            "files": card["files"],
+            "additions": card["additions"],
+            "deletions": card["deletions"],
+            "notes": card["notes"],
+            "base": card["base"],
+        }),
+    );
+    compare(&mut j, "ready.built", &built);
+
+    // mid_turn_messages
+    restage(&claude, claude_stubs::MID_TURN);
+    let (ws, worktree) = run.workstream(&mut j, &project, "Steer work");
+    let s5 = run.start(&mut j, &ws, Stage::General, "E2E_HELLO", None);
+    run.worktrees.insert(s5.clone(), worktree);
+    j.alias(&s5, "$SESSION_5");
+
+    j.step("cmd/ctrl-Enter steers a message into the desktop's running turn");
+    let (opened, _) = run.open(&s5);
+    run.settle(&s5, at_rest);
+    let sent = run.compose("E2E_STEER run the slow tool");
+    // The stub's tool holds the turn open until the next line arrives.
+    let (running, _) = run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "tool"))
+    });
+    let dump = run.steer("E2E_MIDTURN also mention lemons");
+    let chip = &dump["session"]["queued"];
+    let id = chip[0]["clientMessageId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.alias(&id, "$STEERED");
+    j.guard(
+        "it goes out at once, a chip with its message id until the harness takes it in",
+        opened
+            && sent
+            && running
+            && !id.is_empty()
+            && chip
+                .as_array()
+                .is_some_and(|q| q.len() == 1 && q[0]["text"] == "E2E_MIDTURN also mention lemons")
+            && dump["session"]["composer"]["text"] == "",
+        json!({ "queued": chip.as_array().map(Vec::len) }),
+    );
+    let steered = run.settle(&s5, at_rest);
+    let stored: Vec<Option<String>> = run
+        .log(&s5)
+        .into_iter()
+        .filter_map(|row| match row.event {
+            SessionEvent::UserMessage {
+                text,
+                client_message_id,
+                ..
+            } if text.starts_with("E2E_MIDTURN") => Some(client_message_id),
+            _ => None,
+        })
+        .collect();
+    let harness_log = std::fs::read_to_string(sandbox.root.join("harness.log")).unwrap_or_default();
+    let taken = harness_log.matches("E2E_MIDTURN").count();
+    j.guard(
+        "the harness takes it in once, and the log holds it once, under the chip's id",
+        taken == 1 && stored == [Some(id.clone())],
+        json!({ "taken": taken, "stored": stored }),
+    );
+    let order: Vec<&str> = steered
+        .live
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Tool {
+                result: Some(_), ..
+            } => Some("toolResult"),
+            ItemKind::User {
+                client_message_id: Some(c),
+                ..
+            } if *c == id => Some("steered"),
+            ItemKind::Assistant { text, .. } if text == "E2E_HEARD_STEER" => Some("heard"),
+            _ => None,
+        })
+        .collect();
+    j.guard(
+        "the chip settles into its echo, after the running tool's result and before the reply that heard it",
+        order == ["toolResult", "steered", "heard"],
+        json!({ "order": order }),
+    );
+    compare(&mut j, "steer.rest", &steered);
+
+    j.step("a dropped link resyncs the session from its cursor, with the turns another device sent meanwhile");
+    let connects = run.dump()["connects"].as_u64().unwrap_or(0);
+    proxy.cut(true);
+    let (lost, dump) = run.wait(SETTLE, |d| {
+        d["connection"]["state"] == "lost" && d["session"]["link"] == "detached"
+    });
+    j.guard(
+        "the cut loses the server, and the session's stream with it",
+        lost,
+        json!({ "connection": dump["connection"]["state"], "link": dump["session"]["link"] }),
+    );
+    let away = ["E2E_AWAY_ONE", "E2E_AWAY_TWO"];
+    for text in away {
+        io.handle()
+            .block_on(run.oracle.send_user_message(
+                s5.clone(),
+                text.into(),
+                vec![],
+                None,
+                None,
+                None,
+            ))
+            .expect("the oracle sends");
+        let deadline = Instant::now() + SETTLE;
+        while !turn_ended(&run.log(&s5), text) && Instant::now() < deadline {
+            run.wait(Duration::from_millis(100), |_| false);
+        }
+    }
+    let log = run.log(&s5);
+    j.guard(
+        "another device's turns end while the desktop is away",
+        away.iter().all(|text| turn_ended(&log, text))
+            && run.dump()["connection"]["state"] == "lost",
+        json!({}),
+    );
+    proxy.cut(false);
+    let (back, dump) = run.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected" && d["session"]["link"] == "attached"
+    });
+    j.guard(
+        "it reconnects on its own and reattaches the session",
+        back && dump["connects"].as_u64().is_some_and(|n| n > connects),
+        json!({ "connection": dump["connection"]["state"], "link": dump["session"]["link"] }),
+    );
+    let resynced = run.settle(&s5, at_rest);
+    let users = user_texts(&resynced.live);
+    j.guard(
+        "those turns show without a pull, each once and in order",
+        users.ends_with(&away.map(String::from))
+            && away
+                .iter()
+                .all(|text| users.iter().filter(|u| u == text).count() == 1),
+        json!({ "users": users }),
+    );
+    let last = run.log(&s5).last().map(|row| row.seq);
+    j.guard(
+        "its cursor reaches the log's last row: no seq skipped or applied twice",
+        last.is_some() && resynced.dump["session"]["appliedSeq"].as_i64() == last,
+        json!({}),
+    );
+    compare(&mut j, "reconnect.resync", &resynced);
+
+    j.step("after a switch to another tab and back, with no click, the composer takes typing and session.stop's chord ends a running turn");
+    let away = run.chord("tab.new") && run.dump()["session"].is_null();
+    let mut back = false;
+    for _ in 0..4 {
+        if run.chord("tab.next") && run.dump()["session"]["id"] == s5.as_str() {
+            back = true;
+            break;
+        }
+    }
+    run.input("E2E_STOP hold the tool");
+    let typed = run.dump()["session"]["composer"]["text"] == "E2E_STOP hold the tool";
+    let sent = run.key("enter");
+    let (running, _) = run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "tool"))
+    });
+    let handled = run.chord("session.stop");
+    let stopped = run.settle(&s5, at_rest);
+    j.guard(
+        "the shown tab's composer takes typing and Enter, and the chord stops the turn without a kill",
+        away && back
+            && typed
+            && sent
+            && running
+            && handled
+            && turn_ended(&run.log(&s5), "E2E_STOP hold the tool")
+            && stopped.dump["session"]["live"] == true,
+        json!({ "back": back, "typed": typed, "handled": handled, "state": stopped.dump["session"]["state"] }),
+    );
+    compare(&mut j, "tab.stop", &stopped);
+
+    j.step("after the route leaves the tab and nav.back returns, with no click, session.stop's chord lands");
+    let left = run.chord("nav.dashboard") && run.dump()["shell"]["route"]["page"] == "home";
+    let back = run.chord("nav.back");
+    let shown = run.dump()["session"]["id"] == s5.as_str();
+    let tools = |d: &Value| {
+        d["session"]["kinds"]
+            .as_array()
+            .map_or(0, |k| k.iter().filter(|k| *k == "tool").count())
+    };
+    let before = tools(&run.dump());
+    run.input("E2E_STOP again");
+    let sent = run.key("enter");
+    let (running, _) = run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true && tools(d) == before + 1
+    });
+    let handled = run.chord("session.stop");
+    let refocused = run.settle(&s5, at_rest);
+    j.guard(
+        "nav.back's chord is handled after the tab was hidden, and the shown tab's composer takes Enter and session.stop",
+        left && back
+            && shown
+            && sent
+            && running
+            && handled
+            && turn_ended(&run.log(&s5), "E2E_STOP again"),
+        json!({ "back": back, "handled": handled }),
+    );
+    compare(&mut j, "tab.refocus", &refocused);
+
+    j.step("tab.close's chord ends a composer session on the server");
+    let closed = run.chord("tab.close") && run.dump()["session"].is_null();
+    let ended = run.ended(&ws, &s5, false);
+    j.guard(
+        "the server no longer runs it, and its row is not archived",
+        closed && ended,
+        json!({ "closed": closed, "ended": ended }),
+    );
+    compare(&mut j, "tab.closed", &refocused);
+
+    j.step("tab.archive's chord on a working session asks first, then ends and archives it");
+    let s7 = run.start(&mut j, &ws, Stage::General, "E2E_HELLO", None);
+    j.alias(&s7, "$SESSION_7");
+    let worktree = run.worktrees[&s5].clone();
+    run.worktrees.insert(s7.clone(), worktree);
+    let (opened, _) = run.open(&s7);
+    let rested = run.settle(&s7, at_rest);
+    run.input("E2E_STOP hold the tool");
+    let sent = run.key("enter");
+    let (running, _) = run.wait(SETTLE, |d| d["session"]["streaming"] == true);
+    let asked = run.chord("tab.archive") && run.dump()["session"]["id"] == s7.as_str();
+    let confirmed = run.press("stop-archive-confirm") && run.dump()["session"].is_null();
+    let ended = run.ended(&ws, &s7, true);
+    j.guard(
+        "the confirm keeps the tab until Stop and archive, and the server ends and archives the session",
+        opened && sent && running && asked && confirmed && ended,
+        json!({ "asked": asked, "confirmed": confirmed, "ended": ended }),
+    );
+    compare(&mut j, "tab.archived", &rested);
+
+    // auth_required
+    restage(&claude, claude_stubs::AUTH_REQUIRED);
+    // Signed in with a revoked key: the sign-in check can't see the fix, so a turn or Retry must.
+    let (signed_in, revoked) = (sandbox.root.join("signed-in"), sandbox.root.join("revoked"));
+    std::fs::write(&signed_in, "").expect("sign in");
+    std::fs::write(&revoked, "").expect("revoke the key");
+    let (ws, worktree) = run.workstream(&mut j, &project, "Auth work");
+    let s6 = run.start(&mut j, &ws, Stage::General, "E2E_SIGNED_OUT", None);
+    run.worktrees.insert(s6.clone(), worktree);
+    j.alias(&s6, "$SESSION_6");
+
+    j.step("an expired login's reply shows the sign-in card");
+    let (opened, _) = run.open(&s6);
+    let flagged = run.settle(&s6, at_rest);
+    let first = auth_cards(&mut run);
+    j.guard(
+        "the flagged reply, and only it, carries the card with its Retry",
+        opened && first.len() == 1 && Some(&first[0]) == flagged_ids(&flagged.live).last(),
+        json!({ "cards": first.len(), "flagged": flagged_ids(&flagged.live).len() }),
+    );
+    compare(&mut j, "auth.flagged", &flagged);
+
+    j.step("a login made outside the card clears it once another device's turn gets through");
+    std::fs::remove_file(&revoked).expect("restore the key");
+    io.handle()
+        .block_on(run.oracle.send_user_message(
+            s6.clone(),
+            "E2E_AFTER_LOGIN".into(),
+            vec![],
+            None,
+            None,
+            None,
+        ))
+        .expect("the oracle sends");
+    let deadline = Instant::now() + SETTLE;
+    while !turn_ended(&run.log(&s6), "E2E_AFTER_LOGIN") && Instant::now() < deadline {
+        run.wait(Duration::from_millis(100), |_| false);
+    }
+    run.wait(SETTLE, |d| d["session"]["phase"] == "behind");
+    run.act(|m, cx| m.pull_now(cx));
+    let cleared = run.settle(&s6, at_rest);
+    let gone = auth_cards(&mut run);
+    j.guard(
+        "the card is gone, the old reply keeps its flag, and the new turn's reply is unflagged",
+        gone.is_empty()
+            && flagged_ids(&cleared.live) == flagged_ids(&flagged.live)
+            && last_reply(&cleared.live)
+                .is_some_and(|(text, auth)| text.starts_with("E2E_REPLY") && !auth),
+        json!({ "cards": gone.len(), "last": last_reply(&cleared.live) }),
+    );
+    compare(&mut j, "auth.cleared", &cleared);
+
+    j.step("the card's Retry relaunches the harness and sends the stopped message again");
+    std::fs::write(&revoked, "").expect("revoke the key");
+    let sent = run.compose("E2E_SIGNED_OUT_AGAIN");
+    let reflagged = run.settle(&s6, |s| {
+        at_rest(s)
+            && s["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["auth"] == true))
+    });
+    let card = auth_cards(&mut run);
+    j.guard(
+        "the next signed-out turn opens a new card",
+        sent && card.len() == 1 && Some(&card[0]) == flagged_ids(&reflagged.live).last(),
+        json!({ "cards": card.len() }),
+    );
+    std::fs::remove_file(&revoked).expect("restore the key");
+    let spawns = || {
+        std::fs::read_to_string(sandbox.root.join("spawns.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("resume "))
+            .count()
+    };
+    let resumes = spawns();
+    let retried = card
+        .first()
+        .is_some_and(|id| run.press(&format!("auth:{id}:retry")));
+    let retry = run.settle(&s6, |s| {
+        at_rest(s)
+            && s["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(|r| r["auth"].is_null()))
+    });
+    let resent = run
+        .log(&s6)
+        .iter()
+        .filter(|row| {
+            matches!(&row.event, SessionEvent::UserMessage { text, .. } if text == "E2E_SIGNED_OUT_AGAIN")
+        })
+        .count();
+    j.guard(
+        "it relaunches the harness on its session, resends the message once, and the card clears",
+        retried
+            && spawns() == resumes + 1
+            && resent == 2
+            && auth_cards(&mut run).is_empty()
+            && last_reply(&retry.live).is_some_and(|(text, auth)| text.starts_with("E2E_REPLY") && !auth),
+        json!({ "retried": retried, "relaunches": spawns() - resumes, "resent": resent, "last": last_reply(&retry.live) }),
+    );
+    compare(&mut j, "auth.retried", &retry);
+
+    j.step("a sign-in made elsewhere, with no turn and no Retry, retries once on its own");
+    std::fs::remove_file(&signed_in).expect("sign out");
+    let card = signed_out_card(&mut run, &s6, "E2E_SIGNED_OUT_THIRD");
+    let resumes = spawns();
+    std::fs::write(&signed_in, "").expect("sign in");
+    let healed = run.settle(&s6, |s| {
+        at_rest(s)
+            && s["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(|r| r["auth"].is_null()))
+    });
+    // Past one more poll, so a second retry would have shown.
+    run.wait(Duration::from_secs(6), |_| false);
+    let resent = sent_count(&run.log(&s6), "E2E_SIGNED_OUT_THIRD");
+    j.guard(
+        "the poll sees the login, relaunches once and resends; the card clears",
+        card.is_some()
+            && spawns() == resumes + 1
+            && resent == 2
+            && auth_cards(&mut run).is_empty()
+            && last_reply(&healed.live).is_some_and(|(text, auth)| text.starts_with("E2E_REPLY") && !auth),
+        json!({ "card": card.is_some(), "relaunches": spawns() - resumes, "resent": resent, "last": last_reply(&healed.live) }),
+    );
+    compare(&mut j, "auth.healed", &healed);
+
+    j.step("a sign-in whose retry fails again retries no more");
+    std::fs::remove_file(&signed_in).expect("sign out");
+    let card = signed_out_card(&mut run, &s6, "E2E_SIGNED_OUT_FOURTH");
+    let resumes = spawns();
+    std::fs::write(&revoked, "").expect("revoke the key");
+    std::fs::write(&signed_in, "").expect("sign in");
+    let (again, _) = run.wait(SETTLE, |d| {
+        d["session"]["authSeen"] == json!(["claude"])
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.last()
+                    .is_some_and(|r| r["auth"] == true && r["id"].as_str() != card.as_deref())
+            })
+    });
+    run.wait(Duration::from_secs(12), |_| false);
+    let still = auth_cards(&mut run);
+    j.guard(
+        "it relaunches once, the new card starts from the login it saw, and two polls later nothing more ran",
+        card.is_some() && again && spawns() == resumes + 1 && still.len() == 1,
+        json!({ "relaunches": spawns() - resumes, "cards": still.len() }),
+    );
+    let looped = run.settle(&s6, at_rest);
+    compare(&mut j, "auth.no_loop", &looped);
+
+    j.step("shutdown");
+    run.cx.update(|cx| cx.quit());
+    let stopped = io.handle().block_on(server.shutdown(&client));
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success() && !stopped.still_listening,
+        json!({ "exit": stopped.status.code() }),
+    );
+    j.finish();
+}

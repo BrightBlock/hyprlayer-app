@@ -42,6 +42,10 @@ name = "gpui_skeleton"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_session"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_workstreams"
 required-features = ["gpui"]
 
