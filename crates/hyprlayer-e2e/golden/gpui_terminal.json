@@ -229,6 +229,19 @@
       ]
     },
     {
+      "step": "a paste that rebuilds the end marker once one is stripped stays inside the bracket",
+      "guards": [
+        {
+          "guard": "the PTY reads one CSI 200~, the text with its ESCs dropped, then the only CSI 201~",
+          "ok": true,
+          "evidence": {
+            "ready": true,
+            "pasted": "1b5b3230307e5b32305b3230317e317e1b5b3230317e"
+          }
+        }
+      ]
+    },
+    {
       "step": "the link drops; on reconnect both tabs reattach from their history counts",
       "guards": [
         {

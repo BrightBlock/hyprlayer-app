@@ -188,14 +188,14 @@ pub fn encode_mouse(
     (!bytes.is_empty()).then_some(bytes)
 }
 
-/// Pasted text as the program takes it: bracketed when it asked, with any end marker removed
-/// so the paste can't end the bracket early.
+/// Pasted text as the program takes it: bracketed when it asked, with every ESC dropped, since
+/// stripping only whole end markers lets `\e[20\e[201~1~` rebuild one.
 pub fn paste(t: &Terminal, text: &str) -> Vec<u8> {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
     if t.mode_get(ghostty_vt::MODE_BRACKETED_PASTE)
         .unwrap_or(false)
     {
-        let text = text.replace("\x1b[201~", "");
+        let text = text.replace('\x1b', "");
         format!("\x1b[200~{text}\x1b[201~").into_bytes()
     } else {
         text.into_bytes()

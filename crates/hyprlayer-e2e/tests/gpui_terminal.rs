@@ -1,7 +1,7 @@
 //! The GPUI terminal view against the real server: claude's `/effort` capture in the screen stub,
 //! attached from the desktop in a `TestAppContext`. After every step the grid's painted text must
 //! equal the `FrameScreen` it paints. Needs `--features gpui`.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stubs are `#!/bin/sh` scripts
 
 use std::time::{Duration, Instant};
 
@@ -582,16 +582,18 @@ fn gpui_terminal() {
 
     j.step("keys follow the program's kitty flags and modifyOtherKeys, which frames carry");
     // Reads keys raw until a second's gap and prints them as hex, per mode.
-    let probe = sandbox.root.join("keys.sh");
-    std::fs::write(
-        &probe,
-        r#"read_keys() {
+    const READ_KEYS: &str = r#"read_keys() {
   stty min 1 time 0; got=$(dd bs=64 count=1 2>/dev/null | od -An -tx1)
   stty min 0 time 10
   while c=$(dd bs=64 count=1 2>/dev/null | od -An -tx1); [ -n "$c" ]; do got="$got$c"; done
   printf '%s' "$got" | tr -d ' \n'
 }
-stty raw -echo
+"#;
+    let probe = sandbox.root.join("keys.sh");
+    std::fs::write(
+        &probe,
+        READ_KEYS.to_string()
+            + r#"stty raw -echo
 printf '\033[>1u'; printf 'KITTY_READY\r\n'; printf 'KITTY %s\r\n' "$(read_keys)"
 printf '\033[<u\033[>4;2m'; printf 'OTHER_READY\r\n'; printf 'OTHER %s\r\n' "$(read_keys)"
 printf '\033[>4m'; printf 'LEGACY_READY\r\n'; printf 'LEGACY %s\r\n' "$(read_keys)"
@@ -643,6 +645,44 @@ stty sane
             && other == "1b5b32373b353b34397e1b5b32373b363b36357e"
             && !legacy.is_empty(),
         json!({ "ready": ready, "kitty": kitty, "other": other, "legacy": legacy }),
+    );
+
+    j.step("a paste that rebuilds the end marker once one is stripped stays inside the bracket");
+    let probe = sandbox.root.join("paste.sh");
+    std::fs::write(
+        &probe,
+        READ_KEYS.to_string()
+            + r#"stty raw -echo
+printf '\033[?2004h'; printf 'PASTE_READY\r\n'; printf 'PASTE %s\r\n' "$(read_keys)"
+printf '\033[?2004l'; stty sane
+"#,
+    )
+    .expect("write the paste probe");
+    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+        "sh '{}'",
+        probe.display()
+    )));
+    key(&mut cx, any, paste);
+    key(&mut cx, any, "enter");
+    let (up, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        shows(tab(d, 1), "PASTE_READY")
+    });
+    cx.write_to_clipboard(ClipboardItem::new_string("\x1b[20\x1b[201~1~".into()));
+    key(&mut cx, any, paste);
+    let (read, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t) && shows(t, "PASTE ")
+    });
+    let pasted = lines(tab(&dump, 1), "painted")
+        .iter()
+        .find_map(|l| l.trim().strip_prefix("PASTE ").map(str::to_string))
+        .unwrap_or_default();
+    j.guard(
+        "the PTY reads one CSI 200~, the text with its ESCs dropped, then the only CSI 201~",
+        up && read
+            // CSI 200~, "[20[201~1~", CSI 201~
+            && pasted == "1b5b3230307e5b32305b3230317e317e1b5b3230317e",
+        json!({ "ready": up, "pasted": pasted }),
     );
 
     j.step("the link drops; on reconnect both tabs reattach from their history counts");
