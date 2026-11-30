@@ -444,8 +444,9 @@ fn gpui_skills() {
         painted(d, "skill-remove-confirm") && view(d)["detail"]["removing"]["busy"] == false
     });
     shell.click("skill-remove-confirm");
+    let row_id = format!("skill-row:{project_row}");
     let (removed, d) = shell.wait(SETTLE, |d| {
-        view(d)["selected"].is_null() && !painted(d, "skill-remove-confirm")
+        view(d)["selected"].is_null() && !painted(d, "skill-remove-confirm") && !painted(d, &row_id)
     });
     let after = lock_keys(&locks(&io, &client, Some(project.clone())));
     let cleared = gone(&project_demo)
@@ -460,9 +461,13 @@ fn gpui_skills() {
             && view(&d)["toast"]["title"] == "Skill removed"
             && after == ["global:demo"]
             && cleared
-            && demo_store.join("SKILL.md").is_file()
-            && !painted(&d, &format!("skill-row:{project_row}")),
-        json!({ "locks": after, "cleared": cleared, "toast": view(&d)["toast"] }),
+            && demo_store.join("SKILL.md").is_file(),
+        json!({
+            "locks": after,
+            "cleared": cleared,
+            "toast": view(&d)["toast"],
+            "flow": [shown, menu, asked, removed],
+        }),
     );
 
     j.step("skills.sh lists its leaderboard, searches, and a pick installs through the same flow");
@@ -534,18 +539,25 @@ fn gpui_skills() {
             && painted(d, "skill-install-again")
     });
     let install_error = add_flow(&d)["error"].clone();
-    shell.nav(|n, window, cx| {
-        if let Some(page) = n.workshop.clone() {
-            let footer = page.update(cx, |p, cx| p.footer(window, cx));
-            footer.update(cx, |f, cx| f.start_update(window, cx));
-        }
-    });
-    let (refused, d) = shell.wait(SETTLE, |d| {
-        footer(d)["outcome"]["kind"] == "failure"
-            && footer(d)["updating"] == false
-            && painted(d, "bundle-failure")
-            && painted(d, "bundle-failure-retry")
-    });
+    shell.click("skill-install-again");
+    let (again, _) = shell.wait(SETTLE, |d| view(d)["add"]["step"] == "idle");
+    shell.key("escape");
+    let (dismissed, _) = shell.wait(SETTLE, |d| view(d)["add"].is_null());
+    let start_update = |shell: &mut Shell| {
+        shell.nav(|n, window, cx| {
+            if let Some(page) = n.workshop.clone() {
+                let footer = page.update(cx, |p, cx| p.footer(window, cx));
+                footer.update(cx, |f, cx| f.start_update(window, cx));
+            }
+        });
+        shell.wait(SETTLE, |d| {
+            footer(d)["outcome"]["kind"] == "failure"
+                && footer(d)["updating"] == false
+                && painted(d, "bundle-failure")
+                && painted(d, "bundle-failure-retry")
+        })
+    };
+    let (refused, d) = start_update(&mut shell);
     let failure = json!({
         "kind": footer(&d)["outcome"]["kind"],
         "message": footer(&d)["outcome"]["message"],
@@ -554,10 +566,11 @@ fn gpui_skills() {
     let (closed, _) = shell.wait(SETTLE, |d| {
         footer(d)["outcome"].is_null() && !painted(d, "bundle-failure")
     });
-    shell.click("skill-install-again");
-    let (again, _) = shell.wait(SETTLE, |d| view(d)["add"]["step"] == "idle");
-    shell.key("escape");
-    shell.wait(SETTLE, |d| view(d)["add"].is_null());
+    let (refused_again, _) = start_update(&mut shell);
+    shell.click("bundle-failure-settings");
+    let (settings, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == "settings" && !painted(d, "bundle-failure")
+    });
     drop(server);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
@@ -569,14 +582,17 @@ fn gpui_skills() {
     let mine = lock_keys(&locks(&io, &client, Some(project.clone())));
     let untouched = gone(&global_store.join("third")) && gone(&project_store.join("third"));
     j.guard(
-        "the install says why and offers a new preview; the update failure names the link; no lock entry appears",
+        "the install says why and offers a new preview; the update failure says why and leads to Settings; no lock entry appears",
         ready
             && killed
             && lost
             && failed
+            && again
+            && dismissed
             && refused
             && closed
-            && again
+            && refused_again
+            && settings
             && connected
             && global == ["global:demo"]
             && mine == ["global:demo", "project:other"]

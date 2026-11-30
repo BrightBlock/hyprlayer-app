@@ -204,7 +204,13 @@
             "toast": {
               "title": "Skill removed",
               "detail": "demo"
-            }
+            },
+            "flow": [
+              true,
+              true,
+              true,
+              true
+            ]
           }
         }
       ]
@@ -244,7 +250,7 @@
       "step": "with the server gone, an install and a bundle update fail, say why, and write nothing",
       "guards": [
         {
-          "guard": "the install says why and offers a new preview; the update failure names the link; no lock entry appears",
+          "guard": "the install says why and offers a new preview; the update failure says why and leads to Settings; no lock entry appears",
           "ok": true,
           "evidence": {
             "installError": "Not connected to the Hyprlayer server.",
