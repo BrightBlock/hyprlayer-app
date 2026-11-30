@@ -417,6 +417,7 @@ impl GoalView {
         };
         let unit = self.unit(cx);
         let built = form.spec(spec, unit);
+        // Cleared only on failure, so no second click resends before the tab's close lands.
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -460,7 +461,6 @@ impl GoalView {
                         .await
                     },
                     move |this, result, cx| {
-                        this.busy = false;
                         match result {
                             Ok(goal) => {
                                 let title = if planned { "Implement" } else { "Goal" };
@@ -472,7 +472,10 @@ impl GoalView {
                                 kinds::request(&this.place, Change::Open(tab), cx);
                                 this.close(cx);
                             }
-                            Err(e) => this.error = Some(e),
+                            Err(e) => {
+                                this.busy = false;
+                                this.error = Some(e);
+                            }
                         }
                         cx.notify();
                     },
@@ -496,10 +499,12 @@ impl GoalView {
                         Ok(())
                     },
                     |this, result, cx| {
-                        this.busy = false;
                         match result {
                             Ok(()) => this.close(cx),
-                            Err(e) => this.error = Some(e),
+                            Err(e) => {
+                                this.busy = false;
+                                this.error = Some(e);
+                            }
                         }
                         cx.notify();
                     },

@@ -455,7 +455,14 @@ impl Navigation {
                     tabs.open(spec);
                     None
                 }
-                Change::Close => tabs.close(place.tab),
+                Change::Close => {
+                    // `close` keeps the last tab, so a view closing itself leaves a fresh one.
+                    if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {
+                        let title = tabs.new_agent_title();
+                        tabs.append(TabSpec::agent(title));
+                    }
+                    tabs.close(place.tab)
+                }
             };
             if let Some(tab) = closed {
                 self.drop_view(&place.workstream, tab, cx);
