@@ -57,16 +57,18 @@ fn on_disk(shell: &Shell, done: impl Fn(&Value) -> bool) -> Value {
 
 /// The store on disk once its writer has caught up with `done`.
 fn on_disk_at(file: &std::path::Path, done: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..100 {
-        let raw = std::fs::read_to_string(file).unwrap_or_default();
-        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            if done(&v) {
-                return v;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Value::Null
+    (0..100)
+        .find_map(|_| {
+            std::fs::read_to_string(file)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .filter(|v| done(v))
+                .or_else(|| {
+                    std::thread::sleep(Duration::from_millis(50));
+                    None
+                })
+        })
+        .unwrap_or(Value::Null)
 }
 
 /// Help › What's new, through the search palette as a user reaches it.

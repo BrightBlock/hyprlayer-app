@@ -64,9 +64,12 @@ pub fn mac() -> bool {
 const SETTLED_TOUR: &str = r#"{"lastSeenVersion":"999.0.0","seen":[],"firstRun":{"status":"done","stepIds":[],"index":0},"whatsNew":{"status":"done","stepIds":[],"index":0},"projectPath":null}"#;
 
 /// A profile for a scenario about something else: its tour settled and setup's gate off.
-pub fn settle(config: &mut Config) {
-    config.setup_gate = false;
+pub fn settle(config: Config) -> Config {
     std::fs::write(config.paths.config.join(TOUR_FILE), SETTLED_TOUR).expect("settle the tour");
+    Config {
+        setup_gate: false,
+        ..config
+    }
 }
 
 impl Shell {
@@ -111,16 +114,16 @@ impl Shell {
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let mut config = Config::new(
+        let config = Config::new(
             "ai.brightblock.hyprlayer.e2e".into(),
             paths,
             Some(Target::LocalProfile(proxy_dir.clone())),
         )
         .expect("prepare the desktop's profile");
-        if tour {
-            settle(&mut config);
-        }
-        config.setup_gate = gate;
+        let config = Config {
+            setup_gate: gate,
+            ..if tour { settle(config) } else { config }
+        };
         let config_dir = config.paths.config.clone();
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();

@@ -263,13 +263,13 @@ fn gpui_terminal() {
         data: desktop_dir.join("data"),
         log: desktop_dir.join("logs"),
     };
-    let mut config = Config::new(
+    let config = Config::new(
         "ai.brightblock.hyprlayer.e2e".into(),
         paths,
         Some(Target::LocalProfile(proxy_dir)),
     )
     .expect("prepare the desktop's profile");
-    settle(&mut config);
+    let config = settle(config);
 
     let mut cx = TestAppContext::single();
     cx.executor().allow_parking();

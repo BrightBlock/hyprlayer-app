@@ -161,13 +161,13 @@ fn gpui_skeleton() {
         data: desktop_dir.join("data"),
         log: desktop_dir.join("logs"),
     };
-    let mut config = Config::new(
+    let config = Config::new(
         "ai.brightblock.hyprlayer.e2e".into(),
         paths,
         Some(Target::LocalProfile(proxy_dir)),
     )
     .expect("prepare the desktop's profile");
-    settle(&mut config);
+    let config = settle(config);
 
     let mut cx = TestAppContext::single();
     // The io thread wakes foreground tasks, which the test scheduler allows only once parking is.
