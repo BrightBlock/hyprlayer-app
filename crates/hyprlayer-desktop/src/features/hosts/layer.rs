@@ -4,7 +4,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    deferred, div, px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window,
 };
@@ -37,7 +37,16 @@ pub struct HostsLayer {
     list: Entity<HostList>,
     secret: Option<Secret>,
     focus: FocusHandle,
-    focused_for: Option<String>,
+    /// The layer that owned the keys last frame.
+    top: Option<Top>,
+}
+
+/// The highest layer shown, which Escape and focus belong to.
+#[derive(Clone, Debug, PartialEq)]
+enum Top {
+    Dialog { blocking: bool },
+    Confirm,
+    Prompt { id: String, secret: bool },
 }
 
 impl HostsLayer {
@@ -49,7 +58,7 @@ impl HostsLayer {
             list,
             secret: None,
             focus: cx.focus_handle(),
-            focused_for: None,
+            top: None,
         }
     }
 
@@ -769,11 +778,6 @@ impl HostsLayer {
                 .render(Some(send(None, cx)), cx)]))
                 .into_any_element(),
         };
-        if prompt.kind != SshPromptKind::Secret && self.focused_for.as_deref() != Some(&prompt.id) {
-            self.focus.focus(window, cx);
-        }
-        self.focused_for = Some(prompt.id.clone());
-        let escape_id = prompt.id.clone();
         let title_el = div()
             .flex()
             .min_w_0()
@@ -791,13 +795,6 @@ impl HostsLayer {
         div()
             .absolute()
             .inset_0()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                // A stray backdrop click must not cancel: a cancelled sign-in stops the retries.
-                if e.keystroke.key == "escape" {
-                    this.answer(escape_id.clone(), None, cx);
-                }
-            }))
             .child(modal(
                 Modal {
                     id: "ssh-prompt",
@@ -820,10 +817,31 @@ impl HostsLayer {
     }
 }
 
+impl HostsLayer {
+    /// Escape closes the top layer, as `useEscape` does; a blocking dialog has no way out.
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        match self.top.clone() {
+            Some(Top::Prompt { id, .. }) => self.answer(id, None, cx),
+            Some(Top::Confirm) => self.hosts.update(cx, |h, cx| {
+                if !(h.confirm == Some(Confirm::Update) && h.updating) {
+                    h.confirm = None;
+                    cx.notify();
+                }
+            }),
+            Some(Top::Dialog { blocking: false }) => {
+                self.hosts.update(cx, |h, cx| h.close_dialog(cx))
+            }
+            Some(Top::Dialog { blocking: true }) | None => {}
+        }
+    }
+}
+
 impl Render for HostsLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hosts = self.hosts.read(cx);
         let dialog = hosts.dialog_visible(cx);
+        let blocking = hosts.blocking(cx);
+        let confirming = hosts.confirm.is_some();
         let prompt = hosts.prompt().cloned();
         if prompt
             .as_ref()
@@ -831,8 +849,24 @@ impl Render for HostsLayer {
         {
             self.secret = None;
         }
-        if prompt.is_none() {
-            self.focused_for = None;
+        let top = match (&prompt, confirming, dialog) {
+            (Some(p), _, _) => Some(Top::Prompt {
+                id: p.id.clone(),
+                secret: p.kind == SshPromptKind::Secret,
+            }),
+            (None, true, _) => Some(Top::Confirm),
+            (None, false, true) => Some(Top::Dialog { blocking }),
+            (None, false, false) => None,
+        };
+        if top != self.top {
+            match &top {
+                // The secret's own field takes focus when it is built.
+                Some(Top::Prompt { secret: true, .. }) => {}
+                Some(_) => self.focus.focus(window, cx),
+                // Hands the keys back to the shell, which takes focus when nothing holds it.
+                None => window.blur(cx),
+            }
+            self.top = top;
         }
         let mut layers: Vec<AnyElement> = Vec::new();
         if dialog {
@@ -843,8 +877,23 @@ impl Render for HostsLayer {
             layers.push(self.render_prompt(prompt, window, cx));
         }
         if layers.is_empty() {
-            return div();
+            return div().into_any_element();
         }
-        div().absolute().inset_0().children(layers)
+        // Above the shell's own dialogs: signing in is how a blocking state resolves.
+        deferred(
+            div()
+                .absolute()
+                .inset_0()
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        this.escape(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .children(layers),
+        )
+        .with_priority(30)
+        .into_any_element()
     }
 }

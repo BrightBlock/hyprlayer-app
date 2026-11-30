@@ -5,7 +5,7 @@ use gpui::AppContext as _;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Task};
-use hyprlayer_client::server_version::SERVER_VERSION;
+use hyprlayer_client::hosts::Target;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{Session, SessionState};
 
@@ -21,8 +21,9 @@ const LAUNCH_SETTLE: Duration = Duration::from_secs(2);
 pub const RETRY: Duration = Duration::from_secs(30 * 60);
 /// A server not back by then is an outage.
 pub const SETTLE: Duration = Duration::from_secs(30);
-/// Debug builds flag the server outdated on every rebuild; restarting it would kill the dev server.
-const DEBUG_OPT_IN: &str = "HYPRLAYER_AUTO_UPDATE_SERVER";
+/// Opt-in until the client ships (G13): a dev build reads every rebuild as outdated, and a
+/// drive-bridge release exe would restart whatever server it was pointed at.
+const OPT_IN: &str = "HYPRLAYER_AUTO_UPDATE_SERVER";
 
 pub struct AutoUpdate {
     pub enabled: bool,
@@ -37,7 +38,7 @@ pub struct AutoUpdate {
 impl Default for AutoUpdate {
     fn default() -> Self {
         Self {
-            enabled: !cfg!(debug_assertions) || std::env::var_os(DEBUG_OPT_IN).is_some(),
+            enabled: std::env::var_os(OPT_IN).is_some(),
             idle_since: None,
             retry_after: None,
             last_tick: Instant::now(),
@@ -56,9 +57,9 @@ impl AutoUpdate {
     }
 }
 
-/// `serverOutdated` also flags a different dev build; only a release pair is a real update.
+/// `serverOutdated` also flags a different dev build; only a released server is a real update.
 pub fn is_release_pair(server_release: Option<&str>) -> bool {
-    server_release.is_some_and(|r| !r.contains('+')) && !SERVER_VERSION.contains('+')
+    server_release.is_some_and(|r| !r.contains('+'))
 }
 
 /// The awaiting states hold a prompt the restart would drop.
@@ -109,6 +110,10 @@ impl Hosts {
         let Some(link) = self.link(cx) else {
             return;
         };
+        // Another profile's server belongs to whoever started it, and nothing here respawns it.
+        if matches!(self.connection.read(cx).target(), Target::LocalProfile(_)) {
+            return;
+        }
         if self.connection.read(cx).attempting() || link.state == LinkState::Lost {
             self.auto.idle_since = None;
             return;

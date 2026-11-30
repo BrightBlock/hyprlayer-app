@@ -325,12 +325,12 @@ fn remote_gpui_hosts() {
         c.target = Target::Remote(host());
     });
     let (asked, _) = c.wait(SETTLE, |d| painted(d, "ssh-prompt-secret"));
-    c.click("ssh-prompt-cancel");
+    c.key("escape");
     let (halted, d) = c.wait(SETTLE, |d| model(d)["halted"] == json!("signIn"));
     std::thread::sleep(Duration::from_secs(3));
     let d2 = c.dump();
     j.guard(
-        "the launch asks once it could not, and a cancel halts with Sign in offered",
+        "the launch asks once it could not; Escape cancels, which halts with Sign in offered",
         asked
             && halted
             && painted(&d, "hosts-sign-in")

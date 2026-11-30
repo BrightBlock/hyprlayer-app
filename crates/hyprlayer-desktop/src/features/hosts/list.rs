@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    anchored, deferred, div, px, Anchor, AnyElement, App, AppContext as _, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_client::hosts::{Host, HostsFile};
@@ -26,6 +26,8 @@ use super::Hosts;
 type Row = (String, String);
 
 struct Editor {
+    /// The row as it was saved when editing began, for Cancel.
+    before: Row,
     label: Entity<InputState>,
     destination: Entity<InputState>,
     _subs: Vec<Subscription>,
@@ -125,8 +127,13 @@ impl HostList {
         let Some(file) = self.build(&self.draft, self.active().as_deref()) else {
             return;
         };
-        self.sent = file.clone();
-        self.hosts.update(cx, |h, cx| h.save(file, cx));
+        if file == self.sent {
+            return;
+        }
+        // Only a write that landed is what the list now shows; a failed one keeps the draft.
+        if self.hosts.update(cx, |h, cx| h.save(file.clone(), cx)) {
+            self.sent = file;
+        }
     }
 
     fn editor(
@@ -165,6 +172,7 @@ impl HostList {
             .collect();
         label_input.read(cx).focus_handle(cx).focus(window, cx);
         Editor {
+            before: (label.to_string(), destination.to_string()),
             label: label_input,
             destination: dest_input,
             _subs: subs,
@@ -187,13 +195,13 @@ impl HostList {
         cx.notify();
     }
 
-    /// Puts back what was last saved, so a blanked field cannot trap the list.
+    /// Puts back the row as editing found it, so a blanked field cannot trap the list. A click
+    /// on Cancel blurs the field first, which commits, so this writes the old row back.
     fn cancel_edit(&mut self, i: usize, cx: &mut Context<Self>) {
-        if let (Some(saved), Some(row)) = (rows(&self.sent).get(i).cloned(), self.draft.get_mut(i))
-        {
-            *row = saved;
+        if let (Some(editor), Some(row)) = (self.editing.remove(&i), self.draft.get_mut(i)) {
+            *row = editor.before;
         }
-        self.editing.remove(&i);
+        self.commit(cx);
         cx.notify();
     }
 
@@ -456,7 +464,16 @@ impl HostList {
                     cx,
                 ));
                 if self.menu_for == Some(i) {
-                    el = el.child(self.render_menu(i, cx));
+                    // A portal, as `Popover` is: the dialog's scroll area would clip it.
+                    el = el.child(
+                        deferred(
+                            anchored()
+                                .anchor(Anchor::TopRight)
+                                .snap_to_window()
+                                .child(self.render_menu(i, cx)),
+                        )
+                        .with_priority(40),
+                    );
                 }
                 let dragged = name.clone();
                 el = el
@@ -544,9 +561,7 @@ impl HostList {
             )
         };
         div()
-            .absolute()
-            .top(px(30.0))
-            .right(px(4.0))
+            .mt(px(28.0))
             .min_w(px(144.0))
             .p(px(4.0))
             .rounded(px(5.0))
@@ -637,8 +652,22 @@ impl Render for HostList {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(div().w(px(144.0)).flex_none().child(field(&editor.label)))
-                            .child(div().flex_1().min_w_0().child(field(&editor.destination)))
+                            .child(tracked(
+                                "hosts-add-label",
+                                div()
+                                    .relative()
+                                    .w(px(144.0))
+                                    .flex_none()
+                                    .child(field(&editor.label)),
+                            ))
+                            .child(tracked(
+                                "hosts-add-destination",
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(field(&editor.destination)),
+                            ))
                             .child(icon_button(
                                 "hosts-add-cancel",
                                 Key::Close,

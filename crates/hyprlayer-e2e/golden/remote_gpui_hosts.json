@@ -49,8 +49,7 @@
               "retry": true,
               "fingerprint": null,
               "keyType": null
-            },
-            "pending": 1
+            }
           }
         },
         {
@@ -128,7 +127,7 @@
               "outdated": false,
               "code": "remote_server_outdated"
             },
-            "message": "Password host is running Hyprlayer server 0.8.6; this app needs $SERVER_VERSION or newer."
+            "namesVersions": true
           }
         },
         {
@@ -148,7 +147,7 @@
       "step": "a cancelled launch sign-in stops the retries until Sign in",
       "guards": [
         {
-          "guard": "the launch asks once it could not, and a cancel halts with Sign in offered",
+          "guard": "the launch asks once it could not; Escape cancels, which halts with Sign in offered",
           "ok": true,
           "evidence": {
             "link": {

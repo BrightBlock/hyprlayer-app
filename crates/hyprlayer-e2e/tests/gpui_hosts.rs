@@ -151,6 +151,17 @@ fn gpui_hosts() {
 
     j.step("remove a host behind a confirm");
     shell.click("server-remove:e2e-three");
+    let opened = painted(&shell.dump(), "servers-remove-title");
+    shell.key("escape");
+    let d = shell.dump();
+    j.guard(
+        "Escape dismisses the confirm and keeps the host",
+        opened
+            && hosts_model(&d)["confirm"].is_null()
+            && destinations(&saved(&config_dir)) == ["e2e-down", "e2e-three"],
+        json!({ "confirm": hosts_model(&d)["confirm"] }),
+    );
+    shell.click("server-remove:e2e-three");
     let d = shell.dump();
     let asked = painted(&d, "servers-remove-title")
         && hosts_model(&d)["confirm"] == json!({ "kind": "remove", "destination": "e2e-three" });
@@ -206,12 +217,21 @@ fn gpui_hosts() {
     shell.quit();
 
     j.step("a launch that never connects blocks behind the server dialog");
+    let gone = Host {
+        destination: "e2e-gone".into(),
+        label: "Gone".into(),
+    };
+    let blocked_config = sandbox.root.join("unreachable").join("config");
+    std::fs::create_dir_all(&blocked_config).expect("create the profile");
+    let seeded = HostsFile {
+        hosts: vec![gone.clone()],
+        active: Some(gone.destination.clone()),
+        local_profile: None,
+    };
+    hosts::save(&blocked_config, &seeded).expect("seed hosts.json");
     let mut blocked = Shell::open_as(&io, &sandbox, "unreachable", |config| {
         config.ssh = Ssh::new(unreachable_ssh(&sandbox, env!("CARGO_BIN_EXE_fake-ssh")));
-        config.target = Target::Remote(Host {
-            destination: "e2e-gone".into(),
-            label: "Gone".into(),
-        });
+        config.target = hosts::target(&config.paths.config);
     });
     let (stopped, d) = blocked.wait(SETTLE, |d| d["connection"]["state"] == json!("blocked"));
     j.guard(
@@ -226,18 +246,47 @@ fn gpui_hosts() {
         json!({ "link": hosts_model(&d)["link"], "blocking": hosts_model(&d)["blocking"] }),
     );
     blocked.click("status");
+    blocked.key("escape");
+    let (_, chord) = blocked.chord("nav.settings");
     let d = blocked.dump();
     j.guard(
-        "the shell behind it takes no clicks",
-        !painted(&d, "status-popover") && painted(&d, "hosts-dialog"),
-        json!({}),
+        "the shell behind it takes no clicks or chords, and Escape cannot close it",
+        !painted(&d, "status-popover")
+            && painted(&d, "hosts-dialog")
+            && !chord
+            && page(&d) != "settings",
+        json!({ "page": page(&d), "chord": chord }),
     );
-    blocked.click("hosts-relaunch");
-    let d = blocked.dump();
+
+    j.step("the dialog's list adds and removes hosts in place");
+    blocked.click("hosts-add");
+    blocked.fill("hosts-add-label", "Spare");
+    blocked.fill("hosts-add-destination", "e2e-spare");
+    blocked.key("enter");
+    let (added, _) = blocked.wait(SETTLE, |_| destinations(&saved(&blocked_config)).len() == 2);
+    blocked.click("host-more:e2e-spare");
+    blocked.click("host-menu-remove");
+    let (removed, d) = blocked.wait(SETTLE, |_| destinations(&saved(&blocked_config)).len() == 1);
     j.guard(
-        "Relaunch restarts the client",
-        hosts_model(&d)["relaunched"] == json!(true),
-        json!({ "relaunched": hosts_model(&d)["relaunched"] }),
+        "a host added from the + lands in hosts.json; its menu's Remove takes it out",
+        added && removed && saved(&blocked_config).active.as_deref() == Some("e2e-gone"),
+        json!({ "hosts": destinations(&saved(&blocked_config)), "list": d["hosts"]["layer"]["list"]["draft"] }),
+    );
+
+    j.step("Use this machine switches back behind a confirm");
+    blocked.click("hosts-use-local");
+    let d = blocked.dump();
+    let asked = painted(&d, "hosts-switch-title");
+    blocked.click("hosts-switch");
+    let d = blocked.dump();
+    let file = saved(&blocked_config);
+    j.guard(
+        "confirming clears the active host, keeps the list, and relaunches",
+        asked
+            && file.active.is_none()
+            && destinations(&file) == ["e2e-gone"]
+            && hosts_model(&d)["relaunched"] == json!(true),
+        json!({ "active": file.active, "relaunched": hosts_model(&d)["relaunched"] }),
     );
     blocked.quit();
     j.finish();

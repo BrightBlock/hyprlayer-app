@@ -7,6 +7,8 @@ use gpui::{
     div, px, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
+use gpui_component::spinner::Spinner;
+use gpui_component::Sizable as _;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -51,10 +53,13 @@ impl Navigation {
             return ("updating".into(), Tone::Warn);
         }
         match c.status() {
-            Status::Connected { outdated } => (
-                "connected".into(),
-                if *outdated { Tone::Warn } else { Tone::Ok },
-            ),
+            Status::Connected { outdated } => {
+                let named = self.hosts.read(cx).link(cx).and_then(|l| l.name());
+                (
+                    named.map_or("connected".into(), |n| format!("connected · {n}")),
+                    if *outdated { Tone::Warn } else { Tone::Ok },
+                )
+            }
             Status::Connecting => ("connecting".into(), Tone::Warn),
             Status::Lost { .. } if c.attempting() && c.halted().is_none() => {
                 ("retrying".into(), Tone::Warn)
@@ -77,6 +82,11 @@ impl Navigation {
     ) -> impl IntoElement {
         let t = tokens(cx);
         let (label, tone) = self.server_label(cx);
+        let (updating, outdated) = {
+            let h = self.hosts.read(cx);
+            let outdated = !h.updating && h.link(cx).is_some_and(|l| l.outdated);
+            (h.updating, outdated)
+        };
         let repo = self
             .route
             .item()
@@ -154,10 +164,50 @@ impl Navigation {
                     this.sessions_open = false;
                     cx.notify();
                 }))
-                .child(div().size(px(6.0)).rounded_full().bg(tone.color(t)))
-                .child(icon(Key::Server, Size::Xs))
-                .child(label),
+                .map(|el| {
+                    if updating {
+                        el.child(Spinner::new().xsmall().color(t.ink_dim))
+                    } else {
+                        el.child(
+                            div()
+                                .text_color(match tone {
+                                    Tone::Ok => t.ink_dim,
+                                    Tone::Warn => t.warn,
+                                    Tone::Bad => t.bad_ink,
+                                })
+                                .child(icon(Key::Server, Size::Xs)),
+                        )
+                    }
+                })
+                .child(label)
+                .child(div().size(px(6.0)).rounded_full().bg(tone.color(t))),
         );
+        // A pending update runs to the bar's right edge.
+        let update = outdated.then(|| {
+            tracked(
+                "status-update",
+                div()
+                    .id("status-update")
+                    .relative()
+                    .h_full()
+                    .px(px(12.0))
+                    .mr(px(-10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .bg(t.warn.opacity(0.15))
+                    .text_color(t.warn_ink)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.warn.opacity(0.25)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.status_open = false;
+                        this.hosts.update(cx, |h, cx| h.request_update(true, cx));
+                    }))
+                    .child(icon(Key::Retry, Size::Xs))
+                    .child("Update server"),
+            )
+        });
         let popover = if self.status_open {
             Some(self.render_server_popover(window, cx))
         } else if self.sessions_open {
@@ -188,7 +238,8 @@ impl Navigation {
                     .border_l_1()
                     .border_color(t.edge)
                     .child(sessions)
-                    .child(server),
+                    .child(server)
+                    .children(update),
             )
             .children(popover)
     }

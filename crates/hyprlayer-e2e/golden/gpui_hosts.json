@@ -115,6 +115,13 @@
       "step": "remove a host behind a confirm",
       "guards": [
         {
+          "guard": "Escape dismisses the confirm and keeps the host",
+          "ok": true,
+          "evidence": {
+            "confirm": null
+          }
+        },
+        {
           "guard": "Remove asks first, then forgets it",
           "ok": true,
           "evidence": {
@@ -165,14 +172,43 @@
           }
         },
         {
-          "guard": "the shell behind it takes no clicks",
-          "ok": true,
-          "evidence": {}
-        },
-        {
-          "guard": "Relaunch restarts the client",
+          "guard": "the shell behind it takes no clicks or chords, and Escape cannot close it",
           "ok": true,
           "evidence": {
+            "page": "home",
+            "chord": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "the dialog's list adds and removes hosts in place",
+      "guards": [
+        {
+          "guard": "a host added from the + lands in hosts.json; its menu's Remove takes it out",
+          "ok": true,
+          "evidence": {
+            "hosts": [
+              "e2e-gone"
+            ],
+            "list": [
+              {
+                "label": "Gone",
+                "destination": "e2e-gone"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Use this machine switches back behind a confirm",
+      "guards": [
+        {
+          "guard": "confirming clears the active host, keeps the list, and relaunches",
+          "ok": true,
+          "evidence": {
+            "active": null,
             "relaunched": true
           }
         }

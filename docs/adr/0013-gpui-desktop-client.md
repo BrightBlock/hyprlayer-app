@@ -105,8 +105,9 @@ or a protocol mismatch halts the retries until the user acts. ssh's questions ar
 window, through this binary as `SSH_ASKPASS` (`main` answers before GPUI starts). A host switch
 relaunches with the same `--identifier` and `--profile-dir`, never `--attach`; the new process
 waits up to 10 s for this one's instance lock (`HYPRLAYER_NATIVE_RELAUNCH`). The idle server
-auto-update is off in debug builds unless `HYPRLAYER_AUTO_UPDATE_SERVER` is set, since a debug
-build reads every rebuild as outdated.
+auto-update runs only with `HYPRLAYER_AUTO_UPDATE_SERVER` set until G13, and never for another
+profile's server: a debug build reads every rebuild as outdated, and a drive-bridge exe would
+restart whatever server it was pointed at.
 
 ### Quitting
 
