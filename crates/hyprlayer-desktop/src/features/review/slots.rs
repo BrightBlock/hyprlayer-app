@@ -3,9 +3,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window,
+    div, px, AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Textarea};
@@ -175,11 +175,14 @@ fn ago(epoch_ms: f64) -> String {
 }
 
 fn fold_label(resolved: bool, outdated: bool) -> String {
-    [resolved.then_some("Resolved"), outdated.then_some("Outdated")]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
+    [
+        resolved.then_some("Resolved"),
+        outdated.then_some("Outdated"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 /// A resolved or outdated conversation folded to one row, as GitHub does.
@@ -208,7 +211,10 @@ fn folded_bar(
             .text_color(t.ink_dim)
             .cursor_pointer()
             .hover(move |s| s.bg(edge.opacity(0.5)))
-            .child(icon(if resolved { Key::Check } else { Key::Warning }, IconSize::Xs))
+            .child(icon(
+                if resolved { Key::Check } else { Key::Warning },
+                IconSize::Xs,
+            ))
             .child(format!("{} · {summary} ·", fold_label(resolved, outdated)))
             .child(div().text_color(t.ink_2).child("Show"))
             .on_click(act(weak, move |tab, _, cx| tab.toggle_shown(&target, cx))),
@@ -289,7 +295,14 @@ fn thread_card(
             .gap(px(6.))
             .typed(Type::Ui)
             .text_color(t.ink_dim)
-            .child(icon(if root.resolved { Key::Check } else { Key::Warning }, IconSize::Xs))
+            .child(icon(
+                if root.resolved {
+                    Key::Check
+                } else {
+                    Key::Warning
+                },
+                IconSize::Xs,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -314,7 +327,9 @@ fn thread_card(
             .child(tracked(
                 format!("review-reply:{}", root.id),
                 small(format!("review-reply:{}", root.id), "Reply", cx)
-                    .on_click(act(weak, move |tab, window, cx| tab.compose_reply(&r1, window, cx))),
+                    .on_click(act(weak, move |tab, window, cx| {
+                        tab.compose_reply(&r1, window, cx)
+                    })),
             ))
             .child(tracked(
                 format!("review-resolve:{}", root.id),
@@ -361,7 +376,10 @@ fn comment_body(
     let (label, tone) = state_badge(c, agent);
     let edit = Compose::Edit(c.id.clone());
     let editing = tab.composers.contains_key(&edit);
-    let editable = matches!(c.state, ReviewCommentState::Pending | ReviewCommentState::Saved);
+    let editable = matches!(
+        c.state,
+        ReviewCommentState::Pending | ReviewCommentState::Saved
+    );
     let actions = (editable && !editing).then(|| {
         let (e, d) = (c.id.clone(), c.id.clone());
         let deleting = tab.busy.contains(&c.id);
@@ -371,7 +389,9 @@ fn comment_body(
             .child(tracked(
                 format!("review-edit:{}", c.id),
                 small(format!("review-edit:{}", c.id), "Edit", cx)
-                    .on_click(act(weak, move |tab, window, cx| tab.compose_edit(&e, window, cx))),
+                    .on_click(act(weak, move |tab, window, cx| {
+                        tab.compose_edit(&e, window, cx)
+                    })),
             ))
             .child(tracked(
                 format!("review-delete:{}", c.id),
@@ -393,7 +413,12 @@ fn comment_body(
                 .items_center()
                 .gap(px(8.))
                 .child(badge(label, tone, &t))
-                .child(div().typed(Type::Meta).text_color(t.ink_4).child(ago(c.created_at)))
+                .child(
+                    div()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_4)
+                        .child(ago(c.created_at)),
+                )
                 .child(div().flex_1())
                 .children(actions),
         )
@@ -495,30 +520,44 @@ fn note_conversation(
         .flex_wrap()
         .items_center()
         .gap(px(8.))
-        .child(div().text_color(t.ink_dim).child(icon(Key::Doc, IconSize::Xs)))
+        .child(
+            div()
+                .text_color(t.ink_dim)
+                .child(icon(Key::Doc, IconSize::Xs)),
+        )
         .child(kind_tag(note.kind, &t))
         .when(outdated, |d| d.child(badge("Outdated", Tone::Warn, &t)))
-        .child(div().typed(Type::Meta).text_color(t.ink_4).child(ago(note.created_at)))
+        .child(
+            div()
+                .typed(Type::Meta)
+                .text_color(t.ink_4)
+                .child(ago(note.created_at)),
+        )
         .child(div().flex_1())
         .when(can_reply, |d| {
             d.child(tracked(
                 format!("review-note-reply:{}", note.id),
-                small(format!("review-note-reply:{}", note.id), "Reply", cx).on_click(act(
-                    weak,
-                    move |tab, window, cx| tab.compose_note_reply(&n1, window, cx),
-                )),
+                small(format!("review-note-reply:{}", note.id), "Reply", cx)
+                    .on_click(act(weak, move |tab, window, cx| {
+                        tab.compose_note_reply(&n1, window, cx)
+                    })),
             ))
         })
         .child(tracked(
             format!("review-note-resolve:{}", note.id),
-            Button::new(SharedString::from(format!("review-note-resolve:{}", note.id)))
-                .relative()
-                .small()
-                .outline()
-                .icon(icon(Key::Check, IconSize::Xs))
-                .label(if resolved { "Resolved" } else { "Resolve" })
-                .loading(tab.busy.contains(&note.id))
-                .on_click(act(weak, move |tab, _, cx| tab.resolve_note(&n2, !resolved, cx))),
+            Button::new(SharedString::from(format!(
+                "review-note-resolve:{}",
+                note.id
+            )))
+            .relative()
+            .small()
+            .outline()
+            .icon(icon(Key::Check, IconSize::Xs))
+            .label(if resolved { "Resolved" } else { "Resolve" })
+            .loading(tab.busy.contains(&note.id))
+            .on_click(act(weak, move |tab, _, cx| {
+                tab.resolve_note(&n2, !resolved, cx)
+            })),
         ))
         .when(folds, |d| d.child(collapse(&note.id, weak, cx)));
     let card_body = div()
@@ -529,7 +568,12 @@ fn note_conversation(
         .gap(px(6.))
         .when(note.resolved, |d| d.opacity(0.6))
         .child(header)
-        .child(div().typed(Type::Body).text_color(t.ink).child(note.body.clone()))
+        .child(
+            div()
+                .typed(Type::Body)
+                .text_color(t.ink)
+                .child(note.body.clone()),
+        )
         .children(note.task.as_ref().map(|task| {
             div()
                 .typed(Type::UiSm)
@@ -537,9 +581,17 @@ fn note_conversation(
                 .truncate()
                 .child(format!("Plan task · {task}"))
         }));
-    let embedded = answers
-        .iter()
-        .map(|th| thread_card(tab, weak, th, th.root.current_line.is_none(), false, true, cx));
+    let embedded = answers.iter().map(|th| {
+        thread_card(
+            tab,
+            weak,
+            th,
+            th.root.current_line.is_none(),
+            false,
+            true,
+            cx,
+        )
+    });
     tracked(
         format!("review-note:{}", note.id),
         card(&t)
@@ -549,14 +601,24 @@ fn note_conversation(
             .child(card_body)
             .children(embedded)
             .when(composing, |d| {
-                d.child(div().px(px(12.)).pb(px(10.)).child(composer(tab, weak, &compose, cx)))
+                d.child(
+                    div()
+                        .px(px(12.))
+                        .pb(px(10.))
+                        .child(composer(tab, weak, &compose, cx)),
+                )
             }),
     )
     .into_any_element()
 }
 
 /// `CommentComposer`: Cmd/Ctrl+Enter sends, Escape cancels, and the text clears only once sent.
-fn composer(tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, compose: &Compose, cx: &App) -> AnyElement {
+fn composer(
+    tab: &ReviewTab,
+    weak: &WeakEntity<ReviewTab>,
+    compose: &Compose,
+    cx: &App,
+) -> AnyElement {
     let Some(c) = tab.composers.get(compose) else {
         return div().into_any_element();
     };
@@ -620,9 +682,8 @@ fn composer(tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, compose: &Compose, cx
                     )
                     .child(tracked(
                         cancel_id.clone(),
-                        small(cancel_id, "Cancel", cx).on_click(act(weak, move |tab, _, cx| {
-                            tab.close_composer(&cancel, cx)
-                        })),
+                        small(cancel_id, "Cancel", cx)
+                            .on_click(act(weak, move |tab, _, cx| tab.close_composer(&cancel, cx))),
                     ))
                     .child(tracked(
                         send_id.clone(),

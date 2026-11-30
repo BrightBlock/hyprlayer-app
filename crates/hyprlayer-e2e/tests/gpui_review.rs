@@ -7,12 +7,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewStatus, ReviewVerdict};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewView};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
-use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewStatus, ReviewVerdict};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_ui::diff::{diff, row_json, split_json};
 
@@ -244,8 +244,18 @@ fn gpui_review() {
     );
 
     j.step("the gutter opens a composer under its line; the chord sends it as a thread");
-    let added = sides.modified.lines().nth(1).unwrap_or_default().to_string();
-    let removed = sides.original.lines().nth(2).unwrap_or_default().to_string();
+    let added = sides
+        .modified
+        .lines()
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
+    let removed = sides
+        .original
+        .lines()
+        .nth(2)
+        .unwrap_or_default()
+        .to_string();
     let (opened_a, sent_a) = comment(&mut shell, "m", 2, "Why sum here?");
     let (opened_b, sent_b) = comment(&mut shell, "o", 3, "The loop was clearer.");
     let after = read(&io, &client, &ws);
@@ -271,7 +281,8 @@ fn gpui_review() {
     );
     j.guard(
         "each thread carries its path, side, line and that line's text",
-        placed(&a, ReviewSide::Modified, 2, &added) && placed(&b, ReviewSide::Original, 3, &removed),
+        placed(&a, ReviewSide::Modified, 2, &added)
+            && placed(&b, ReviewSide::Original, 3, &removed),
         json!({ "added_anchor": added, "removed_anchor": removed }),
     );
     let (painted_threads, dump) = shell.wait(SETTLE, |d| {
@@ -282,12 +293,10 @@ fn gpui_review() {
     j.guard(
         "both threads paint under their own lines",
         painted_threads
-            && blocks
-                .as_array()
-                .is_some_and(|b| {
-                    b.iter().any(|b| b["side"] == "modified" && b["line"] == 2)
-                        && b.iter().any(|b| b["side"] == "original" && b["line"] == 3)
-                })
+            && blocks.as_array().is_some_and(|b| {
+                b.iter().any(|b| b["side"] == "modified" && b["line"] == 2)
+                    && b.iter().any(|b| b["side"] == "original" && b["line"] == 3)
+            })
             && review(&dump)["unsent"] == json!(2),
         json!({ "blocks": blocks, "unsent": review(&dump)["unsent"] }),
     );
@@ -343,7 +352,9 @@ fn gpui_review() {
     let (failed, dump) = shell.wait(SETTLE, |d| {
         composer(&review(d), &key).is_some_and(|c| c["error"].is_string() && c["sending"] == false)
     });
-    let kept = composer(&review(&dump), &key).cloned().unwrap_or(Value::Null);
+    let kept = composer(&review(&dump), &key)
+        .cloned()
+        .unwrap_or(Value::Null);
     j.guard(
         "with the link cut, the send fails and the composer stays open with its text and the error",
         open && lost && failed && kept["text"] == json!("Rename the label too."),
@@ -402,7 +413,9 @@ fn gpui_review() {
         json!({ "rounds": after.rounds.len() }),
     );
 
-    j.step("submit a change request: the implement agent receives it once and the round is delivered");
+    j.step(
+        "submit a change request: the implement agent receives it once and the round is delivered",
+    );
     #[cfg(unix)] // windows: no stub agent, so no session can take the review
     let implement = io.handle().block_on(launch_implement(&client, &ws));
     #[cfg(unix)]
@@ -420,7 +433,10 @@ fn gpui_review() {
     });
     let after = read(&io, &client, &ws);
     let round = after.rounds.last().cloned();
-    let message = round.as_ref().and_then(|r| r.message.clone()).unwrap_or_default();
+    let message = round
+        .as_ref()
+        .and_then(|r| r.message.clone())
+        .unwrap_or_default();
     j.guard(
         "submit_review takes round 2 as a change request and returns the message to deliver",
         open && sent

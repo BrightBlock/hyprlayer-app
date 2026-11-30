@@ -11,16 +11,16 @@ use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{
-    AnyView, App, AppContext as _, Context, Entity, Subscription,
-    Window,
-};
+use gpui::{AnyView, App, AppContext as _, Context, Entity, Subscription, Window};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_core::pr::{PrLookup, PrState};
 use hyprlayer_core::review::diff::{ReviewFile, ReviewFileSides};
-use hyprlayer_core::runtime::reviews::{AddReviewCommentRequest, ReviewView, SetReviewFileViewedRequest};
+use hyprlayer_core::runtime::reviews::{
+    AddReviewCommentRequest, ReviewView, SetReviewFileViewedRequest,
+};
 use hyprlayer_models::review::ReviewSide;
 use hyprlayer_models::{Session, Stage, WorktreeMode};
 use hyprlayer_proto::WireError;
@@ -109,6 +109,7 @@ pub struct ReviewTab {
     services: Services,
     review: Entity<Query<String, ReviewView>>,
     sessions: Entity<Query<String, Vec<Session>>>,
+    pr: Entity<Query<String, PrLookup>>,
     selected: Option<String>,
     filter: Entity<InputState>,
     pane: Option<Pane>,
@@ -125,7 +126,12 @@ pub struct ReviewTab {
 }
 
 impl ReviewTab {
-    fn new(place: TabPlace, services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        place: TabPlace,
+        services: Services,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let ws = place.workstream.clone();
         let (connection, io) = (services.connection.clone(), services.io.clone());
         // Created on this explicit open: the first read makes the review row and its git exclude.
@@ -136,6 +142,13 @@ impl ReviewTab {
         let sessions = cx.new(|cx| {
             let read =
                 fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await });
+            Query::new(ws.clone(), &[], read, connection.clone(), io.clone(), cx)
+        });
+        let pr = cx.new(|cx| {
+            let read =
+                fetch(
+                    |c: Arc<RpcClient>, ws: String| async move { c.workstream_pr_status(ws).await },
+                );
             Query::new(ws.clone(), &[], read, connection.clone(), io.clone(), cx)
         });
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
@@ -156,11 +169,17 @@ impl ReviewTab {
                     {
                         this.sessions.update(cx, |q, cx| q.invalidate(cx));
                     }
+                    RuntimeEvent::PrStatusChanged { workstream_id, .. }
+                        if *workstream_id == this.ws =>
+                    {
+                        this.pr.update(cx, |q, cx| q.invalidate(cx));
+                    }
                     _ => {}
                 }
             }),
             cx.observe(&review, |this, _, cx| this.follow(cx)),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.observe(&pr, |_, _, cx| cx.notify()),
             cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -178,6 +197,7 @@ impl ReviewTab {
             services,
             review,
             sessions,
+            pr,
             selected: None,
             filter,
             pane: None,
@@ -255,7 +275,21 @@ impl ReviewTab {
             .last()?
             .iter()
             .filter(|s| s.stage == Stage::Implement && s.archived_at.is_none())
-            .max_by(|a, b| a.started_at.total_cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)))
+            .max_by(|a, b| {
+                a.started_at
+                    .total_cmp(&b.started_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            })
+    }
+
+    /// `knownPr`'s number while that PR is open or merged.
+    fn shipped(&self, cx: &App) -> Option<u32> {
+        let pr = match self.pr.read(cx).last()? {
+            PrLookup::Found { pr } => pr,
+            PrLookup::Failed { last: Some(pr), .. } => pr,
+            _ => return None,
+        };
+        matches!(pr.state, PrState::Open | PrState::Merged).then_some(pr.number)
     }
 
     fn agent_label(&self, cx: &App) -> &'static str {
@@ -333,7 +367,10 @@ impl ReviewTab {
         self.call(
             move |c| async move { c.review_file_sides(ws, asked).await },
             move |this, result, cx| {
-                let Some(pane) = this.pane.as_mut().filter(|p| p.path == path && p.oid == oid)
+                let Some(pane) = this
+                    .pane
+                    .as_mut()
+                    .filter(|p| p.path == path && p.oid == oid)
                 else {
                     return;
                 };
@@ -343,6 +380,10 @@ impl ReviewTab {
                         d.set_sides(&sides.original, &sides.modified, cx)
                     }),
                     (Some(sides), None) => {
+                        // A tab opened inside the shell's render can't read its choice until now.
+                        if let Some(nav) = this.services.nav.upgrade() {
+                            this.mode = nav.read(cx).state.diff_mode;
+                        }
                         let mode = this.mode.into();
                         let diff = cx.new(|cx| {
                             DiffView::new(&sides.original, &sides.modified, Some(&path), mode, cx)
@@ -350,7 +391,8 @@ impl ReviewTab {
                         let tab = cx.weak_entity();
                         let on_add: hyprlayer_ui::diff::OnAdd =
                             Rc::new(move |side, line, window, cx| {
-                                let _ = tab.update(cx, |t, cx| t.compose_line(side, line, window, cx));
+                                let _ =
+                                    tab.update(cx, |t, cx| t.compose_line(side, line, window, cx));
                             });
                         diff.update(cx, |d, cx| d.set_on_add(Some(on_add), cx));
                         pane.diff = Some(diff);
@@ -373,18 +415,27 @@ impl ReviewTab {
                     .into_iter()
                     .filter(|t| t.root.path == pane.path)
                     .collect();
-                let notes: Vec<_> = review.notes.iter().filter(|n| n.path == pane.path).collect();
+                let notes: Vec<_> = review
+                    .notes
+                    .iter()
+                    .filter(|n| n.path == pane.path)
+                    .collect();
                 let lines = pane.diff.as_ref().map(|d| {
                     let diff = d.read(cx).diff();
-                    [diff.line_count(Side::Original), diff.line_count(Side::Modified)]
+                    [
+                        diff.line_count(Side::Original),
+                        diff.line_count(Side::Modified),
+                    ]
                 });
-                let no_diff = pane.sides.as_ref().is_some_and(|s| {
-                    s.as_ref().map_or(true, |s| s.binary || s.too_large)
-                }) || review
-                    .files
-                    .files
-                    .iter()
-                    .any(|f| f.path == pane.path && f.binary);
+                let no_diff = pane
+                    .sides
+                    .as_ref()
+                    .is_some_and(|s| s.as_ref().map_or(true, |s| s.binary || s.too_large))
+                    || review
+                        .files
+                        .files
+                        .iter()
+                        .any(|f| f.path == pane.path && f.binary);
                 let composer = self.composers.keys().find_map(|c| match c {
                     Compose::Line { path, side, line } if *path == pane.path => {
                         Some((*side, *line, c.clone()))
@@ -461,13 +512,19 @@ impl ReviewTab {
             return;
         };
         let n = ordered.len();
-        let to = if forward { (ix + 1) % n } else { (ix + n - 1) % n };
+        let to = if forward {
+            (ix + 1) % n
+        } else {
+            (ix + n - 1) % n
+        };
         let path = ordered[to].path.clone();
         self.select(&path, cx);
     }
 
     fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
-        let Some(file) = self.data(cx).and_then(|r| r.files.files.iter().find(|f| f.path == path))
+        let Some(file) = self
+            .data(cx)
+            .and_then(|r| r.files.files.iter().find(|f| f.path == path))
         else {
             return;
         };
@@ -564,7 +621,13 @@ impl ReviewTab {
         });
         let key = compose.clone();
         let events = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+            if matches!(
+                event,
+                InputEvent::PressEnter {
+                    secondary: true,
+                    ..
+                }
+            ) {
                 this.send_composer(&key, cx);
             } else if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -614,11 +677,23 @@ impl ReviewTab {
         self.composers
             .retain(|c, _| !matches!(c, Compose::Line { .. } | Compose::Note(_)));
         self.shown.insert(note.to_string());
-        self.open_composer(Compose::Note(note.to_string()), String::new(), "", window, cx);
+        self.open_composer(
+            Compose::Note(note.to_string()),
+            String::new(),
+            "",
+            window,
+            cx,
+        );
     }
 
     fn compose_reply(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_composer(Compose::Reply(root.to_string()), String::new(), "", window, cx);
+        self.open_composer(
+            Compose::Reply(root.to_string()),
+            String::new(),
+            "",
+            window,
+            cx,
+        );
     }
 
     fn compose_edit(&mut self, comment: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -627,7 +702,13 @@ impl ReviewTab {
             .and_then(|r| r.comments.iter().find(|c| c.id == comment))
             .map(|c| c.body.clone())
             .unwrap_or_default();
-        self.open_composer(Compose::Edit(comment.to_string()), String::new(), &body, window, cx);
+        self.open_composer(
+            Compose::Edit(comment.to_string()),
+            String::new(),
+            &body,
+            window,
+            cx,
+        );
     }
 
     fn close_composer(&mut self, compose: &Compose, cx: &mut Context<Self>) {
@@ -849,10 +930,18 @@ impl ReviewTab {
             })
             .collect();
         let item = |i: &Item| match i {
-            Item::Note { id, replies, outdated } => {
+            Item::Note {
+                id,
+                replies,
+                outdated,
+            } => {
                 json!({ "note": id, "replies": replies, "outdated": outdated })
             }
-            Item::Thread { root, outdated, context } => json!({
+            Item::Thread {
+                root,
+                outdated,
+                context,
+            } => json!({
                 "thread": root,
                 "outdated": outdated,
                 "context": context,
@@ -919,7 +1008,7 @@ impl ReviewTab {
     fn chip(&self, cx: &App) -> Option<String> {
         let review = self.data(cx)?;
         let label = self.agent_label(cx);
-        model::chip(review, None, self.agent_working(cx)).map(|chip| match chip {
+        model::chip(review, self.shipped(cx), self.agent_working(cx)).map(|chip| match chip {
             model::Chip::Undelivered => "Not delivered · Resend".to_string(),
             model::Chip::Shipped(n) => format!("Shipped · PR #{n}"),
             model::Chip::ChangesRequested { fixing: true } => {

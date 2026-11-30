@@ -574,7 +574,10 @@ impl Render for DiffView {
 }
 
 fn commentable(original: &str, modified: &str) -> [u32; 2] {
-    [original.lines().count() as u32, modified.lines().count() as u32]
+    [
+        original.lines().count() as u32,
+        modified.lines().count() as u32,
+    ]
 }
 
 fn syntax(language: Option<&str>, text: &str) -> Option<Syntax> {

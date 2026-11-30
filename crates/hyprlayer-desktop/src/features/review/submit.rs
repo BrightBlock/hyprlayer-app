@@ -191,9 +191,10 @@ impl ReviewTab {
                             (ReviewVerdict::RequestChanges, Some(message)) => {
                                 this.deliver(&result.round, message, cx)
                             }
-                            (ReviewVerdict::Approve, _) => {
-                                this.note("Approved · Nothing is pushed until you click Ship".into(), cx)
-                            }
+                            (ReviewVerdict::Approve, _) => this.note(
+                                "Approved · Nothing is pushed until you click Ship".into(),
+                                cx,
+                            ),
                             _ => this.note("Comments saved".into(), cx),
                         }
                     }
@@ -276,7 +277,7 @@ impl ReviewTab {
                     remedy: None,
                 }),
             });
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let deliveries = &mut cx.default_global::<Deliveries>().0;
                 if outcome.error.is_some() && (sent || outcome.session.is_some()) {
                     deliveries.insert(key, Delivery::Sent);
@@ -294,7 +295,10 @@ impl ReviewTab {
                         ),
                         Some(e) => this.fail(
                             &UiError {
-                                message: format!("Not delivered: {agent} didn't receive the review. {}", e.message),
+                                message: format!(
+                                    "Not delivered: {agent} didn't receive the review. {}",
+                                    e.message
+                                ),
                                 ..e.clone()
                             },
                             cx,
@@ -372,7 +376,11 @@ impl Submit {
                     .py(px(8.))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(if on { ink_dim.opacity(0.7) } else { gpui::transparent_black() })
+                    .border_color(if on {
+                        ink_dim.opacity(0.7)
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .when(on, |d| d.bg(panel))
                     .when(disabled, |d| d.opacity(0.5))
                     .when(!disabled, |d| {
@@ -449,7 +457,11 @@ impl Submit {
                         .px(px(10.))
                         .py(px(6.))
                         .typed(Type::Body)
-                        .child(Textarea::new(&self.summary).appearance(false).bordered(false)),
+                        .child(
+                            Textarea::new(&self.summary)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
                 ))
                 .child(div().flex().flex_col().gap(px(4.)).children(radios))
                 .children(self.error.as_ref().map(|e| {

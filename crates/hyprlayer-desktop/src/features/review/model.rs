@@ -144,7 +144,12 @@ pub fn unsent(review: &ReviewView) -> usize {
     review
         .comments
         .iter()
-        .filter(|c| matches!(c.state, ReviewCommentState::Pending | ReviewCommentState::Saved))
+        .filter(|c| {
+            matches!(
+                c.state,
+                ReviewCommentState::Pending | ReviewCommentState::Saved
+            )
+        })
         .count()
 }
 
@@ -291,7 +296,9 @@ pub fn place(
     let mut loose = Vec::new();
     for t in threads {
         match t.root.reply_to_note_id.as_deref() {
-            Some(id) if note_ids.contains(id) => answers.entry(id).or_default().push(t.root.id.clone()),
+            Some(id) if note_ids.contains(id) => {
+                answers.entry(id).or_default().push(t.root.id.clone())
+            }
             _ => loose.push(t),
         }
     }
@@ -311,7 +318,13 @@ pub fn place(
             outdated,
             context: lines.is_none() || outdated,
         };
-        put(&mut out, side(root.side), root.current_line, root.line, item);
+        put(
+            &mut out,
+            side(root.side),
+            root.current_line,
+            root.line,
+            item,
+        );
     }
     if let Some((side, line, compose)) = composer.filter(|_| lines.is_some()) {
         out.slots

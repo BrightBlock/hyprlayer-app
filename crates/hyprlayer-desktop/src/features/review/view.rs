@@ -45,7 +45,11 @@ fn counts(file: &ReviewFile, t: &Tokens) -> Div {
         .gap(px(4.))
         .typed(Type::Meta)
         .child(div().text_color(t.ok).child(format!("+{}", file.additions)))
-        .child(div().text_color(t.bad).child(format!("−{}", file.deletions)))
+        .child(
+            div()
+                .text_color(t.bad)
+                .child(format!("−{}", file.deletions)),
+        )
 }
 
 fn centered(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
@@ -103,7 +107,7 @@ impl ReviewTab {
         let review = self.data(cx);
         let delivering = super::submit::delivering(&self.ws, cx);
         let label = self.agent_label(cx);
-        let chip = review.and_then(|r| model::chip(r, None, self.agent_working(cx)));
+        let chip = review.and_then(|r| model::chip(r, self.shipped(cx), self.agent_working(cx)));
         let chip = chip.map(|chip| match chip {
             Chip::Undelivered => tracked(
                 "review-resend",
@@ -118,7 +122,9 @@ impl ReviewTab {
                     }),
             )
             .into_any_element(),
-            Chip::Shipped(n) => badge(format!("Shipped · PR #{n}"), Tone::Ok, &t).into_any_element(),
+            Chip::Shipped(n) => {
+                badge(format!("Shipped · PR #{n}"), Tone::Ok, &t).into_any_element()
+            }
             Chip::ChangesRequested { fixing } => badge(
                 if fixing {
                     format!("Changes requested · {label} is fixing")
@@ -180,7 +186,9 @@ impl ReviewTab {
                 .small()
                 .outline()
                 .label("Submit review")
-                .when(unsent > 0, |b| b.child(badge(unsent.to_string(), Tone::Dim, &t)))
+                .when(unsent > 0, |b| {
+                    b.child(badge(unsent.to_string(), Tone::Dim, &t))
+                })
                 .disabled(blocked)
                 .on_click(act(weak, |tab, window, cx| tab.open_submit(window, cx))),
         );
@@ -189,7 +197,10 @@ impl ReviewTab {
             .nav
             .upgrade()
             .and_then(|n| n.read(cx).workstream(&self.ws, cx));
-        let branch = ws.as_ref().map(|w| w.item.branch.clone()).unwrap_or_default();
+        let branch = ws
+            .as_ref()
+            .map(|w| w.item.branch.clone())
+            .unwrap_or_default();
         let base = review
             .map(|r| r.files.base.clone())
             .or_else(|| ws.as_ref().map(|w| w.item.base_branch.clone()))
@@ -204,21 +215,27 @@ impl ReviewTab {
             .text_color(t.ink_dim)
             .child(div().truncate().child(format!("{branch} → {base}")))
             .when(review.is_some_and(|r| !r.files.base_resolved), |d| {
-                d.child(sep()).child(
-                    tracked(
-                        "review-base-missing",
-                        div()
-                            .relative()
-                            .text_color(t.warn_ink)
-                            .child("base not found · diffing against HEAD"),
-                    ),
-                )
+                d.child(sep()).child(tracked(
+                    "review-base-missing",
+                    div()
+                        .relative()
+                        .text_color(t.warn_ink)
+                        .child("base not found · diffing against HEAD"),
+                ))
             })
             .when_some(review, |d, r| {
                 d.child(sep())
                     .child(model::plural(total, "file"))
-                    .child(div().text_color(t.ok).child(format!("+{}", r.files.additions)))
-                    .child(div().text_color(t.bad).child(format!("−{}", r.files.deletions)))
+                    .child(
+                        div()
+                            .text_color(t.ok)
+                            .child(format!("+{}", r.files.additions)),
+                    )
+                    .child(
+                        div()
+                            .text_color(t.bad)
+                            .child(format!("−{}", r.files.deletions)),
+                    )
             });
         div()
             .flex_none()
@@ -232,7 +249,12 @@ impl ReviewTab {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(div().typed(Type::Title).text_color(t.ink).child("Review changes"))
+                    .child(
+                        div()
+                            .typed(Type::Title)
+                            .text_color(t.ink)
+                            .child("Review changes"),
+                    )
                     .children(chip)
                     .child(div().flex_1())
                     .children(progress)
@@ -249,8 +271,13 @@ impl ReviewTab {
         let open = model::open_counts(&threads, &review.notes);
         let selected = self.current(cx).map(|(_, f)| f.path.clone());
         let needle = self.filter.read(cx).value().trim().to_lowercase();
-        let matches = |f: &&ReviewFile| needle.is_empty() || f.path.to_lowercase().contains(&needle);
-        let changed: HashSet<&str> = review.changed_since_round.iter().map(String::as_str).collect();
+        let matches =
+            |f: &&ReviewFile| needle.is_empty() || f.path.to_lowercase().contains(&needle);
+        let changed: HashSet<&str> = review
+            .changed_since_round
+            .iter()
+            .map(String::as_str)
+            .collect();
         let changed: Vec<&ReviewFile> = review
             .files
             .files
@@ -276,7 +303,11 @@ impl ReviewTab {
                     .child("Changed since your review")
                     .into_any_element(),
             );
-            sections.extend(changed.iter().map(|f| file_row(f, "review-changed", &ctx, cx)));
+            sections.extend(
+                changed
+                    .iter()
+                    .map(|f| file_row(f, "review-changed", &ctx, cx)),
+            );
         }
         for group in model::folder_groups(&review.files.files) {
             let files: Vec<&ReviewFile> = group.files.into_iter().filter(matches).collect();
@@ -361,7 +392,11 @@ impl ReviewTab {
             .or_else(|| (total > 1).then(|| ordered[(index + 1) % total]));
         let sides = pane.sides.as_ref().and_then(|s| s.as_ref().ok());
         let one_sided = sides.is_some_and(|s| !s.original_exists || !s.modified_exists);
-        let mode = if one_sided { DiffMode::Unified } else { self.mode };
+        let mode = if one_sided {
+            DiffMode::Unified
+        } else {
+            self.mode
+        };
         let open_notes = review
             .notes
             .iter()
@@ -373,11 +408,20 @@ impl ReviewTab {
         let (ch, color) = glyph(file.change, &t);
         let dir = dirname(&file.path);
         let name = match &file.old_path {
-            Some(old) => div().text_color(t.ink).child(format!("{old} → {}", file.path)),
+            Some(old) => div()
+                .text_color(t.ink)
+                .child(format!("{old} → {}", file.path)),
             None => div()
                 .flex()
-                .when(!dir.is_empty(), |d| d.child(div().text_color(t.ink_4).child(format!("{dir}/"))))
-                .child(div().text_color(t.ink).font_weight(gpui::FontWeight::SEMIBOLD).child(basename(&file.path).to_string())),
+                .when(!dir.is_empty(), |d| {
+                    d.child(div().text_color(t.ink_4).child(format!("{dir}/")))
+                })
+                .child(
+                    div()
+                        .text_color(t.ink)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(basename(&file.path).to_string()),
+                ),
         };
         let path = file.path.clone();
         let mode_button = |m: DiffMode, label: &'static str| {
@@ -438,13 +482,33 @@ impl ReviewTab {
             .px(px(16.))
             .border_b_1()
             .border_color(t.edge)
-            .child(div().w(px(12.)).flex_none().typed(Type::Meta).text_color(color).child(ch))
-            .child(div().flex_1().min_w_0().truncate().typed(Type::Meta).child(name))
+            .child(
+                div()
+                    .w(px(12.))
+                    .flex_none()
+                    .typed(Type::Meta)
+                    .text_color(color)
+                    .child(ch),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .typed(Type::Meta)
+                    .child(name),
+            )
             .when(!file.binary, |d| d.child(counts(file, &t)))
             .when(!open_notes.is_empty(), |d| {
-                d.child(badge(model::plural(open_notes.len(), "note"), Tone::Dim, &t))
+                d.child(badge(
+                    model::plural(open_notes.len(), "note"),
+                    Tone::Dim,
+                    &t,
+                ))
             })
-            .when(out_of_scope, |d| d.child(badge("Outside plan scope", Tone::Accent, &t)))
+            .when(out_of_scope, |d| {
+                d.child(badge("Outside plan scope", Tone::Accent, &t))
+            })
             .child(
                 div()
                     .flex_none()
@@ -472,7 +536,9 @@ impl ReviewTab {
                     .text_color(t.ink_2)
                     .child(check(is_viewed, &t))
                     .child("Viewed")
-                    .on_click(act(weak, move |tab, _, cx| tab.set_viewed(&path, !is_viewed, cx))),
+                    .on_click(act(weak, move |tab, _, cx| {
+                        tab.set_viewed(&path, !is_viewed, cx)
+                    })),
             ))
             .child(
                 div()
@@ -653,8 +719,23 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
                     .items_center()
                     .gap(px(8.))
                     .when(viewed, |d| d.opacity(0.55))
-                    .child(div().w(px(12.)).flex_none().typed(Type::Meta).text_color(color).child(ch))
-                    .child(div().flex_1().min_w_0().truncate().typed(Type::Meta).text_color(t.ink).child(name))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .flex_none()
+                            .typed(Type::Meta)
+                            .text_color(color)
+                            .child(ch),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .typed(Type::Meta)
+                            .text_color(t.ink)
+                            .child(name),
+                    )
                     .when(!file.binary, |d| d.child(counts(file, &t))),
             )
             .when(count > 0, |r| {
