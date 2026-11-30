@@ -451,7 +451,7 @@ fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx
                 div()
                     .typed(Type::Body)
                     .text_color(tokens(cx).ink_dim)
-                    .child("It hasn't been sent, so nothing else has a copy."),
+                    .child("This can't be undone."),
             )
             .footer(
                 div()
