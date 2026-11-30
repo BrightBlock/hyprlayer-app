@@ -750,6 +750,11 @@ impl Onboarding {
         };
         json!({
             "step": self.step as u8,
+            "config": self.bootstrap.read(cx).last().map(|b| match b.config {
+                ConfigSummary::Missing { .. } => "missing",
+                ConfigSummary::Error { .. } => "error",
+                ConfigSummary::Ready { .. } => "ready",
+            }),
             "user": value(&self.name, cx),
             "canContinue": self.can_continue(cx),
             "state": step,

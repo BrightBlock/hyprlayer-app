@@ -2,10 +2,10 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, px, svg, AnyElement, App, Bounds, Context, Div, ElementId, Entity, FontWeight,
-    HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
-    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText,
-    Window,
+    canvas, div, px, svg, AnyElement, App, Bounds, Context, Div, ElementId, Entity, Focusable as _,
+    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Window,
 };
 use hyprlayer_ui::art;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
@@ -66,6 +66,14 @@ pub(super) struct Shown {
     placement: Option<Placement>,
     intro: bool,
     can_advance: bool,
+}
+
+pub(super) fn card_label(c: &super::selection::CardContent) -> String {
+    if c.replay {
+        format!("What’s new in {}", c.since).to_uppercase()
+    } else {
+        format!("New since {}", c.since).to_uppercase()
+    }
 }
 
 fn label(path: TourPath, index: usize, total: usize) -> String {
@@ -662,15 +670,21 @@ impl Tour {
                 .child(shade(x1, y0, w - x1, y1 - y0))
                 .child(tracked(
                     "tour-highlight",
+                    // Tracked outside its border, so its bounds are the outline's.
                     div()
                         .absolute()
                         .left(x0)
                         .top(y0)
                         .w(hole.size.width)
                         .h(hole.size.height)
-                        .rounded(px(5.0))
-                        .border_1()
-                        .border_color(t.accent),
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(5.0))
+                                .border_1()
+                                .border_color(t.accent),
+                        ),
                 ))
         });
         let also = anchored
@@ -751,11 +765,7 @@ impl Tour {
                 div()
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
-                    .child(if content.replay {
-                        format!("What’s new in {}", content.since).to_uppercase()
-                    } else {
-                        format!("New since {}", content.since).to_uppercase()
-                    }),
+                    .child(card_label(&content)),
             )
             .child(div().flex_1())
             .child(tracked("whats-new-dismiss", {
@@ -1114,6 +1124,11 @@ impl Render for Tour {
             return root;
         }
         let card = self.render_card(cx);
+        // A closed card can't keep focus, or the shell's chords stop reaching it.
+        if card.is_none() && self.card_focus.is_focused(window) {
+            let shell = self.nav.read(cx).focus_handle(cx);
+            window.defer(cx, move |window, cx| shell.focus(window, cx));
+        }
         let step = self
             .frame(window, cx)
             .and_then(|frame| self.render_step(frame, window, cx));

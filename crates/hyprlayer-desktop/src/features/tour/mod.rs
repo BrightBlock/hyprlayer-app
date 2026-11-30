@@ -438,10 +438,18 @@ impl Tour {
         });
         let card = self.store.card_open.then(|| {
             let c = self.card();
+            let first = c.steps.first().map(|s| s.since).unwrap_or_default();
             json!({
                 "since": c.since,
                 "replay": c.replay,
-                "steps": c.steps.iter().map(|s| s.id).collect::<Vec<_>>(),
+                "label": view::card_label(&c),
+                "title": steps::card_intro(first).map_or("New in this version", |i| i.title),
+                "rows": c.steps.iter().map(|s| json!({
+                    "id": s.id,
+                    "title": steps::card_title(s.id).unwrap_or(s.title),
+                    "line": steps::card_line(s.id),
+                })).collect::<Vec<_>>(),
+                "also": steps::also_new(first),
             })
         });
         json!({
