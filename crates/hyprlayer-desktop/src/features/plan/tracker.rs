@@ -1,5 +1,5 @@
 //! `planTracker.ts` over the doc's boxes alone: the session's todos, subagents and current task
-//! are G7's, so the only signal is the workstream's stage and whether one of its sessions is busy.
+//! are G7's, so the only signal is the workstream's stage and whether a plan session is busy.
 
 use hyprlayer_models::Stage;
 

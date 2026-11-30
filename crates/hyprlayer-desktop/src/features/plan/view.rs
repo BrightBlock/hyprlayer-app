@@ -374,9 +374,11 @@ impl PlanView {
             .read(cx)
             .last()
             .and_then(|l| l.iter().find(|w| &w.item.id == ws).map(|w| w.item.stage));
+        // The plan's own session is G7's; until then only a plan-stage session can be writing it.
         let busy = self.services.sessions.read(cx).last().is_some_and(|l| {
             l.iter().any(|a| {
                 &a.workstream.id == ws
+                    && a.session.stage == Stage::Plan
                     && (a.session.working
                         || matches!(
                             a.session.state,
