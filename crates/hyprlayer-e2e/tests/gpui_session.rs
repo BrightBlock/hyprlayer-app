@@ -1,7 +1,8 @@
 //! A chat session in the GPUI client against the real server: the stub agents of
 //! `session_lifecycle`, `parallel_permission_asks`, `plan_mode`, `mid_turn_messages` and
-//! `auth_required`, and an implement turn for the ready card, opened from a session row and driven through the desktop's
-//! session model in a `TestAppContext`, attached through a proxy that can cut its link. At each
+//! `auth_required`, and an implement turn for the ready card, opened as tabs from the status bar's
+//! session rows and driven through each tab's session model in a `TestAppContext`, attached
+//! through a proxy that can cut its link. At each
 //! rest the model's items, and the rows its transcript painted, are checked against an
 //! independent fold of the whole log read by a second client. Needs `--features gpui`.
 #![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     point, px, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Image, ImageFormat,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-    TestAppContext,
+    TestAppContext, VisualTestContext,
 };
 use gpui_component::Root;
 use hyprlayer_client::client_identity::NATIVE_CLIENT_ID;
@@ -33,9 +34,11 @@ use hyprlayer_desktop::features::session::composer::Composer;
 use hyprlayer_desktop::features::session::model::SessionModel;
 use hyprlayer_desktop::features::session::rows::{self, Row};
 use hyprlayer_desktop::features::session::store;
+use hyprlayer_desktop::features::session::tab::SessionTab;
 use hyprlayer_desktop::features::session::tools::Naming;
 use hyprlayer_desktop::features::session::transcript::harness_label;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::shell;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::proxy::Proxy;
@@ -112,9 +115,9 @@ impl Run {
 
     /// The rows the transcript painted last frame; `None` before it painted the latest ones.
     fn painted(&mut self) -> Option<Vec<Row>> {
-        let desktop = self.desktop.clone();
+        let tab = self.tab()?;
         self.cx.read(|cx| {
-            let view = desktop.read(cx).view.clone()?;
+            let view = tab.read(cx).view.clone()?;
             let transcript = view.read(cx).transcript.clone();
             transcript.read(cx).painted_rows().map(<[Row]>::to_vec)
         })
@@ -142,11 +145,17 @@ impl Run {
         self.cx.read(|cx| desktop.read(cx).dump(cx))
     }
 
-    fn model(&mut self) -> Entity<SessionModel> {
+    /// The session tab shown in the focused pane.
+    fn tab(&mut self) -> Option<Entity<SessionTab>> {
         let desktop = self.desktop.clone();
+        self.cx.read(|cx| desktop.read(cx).session_tab(cx))
+    }
+
+    fn model(&mut self) -> Entity<SessionModel> {
+        let tab = self.tab().expect("a session tab is shown");
         self.cx
-            .read(|cx| desktop.read(cx).session.clone())
-            .expect("a session is open")
+            .read(|cx| tab.read(cx).model().cloned())
+            .expect("its session is open")
     }
 
     fn act(&mut self, f: impl FnOnce(&mut SessionModel, &mut gpui::Context<SessionModel>)) {
@@ -180,9 +189,9 @@ impl Run {
     }
 
     fn composer(&mut self) -> Option<Entity<Composer>> {
-        let desktop = self.desktop.clone();
+        let tab = self.tab()?;
         self.cx.read(|cx| {
-            let view = desktop.read(cx).view.clone()?;
+            let view = tab.read(cx).view.clone()?;
             Some(view.read(cx).composer.clone())
         })
     }
@@ -222,6 +231,34 @@ impl Run {
         let dump = self.dump();
         self.cx.run_until_parked();
         dump
+    }
+
+    /// A `commands.ts` command's default chord, through the keymap; whether a handler took it.
+    fn chord(&mut self, id: &str) -> bool {
+        let mac = cfg!(target_os = "macos");
+        let cmd = keymap::command(id).expect("a command id");
+        let chord = keymap::chords(cmd, mac)[0];
+        let keystroke = keymap::keystroke(chord, mac);
+        let os = if mac {
+            gpui::OperatingSystem::Mac
+        } else {
+            gpui::OperatingSystem::Linux
+        };
+        let key = Keystroke::parse_with_os(&keystroke, os).expect("a keystroke");
+        let handled = self
+            .window
+            .update(&mut self.cx, |_, window, cx| {
+                window.dispatch_keystroke(key, cx)
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        handled
+    }
+
+    /// Typed into whatever has focus, as an IME commit would arrive.
+    fn input(&mut self, text: &str) {
+        VisualTestContext::from_window(self.window, &self.cx).simulate_input(text);
+        self.cx.run_until_parked();
     }
 
     /// Clicks a tracked element once a frame has painted it.
@@ -329,12 +366,19 @@ impl Run {
         self.cx.read_from_clipboard().and_then(|item| item.text())
     }
 
-    /// Opens a session from its row once the desktop lists it, and waits for the attach.
+    /// Opens or focuses a session's tab from the status bar's row once it is listed, and waits
+    /// for the attach.
     fn open(&mut self, id: &str) -> (bool, Value) {
-        let row = format!("sessions:{id}");
+        let (row, popover) = (format!("sessions:{id}"), "sessions-popover");
+        self.draw();
+        if !painted(&self.dump(), popover) {
+            self.press("status-sessions");
+        }
         let (listed, _) = self.wait(SETTLE, |d| painted(d, &row));
-        let clicked = listed && self.click(&row);
-        let (attached, dump) = self.wait(SETTLE, |d| d["session"]["link"] == "attached");
+        let clicked = listed && self.press(&row);
+        let (attached, dump) = self.wait(SETTLE, |d| {
+            d["session"]["id"] == id && d["session"]["link"] == "attached"
+        });
         (clicked && attached, dump)
     }
 
@@ -1011,8 +1055,12 @@ fn gpui_session() {
     );
 
     j.step("a reopened session folds to the same items, hash for hash");
-    let desktop = run.desktop.clone();
-    desktop.update(&mut run.cx, |d, cx| d.close_session(cx));
+    let archived = run.chord("tab.archive");
+    j.guard(
+        "tab.archive's chord closes the session's tab",
+        archived && run.dump()["session"].is_null(),
+        json!({}),
+    );
     let (reopened, _) = run.open(&s1);
     let again = run.settle(&s1, at_rest);
     let hashes = again.hashes();
@@ -1371,6 +1419,35 @@ fn gpui_session() {
         json!({}),
     );
     compare(&mut j, "reconnect.resync", &resynced);
+
+    j.step("session.stop's chord ends a running turn, in a new tab that focused its composer");
+    let archived = run.chord("tab.archive");
+    let (opened, _) = run.open(&s5);
+    run.settle(&s5, at_rest);
+    run.input("E2E_STOP hold the tool");
+    let typed = run.dump()["session"]["composer"]["text"] == "E2E_STOP hold the tool";
+    let sent = run.press("composer:send");
+    let (running, _) = run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "tool"))
+    });
+    let handled = run.chord("session.stop");
+    let stopped = run.settle(&s5, at_rest);
+    j.guard(
+        "the new tab takes typing, and the chord stops the turn without a kill",
+        archived
+            && opened
+            && typed
+            && sent
+            && running
+            && handled
+            && turn_ended(&run.log(&s5), "E2E_STOP hold the tool")
+            && stopped.dump["session"]["live"] == true,
+        json!({ "typed": typed, "handled": handled, "state": stopped.dump["session"]["state"] }),
+    );
+    compare(&mut j, "tab.stop", &stopped);
 
     // auth_required
     restage(&claude, claude_stubs::AUTH_REQUIRED);

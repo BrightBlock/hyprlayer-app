@@ -400,6 +400,11 @@
       "step": "a reopened session folds to the same items, hash for hash",
       "guards": [
         {
+          "guard": "tab.archive's chord closes the session's tab",
+          "ok": true,
+          "evidence": {}
+        },
+        {
           "guard": "the reopen attaches, and its snapshot items equal the oracle's",
           "ok": true,
           "evidence": {
@@ -890,6 +895,72 @@
               "assistant",
               "user",
               "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "session.stop's chord ends a running turn, in a new tab that focused its composer",
+      "guards": [
+        {
+          "guard": "the new tab takes typing, and the chord stops the turn without a kill",
+          "ok": true,
+          "evidence": {
+            "typed": true,
+            "handled": true,
+            "state": "running"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 13,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 13,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted"
             ],
             "window": {
               "start": 0
