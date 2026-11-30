@@ -55,11 +55,12 @@ SH
 ssh() { printf 'garbage\r\n'; }; export -f ssh
 ( N=x W=$T; source "$D/wrun.sh" >/dev/null ) && { echo "WRONG: sourced with no USERPROFILE"; fail=1; } || echo "ok refuses a bad USERPROFILE"
 
-step "credentials: named only in SKILL.md's hard rule"
-S=$(dirname "$D")/SKILL.md
-grep -rn '\.credentials\.json' "$D" "$S" | grep -v "^$S:[0-9]*:6\. \*\*Never touch the user's \`\.credentials\.json\`" && { echo "mentions .credentials.json outside rule 6"; fail=1; }
-[ "$(grep -c '^6\. \*\*Never touch the user.s `\.credentials\.json`' "$S")" = 1 ] || { echo "rule 6 missing"; fail=1; }
-echo "credentials check done"
+step "credential files: named only in SKILL.md's rule 6 and mtimes.ps1's metadata-only list"
+S=$(dirname "$D")/SKILL.md; C='\.credentials\.json|auth\.json'
+grep -rnE "$C" "$D" "$S" | grep -vE "^$S:[0-9]+:6\. \*\*Never touch the user's credential files|^$D/mtimes\.ps1:[0-9]+:\\\$metaOnly = " && { echo "a credential file is named outside rule 6"; fail=1; }
+[ "$(grep -c "^6\. \*\*Never touch the user's credential files: claude's \`\.credentials\.json\`, codex's \`\.codex\\\\auth\.json\` and OpenCode's \`opencode\\\\auth\.json\`" "$S")" = 1 ] || { echo "rule 6 missing or changed"; fail=1; }
+grep -qF 'if ($metaOnly -contains $p) { "metadata-only" }' "$D/mtimes.ps1" || { echo "mtimes.ps1 may hash a credential file"; fail=1; }
+echo "credential check done"
 
 step "rpc.cjs syntax"
 node --check "$D/rpc.cjs" || fail=1
