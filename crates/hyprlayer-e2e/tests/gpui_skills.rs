@@ -589,6 +589,11 @@ fn gpui_skills() {
                 && painted(d, "bundle-failure-retry")
         })
     };
+    // Never let a bundle update reach the real CLI and network.
+    assert!(
+        killed && lost,
+        "the server is down before the bundle update"
+    );
     let (refused, d) = start_update(&mut shell);
     let failure = json!({
         "kind": footer(&d)["outcome"]["kind"],
