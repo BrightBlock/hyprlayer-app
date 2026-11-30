@@ -83,19 +83,19 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw a frame in place when the window isn't visible |
 | `find {id}` | one element's bounds |
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
-| `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, the installed `theme`) and whether the window is `visible` |
+| `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
 | `terminal-open {kind, workstream?, terminal?, engine?}` | a `terminal` tab on the shown or given workstream's page: `shell`, `agent`, `script`, or `attach` to an id |
 | `terminal-type {text}` | bytes to the active tab's PTY, bypassing the key path |
 | `drag {from, to, shift?}` and `scroll {from, lines, shift?}` | pointer events in window coordinates |
-| `resize {width, height}` | the window's size; on macOS also the way to force a frame from a covered window |
+| `resize {width, height}` | the window's size, for a check of resizing itself; never to force a frame, since the user sees the window jump |
 | `clipboard {text?}` | writes the text if given, answers the clipboard's |
 | `quit` | quits after answering |
 
@@ -169,8 +169,8 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 - `@fontsource` ships only woff and woff2, which neither Core Text nor fontdb loads. The client
   registers no fonts yet, and an uninstalled Inter or JetBrains Mono falls back to the system's.
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
-  display link and draws nothing, so `painted` keeps the last visible frame. `state` reports
-  `visible` so a check can tell.
+  display link and draws nothing on its own. A read (`ids`, `find`, `click`, `state`) draws a
+  frame in place first, so `painted` is current; the screen shows it only once the window does.
 - The client follows Omarchy as the Tauri app's default `system` mode does. It has no theme
   picker, so a parsed palette always wins over the OS appearance, a palette that fails to parse
   keeps the last one, and removing `theme.name` falls back to the OS. It polls `theme.name` and
