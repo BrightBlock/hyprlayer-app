@@ -15,6 +15,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::runtime::reviews::{ReviewRound, SubmitReviewRequest};
+use hyprlayer_core::Harness;
 use hyprlayer_models::review::ReviewVerdict;
 use hyprlayer_models::{Session, Stage};
 use hyprlayer_proto::WireError;
@@ -81,7 +82,7 @@ async fn hand_over(
     implement: Option<Session>,
     message: String,
 ) -> Result<(String, String), WireError> {
-    if let Some(s) = implement.filter(|s| !is_terminal(s.state)) {
+    if let Some(s) = implement.as_ref().filter(|s| !is_terminal(s.state)) {
         let sent = c
             .send_user_message(
                 s.id.clone(),
@@ -95,7 +96,7 @@ async fn hand_over(
         match sent {
             Ok(()) => {
                 let title = s.title.clone().unwrap_or_else(|| "Implement".into());
-                return Ok((s.id, title));
+                return Ok((s.id.clone(), title));
             }
             // Only a harness that is definitely gone falls back; any other failure may have sent.
             Err(e) if e.code != "session_not_found" => return Err(e),
@@ -103,6 +104,7 @@ async fn hand_over(
         }
     }
     let opts = StreamStartOpts {
+        harness: fresh_harness(c, implement.as_ref()).await,
         prompt_name: Some(REVIEW_PROMPT.into()),
         ..Default::default()
     };
@@ -112,6 +114,19 @@ async fn hand_over(
     let launched = c.launch_and_converse(session.id.clone()).await;
     drop(events);
     launched.map(|()| (session.id, "Review".into()))
+}
+
+/// The ended implement session's harness, else `effectiveHarnessKey` of the settings' default.
+async fn fresh_harness(c: &RpcClient, implement: Option<&Session>) -> Option<Harness> {
+    if let Some(s) = implement {
+        return Some(s.harness);
+    }
+    let settings = c.get_bootstrap().await.ok()?.settings;
+    Some(match settings.providers.default_harness.as_deref() {
+        Some("opencode" | "ollama") => Harness::Opencode,
+        Some("codex") => Harness::Codex,
+        _ => Harness::Claude,
+    })
 }
 
 impl ReviewTab {

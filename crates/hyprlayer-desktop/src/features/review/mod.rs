@@ -397,6 +397,8 @@ impl ReviewTab {
                         diff.update(cx, |d, cx| d.set_on_add(Some(on_add), cx));
                         pane.diff = Some(diff);
                     }
+                    // A failed read is retried by the next refresh; the diff it had stays.
+                    (None, _) if result.is_err() => pane.oid.clear(),
                     (None, _) => pane.diff = None,
                 }
                 pane.sides = Some(result);
