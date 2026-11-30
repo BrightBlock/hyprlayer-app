@@ -606,10 +606,10 @@ pub fn pretty_input(input: &str) -> String {
         .unwrap_or_else(|| input.to_string())
 }
 
-/// `docKindForPath(path) === "plan"`.
+/// `docKindForPath(path) === "plan"`: the file's own directory is `plans/` or `plan/`.
 pub fn is_plan_path(path: &str) -> bool {
-    let path = path.replace('\\', "/");
-    path.ends_with(".md") && (path.contains("/plans/") || path.contains("/plan/"))
+    let mut dirs = path.rsplit(['/', '\\']).skip(1);
+    path.ends_with(".md") && matches!(dirs.next(), Some("plans" | "plan"))
 }
 
 /// `docTitle`: a doc's file name without its date prefix.
@@ -631,5 +631,21 @@ pub fn doc_title(path: &str) -> String {
         file.into()
     } else {
         title
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_plan_path;
+
+    #[test]
+    fn a_plan_sits_directly_in_plans() {
+        assert!(is_plan_path("/t/shared/plans/2026-06-15-x.md"));
+        assert!(is_plan_path(r"C:\t\shared\plan\x.md"));
+        assert!(!is_plan_path(
+            "/t/shared/plans/assets/2026-11-30-live/README.md"
+        ));
+        assert!(!is_plan_path(r"C:\t\shared\plans\assets\live\README.md"));
+        assert!(!is_plan_path("/t/shared/plans/x.txt"));
     }
 }
