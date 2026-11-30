@@ -579,6 +579,8 @@ pub struct SkillLibrary {
     updates: Updates,
     updating: bool,
     restoring: bool,
+    /// Bumped per restore and scope change, so only the newest restore's result lands.
+    restore_run: u64,
     error: Option<UiError>,
     /// A just-added skill, selected once the re-read list has its row.
     added: Option<(String, SkillScope)>,
@@ -653,6 +655,7 @@ impl SkillLibrary {
             updates: Updates::Unchecked,
             updating: false,
             restoring: false,
+            restore_run: 0,
             error: None,
             added: None,
             add: None,
@@ -681,6 +684,7 @@ impl SkillLibrary {
         // A queue or restore for the old scope drops its result, so nothing would clear these.
         self.updating = false;
         self.restoring = false;
+        self.restore_run += 1;
         self.error = None;
         self.select(None, cx);
         if let Some(browse) = &self.browse {
@@ -1049,10 +1053,10 @@ impl SkillLibrary {
             }
         }
         self.restoring = true;
+        self.restore_run += 1;
         self.error = None;
         cx.notify();
-        let project = self.scope.project.clone();
-        let asked = project.clone();
+        let (project, run) = (self.scope.project.clone(), self.restore_run);
         call_in(
             &self.services,
             move |c| async move {
@@ -1063,11 +1067,11 @@ impl SkillLibrary {
                 Ok(out)
             },
             move |this: &mut Self, result, window, cx| {
-                this.restoring = false;
                 this.refresh.after_write(cx);
-                if this.scope.project != asked {
+                if run != this.restore_run {
                     return;
                 }
+                this.restoring = false;
                 match result {
                     Ok(reports) => {
                         this.restore = Some(Restore {
