@@ -4149,6 +4149,7 @@ name = "hyprlayer-desktop"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "chrono",
  "dirs 5.0.1",
  "gpui-component",
  "gpui-pre",
@@ -4166,6 +4167,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications 0.3.2",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "time",
  "tokio",
@@ -4179,6 +4181,7 @@ dependencies = [
  "base64 0.22.1",
  "dunce",
  "ghostty-vt",
+ "gpui-component",
  "gpui-pre",
  "hyprlayer-client",
  "hyprlayer-core",

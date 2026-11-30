@@ -195,6 +195,21 @@ fn answer(
                 }
             }));
         }
+        "resize" => {
+            let n = |key: &str| {
+                request
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .map(|v| gpui::px(v as f32))
+            };
+            let (Some(w), Some(h)) = (n("width"), n("height")) else {
+                return Answer::Now(failed("resize needs width and height"));
+            };
+            let done = window
+                .update(cx, |_, window, _| window.resize(gpui::size(w, h)))
+                .is_ok();
+            json!({ "ok": done })
+        }
         // Answers first: quitting now would close the socket before the reply is written.
         "quit" => {
             cx.spawn(async |cx| {
@@ -207,7 +222,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, resize, quit"
         )),
     })
 }
