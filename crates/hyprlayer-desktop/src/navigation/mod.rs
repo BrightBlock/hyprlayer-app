@@ -15,6 +15,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Task, Window,
 };
+use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
@@ -140,6 +141,8 @@ pub struct Navigation {
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
     focus: FocusHandle,
+    /// A route change takes focus back: a hidden page's field would swallow the shell's keys.
+    refocus: bool,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -230,6 +233,7 @@ impl Navigation {
             pending_stage: None,
             stage_write: None,
             focus: cx.focus_handle(),
+            refocus: false,
             _tick: None,
             _subscriptions: subscriptions,
         }
@@ -306,6 +310,7 @@ impl Navigation {
         self.overlay = None;
         self.status_open = false;
         self.sessions_open = false;
+        self.refocus = true;
         self.follow_project(cx);
         cx.notify();
     }
@@ -323,6 +328,7 @@ impl Navigation {
                 }
             }
             self.route = route;
+            self.refocus = true;
             self.follow_project(cx);
             cx.notify();
         }
@@ -798,7 +804,10 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_tab_changes(cx);
-        if window.focused(cx).is_none() {
+        let refocus = std::mem::take(&mut self.refocus)
+            && self.overlay.is_none()
+            && !window.has_active_dialog(cx);
+        if refocus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
         }

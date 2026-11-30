@@ -485,6 +485,26 @@ fn gpui_prompts() {
         json!({ "carefully": by_override, "manage": managed }),
     );
 
+    j.step(
+        "a field focused in the Workshop lets the shell's chords through once the route hides it",
+    );
+    shell.nav(|n, _, cx| n.open_workshop(Section::Prompts, None, cx));
+    shell.wait(SETTLE, |d| painted(d, &format!("prompt-row:{mine}")));
+    shell.click(&format!("prompt-row:{mine}"));
+    shell.wait(SETTLE, |d| library(d)["selected"] == json!(mine));
+    let focused = shell.click("prompt-editor:body");
+    shell.chord("nav.dashboard");
+    let (home, _) = shell.wait(SETTLE, |d| page(d) == "home");
+    shell.chord("prompts.palette");
+    let (palette, _) = shell.wait(SETTLE, |d| d["shell"]["overlay"]["kind"] == "prompts");
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+    j.guard(
+        "with the prompt's text focused, Dashboard leaves the Workshop and mod+k opens the palette",
+        focused && home && palette,
+        json!({ "home": home, "palette": palette }),
+    );
+
     j.step("leaving the section mid-pause still saves the text");
     shell.nav(|n, _, cx| n.open_workshop(Section::Prompts, None, cx));
     shell.wait(SETTLE, |d| painted(d, &format!("prompt-row:{mine}")));
