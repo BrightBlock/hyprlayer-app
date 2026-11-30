@@ -833,8 +833,7 @@ impl Tour {
                     .child(
                         div()
                             .mt(px(6.0))
-                            .flex()
-                            .justify_center()
+                            .text_center()
                             .typed(Type::Meta)
                             .text_color(t.ink_dim)
                             .child(intro.note),
