@@ -9,16 +9,18 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hyprlayer_core::models::{AgentControlLevel, PermissionMode, PtyAgentState, PtyLaunchSession};
+use hyprlayer_core::models::{
+    AgentControlLevel, PermissionMode, PtyAgentState, PtyLaunchSession, WorktreeMode,
+};
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
     agent_env, delivered, env_var, install, launch_log, lines, set_engine, set_level, tool_failed,
-    tool_text, type_line, update_settings, McpDriver, PTY_CLAUDE,
+    tool_text, update_settings, McpDriver, PTY_CLAUDE,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{eventually, json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_proto::PROTOCOL_VERSION;
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
@@ -192,14 +194,54 @@ async fn agent_spawn_in_cli() {
             && lead_live,
         json!({ "started": started, "exited": exited, "shelvedListed": listed.contains(&shelved), "reviewerListed": listed.contains(&terminal), "leadLive": lead_live }),
     );
-    j.step(
-        "a spawn into a folder claude has yet to trust waits on the person, then sends its prompt",
-    );
+    j.step("a spawn into a worktree hyprlayer made gets past claude's folder-trust prompt");
     set_engine(&mut j, &c, "claude-code", &pty_claude, &["--stub-trust"]).await;
+    let trusted = terminal_of(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_OWNED", "title": "Owned" }),
+        )
+        .await,
+    );
+    j.alias(&trusted, "$OWNED");
+    let stdin = launch_log(&sandbox, &trusted).join("stdin.log");
+    let mut expected = vec!["trust".to_string()];
+    expected.extend(delivered(&format!("E2E_OWNED\n\n{header}\n\n{note}")));
+    let typed = eventually(IO, || lines(&stdin) == expected).await;
+    j.guard(
+        "hyprlayer answers yes for its own worktree, then the prompt arrives",
+        typed,
+        json!({ "typed": lines(&stdin).first() }),
+    );
+    mcp.call("kill_agent", json!({ "terminal_id": trusted }))
+        .await;
+    assert!(
+        reaches(&c, &ws, &trusted, None).await,
+        "the owned agent outlived kill_agent"
+    );
+
+    j.step(
+        "a spawn into a folder hyprlayer didn't make waits on the person, then sends its prompt",
+    );
+    let main = j
+        .call(
+            &c,
+            Request::CreateWorkstream {
+                project_path: project.clone(),
+                title: "Main".into(),
+                base: None,
+                mode: WorktreeMode::Inplace,
+                branch: Some("main".into()),
+                branch_prefix: None,
+            },
+        )
+        .await
+        .expect("create the in-place workstream");
+    let main = text(&main, "/item/id");
     let truster = terminal_of(
         &mcp.call(
             "spawn_agent",
-            json!({ "prompt": "E2E_TRUSTED", "title": "Truster" }),
+            json!({ "prompt": "E2E_TRUSTED", "title": "Truster", "workstream_id": main }),
         )
         .await,
     );
@@ -212,10 +254,10 @@ async fn agent_spawn_in_cli() {
         .await,
     );
     let woke = lead_turn(&c, &lead, &format!("wake {wake}]")).await;
-    let state = pty_state(&c, &ws, &truster).await;
+    let state = pty_state(&c, &main, &truster).await;
     let stdin = launch_log(&sandbox, &truster).join("stdin.log");
     let untouched = lines(&stdin).is_empty();
-    type_line(&c, &truster, "trust").await;
+    keys(&c, &truster, "\x1b[B\r").await;
     let mut expected = vec!["trust".to_string()];
     expected.extend(delivered(&format!("E2E_TRUSTED\n\n{header}\n\n{note}")));
     let typed = eventually(IO, || lines(&stdin) == expected).await;
@@ -238,7 +280,7 @@ async fn agent_spawn_in_cli() {
     mcp.call("kill_agent", json!({ "terminal_id": truster }))
         .await;
     assert!(
-        reaches(&c, &ws, &truster, None).await,
+        reaches(&c, &main, &truster, None).await,
         "the truster outlived kill_agent"
     );
 
@@ -246,13 +288,13 @@ async fn agent_spawn_in_cli() {
     let quitter = terminal_of(
         &mcp.call(
             "spawn_agent",
-            json!({ "prompt": "E2E_QUIT", "title": "Quitter" }),
+            json!({ "prompt": "E2E_QUIT", "title": "Quitter", "workstream_id": main }),
         )
         .await,
     );
     j.alias(&quitter, "$QUITTER");
-    let asked = reaches(&c, &ws, &quitter, Some(PtyAgentState::AwaitingPermission)).await;
-    type_line(&c, &quitter, "no").await;
+    let asked = reaches(&c, &main, &quitter, Some(PtyAgentState::AwaitingPermission)).await;
+    keys(&c, &quitter, "\r").await;
     let report = lead_turn(
         &c,
         &lead,
@@ -741,6 +783,12 @@ fn alive(pid: &str) -> bool {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
+}
+
+async fn keys(c: &RpcClient, terminal: &str, keys: &str) {
+    c.terminal_write(terminal.to_string(), keystrokes(keys))
+        .await
+        .expect("terminal_write");
 }
 
 fn terminal_of(result: &Value) -> String {
