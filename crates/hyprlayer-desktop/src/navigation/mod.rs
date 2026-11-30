@@ -198,6 +198,11 @@ impl Navigation {
             cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.observe(&archived, |_, _, cx| cx.notify()),
             cx.observe(&leads, |_, _, cx| cx.notify()),
+            cx.observe(&settings_store, |_, store, cx| {
+                if let Some(s) = store.read(cx).view() {
+                    rebind(&s.keybindings.overrides, cx);
+                }
+            }),
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
                 if matches!(notice, Notice::Connected) {
                     this.lost_at = None;

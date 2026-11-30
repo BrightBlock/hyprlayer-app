@@ -1,28 +1,839 @@
-//! TODO(G11d): the AgentControl section.
+//! Agent control (`AgentControlSettings.tsx`): what agents may ask of the runtime, the fan-out
+//! limits, and the Lead Engineer with its guardrails. Never writes `lead.remote_control`.
 
-use gpui::{div, App, Context, IntoElement, Render, Window};
-use serde_json::Value;
+use std::collections::BTreeMap;
 
+use gpui::prelude::FluentBuilder as _;
+use gpui::Focusable as _;
+use gpui::{
+    div, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, WeakEntity, Window,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use hyprlayer_core::claude::ClaudeProbe;
+use hyprlayer_core::settings::{
+    AppSettings, GuardrailRule, LeadPermissionMode, LeadRuleScope, LeadSettings,
+};
+use hyprlayer_models::{AgentControlLevel, LeadView, PermissionMode};
+use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::models::{self, ModelOption};
+use super::ui::{self, click, pick, Choice, Committed, Field};
 use super::{Ctx, Tab};
+use crate::query::Query;
+
+const LEVELS: [(AgentControlLevel, &str); 3] = [
+    (AgentControlLevel::Off, "Off"),
+    (AgentControlLevel::Read, "Read"),
+    (AgentControlLevel::Full, "Full"),
+];
+
+const MODES: [(PermissionMode, &str); 6] = [
+    (PermissionMode::Default, "Ask each time"),
+    (PermissionMode::AcceptEdits, "Accept edits"),
+    (PermissionMode::Plan, "Plan only"),
+    (PermissionMode::Auto, "Auto"),
+    (PermissionMode::DontAsk, "Don't ask"),
+    (PermissionMode::BypassPermissions, "Bypass permissions"),
+];
+
+const SCOPES: [(LeadRuleScope, &str, &str); 2] = [
+    (
+        LeadRuleScope::InheritAndFile,
+        "inherit_and_file",
+        "Inherit + file",
+    ),
+    (LeadRuleScope::InheritOnly, "inherit_only", "Inherit only"),
+];
+
+const EFFORTS: [(&str, &str); 6] = [
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "Extra high"),
+    ("max", "Max"),
+    ("ultracode", "Ultracode"),
+];
+
+/// The integer fields, each 1–50.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    Depth,
+    Live,
+    Hops,
+    LeadLive,
+}
+
+impl Limit {
+    const ALL: [Self; 4] = [Self::Depth, Self::Live, Self::Hops, Self::LeadLive];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Depth => "max-depth",
+            Self::Live => "max-live-children",
+            Self::Hops => "max-agent-hops",
+            Self::LeadLive => "lead:max-live-children",
+        }
+    }
+
+    fn get(self, a: &AppSettings) -> Option<u32> {
+        let c = &a.agent_control;
+        match self {
+            Self::Depth => Some(c.max_depth),
+            Self::Live => Some(c.max_live_children),
+            Self::Hops => Some(c.max_agent_hops),
+            Self::LeadLive => c.lead.as_ref().map(|l| l.max_live_children),
+        }
+    }
+
+    fn set(self, a: &mut AppSettings, n: u32) {
+        let c = &mut a.agent_control;
+        match self {
+            Self::Depth => c.max_depth = n,
+            Self::Live => c.max_live_children = n,
+            Self::Hops => c.max_agent_hops = n,
+            Self::LeadLive => {
+                if let Some(lead) = c.lead.as_mut() {
+                    lead.max_live_children = n;
+                }
+            }
+        }
+    }
+}
+
+struct RuleDraft {
+    title: Entity<InputState>,
+    text: Entity<InputState>,
+    _changes: [Subscription; 2],
+}
+
+impl RuleDraft {
+    fn values(&self, cx: &App) -> (String, String) {
+        (
+            self.title.read(cx).value().trim().to_string(),
+            self.text.read(cx).value().trim().to_string(),
+        )
+    }
+}
 
 pub struct AgentControl {
-    _ctx: Ctx,
+    ctx: Ctx,
+    this: WeakEntity<Self>,
+    probe: Entity<Query<(), ClaudeProbe>>,
+    limits: Vec<(Limit, Entity<Field>)>,
+    draft: Option<RuleDraft>,
+    /// The new rule's id while its save is in flight; the draft clears once it lands.
+    adding: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn limit(text: &str) -> Option<u32> {
+    text.trim().parse().ok().filter(|n| (1..=50).contains(n))
+}
+
+/// `effortsForModel`: a preset (no live catalog entry) offers every tier.
+fn efforts(model: &ModelOption, live: bool) -> Vec<(String, String)> {
+    if !live || model.unlisted {
+        return EFFORTS
+            .iter()
+            .map(|(k, l)| (k.to_string(), l.to_string()))
+            .collect();
+    }
+    let label = |key: &str| {
+        EFFORTS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(key.to_string(), |(_, l)| l.to_string())
+    };
+    let mut tiers: Vec<(String, String)> = model
+        .efforts
+        .iter()
+        .map(|k| (k.clone(), label(k)))
+        .collect();
+    if model.efforts.iter().any(|k| k == "xhigh") {
+        tiers.push(("ultracode".into(), "Ultracode".into()));
+    }
+    tiers
+}
+
+fn slashes(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+fn basename(path: &str) -> String {
+    let path = slashes(path);
+    let path = path.trim_end_matches('/');
+    path.rsplit('/').next().unwrap_or(path).to_string()
+}
+
+fn scope_id(scope: LeadRuleScope) -> &'static str {
+    SCOPES.iter().find(|s| s.0 == scope).map_or("", |s| s.1)
 }
 
 impl AgentControl {
-    pub fn new(ctx: &Ctx, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self { _ctx: ctx.clone() }
+    pub fn new(ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let view = ctx.settings.read(cx).view();
+        let mut subscriptions =
+            vec![cx.observe_in(&ctx.settings, window, |this, _, window, cx| {
+                this.follow(window, cx);
+                cx.notify();
+            })];
+        if let Some(nav) = ctx.nav.upgrade() {
+            let leads = nav.read(cx).leads.clone();
+            subscriptions.push(cx.observe(&leads, |_, _, cx| cx.notify()));
+        }
+        let limits = Limit::ALL
+            .into_iter()
+            .map(|which| {
+                let saved = view
+                    .as_ref()
+                    .and_then(|a| which.get(a))
+                    .map(|n| n.to_string())
+                    .unwrap_or_default();
+                let field = cx.new(|cx| Field::new(&saved, "", false, window, cx));
+                subscriptions.push(cx.subscribe_in(
+                    &field,
+                    window,
+                    move |this, _, Committed(text), window, cx| {
+                        this.commit_limit(which, text, window, cx)
+                    },
+                ));
+                (which, field)
+            })
+            .collect();
+        Self {
+            ctx: ctx.clone(),
+            this: cx.weak_entity(),
+            probe: models::claude_probe(ctx, cx),
+            limits,
+            draft: None,
+            adding: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn field(&self, which: Limit) -> &Entity<Field> {
+        &self
+            .limits
+            .iter()
+            .find(|(w, _)| *w == which)
+            .expect("every limit has a field")
+            .1
+    }
+
+    /// Fields follow the stored limits (reverting a failed write); a landed rule clears its draft.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.ctx.settings.read(cx);
+        let Some(view) = store.view() else {
+            return;
+        };
+        let idle = store.pending() == 0;
+        for (which, field) in &self.limits {
+            if let Some(n) = which.get(&view) {
+                field.update(cx, |f, cx| f.sync(&n.to_string(), window, cx));
+            }
+        }
+        if let Some(id) = self.adding.as_ref().filter(|_| idle) {
+            let landed = view
+                .agent_control
+                .lead
+                .as_ref()
+                .is_some_and(|l| l.rules.iter().any(|r| &r.id == id));
+            if landed {
+                self.draft = None;
+            }
+            self.adding = None;
+        }
+    }
+
+    fn save(&self, patch: impl Fn(&mut AppSettings) + 'static, cx: &mut App) {
+        self.ctx.settings.update(cx, |s, cx| s.save(patch, cx));
+    }
+
+    fn lead(&self, patch: impl Fn(&mut LeadSettings) + 'static, cx: &mut App) {
+        self.save(
+            move |a| {
+                if let Some(lead) = a.agent_control.lead.as_mut() {
+                    patch(lead);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn commit_limit(
+        &mut self,
+        which: Limit,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .ctx
+            .settings
+            .read(cx)
+            .view()
+            .and_then(|a| which.get(&a));
+        let field = self.field(which).clone();
+        match limit(text) {
+            Some(n) if Some(n) != current => {
+                self.save(move |a| which.set(a, n), cx);
+                // The field's saved value becomes `n`, so a failed write reverts it.
+                field.update(cx, |f, cx| f.sync(&n.to_string(), window, cx));
+            }
+            _ => field.update(cx, |f, cx| f.revert(window, cx)),
+        }
+    }
+
+    fn open_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.is_some() {
+            return;
+        }
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
+        let text = cx
+            .new(|cx| InputState::new(window, cx).placeholder("What the Lead does, or never does"));
+        let changed =
+            |_: &mut Self, _: Entity<InputState>, e: &InputEvent, cx: &mut Context<Self>| {
+                if matches!(e, InputEvent::Change) {
+                    cx.notify();
+                }
+            };
+        let changes = [cx.subscribe(&title, changed), cx.subscribe(&text, changed)];
+        title.read(cx).focus_handle(cx).focus(window, cx);
+        self.draft = Some(RuleDraft {
+            title,
+            text,
+            _changes: changes,
+        });
+        cx.notify();
+    }
+
+    fn add_rule(&mut self, cx: &mut Context<Self>) {
+        let Some((title, text)) = self.draft.as_ref().map(|d| d.values(cx)) else {
+            return;
+        };
+        if title.is_empty() || text.is_empty() || self.adding.is_some() {
+            return;
+        }
+        let rule = GuardrailRule {
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            text,
+            enabled: true,
+        };
+        self.adding = Some(rule.id.clone());
+        self.lead(move |l| l.rules.push(rule.clone()), cx);
+        cx.notify();
+    }
+
+    fn icon_button(&self, id: String, key: Key, on: ui::Click, cx: &App) -> impl IntoElement {
+        let t = tokens(cx);
+        let id: SharedString = id.into();
+        tracked(
+            id.clone(),
+            div()
+                .id(ElementId::Name(id))
+                .relative()
+                .size(zpx(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(3.0))
+                .text_color(t.ink_dim)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.panel_2).text_color(t.bad_ink))
+                .child(icon(key, IconSize::Sm))
+                .on_click(move |_, window, cx| on(window, cx)),
+        )
+    }
+
+    fn render_limits(&self, a: &AppSettings, error: Option<String>, cx: &App) -> gpui::Div {
+        let current = a.agent_control.level;
+        let this = self.this.clone();
+        let access = ui::select(
+            "settings:agent-control:access",
+            current.as_str(),
+            LEVELS
+                .iter()
+                .map(|(l, label)| Choice::new(l.as_str(), *label))
+                .collect(),
+            false,
+            &self.ctx.menus,
+            pick(move |v, _, cx| {
+                let Some(level) = AgentControlLevel::try_parse(v).filter(|l| *l != current) else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.save(move |a| a.agent_control.level = level, cx)
+                });
+            }),
+            cx,
+        );
+        let number = |which: Limit| {
+            ui::field(
+                format!("settings:agent-control:{}", which.id()),
+                self.field(which),
+                72.0,
+            )
+        };
+        ui::card(cx)
+            .gap(zpx(0.0))
+            .child(ui::card_title("Agent control", cx))
+            .children(error.map(|e| div().pt(zpx(8.0)).child(ui::note(e, true, cx))))
+            .child(ui::row(
+                "Access",
+                Some("Agents in bypass mode get Full unless this is Off."),
+                access,
+                cx,
+            ))
+            .child(ui::row("Max depth", None, number(Limit::Depth), cx))
+            .child(ui::row("Max live children", None, number(Limit::Live), cx))
+            .child(ui::row("Max agent hops", None, number(Limit::Hops), cx))
+    }
+
+    fn render_lead(&self, lead: &LeadSettings, every_agent: u32, cx: &App) -> gpui::Div {
+        let probe = self.probe.read(cx).last();
+        let live = probe.is_some_and(|p| !p.models.is_empty());
+        let catalog = models::claude_models(probe.map(|p| p.models.as_slice()));
+        let value = lead.model.clone().unwrap_or_default();
+        let mut choices: Vec<Choice> = catalog
+            .iter()
+            .filter(|m| !m.disabled)
+            .map(|m| Choice::new(m.flag.clone().unwrap_or_default(), m.display()))
+            .collect();
+        if !choices.iter().any(|c| c.value == value) {
+            choices.push(Choice::new(value.clone(), value.clone()));
+        }
+        let tiers = catalog
+            .iter()
+            .find(|m| m.flag.clone().unwrap_or_default() == value)
+            .map(|m| efforts(m, live))
+            .unwrap_or_default();
+
+        let (this, current) = (self.this.clone(), value.clone());
+        let model = ui::select(
+            "settings:agent-control:lead:model",
+            &value,
+            choices,
+            false,
+            &self.ctx.menus,
+            pick(move |v, _, cx| {
+                if v == current {
+                    return;
+                }
+                let model = (!v.is_empty()).then(|| v.to_string());
+                let _ = this.update(cx, |this, cx| {
+                    this.lead(
+                        move |l| {
+                            l.model = model.clone();
+                            l.effort = None;
+                        },
+                        cx,
+                    )
+                });
+            }),
+            cx,
+        );
+        let effort = (!tiers.is_empty()).then(|| {
+            let current = lead.effort.clone().unwrap_or_default();
+            let mut choices = vec![Choice::new("", "Default")];
+            choices.extend(tiers.iter().map(|(k, l)| Choice::new(k.clone(), l.clone())));
+            let (this, shown) = (self.this.clone(), current.clone());
+            ui::select(
+                "settings:agent-control:lead:effort",
+                &shown,
+                choices,
+                false,
+                &self.ctx.menus,
+                pick(move |v, _, cx| {
+                    if v == current {
+                        return;
+                    }
+                    let effort = (!v.is_empty()).then(|| v.to_string());
+                    let _ = this.update(cx, |this, cx| {
+                        this.lead(move |l| l.effort = effort.clone(), cx)
+                    });
+                }),
+                cx,
+            )
+        });
+
+        let mode = lead.permission_mode();
+        let this = self.this.clone();
+        let permission = ui::select(
+            "settings:agent-control:lead:permission-mode",
+            mode.as_str(),
+            MODES
+                .iter()
+                .map(|(m, label)| Choice::new(m.as_str(), *label))
+                .collect(),
+            false,
+            &self.ctx.menus,
+            pick(move |v, _, cx| {
+                let Some(next) = PermissionMode::try_parse(v).filter(|m| *m != mode) else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.lead(
+                        move |l| l.permission_mode = LeadPermissionMode(Some(next)),
+                        cx,
+                    )
+                });
+            }),
+            cx,
+        );
+
+        let lead_limit = format!(
+            "The Lead's own limit, above every agent's {every_agent}: a validator runs while the builder keeps going."
+        );
+        let (this, on) = (self.this.clone(), lead.enabled);
+        ui::card(cx)
+            .gap(zpx(0.0))
+            .child(ui::card_title("Lead Engineer", cx))
+            .child(ui::copy(
+                "One per project, on its main checkout. It starts, checks and lands work in the project's workstreams, inside the guardrails below.",
+                cx,
+            ))
+            .child(ui::row(
+                "Start a Lead on every project",
+                Some("Off leaves main as a plain workstream."),
+                ui::switch(
+                    "settings:agent-control:lead:enabled",
+                    on,
+                    false,
+                    click(move |_, cx| {
+                        let _ = this.update(cx, |this, cx| this.lead(move |l| l.enabled = !on, cx));
+                    }),
+                    cx,
+                ),
+                cx,
+            ))
+            .child(ui::row(
+                "Model",
+                Some("The Lead plans and judges; its agents use their own stage's model."),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .child(model)
+                    .children(effort),
+                cx,
+            ))
+            .child(ui::row(
+                "Permission mode",
+                Some("The Lead starts and resumes in this mode. If you change the mode on a running Lead, that Lead keeps your choice. Agents the Lead starts use the same mode unless the Lead asks for another."),
+                permission,
+                cx,
+            ))
+            .child(ui::row(
+                "Max live children",
+                Some(lead_limit.as_str()),
+                ui::field(
+                    "settings:agent-control:lead:max-live-children",
+                    self.field(Limit::LeadLive),
+                    72.0,
+                ),
+                cx,
+            ))
+    }
+
+    fn render_rule(&self, rule: &GuardrailRule, cx: &App) -> gpui::Div {
+        let (flip, drop) = (self.this.clone(), self.this.clone());
+        let (on, flip_id, drop_id) = (rule.enabled, rule.id.clone(), rule.id.clone());
+        ui::row(
+            rule.title.clone(),
+            Some(rule.text.as_str()),
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(4.0))
+                .child(ui::switch(
+                    format!("settings:agent-control:rules:{}:enabled", rule.id),
+                    on,
+                    false,
+                    click(move |_, cx| {
+                        let id = flip_id.clone();
+                        let _ = flip.update(cx, |this, cx| {
+                            this.lead(
+                                move |l| {
+                                    if let Some(r) = l.rules.iter_mut().find(|r| r.id == id) {
+                                        r.enabled = !on;
+                                    }
+                                },
+                                cx,
+                            )
+                        });
+                    }),
+                    cx,
+                ))
+                .child(self.icon_button(
+                    format!("settings:agent-control:rules:{}:remove", rule.id),
+                    Key::Delete,
+                    click(move |_, cx| {
+                        let id = drop_id.clone();
+                        let _ = drop.update(cx, |this, cx| {
+                            this.lead(move |l| l.rules.retain(|r| r.id != id), cx)
+                        });
+                    }),
+                    cx,
+                )),
+            cx,
+        )
+    }
+
+    fn render_draft(&self, draft: &RuleDraft, cx: &App) -> gpui::Div {
+        let (title, text) = draft.values(cx);
+        let ready = !title.is_empty() && !text.is_empty() && self.adding.is_none();
+        let (cancel, add) = (self.this.clone(), self.this.clone());
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(8.0))
+            .py(zpx(12.0))
+            .child(tracked(
+                "settings:agent-control:rules:draft:title",
+                div().relative().child(Input::new(&draft.title)),
+            ))
+            .child(tracked(
+                "settings:agent-control:rules:draft:text",
+                div().relative().child(Input::new(&draft.text)),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(zpx(8.0))
+                    .child(ui::button(
+                        "settings:agent-control:rules:draft:cancel",
+                        "Cancel",
+                        self.adding.is_some(),
+                        click(move |_, cx| {
+                            let _ = cancel.update(cx, |this, cx| {
+                                this.draft = None;
+                                cx.notify();
+                            });
+                        }),
+                        cx,
+                    ))
+                    .child(tracked(
+                        "settings:agent-control:rules:draft:add",
+                        button(
+                            "settings:agent-control:rules:draft:add",
+                            "Add",
+                            Variant::Primary,
+                            cx,
+                        )
+                        .when(!ready, |b| b.opacity(0.5).cursor_default())
+                        .when(ready, |b| {
+                            b.on_click(move |_, _, cx| {
+                                let _ = add.update(cx, |this, cx| this.add_rule(cx));
+                            })
+                        }),
+                    )),
+            )
+    }
+
+    fn render_project(
+        &self,
+        view: &LeadView,
+        projects: &BTreeMap<String, LeadRuleScope>,
+        cx: &App,
+    ) -> gpui::Div {
+        let t = tokens(cx);
+        let path = view.project_path.clone();
+        let scope = projects.get(&path).copied().unwrap_or_default();
+        let this = self.this.clone();
+        let target = path.clone();
+        let select = ui::select(
+            format!("settings:agent-control:project:{path}"),
+            scope_id(scope),
+            SCOPES
+                .iter()
+                .map(|(_, id, label)| Choice::new(*id, *label))
+                .collect(),
+            false,
+            &self.ctx.menus,
+            pick(move |v, _, cx| {
+                let Some(next) = SCOPES
+                    .iter()
+                    .find(|s| s.1 == v && s.0 != scope)
+                    .map(|s| s.0)
+                else {
+                    return;
+                };
+                let path = target.clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.lead(move |l| _ = l.projects.insert(path.clone(), next), cx)
+                });
+            }),
+            cx,
+        );
+        let rules = view.project_rules.as_ref().map(|file| {
+            let (file, root) = (slashes(file), slashes(&path));
+            let shown = file
+                .strip_prefix(&format!("{}/", root.trim_end_matches('/')))
+                .map_or(file.clone(), str::to_string);
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(8.0))
+                .min_w_0()
+                .child(ui::badge("Project rules active", cx).text_color(t.warn_ink))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child(shown),
+                )
+        });
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(zpx(16.0))
+            .py(zpx(8.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap(zpx(2.0))
+                    .child(
+                        div()
+                            .typed(Type::Body)
+                            .text_color(t.ink)
+                            .child(basename(&path)),
+                    )
+                    .child(ui::copy(
+                        if scope == LeadRuleScope::InheritOnly {
+                            "Follows these rules and ignores its own file."
+                        } else {
+                            "Follows these rules plus its own file, if it has one."
+                        },
+                        cx,
+                    ))
+                    .children(rules),
+            )
+            .child(div().flex_none().child(select))
+    }
+
+    fn leads(&self, cx: &App) -> Vec<LeadView> {
+        self.ctx
+            .nav
+            .upgrade()
+            .and_then(|nav| nav.read(cx).leads.read(cx).last().cloned())
+            .unwrap_or_default()
     }
 }
 
 impl Render for AgentControl {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.ctx.settings.read(cx);
+        let Some(a) = store.view() else {
+            return div();
+        };
+        let error = store.error.as_ref().map(|e| e.message.clone());
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(zpx(14.0))
+            .child(self.render_limits(&a, error, cx));
+        if let Some(lead) = &a.agent_control.lead {
+            let this = self.this.clone();
+            let header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(zpx(12.0))
+                .child(ui::card_title("Guardrails", cx))
+                .child(ui::button(
+                    "settings:agent-control:rules:add",
+                    "Add rule",
+                    self.draft.is_some(),
+                    click(move |window, cx| {
+                        let _ = this.update(cx, |this, cx| this.open_draft(window, cx));
+                    }),
+                    cx,
+                ));
+            let leads = self.leads(cx);
+            page = page
+                .child(self.render_lead(lead, a.agent_control.max_live_children, cx))
+                .child(
+                    ui::card(cx)
+                        .gap(zpx(0.0))
+                        .child(header)
+                        .child(ui::copy(
+                            "Rules the Lead follows and writes into every brief it gives an agent. A project can add its own in .claude/agents/lead-engineer.md.",
+                            cx,
+                        ))
+                        .children(lead.rules.iter().map(|r| self.render_rule(r, cx)))
+                        .children(self.draft.as_ref().map(|d| self.render_draft(d, cx)))
+                        .children(
+                            leads
+                                .iter()
+                                .map(|l| self.render_project(l, &lead.projects, cx)),
+                        ),
+                );
+        }
+        page
     }
 }
 
 impl Tab for AgentControl {
-    fn dump(&self, _: &App) -> Value {
-        Value::Null
+    fn dump(&self, cx: &App) -> Value {
+        let store = self.ctx.settings.read(cx);
+        let Some(a) = store.view() else {
+            return Value::Null;
+        };
+        let c = &a.agent_control;
+        let fields: serde_json::Map<String, Value> = self
+            .limits
+            .iter()
+            .map(|(which, f)| (which.id().to_string(), f.read(cx).dump(cx)))
+            .collect();
+        let lead = c.lead.as_ref().map(|l| {
+            json!({
+                "enabled": l.enabled,
+                "model": l.model,
+                "effort": l.effort,
+                "permissionMode": l.permission_mode().as_str(),
+                "maxLiveChildren": l.max_live_children,
+                "rules": l.rules.iter().map(|r| json!({
+                    "id": r.id,
+                    "title": r.title,
+                    "enabled": r.enabled,
+                })).collect::<Vec<_>>(),
+                "projects": l.projects.iter().map(|(p, s)| (p.clone(), json!(scope_id(*s)))).collect::<serde_json::Map<_, _>>(),
+            })
+        });
+        json!({
+            "level": c.level.as_str(),
+            "maxDepth": c.max_depth,
+            "maxLiveChildren": c.max_live_children,
+            "maxAgentHops": c.max_agent_hops,
+            "fields": fields,
+            "lead": lead,
+            "leads": self.leads(cx).iter().map(|l| json!({
+                "path": l.project_path,
+                "rulesFile": l.project_rules,
+            })).collect::<Vec<_>>(),
+            "modelsLoaded": self.probe.read(cx).last().is_some(),
+            "draft": self.draft.as_ref().map(|d| {
+                let (title, text) = d.values(cx);
+                json!({ "title": title, "text": text })
+            }),
+            "adding": self.adding,
+            "saving": store.pending() > 0,
+            "error": store.error.as_ref().map(|e| &e.message),
+        })
     }
 }

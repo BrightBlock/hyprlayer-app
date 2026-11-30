@@ -12,6 +12,7 @@ mod git;
 mod goals;
 mod harnesses;
 mod keyboard;
+mod models;
 mod notifications;
 pub mod store;
 pub mod ui;

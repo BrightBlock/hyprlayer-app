@@ -1,0 +1,699 @@
+//! Claude Code (`ClaudeHarnessTab.tsx`): sign-in mode, API key and routing, Chrome, the defaults
+//! for new chats and the models the composer lists. All of it is `providers.claude`.
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, WeakEntity, Window,
+};
+use hyprlayer_core::claude::ClaudeProbe;
+use hyprlayer_core::process::binaries::BinaryKind;
+use hyprlayer_core::runtime::providers::ClaudeAuthStatus;
+use hyprlayer_core::settings::ClaudeSettings;
+use hyprlayer_ui::icon::Key;
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::super::binaries::BinaryCard;
+use super::super::models::{claude_models, claude_probe, ModelOption, DEFAULT_MODEL_KEY};
+use super::super::ui::{self, Committed, Field, Pick};
+use super::super::Ctx;
+use super::models::{
+    detail, effort_choices, known_model_keys, model_choices, model_option, name,
+    normalize_visible_model_keys, DEFAULT_EFFORT_KEY,
+};
+use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
+use super::{
+    auth_card, binary_card, counted_title, detail_rows, disclosure, docs, error_note, item_row,
+    link, loading, on, patch, primary, providers, query, query_dump, run_in_terminal, tone_badge,
+    Tone,
+};
+use crate::query::Query;
+
+const CHROME_DOCS: &str = "https://code.claude.com/docs/en/chrome";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Cli,
+    ApiKey,
+}
+
+impl Mode {
+    fn of(c: &ClaudeSettings) -> Self {
+        if c.auth_mode.as_deref() == Some("apiKey") {
+            Self::ApiKey
+        } else {
+            Self::Cli
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::ApiKey => "apiKey",
+        }
+    }
+}
+
+pub struct ClaudeTab {
+    ctx: Ctx,
+    probe: Entity<Query<(), ClaudeProbe>>,
+    /// Built once the CLI panel shows: it runs `claude auth status`.
+    status: Option<Entity<Query<(), ClaudeAuthStatus>>>,
+    key: Entity<Field>,
+    base_url: Entity<Field>,
+    advanced: bool,
+    binary: Entity<BinaryCard>,
+    picker: Option<WeakEntity<Picker>>,
+}
+
+impl ClaudeTab {
+    pub fn new(ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let claude = providers(ctx, cx).claude;
+        let key = cx.new(|cx| {
+            Field::new(
+                claude.api_key.as_deref().unwrap_or(""),
+                "sk-ant-…",
+                true,
+                window,
+                cx,
+            )
+        });
+        let base_url = cx.new(|cx| {
+            Field::new(
+                claude.base_url.as_deref().unwrap_or(""),
+                "https://api.anthropic.com",
+                false,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe(&key, |this, _, Committed(text), cx| {
+            this.save_key(text.clone(), cx)
+        })
+        .detach();
+        cx.subscribe(&base_url, |this, _, Committed(text), cx| {
+            let url = text.trim().to_string();
+            patch(&this.ctx, cx, move |p| {
+                p.claude.base_url = (!url.is_empty()).then(|| url.clone())
+            });
+        })
+        .detach();
+        // Only a settled value: syncing to a queued one would drop the draft if its write fails.
+        cx.observe_in(&ctx.settings, window, |this, settings, window, cx| {
+            if settings.read(cx).pending() == 0 {
+                let claude = providers(&this.ctx, cx).claude;
+                let key = claude.api_key.unwrap_or_default();
+                let url = claude.base_url.unwrap_or_default();
+                this.key.update(cx, |f, cx| f.sync(&key, window, cx));
+                this.base_url.update(cx, |f, cx| f.sync(&url, window, cx));
+            }
+            cx.notify();
+        })
+        .detach();
+        let probe = claude_probe(ctx, cx);
+        Self {
+            ctx: ctx.clone(),
+            probe,
+            status: None,
+            key,
+            base_url,
+            advanced: false,
+            binary: cx.new(|cx| BinaryCard::new(ctx, BinaryKind::Claude, window, cx)),
+            picker: None,
+        }
+    }
+
+    fn catalog(&self, cx: &App) -> Vec<ModelOption> {
+        claude_models(self.probe.read(cx).last().map(|p| p.models.as_slice()))
+    }
+
+    fn save_key(&mut self, text: String, cx: &mut Context<Self>) {
+        let key = text.trim().to_string();
+        patch(&self.ctx, cx, move |p| {
+            p.claude.api_key = (!key.is_empty()).then(|| key.clone())
+        });
+    }
+
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if Mode::of(&providers(&self.ctx, cx).claude) == mode {
+            return;
+        }
+        patch(&self.ctx, cx, move |p| {
+            p.claude.auth_mode = Some(mode.id().into())
+        });
+    }
+
+    fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let catalog = self.catalog(cx);
+        let visible = providers(&self.ctx, cx).claude.visible_models;
+        let listed: Vec<String> = catalog
+            .iter()
+            .filter(|m| !m.disabled)
+            .map(|m| m.key.clone())
+            .collect();
+        let known = known_model_keys(&catalog);
+        let custom: Vec<String> = visible
+            .iter()
+            .flatten()
+            .filter(|k| !known.contains(k))
+            .cloned()
+            .collect();
+        let row = |m: &ModelOption| Row {
+            id: m.key.clone(),
+            name: name(m),
+            detail: Some(detail(m)),
+        };
+        let mut groups = vec![Group {
+            key: "listed".into(),
+            label: None,
+            models: catalog
+                .iter()
+                .filter(|m| !m.unlisted && !m.disabled)
+                .map(row)
+                .collect(),
+        }];
+        if catalog.iter().any(|m| m.unlisted) {
+            groups.push(Group {
+                key: "unlisted".into(),
+                label: Some("Not listed by the CLI".into()),
+                models: catalog.iter().filter(|m| m.unlisted).map(row).collect(),
+            });
+        }
+        if !custom.is_empty() {
+            groups.push(Group {
+                key: "custom".into(),
+                label: Some("Custom".into()),
+                models: custom
+                    .iter()
+                    .map(|k| Row {
+                        id: k.clone(),
+                        name: k.clone(),
+                        detail: None,
+                    })
+                    .collect(),
+            });
+        }
+        let spec = Spec {
+            id: "settings:harness:claude:picker".into(),
+            search: "Filter Claude Code models",
+            empty: "No models available.",
+            groups,
+            selected: visible.unwrap_or_else(|| listed.clone()),
+            custom: Some("Add a model ID (e.g. claude-opus-4-7-20260115)"),
+            all: Some(listed.into_iter().chain(custom).collect()),
+        };
+        let ctx = self.ctx.clone();
+        let on_save: OnSave = Rc::new(move |next, _, cx| set_visible(&ctx, &next, &catalog, cx));
+        self.picker = Some(models_dialog::open(spec, on_save, window, cx));
+    }
+
+    fn cli_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        let status = self
+            .status
+            .get_or_insert_with(|| {
+                let q = query(
+                    &self.ctx,
+                    &[],
+                    |c| async move { c.claude_auth_status().await },
+                    cx,
+                );
+                cx.observe(&q, |_, _, cx| cx.notify()).detach();
+                q
+            })
+            .clone();
+        let q = status.read(cx);
+        let data = q.last().cloned();
+        let connected = data.as_ref().is_some_and(|d| d.connected);
+        let badge = if loading(q) {
+            tone_badge("Checking…", Tone::Dim, cx)
+        } else if connected {
+            tone_badge("Connected", Tone::Ok, cx)
+        } else {
+            tone_badge("Not signed in", Tone::Warn, cx)
+        };
+        let refresh = {
+            let status = status.clone();
+            ui::click(move |_, cx| status.update(cx, |q, cx| q.invalidate(cx)))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(badge)
+                    .child(link(
+                        "settings:harness:claude:refresh",
+                        "Refresh",
+                        Some(Key::Retry),
+                        false,
+                        refresh,
+                        cx,
+                    )),
+            )
+            .when_some(data.filter(|d| d.connected), |el, d| {
+                el.child(detail_rows(
+                    &[
+                        ("Provider", d.provider),
+                        ("Plan", d.plan),
+                        ("Org", d.org),
+                        ("Account", d.account),
+                    ],
+                    cx,
+                ))
+            })
+            .children(error_note(q.error(), cx))
+            // G5: "Run claude login" opens `claude auth login` in an embedded terminal.
+            .child(run_in_terminal("claude auth login", cx))
+    }
+
+    fn api_key_panel(&self, claude: &ClaudeSettings, cx: &mut Context<Self>) -> Div {
+        let this = cx.weak_entity();
+        let dirty = self.key.read(cx).dirty(cx);
+        let ctx = self.ctx.clone();
+        let bedrock = claude.use_bedrock;
+        let vertex = claude.use_vertex;
+        let flip = move |set: fn(&mut ClaudeSettings, bool), on: bool| {
+            let ctx = ctx.clone();
+            ui::click(move |_, cx| patch(&ctx, cx, move |p| set(&mut p.claude, !on)))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(6.0))
+            .child(label("Anthropic API key", cx))
+            .child(
+                div()
+                    .flex()
+                    .gap(zpx(8.0))
+                    .child(ui::field(
+                        "settings:harness:claude:api-key",
+                        &self.key,
+                        360.0,
+                    ))
+                    .child(primary(
+                        "settings:harness:claude:api-key:save",
+                        "Save",
+                        !dirty,
+                        on(&this, |t, _, cx| {
+                            let text = t.key.read(cx).text(cx);
+                            t.save_key(text, cx);
+                        }),
+                        cx,
+                    )),
+            )
+            .child(ui::copy(
+                "Injected as ANTHROPIC_API_KEY. Stored locally.",
+                cx,
+            ))
+            .child(
+                div()
+                    .pt(zpx(8.0))
+                    .child(label("Base URL (optional, for a proxy/gateway)", cx)),
+            )
+            .child(ui::field(
+                "settings:harness:claude:base-url",
+                &self.base_url,
+                360.0,
+            ))
+            .child(ui::row(
+                "Route through Amazon Bedrock",
+                Some("Sets CLAUDE_CODE_USE_BEDROCK; uses your AWS credentials."),
+                ui::switch(
+                    "settings:harness:claude:bedrock",
+                    bedrock,
+                    false,
+                    flip(|c, v| c.use_bedrock = v, bedrock),
+                    cx,
+                ),
+                cx,
+            ))
+            .child(ui::row(
+                "Route through Google Vertex",
+                Some("Sets CLAUDE_CODE_USE_VERTEX; uses your GCP credentials."),
+                ui::switch(
+                    "settings:harness:claude:vertex",
+                    vertex,
+                    false,
+                    flip(|c, v| c.use_vertex = v, vertex),
+                    cx,
+                ),
+                cx,
+            ))
+    }
+
+    fn defaults_card(&self, claude: &ClaudeSettings, catalog: &[ModelOption], cx: &App) -> Div {
+        let menus = &self.ctx.menus;
+        let pair = |a, b| div().flex().gap(zpx(8.0)).child(a).child(b);
+        let model = claude.default_model.as_deref().unwrap_or(DEFAULT_MODEL_KEY);
+        let effort = claude
+            .default_effort
+            .as_deref()
+            .unwrap_or(DEFAULT_EFFORT_KEY);
+        let commit = claude.commit_model.as_deref().unwrap_or("sonnet");
+        let commit_effort = claude.commit_effort.as_deref().unwrap_or("medium");
+        let plan = claude.default_plan_mode;
+        let ctx = self.ctx.clone();
+        ui::card(cx)
+            .gap(zpx(0.0))
+            .child(ui::card_title("Defaults", cx))
+            .child(ui::copy(
+                "Defaults for new chats. Overridable per tab in the composer.",
+                cx,
+            ))
+            .child(ui::row(
+                "Default model",
+                None,
+                pair(
+                    ui::select(
+                        "settings:harness:claude:default-model",
+                        model,
+                        model_choices(catalog),
+                        false,
+                        menus,
+                        set(&self.ctx, model, |c, v| c.default_model = v),
+                        cx,
+                    ),
+                    ui::select(
+                        "settings:harness:claude:default-effort",
+                        effort,
+                        effort_choices(),
+                        false,
+                        menus,
+                        set(&self.ctx, effort, |c, v| c.default_effort = v),
+                        cx,
+                    ),
+                ),
+                cx,
+            ))
+            .child(ui::row(
+                "Commit & Ship model",
+                Some("A cheaper model + reasoning for the Commit and Ship agents."),
+                pair(
+                    ui::select(
+                        "settings:harness:claude:commit-model",
+                        commit,
+                        model_choices(catalog),
+                        false,
+                        menus,
+                        set(&self.ctx, commit, |c, v| c.commit_model = v),
+                        cx,
+                    ),
+                    ui::select(
+                        "settings:harness:claude:commit-effort",
+                        commit_effort,
+                        effort_choices(),
+                        false,
+                        menus,
+                        set(&self.ctx, commit_effort, |c, v| c.commit_effort = v),
+                        cx,
+                    ),
+                ),
+                cx,
+            ))
+            .child(ui::row(
+                "Default to plan mode",
+                None,
+                ui::switch(
+                    "settings:harness:claude:plan-mode",
+                    plan,
+                    false,
+                    ui::click(move |_, cx| {
+                        patch(&ctx, cx, move |p| p.claude.default_plan_mode = !plan)
+                    }),
+                    cx,
+                ),
+                cx,
+            ))
+    }
+
+    fn models_card(
+        &self,
+        claude: &ClaudeSettings,
+        catalog: &[ModelOption],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let this = cx.weak_entity();
+        let known = known_model_keys(catalog);
+        let explicit = shown_keys(claude, catalog);
+        let rows = explicit.iter().map(|k| {
+            let m = model_option(k, catalog);
+            let mut badges = Vec::new();
+            if !known.contains(&m.key) {
+                badges.push(tone_badge("custom", Tone::Dim, cx));
+            }
+            if m.unlisted {
+                badges.push(tone_badge("unlisted", Tone::Dim, cx));
+            }
+            if m.disabled {
+                badges.push(tone_badge("disabled by org policy", Tone::Warn, cx));
+            }
+            let next: Vec<String> = explicit.iter().filter(|e| *e != k).cloned().collect();
+            let (ctx, catalog) = (self.ctx.clone(), catalog.to_vec());
+            item_row(
+                format!("settings:harness:claude:models:remove:{k}"),
+                name(&m),
+                Some(detail(&m)),
+                badges,
+                ui::click(move |_, cx| set_visible(&ctx, &next, &catalog, cx)),
+                cx,
+            )
+        });
+        let ctx = self.ctx.clone();
+        ui::card(cx)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(counted_title(
+                        "Models visible in composer",
+                        format!("{} selected", explicit.len()),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(8.0))
+                            .when(claude.visible_models.is_some(), |el| {
+                                el.child(link(
+                                    "settings:harness:claude:models:reset",
+                                    "Reset to default",
+                                    None,
+                                    false,
+                                    ui::click(move |_, cx| {
+                                        patch(&ctx, cx, |p| p.claude.visible_models = None)
+                                    }),
+                                    cx,
+                                ))
+                            })
+                            .child(ui::button(
+                                "settings:harness:claude:models:add",
+                                "Add models",
+                                false,
+                                on(&this, |t, window, cx| t.open_picker(window, cx)),
+                                cx,
+                            )),
+                    ),
+            )
+            .map(|el| {
+                if explicit.is_empty() {
+                    el.child(ui::copy(
+                        "No models selected, so the composer's Claude group is empty.",
+                        cx,
+                    ))
+                } else {
+                    el.child(div().flex().flex_col().gap(zpx(6.0)).children(rows))
+                }
+            })
+    }
+
+    fn advanced_card(&self, cx: &mut Context<Self>) -> Div {
+        let this = cx.weak_entity();
+        ui::card(cx)
+            .child(disclosure(
+                "settings:harness:claude:advanced",
+                "Advanced",
+                self.advanced,
+                on(&this, |t, _, cx| {
+                    t.advanced = !t.advanced;
+                    cx.notify();
+                }),
+                cx,
+            ))
+            .when(self.advanced, |el| {
+                // G11h: "Open in…" opens ~/.claude/settings.json in an editor.
+                el.child(ui::row(
+                    "Claude settings",
+                    Some("~/.claude/settings.json"),
+                    div(),
+                    cx,
+                ))
+                .child(ui::copy(
+                    "Override the auto-detected Claude Code executable.",
+                    cx,
+                ))
+                .child(binary_card(
+                    &self.binary,
+                    &self.ctx,
+                    BinaryKind::Claude,
+                    "Claude Code status unavailable.",
+                    cx,
+                ))
+            })
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        let claude = providers(&self.ctx, cx).claude;
+        let catalog = self.catalog(cx);
+        let store = self.ctx.settings.read(cx);
+        let key = self.key.read(cx);
+        let probe = self.probe.read(cx);
+        json!({
+            "authMode": Mode::of(&claude).id(),
+            "authStatus": self.status.as_ref().map(|q| {
+                let q = q.read(cx);
+                query_dump(q, json!(q.last()))
+            }),
+            "apiKey": {
+                "saved": claude.api_key.as_deref().is_some_and(|k| !k.is_empty()),
+                "draft": !key.text(cx).is_empty(),
+                "dirty": key.dirty(cx),
+            },
+            "baseUrl": self.base_url.read(cx).dump(cx),
+            "useBedrock": claude.use_bedrock,
+            "useVertex": claude.use_vertex,
+            "chromeEnabled": claude.chrome_enabled,
+            "defaultModel": claude.default_model.as_deref().unwrap_or(DEFAULT_MODEL_KEY),
+            "defaultEffort": claude.default_effort.as_deref().unwrap_or(DEFAULT_EFFORT_KEY),
+            "commitModel": claude.commit_model.as_deref().unwrap_or("sonnet"),
+            "commitEffort": claude.commit_effort.as_deref().unwrap_or("medium"),
+            "defaultPlanMode": claude.default_plan_mode,
+            "probe": query_dump(probe, json!(probe.last().map(|p| p.models.len()))),
+            "catalog": catalog.iter().map(|m| &m.key).collect::<Vec<_>>(),
+            "visibleModels": claude.visible_models,
+            "shown": shown_keys(&claude, &catalog),
+            "advanced": self.advanced,
+            "binary": self.binary.read(cx).dump(cx),
+            "picker": self.picker.as_ref().and_then(|p| p.upgrade()).map(|p| p.read(cx).dump(cx)),
+            "pending": store.pending(),
+            "error": store.error.as_ref().map(|e| &e.message),
+        })
+    }
+}
+
+impl Render for ClaudeTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let claude = providers(&self.ctx, cx).claude;
+        let catalog = self.catalog(cx);
+        let mode = Mode::of(&claude);
+        let panel = match mode {
+            Mode::Cli => self.cli_panel(cx),
+            Mode::ApiKey => self.api_key_panel(&claude, cx),
+        };
+        let chrome = claude.chrome_enabled;
+        let ctx = self.ctx.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(14.0))
+            .children(error_note(self.ctx.settings.read(cx).error.as_ref(), cx))
+            .child(
+                ui::card(cx)
+                    .child(ui::card_title("Authentication", cx))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(zpx(12.0))
+                            .child(auth_card(
+                                "settings:harness:claude:auth:cli",
+                                "CLI",
+                                "Sign in with your Claude subscription",
+                                mode == Mode::Cli,
+                                on(&this, |t, _, cx| t.set_mode(Mode::Cli, cx)),
+                                cx,
+                            ))
+                            .child(auth_card(
+                                "settings:harness:claude:auth:api-key",
+                                "API key",
+                                "Use an Anthropic API key (enterprise)",
+                                mode == Mode::ApiKey,
+                                on(&this, |t, _, cx| t.set_mode(Mode::ApiKey, cx)),
+                                cx,
+                            )),
+                    )
+                    .child(div().pt(zpx(6.0)).child(panel)),
+            )
+            .child(
+                ui::card(cx).gap(zpx(0.0)).child(ui::row(
+                    "Use Claude Code with Chrome",
+                    Some("Let Claude Code control your Chrome browser. Requires the Claude in Chrome extension."),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(12.0))
+                        .child(docs("settings:harness:claude:chrome:docs", CHROME_DOCS, cx))
+                        .child(ui::switch(
+                            "settings:harness:claude:chrome",
+                            chrome,
+                            false,
+                            ui::click(move |_, cx| {
+                                patch(&ctx, cx, move |p| p.claude.chrome_enabled = !chrome)
+                            }),
+                            cx,
+                        )),
+                    cx,
+                )),
+            )
+            .child(self.defaults_card(&claude, &catalog, cx))
+            .child(self.models_card(&claude, &catalog, cx))
+            .child(self.advanced_card(cx))
+    }
+}
+
+/// `visibleModels`, or every enabled catalog model while it's unset.
+fn shown_keys(claude: &ClaudeSettings, catalog: &[ModelOption]) -> Vec<String> {
+    claude.visible_models.clone().unwrap_or_else(|| {
+        catalog
+            .iter()
+            .filter(|m| !m.disabled)
+            .map(|m| m.key.clone())
+            .collect()
+    })
+}
+
+fn set_visible(ctx: &Ctx, next: &[String], catalog: &[ModelOption], cx: &mut App) {
+    let next = normalize_visible_model_keys(next, catalog);
+    patch(ctx, cx, move |p| {
+        p.claude.visible_models = Some(next.clone())
+    });
+}
+
+/// A select over one `ClaudeSettings` field; picking what it already shows writes nothing.
+fn set(ctx: &Ctx, shown: &str, field: fn(&mut ClaudeSettings, Option<String>)) -> Pick {
+    let (ctx, shown) = (ctx.clone(), shown.to_string());
+    ui::pick(move |v, _, cx| {
+        if v != shown {
+            let v = v.to_string();
+            patch(&ctx, cx, move |p| field(&mut p.claude, Some(v.clone())));
+        }
+    })
+}
+
+fn label(text: &'static str, cx: &App) -> Div {
+    div()
+        .typed(Type::Ui)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(tokens(cx).ink_dim)
+        .child(text)
+}
