@@ -218,7 +218,7 @@ lags and receives `RecvError::Lagged`.
 | `AccountChanged` | — |
 | `PtyAgentChanged` | `terminal_id`, `workstream_id`, `engine_id`, `state: PtyAgentState`, `provider_session_id`, `activity`, `last_reply` (all three `Option<String>`) |
 
-`ThoughtsIndexUpdateKind` is `Updated | Removed | Rescanned`. `DocStateChange` is `Read | Agent`; read state never rides `ThoughtsIndexUpdated`, which clients treat as a write.
+`ThoughtsIndexUpdateKind` is `Updated | Removed | Rescanned`. `DocStateChange` is `Read | Agent`; `Agent` also follows `attach_doc`, so a workstream's doc list re-reads. Read state never rides `ThoughtsIndexUpdated`, which clients treat as a write.
 
 ## Services
 

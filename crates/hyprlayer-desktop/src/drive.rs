@@ -122,6 +122,14 @@ fn answer(
 ) -> Answer {
     let op = text(request, "op").unwrap_or_default();
     let id = text(request, "id").unwrap_or_default();
+    // A covered window draws nothing, so a read paints first rather than report a stale frame.
+    if matches!(op, "ids" | "find" | "click" | "state") {
+        let _ = window.update(cx, |_, window, cx| {
+            if !window.is_visible() {
+                frame(window, cx);
+            }
+        });
+    }
     Answer::Now(match op {
         "ids" => {
             let ids: Vec<Value> = Tracker::ids(cx)
@@ -172,8 +180,10 @@ fn answer(
         }
         "state" => {
             let mut state = desktop.read(cx).dump(cx);
-            // A hidden window draws no frames, so `painted` is the last visible frame's.
             state["visible"] = json!(window.update(cx, |_, w, _| w.is_visible()).unwrap_or(false));
+            if let Ok(b) = window.update(cx, |_, w, _| w.bounds()) {
+                state["bounds"] = bounds(b);
+            }
             state["ok"] = json!(true);
             state
         }
@@ -368,6 +378,26 @@ fn bounds(b: gpui::Bounds<gpui::Pixels>) -> Value {
         "w": f32::from(b.size.width),
         "h": f32::from(b.size.height),
     })
+}
+
+/// The bridge's answer to an op that needs no io thread, as the E2E tier asks it.
+pub fn ask(
+    request: &Value,
+    window: AnyWindowHandle,
+    desktop: &Entity<Desktop>,
+    cx: &mut App,
+) -> Value {
+    match answer(request, window, desktop, "", cx) {
+        Answer::Now(value) => value,
+        Answer::Later(_) => failed("this op runs on the io thread"),
+    }
+}
+
+/// Renders and lays out one frame in place, so `painted` is current on a window that draws
+/// nothing on its own; a `resize` would do it too, but the user sees the window jump.
+fn frame(window: &mut Window, cx: &mut App) {
+    window.refresh();
+    window.draw(cx).clear(cx);
 }
 
 /// The `click` op's events, public so the E2E tier clicks the same way.

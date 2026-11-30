@@ -155,7 +155,7 @@ drive '{"op":"state"}' '{"op":"ids"}'
 - `drive '{"op":"quit"}'` quits cleanly: it saves `$R/client/config/native-window.json` and ends any ssh relay. Then stop the server by its pid, and remove the bridge's socket dir, which lives outside `$R`, before `$R` itself: `S=$(cat $R/client/data/native-drive-socket) && rm -rf "${S%/drive.sock}"; rm -rf "$R"`.
 - Without `--attach` the client starts its own server on `$R/client/data`, as a release launch does. Stop that one with `hyprlayer-server stop` under `HYPRLAYER_APP_CONFIG_DIR=$R/client/config`, `HYPRLAYER_APP_DATA_DIR=$R/client/data` and `HYPRLAYER_APP_LOG_DIR=$R/client/logs`.
 - A second launch with the same `--profile-dir` exits and brings the first window forward.
-- `state` answers `visible`. When it is `false` (the window is covered, minimised, hidden or on another Space), the window draws no frames, `painted` is the last visible frame's, and `click` finds only ids from that frame. On macOS, launch the same command again to bring the window forward. An agent session behind a full-screen app may never get a visible window, so check `visible` before asserting `painted`. On Wayland `visible` stays `true` while the output is off (DPMS or a lock screen), so check `hyprctl monitors -j` too; `capture` there grabs whatever covers the window's rectangle, the lock screen included.
+- `state` answers `visible`, the window's `bounds` and `renders`, a count of drawn frames that stands still while the window is idle. When `visible` is `false` (the window is covered, minimised, hidden or on another Space), the window draws no frames on its own; `ids`, `find`, `click` and `state` draw one in place first, so `painted` is current. On macOS, launch the same command again to bring the window forward. An agent session behind a full-screen app may never get a visible window, so check `visible` before asserting `painted`. On Wayland `visible` stays `true` while the output is off (DPMS or a lock screen), so check `hyprctl monitors -j` too; `capture` there grabs whatever covers the window's rectangle, the lock screen included.
 - macOS `capture` answers the window number it gave `screencapture -l`.
 - Before a capture run:
   - nexus: `pgrep hyprlock` and `loginctl`'s `LockedHint` miss Omarchy's own locker. Open a test capture first and check it isn't the lock screen.
@@ -191,9 +191,9 @@ drive '{"op":"state"}' '{"op":"ids"}'
   ```
   If `ls` finds no `colors.toml`, set `T=$PWD/crates/hyprlayer-core/tests/fixtures/omarchy`. Capture before and after for the PNGs.
 - Terminal tabs: `drive '{"op":"terminal-spawn","command":"bash"}'` answers a `terminal` id that needs no workstream; `{"op":"terminal-open","kind":"attach","terminal":"<id>"}` opens it as a tab on the shown workstream's page (`shell`, `agent` and `script` too; pass `workstream` to name another, and the page opens). Every tab needs a workstream, so a project-less throwaway profile can't open one: serve a kept E2E sandbox instead (`HYPRLAYER_E2E_KEEP=1` on `gpui_terminal`, then G5's `mac-seam-15e3cd51/serve.sh` in the plan's assets). Type through `key` to test the key path, or `terminal-type` for raw bytes. Each terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` has `painted` (what the grid drew) beside `screen` (its `FrameScreen`); a live program like `top` changes between the two. Its `cell` is the grid's pixel cell, so a click lands at `terminal-grid`'s origin plus `cell` × (col + 0.5, row + 0.5). Mouse goes to a program that tracks it unless `shift` is set on `drag` and `scroll`. A shell with bracketed paste (zsh, bash 5.3) holds a pasted line until Enter.
-- macOS draws no frames for a covered window, so `painted` goes stale behind the user's windows. A one-pixel `resize` op forces a frame without raising the window. `capture` needs Screen Recording; without it, state dumps are the evidence.
+- macOS draws no frames for a covered window, so the bridge's reads draw one in place without raising or moving it. That updates `painted`, not the screen: bring the window forward before a `capture`. Never send `resize` to force a frame: a run that flipped the width 1280↔1281 before each read made the window visibly jiggle on the user's screen. `capture` needs Screen Recording; without it, state dumps are the evidence.
 - Never run `claude` in a tab against the real home. On Unix give the server a throwaway `HOME`. On Windows set `CLAUDE_CONFIG_DIR` and `USERPROFILE` in the tab's own shell, not inside a nested `pwsh -Command`, where the outer shell expands the variables first: a G5 run started claude on the real profile that way, and its account sync rewrote credentials and synced skills.
-- The repeatable version of these checks is `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`. The terminal's is `--test gpui_terminal`.
+- The repeatable version of these checks is `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`. The terminal's is `--test gpui_terminal`, and an idle window's (no frames, fixed bounds, a covered window's read in place) is `--test gpui_idle`.
 
 ### Windows (`nexus-win`)
 
@@ -215,7 +215,7 @@ idle_ok > $EV/idle-check.txt || exit 1   # the user is active: stop
 bps1 procs.ps1 > $EV/processes-before.txt; bps1 mtimes.ps1 > $EV/mtimes-before.txt; date -u +%FT%TZ > $EV/since.txt
 ```
 
-**E2E tier.** Built on the box from a bundle of the branch. `e2e.ps1` filters PATH, because zig aborts on dirs SSH can't read (WinGet's links, Codex's `bin`). It redirects every home and temp variable into `%USERPROFILE%\<N>` and runs the cross-platform `gpui` scenarios. The checkout converts goldens to CRLF, so it compares each report with line endings normalised. It audits the user's dirs before and after.
+**E2E tier.** Built on the box from a bundle of the branch. `e2e.ps1` filters PATH, because zig aborts on dirs SSH can't read (WinGet's links, Codex's `bin`). It redirects every home and temp variable into `%USERPROFILE%\<N>` and runs the cross-platform scenarios: `-Tests` with `--features gpui`, `-CoreTests` without it. The checkout converts goldens to CRLF, so it compares each report with line endings normalised. It audits the user's dirs before and after.
 ```bash
 git bundle create $W/src.bundle <branch> && scp -q $W/src.bundle nexus-win:$N/
 ps1 .claude/skills/verify-hyprlayer/windows/e2e.ps1 -Branch <branch> | tee $EV/e2e.log   # "<t> matches golden", no "AUDIT CHANGED"
@@ -228,17 +228,19 @@ docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v "$PWD/target/win-liv
   -v hl-verify-target:/target -v hl-verify-cargo:/usr/local/cargo/registry \
   --entrypoint bash hyprlayer-builder/windows -c 'cd /src && export CARGO_TARGET_DIR=/target \
   && eval "$(cargo xwin env --target x86_64-pc-windows-msvc)" && cargo build --locked --release --target x86_64-pc-windows-msvc \
-  -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server --bin hyprlayer-native --bin hyprlayer-server \
-  && cp /target/x86_64-pc-windows-msvc/release/hyprlayer-native.exe /target/x86_64-pc-windows-msvc/release/hyprlayer-server.exe /out/'
+  -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server -p hyprlayer-e2e --bin hyprlayer-native --bin hyprlayer-server --bin goal_claude \
+  && cp /target/x86_64-pc-windows-msvc/release/{hyprlayer-native,hyprlayer-server,goal_claude}.exe /out/'
 ```
 Then start the server and the client in the session. Each `wrun start` writes its `env` lines and a `pid` line to keep for cleanup:
 ```bash
 scp -q target/win-live/hyprlayer-*.exe nexus-win:$N/
-printf '{"worktreeRoot":"%s/wt","reposRoot":"%s/repos"}' "${R//\\//}" "${R//\\//}" > $W/settings.json
+ssh nexus-win "mkdir $N\\bin" && scp -q target/win-live/goal_claude.exe nexus-win:$N/bin/claude.exe
+printf '{"worktreeRoot":"%s/wt","reposRoot":"%s/repos","binaryOverrides":{"claude":"%s/bin/claude.exe"}}' "${R//\\//}" "${R//\\//}" "${B//\\//}" > $W/settings.json
 scp -q $W/settings.json nexus-win:$N/run/srv/config/
 wrun start "$B\\hyprlayer-server.exe" serve > $EV/server-start.txt || exit 1
 wrun start "$B\\hyprlayer-native.exe" "--identifier ai.brightblock.hyprlayer.verify-<ts> --profile-dir $R\\client --attach $R\\srv\\data" > $EV/client-start.txt || exit 1
 ```
+- The stub claude reads its controls from, and logs to, `$B\goal-control`, the folder beside its `bin` (`crates/hyprlayer-e2e/src/goal_stub.rs` lists them). With no controls each turn bumps `counter.txt` in the session's cwd and replies `counter is <n>`.
 - Extra env goes in `KEY=VALUE` arguments after the args, and the guard checks it too. A shell command runs as `wrun start 'C:\Windows\System32\cmd.exe' '/c "… > out.txt"'`, still windowless (G10's `live_fixture`).
 - The server writes no `.server-socket` on Windows. Its pipe is `\\.\pipe\hyprlayer-<hash>`, named by the `listening on` line in `run\srv\logs\hyprlayer-server.<date>.log`. The hash is the first 12 hex digits of 64-bit FNV-1a over `\\?\` plus the data dir's full path. `--attach` derives it on its own. Check that the same log's `config …` line points inside `run`. `bps1 rf.ps1 -Path <log>` reads the log while the server holds it open.
 - `rpc <command> '<json args>'` sends one raw RPC to the run's server: `rpc.ps1` takes the pipe from that log and runs `rpc.cjs` under node. `rpc start '{"ws":"<id>","input":"…"}'` starts a claude session in the `general` stage and launches it.

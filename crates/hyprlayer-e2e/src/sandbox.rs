@@ -298,6 +298,16 @@ impl Sandbox {
         path
     }
 
+    /// Copies a built stub into `bin` as `name`, so it can find files relative to its own path.
+    pub fn stage_binary(&self, name: &str, exe: &Path) -> PathBuf {
+        let path = self
+            .bin
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(exe, &path).expect("copy a staged binary");
+        self.pin_tool(name, &path);
+        path
+    }
+
     /// Installs a stub where an `ABSENT` pin already points, as an install the
     /// running server was not told about would.
     pub fn install_absent(&self, name: &str, script: &str) -> PathBuf {

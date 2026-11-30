@@ -4,7 +4,7 @@
 //!
 //! The caller is `goal_stub`'s claude stand-in driven through `hyprlayer-server mcp`; its PTY
 //! children are `agent_stub`'s PTY claude. Nothing here covers the real binaries.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,7 +19,7 @@ use hyprlayer_e2e::agent_stub::{
     update_settings, McpDriver, PTY_CLAUDE,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{
     events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
 };
@@ -50,7 +50,7 @@ const PLAN: &str = "---\ntitle: Breadth plan\ntype: plan\nstatus: draft\nauthor:
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_breadth() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     install(&sandbox, "pty-claude", PTY_CLAUDE);
     let pty_claude = install(&sandbox, "ansi-claude", ANSI_CLAUDE);
     let user_settings = sandbox.root.join("user-settings.json");

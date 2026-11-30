@@ -1,0 +1,68 @@
+{
+  "scenario": "gpui_idle",
+  "steps": [
+    {
+      "step": "the project page settles",
+      "guards": [
+        {
+          "guard": "its workstream is painted",
+          "ok": true,
+          "evidence": {
+            "card": "workstreams:$WS"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the window sits idle",
+      "guards": [
+        {
+          "guard": "it draws no frames",
+          "ok": true,
+          "evidence": {
+            "renders": 0
+          }
+        },
+        {
+          "guard": "its bounds hold",
+          "ok": true,
+          "evidence": {
+            "moved": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "the bridge reads a visible window",
+      "guards": [
+        {
+          "guard": "reads draw nothing",
+          "ok": true,
+          "evidence": {
+            "renders": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "the window is covered and the user moves to the Library",
+      "guards": [
+        {
+          "guard": "a read paints it once and sees the Library",
+          "ok": true,
+          "evidence": {
+            "visible": false,
+            "renders": 1
+          }
+        },
+        {
+          "guard": "the window does not resize",
+          "ok": true,
+          "evidence": {
+            "moved": false
+          }
+        }
+      ]
+    }
+  ]
+}
