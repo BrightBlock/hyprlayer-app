@@ -124,6 +124,18 @@
           }
         }
       ]
+    },
+    {
+      "step": "the kept draft, sent with the server gone, stays",
+      "guards": [
+        {
+          "guard": "the send fails at once and the draft stays",
+          "ok": true,
+          "evidence": {
+            "ask": "E2E_KEEP"
+          }
+        }
+      ]
     }
   ]
 }

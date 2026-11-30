@@ -44,8 +44,11 @@ impl LeadAsk {
                     return;
                 }
                 this.sending = true;
-                let (project, ask) = (project.clone(), cx.weak_entity());
-                let _ = nav.update(cx, |n, cx| n.message_lead(project, text, ask, window, cx));
+                let (nav, project, ask) = (nav.clone(), project.clone(), cx.weak_entity());
+                // Deferred: with no client, `rpc` answers at once and updates this entity.
+                window.defer(cx, move |window, cx| {
+                    let _ = nav.update(cx, |n, cx| n.message_lead(project, text, ask, window, cx));
+                });
             },
         );
         Self {

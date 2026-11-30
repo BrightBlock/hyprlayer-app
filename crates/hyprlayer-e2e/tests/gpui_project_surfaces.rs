@@ -228,6 +228,21 @@ fn gpui_project_surfaces() {
         }),
     );
 
+    j.step("the kept draft, sent with the server gone, stays");
+    let mut server = server;
+    let killed = io.handle().block_on(server.kill());
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("lost"));
+    shell.click(&format!("projects:{project}"));
+    ask(&mut shell, "");
+    let (kept, d) = shell.wait(SETTLE, |d| {
+        lead(d)["sending"] == json!(false) && lead(d)["ask"] == json!("E2E_KEEP")
+    });
+    j.guard(
+        "the send fails at once and the draft stays",
+        killed && lost && kept,
+        json!({ "ask": lead(&d)["ask"] }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();
