@@ -503,6 +503,8 @@ impl PlanView {
                     opts: StreamStartOpts {
                         harness: Some(launch.harness),
                         model: launch.model,
+                        effort: launch.effort,
+                        permission_mode: launch.permission,
                         ..StreamStartOpts::default()
                     },
                     echo_user_messages: false,
@@ -558,8 +560,8 @@ impl PlanView {
                     stage: Stage::Implement,
                     harness: Some(launch.harness),
                     model: launch.model,
-                    effort: None,
-                    permission_mode: None,
+                    effort: launch.effort,
+                    permission_mode: launch.permission,
                     attached_docs: vec![path.clone()],
                 };
                 let goal = c.start_goal(StartGoalRequest { target, spec }).await?;
@@ -1542,8 +1544,12 @@ impl PlanView {
         let agent = [
             Some(harness_label(launch.harness).to_string()),
             launch.model.clone(),
-            (launch.harness != hyprlayer_models::Harness::Opencode)
-                .then(|| permission_label(stage_permission(Stage::Implement)).to_string()),
+            (launch.harness != hyprlayer_models::Harness::Opencode).then(|| {
+                let mode = launch
+                    .permission
+                    .unwrap_or_else(|| stage_permission(Stage::Implement));
+                permission_label(mode).to_string()
+            }),
         ]
         .into_iter()
         .flatten()

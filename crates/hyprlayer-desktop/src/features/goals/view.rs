@@ -33,8 +33,8 @@ use super::sheet::{
     COMMAND_TIMEOUT_SECS,
 };
 use super::{
-    claude_flag, harness_label, permission_label, stage_permission, GoalRequest, StartRequest,
-    Target, HARNESSES, PERMISSIONS,
+    claude_flag, default_effort, harness_label, permission_label, stage_permission, GoalRequest,
+    StartRequest, Target, HARNESSES, PERMISSIONS,
 };
 use crate::error::UiError;
 use crate::events::Topic;
@@ -436,7 +436,7 @@ impl GoalView {
                             Harness::Claude => form.model.as_deref().and_then(claude_flag),
                             _ => form.model.clone(),
                         },
-                        effort: None,
+                        effort: default_effort(self.settings.read(cx).last(), form.harness),
                         permission_mode: form.permission,
                         attached_docs: match target {
                             Target::NewSession { attached, .. } => attached.clone(),

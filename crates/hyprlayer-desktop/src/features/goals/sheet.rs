@@ -209,7 +209,6 @@ impl GoalForm {
         }
         let launch = Launch::from_settings(settings);
         let goals = settings.map(|s| &s.goals);
-        let plan_mode = settings.is_some_and(|s| s.providers.claude.default_plan_mode);
         Self {
             condition: spec.condition.clone(),
             work_prompt: spec.work_prompt.clone(),
@@ -232,7 +231,7 @@ impl GoalForm {
             run_in,
             harness: launch.harness,
             model: default_model(settings, launch.harness),
-            permission: plan_mode.then_some(PermissionMode::Plan),
+            permission: launch.permission,
         }
     }
 

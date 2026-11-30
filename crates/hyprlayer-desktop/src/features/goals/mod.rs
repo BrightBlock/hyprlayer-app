@@ -100,6 +100,8 @@ impl GoalRequest {
 pub struct Launch {
     pub harness: Harness,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission: Option<PermissionMode>,
 }
 
 impl Launch {
@@ -109,11 +111,26 @@ impl Launch {
             .and_then(|p| p.default_harness.as_deref())
             .map(Harness::parse)
             .unwrap_or_default();
+        // Claude's plan-mode default applies on every harness, as `newChatLaunchArgs` has it.
+        let plan_mode = providers.is_some_and(|p| p.claude.default_plan_mode);
         Self {
             harness,
             model: providers.and_then(|p| p.default_model(harness)),
+            effort: default_effort(settings, harness),
+            permission: plan_mode.then_some(PermissionMode::Plan),
         }
     }
+}
+
+/// Settings' effort for `harness`, unclamped: the per-model clamp needs the webview's catalog.
+pub fn default_effort(settings: Option<&AppSettings>, harness: Harness) -> Option<String> {
+    let providers = &settings?.providers;
+    let effort = match harness {
+        Harness::Claude => &providers.claude.default_effort,
+        Harness::Codex => &providers.codex.default_effort,
+        Harness::Opencode => return None,
+    };
+    effort.clone().filter(|e| !e.is_empty())
 }
 
 /// A Claude model as claude's `--model` takes it; Settings stores the desktop catalog's key.
