@@ -55,9 +55,10 @@ lost link never presents stale rows.
   `native-window.json`, `native-instance.lock` and the `native.sock` single-instance socket,
   which sits beside `drive.sock`. On Windows both are named pipes,
   `hl-native-<profile hash>-native` and `-drive`, apart from the server's `hyprlayer-<hash>`.
-- The window class is `Hyprlayer` for the release identifier, `Hyprlayer-Dev` for `.dev`, and
-  `Hyprlayer-Debug` for any other identifier, so a verify profile's window matches the verify
-  skill's Hyprland rule and never the user's.
+- The window class is `Hyprlayer` for the release identifier, `Hyprlayer-Dev` for `.dev`,
+  `Hyprlayer-Debug-<suffix>` for `ai.brightblock.hyprlayer.<suffix>`, and `Hyprlayer-Debug` for
+  any other identifier. A verify run's Hyprland rule matches its own window, never the user's or
+  another run's.
 
 ### Coexistence
 

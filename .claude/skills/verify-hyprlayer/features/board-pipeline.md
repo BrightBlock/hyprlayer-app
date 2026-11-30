@@ -19,7 +19,7 @@ Opening a project with no workstream selected shows its pipeline. With no workst
 
 Preconditions:
 
-- **Isolated** instance seeded with `verify-demo`. For the picker, seed a second non-git folder by IPC (the native picker can't be driven): `mkdir -p <run-dir>/seed/verify-two`, then `invoke('import_local_folder', { path: '<run-dir>/seed/verify-two', directoryName: null })`. No model turns. <!-- src: src/lib/bindings.ts:12 -->
+- **Isolated** instance seeded with `verify-demo`. For the picker, seed a second non-git folder in the container (README, The container) by IPC: `$C sh <BOX> 'mkdir -p verify-two'`, then `invoke('import_local_folder', { path: '<HHOME>/verify-two', directoryName: null })`, with `HHOME` from `<BOX>/run.env`. No model turns. <!-- src: src/lib/bindings.ts:12 -->
 - For `board-columns`, seed three folder workstreams (`create_workstream` with `mode: 'folder'`, see `workstreams-lifecycle.md`): `Plan card`, `Impl card`, `Review card`. Move two of them by IPC: `invoke('set_workstream_stage', { id: <Impl id>, stage: 'implement' })` <!-- src: src/lib/bindings.ts:59 --> and `{ id: <Review id>, stage: 'validate' }`. Then `location.reload()`. This is seed, not the action under test.
 
 - **Blank (`board-blank`).** Before seeding workstreams, click the `verify-demo` row link (`[data-project-path="<projectPath>"] a[href]`, with `<projectPath>` from `get_bootstrap`). The blank title ends `first session.` (a `<br>` splits it from `Start the`) above "Every session is its own conversation in this folder.", with a `New session` button. <!-- src: src/features/board/NoWorktreeBlank.tsx:32 --> <!-- src: src/features/board/NoWorktreeBlank.tsx:46 --> <!-- src: src/features/board/NoWorktreeBlank.tsx:53 --> Clicking it opens `New workstream`. <!-- src: src/routes/ProjectPage.tsx:1340 --> A git project reads `first branch.` with `New worktree`.
@@ -32,7 +32,7 @@ Preconditions:
 ## Gotchas
 
 - The view persists per Vite origin, so a reused port can open in Table or Triage. Click `Board` before asserting columns. <!-- src: src/features/board/pipelineViewStore.ts:18 -->
-- Project paths are canonicalised (`/var/folders/…` becomes `/private/var/folders/…`), so take `projectPath` from `get_bootstrap().projects[].path`, not the `$TMPDIR` spelling. This applies to `[data-project-path=…]` selectors and every IPC arg. <!-- src: crates/hyprlayer-core/src/runtime/projects.rs:745 --> <!-- src: src/routes/Root.tsx:1307 -->
+- Project paths are canonicalised (on macOS `/var/folders/…` becomes `/private/var/folders/…`), so take `projectPath` from `get_bootstrap().projects[].path`, not the spelling you typed. This applies to `[data-project-path=…]` selectors and every IPC arg. <!-- src: crates/hyprlayer-core/src/runtime/projects.rs:745 --> <!-- src: src/routes/Root.tsx:1307 -->
 - `set_workstream_stage` only moves forward along research → … → revise. `general` has no rank, so setting it is a no-op, and any ranked stage beats it. <!-- src: crates/hyprlayer-core/src/pipeline.rs:21 --> <!-- src: crates/hyprlayer-core/src/store/workstreams.rs:358 -->
 - A `general` workstream with uncommitted or ahead-of-base changes lands in Implementing, not Planning. Untracked files don't count. <!-- src: src/features/board/pipeline.ts:30 -->
 - `Waiting` needs a live `needs-you` session, and `Merged` needs an observed merged PR or a same-day merged archive. Neither can be seeded without a real agent or PR. <!-- src: src/features/board/pipeline.ts:35 --> <!-- src: src/features/board/pipeline.ts:69 -->
