@@ -271,6 +271,34 @@ fn gpui_agent_tab() {
         json!({ "picked": picked, "stage": stage.map(|s| s.as_str()) }),
     );
 
+    j.step("clear context asks, ends the session, and leaves the tab unstarted with its composer focused");
+    shell.wait(SETTLE, |d| {
+        d["session"]["id"] == started.as_str() && d["session"]["link"] == "attached"
+    });
+    let asked = shell.click("composer:clear")
+        && shell
+            .wait(SETTLE, |d| painted(d, "clear-context-confirm"))
+            .0;
+    let confirmed = shell.click("clear-context-confirm");
+    let (unbound, _) = shell.wait(SETTLE, |d| {
+        tabs(d) == [("session".to_string(), None)] && start_text(d).is_some()
+    });
+    let ended = poll(SETTLE, || {
+        let live = io
+            .handle()
+            .block_on(client.list_active_sessions())
+            .unwrap_or_default();
+        (!live.iter().any(|a| a.session.id == started)).then_some(())
+    })
+    .is_some();
+    shell.type_text("Start over");
+    let typed = start_text(&shell.dump()).as_deref() == Some("Start over");
+    j.guard(
+        "the confirm ends the session, the tab holds none, and its composer takes typing",
+        asked && confirmed && unbound && ended && typed,
+        json!({ "asked": asked, "unbound": unbound, "ended": ended, "typed": typed }),
+    );
+
     j.step("with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent");
     let mut settings = io
         .handle()
