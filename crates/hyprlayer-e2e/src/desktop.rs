@@ -55,7 +55,18 @@ pub fn mac() -> bool {
 
 impl Shell {
     pub fn open(io: &Io, sandbox: &Sandbox) -> Self {
-        let proxy_dir = sandbox.root.join("proxy");
+        Self::open_with(io, sandbox, "proxy", None)
+    }
+
+    /// Another launch on the same desktop dirs takes a fresh `proxy` name; `omarchy` is the
+    /// Omarchy state dir it follows.
+    pub fn open_with(
+        io: &Io,
+        sandbox: &Sandbox,
+        proxy_name: &str,
+        omarchy: Option<PathBuf>,
+    ) -> Self {
+        let proxy_dir = sandbox.root.join(proxy_name);
         proxy(io, &proxy_dir, sandbox.socket());
         let dir = sandbox.root.join("desktop");
         let paths = AppPaths {
@@ -63,12 +74,13 @@ impl Shell {
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let config = Config::new(
+        let mut config = Config::new(
             "ai.brightblock.hyprlayer.e2e".into(),
             paths,
             Some(Target::LocalProfile(proxy_dir)),
         )
         .expect("prepare the desktop's profile");
+        config.omarchy = omarchy;
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);
@@ -142,6 +154,18 @@ impl Shell {
         let keystroke = keymap::keystroke(chord, mac());
         let handled = self.key(&keystroke);
         (keystroke, handled)
+    }
+
+    /// A taller window paints a long page whole, so every row is clickable without scrolling.
+    pub fn resize(&mut self, width: f32, height: f32) {
+        let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
+        vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        self.cx.run_until_parked();
+    }
+
+    pub fn bounds(&mut self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.cx.run_until_parked();
+        self.cx.read(|cx| Tracker::find(cx, id))
     }
 
     pub fn click(&mut self, id: &str) -> bool {

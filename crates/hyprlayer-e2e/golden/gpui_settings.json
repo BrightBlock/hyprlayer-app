@@ -1,0 +1,374 @@
+{
+  "scenario": "gpui_settings",
+  "steps": [
+    {
+      "step": "an Omarchy palette takes over the default System mode",
+      "guards": [
+        {
+          "guard": "a user who never picked a theme follows Omarchy",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "choice": "omarchy",
+              "explicit": false,
+              "resolved": "omarchy",
+              "surface": "#0e0e14",
+              "panel": "#13141c",
+              "ink": "#c0caf5",
+              "accent": "#7aa2f7",
+              "titleBar": "#0e0e14"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the settings chord opens Settings on General",
+      "guards": [
+        {
+          "guard": "the page and its section nav paint",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "settings"
+            },
+            "section": "general"
+          }
+        }
+      ]
+    },
+    {
+      "step": "each of the eight themes applies from Appearance",
+      "guards": [
+        {
+          "guard": "all eight are offered, Omarchy included, in THEMES' order",
+          "ok": true,
+          "evidence": {
+            "offered": [
+              "system",
+              "omarchy",
+              "light",
+              "claude",
+              "dark",
+              "solarized",
+              "cobalt",
+              "matrix"
+            ]
+          }
+        },
+        {
+          "guard": "light paints its palette",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "light",
+              "omarchy": "tokyo-night",
+              "choice": "light",
+              "explicit": true,
+              "resolved": "light",
+              "surface": "#f7f7f7",
+              "panel": "#ffffff",
+              "ink": "#111111",
+              "accent": "#111111",
+              "titleBar": "#f7f7f7"
+            }
+          }
+        },
+        {
+          "guard": "claude paints its palette",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "choice": "claude",
+              "explicit": true,
+              "resolved": "claude",
+              "surface": "#1f1e1d",
+              "panel": "#262624",
+              "ink": "#f5f4ee",
+              "accent": "#d97757",
+              "titleBar": "#1f1e1d"
+            }
+          }
+        },
+        {
+          "guard": "dark paints its palette",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "choice": "dark",
+              "explicit": true,
+              "resolved": "dark",
+              "surface": "#111113",
+              "panel": "#18181b",
+              "ink": "#ececee",
+              "accent": "#ececee",
+              "titleBar": "#111113"
+            }
+          }
+        },
+        {
+          "guard": "solarized paints its palette",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "choice": "solarized",
+              "explicit": true,
+              "resolved": "solarized",
+              "surface": "#002b36",
+              "panel": "#073642",
+              "ink": "#93a1a1",
+              "accent": "#cb4b16",
+              "titleBar": "#002b36"
+            }
+          }
+        },
+        {
+          "guard": "cobalt paints its palette",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "choice": "cobalt",
+              "explicit": true,
+              "resolved": "cobalt",
+              "surface": "#193549",
+              "panel": "#1f4662",
+              "ink": "#e1efff",
+              "accent": "#66c4ff",
+              "titleBar": "#193549"
+            }
+          }
+        },
+        {
+          "guard": "matrix paints its palette",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "choice": "matrix",
+              "explicit": true,
+              "resolved": "matrix",
+              "surface": "#050905",
+              "panel": "#0d130d",
+              "ink": "#c8cdc4",
+              "accent": "#3fb950",
+              "titleBar": "#050905"
+            }
+          }
+        },
+        {
+          "guard": "omarchy paints its palette",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "choice": "omarchy",
+              "explicit": true,
+              "resolved": "omarchy",
+              "surface": "#0e0e14",
+              "panel": "#13141c",
+              "ink": "#c0caf5",
+              "accent": "#7aa2f7",
+              "titleBar": "#0e0e14"
+            }
+          }
+        },
+        {
+          "guard": "System follows the OS appearance, and an explicit pick stops Omarchy taking over",
+          "ok": true,
+          "evidence": {
+            "resolved": "light",
+            "explicit": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "zoom scales the window at 1.2 per level",
+      "guards": [
+        {
+          "guard": "two zoom-ins give level 2, a 23.04px rem and rows 1.44 times as tall",
+          "ok": true,
+          "evidence": {
+            "zoom": {
+              "level": 2,
+              "factor": 1.440000057220459,
+              "remSize": 23.040000915527344,
+              "textSize": "default",
+              "terminalFontSize": 12
+            },
+            "ratio": 1.440000057220459
+          }
+        },
+        {
+          "guard": "zoom out steps one level, and the Appearance stepper steps the same zoom",
+          "ok": true,
+          "evidence": {
+            "zoom": 2,
+            "page": 2
+          }
+        },
+        {
+          "guard": "reset returns to 100%",
+          "ok": true,
+          "evidence": {
+            "zoom": {
+              "level": 0,
+              "factor": 1.0,
+              "remSize": 16.0,
+              "textSize": "default",
+              "terminalFontSize": 12
+            }
+          }
+        },
+        {
+          "guard": "text size and the terminal font size change from Appearance",
+          "ok": true,
+          "evidence": {
+            "zoom": {
+              "level": 1,
+              "factor": 1.2000000476837158,
+              "remSize": 19.200000762939453,
+              "textSize": "large",
+              "terminalFontSize": 13
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the look persists across a relaunch",
+      "guards": [
+        {
+          "guard": "the relaunched shell opens Solarized at 120% with Large text, not Omarchy",
+          "ok": true,
+          "evidence": {
+            "theme": "solarized",
+            "zoom": {
+              "level": 1,
+              "factor": 1.2000000476837158,
+              "remSize": 19.200000762939453,
+              "textSize": "large",
+              "terminalFontSize": 13
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "General: three clicks land in order",
+      "guards": [
+        {
+          "guard": "four writes, one at a time: codex, recaps off then on, confirm-quit flipped",
+          "ok": true,
+          "evidence": {
+            "writes": 4,
+            "defaultHarness": "codex",
+            "recapsUnchanged": true,
+            "confirmFlipped": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Git: a switch and a custom branch prefix typed and committed with Enter",
+      "guards": [
+        {
+          "guard": "the server stores archive-on-merge and the trimmed custom prefix",
+          "ok": true,
+          "evidence": {
+            "prefix": "team/"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Goals: a valid number commits, an invalid one reverts without a write",
+      "guards": [
+        {
+          "guard": "25 is stored; 999 is out of range, snaps back, and sends nothing",
+          "ok": true,
+          "evidence": {
+            "field": {
+              "saved": "25",
+              "text": "25"
+            },
+            "maxIterations": 25
+          }
+        }
+      ]
+    },
+    {
+      "step": "Agent control, Notifications and Advanced",
+      "guards": [
+        {
+          "guard": "Full access, sound off and developer tools on reach the server",
+          "ok": true,
+          "evidence": {
+            "level": "full"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Keyboard: unbinding Search frees its chord at once",
+      "guards": [
+        {
+          "guard": "the chord opened Search before, does nothing after, and the server stores the unbind",
+          "ok": true,
+          "evidence": {
+            "before": true,
+            "after": false
+          }
+        },
+        {
+          "guard": "Reset rebinds it",
+          "ok": true,
+          "evidence": {
+            "after": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Harnesses: open_settings lands on a harness tab, and its switch writes",
+      "guards": [
+        {
+          "guard": "the Codex tab is selected",
+          "ok": true,
+          "evidence": {
+            "harness": "codex"
+          }
+        },
+        {
+          "guard": "Default to plan mode reaches the server",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the CLI's config is never written",
+      "guards": [
+        {
+          "guard": "config.json is byte-identical to before the shell opened",
+          "ok": true,
+          "evidence": {
+            "exists": true
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -158,12 +158,19 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
   display link and draws nothing, so `painted` keeps the last visible frame. `state` reports
   `visible` so a check can tell.
-- The client follows Omarchy as the Tauri app's default `system` mode does. It has no theme
-  picker, so a parsed palette always wins over the OS appearance, a palette that fails to parse
-  keeps the last one, and removing `theme.name` falls back to the OS. It polls `theme.name` and
-  `theme/colors.toml` every 2 s on the io thread, as the Tauri shell does, and re-sends the
-  terminal theme and `COLORFGBG` on a change. Only Linux honours `XDG_STATE_HOME`; macOS and
-  Windows read `omarchy/current` under the config dir.
+- Settings > Appearance offers the webview's eight theme modes. Until the user picks one, a
+  parsed Omarchy palette moves `system` to `omarchy` and an uninstall moves it back
+  (`refreshOmarchyTheme`); after a pick it stays. A palette that fails to parse keeps the last
+  one. The client polls `theme.name` and `theme/colors.toml` every 2 s on the io thread, as the
+  Tauri shell does, and re-sends the terminal theme and `COLORFGBG` on a change. Only Linux
+  honours `XDG_STATE_HOME`; macOS and Windows read `omarchy/current` under the config dir.
+- The theme, zoom, text size and terminal font size are machine-wide: `appearance` sits beside
+  `hosts` in `native-client-state.json`, as the webview keeps them out of its per-host keys.
+- Zoom is `Window::set_rem_size` at 16px × 1.2^level, levels 0–8. GPUI's `px` doesn't follow the
+  rem, so the crates size with `hyprlayer_ui::scale::zpx`, a rem length. After merging a branch
+  that adds `px(..)` lengths, run `node scripts/zoomable-px.mjs`; a site that needs real
+  `Pixels` (window geometry, the drive bridge's points, `Popover::offset`) stays `gpui::px`.
+  Text size scales the type tokens only. The macOS traffic lights don't move with the zoom.
 
 ## Open items
 
