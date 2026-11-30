@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use hyprlayer_client::hosts::{self, Host, HostsFile, Target};
+use hyprlayer_client::hosts::{self, Host, HostsFile};
 use hyprlayer_client::ssh::Ssh;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{page, painted, unreachable_ssh, Shell};
