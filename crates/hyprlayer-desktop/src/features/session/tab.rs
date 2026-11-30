@@ -89,7 +89,10 @@ impl TabKind for SessionTabs {
 
     fn close(&self, place: &TabPlace, view: &AnyView, archived: bool, cx: &mut App) {
         let Some(id) = place.spec.key.clone() else {
-            return;
+            // Tab ids are reused, so an unstarted tab's draft would reach the next one.
+            let target = self.0.connection.read(cx).target().name();
+            let key = drafts::key(&target, &format!("tab:{}:{}", place.workstream, place.tab));
+            return self.0.drafts.update(cx, |d, _| d.set(&key, ""));
         };
         let tab = SessionTab::of(view).map(|tab| tab.read(cx));
         let origin = (tab.and_then(|t| t.origin))
@@ -291,7 +294,7 @@ impl SessionTab {
     fn follow(&mut self, composer: &Entity<Composer>, window: &mut Window, cx: &mut Context<Self>) {
         self._composer = Some(
             cx.subscribe_in(composer, window, |this, _, event, window, cx| match event {
-                ComposerEvent::Started(id) => this.started(id.clone(), window, cx),
+                ComposerEvent::Started(row) => this.started(row, window, cx),
                 ComposerEvent::Goal(start) => {
                     let spec = GoalRequest::Start(start.clone()).tab();
                     kinds::request(&this.place, Change::Open(spec), cx);
@@ -395,15 +398,15 @@ impl SessionTab {
     }
 
     /// The tab holds the session it started, and opens it once the row is listed.
-    fn started(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.place.spec.key = Some(id.clone());
+    fn started(&mut self, row: &ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
+        self.place.spec.key = Some(row.session.id.clone());
         let update = TabUpdate {
-            key: Some(id),
+            key: Some(row.session.id.clone()),
             title: None,
         };
         kinds::update(&self.place, update, cx);
         self.shared.sessions.update(cx, |q, cx| q.invalidate(cx));
-        self.build(window, cx);
+        self.open(row.clone(), window, cx);
     }
 
     /// Opens the model once the row is listed; a model whose open failed is replaced, so the
@@ -429,6 +432,11 @@ impl SessionTab {
         else {
             return;
         };
+        self.open(row, window, cx);
+    }
+
+    fn open(&mut self, row: ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
+        let id = row.session.id.clone();
         self.origin = Some(row.session.origin);
         let unsent = match self.model.take() {
             Some(old) => old.update(cx, |m, _| m.take_unsent()),

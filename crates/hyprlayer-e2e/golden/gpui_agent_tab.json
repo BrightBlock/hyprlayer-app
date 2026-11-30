@@ -100,6 +100,19 @@
       ]
     },
     {
+      "step": "a second Enter while the first starts adds nothing, and a harness that dies at once still binds the tab",
+      "guards": [
+        {
+          "guard": "one session, the tab holds it, and its transcript shows the sent message",
+          "ok": true,
+          "evidence": {
+            "bound": true,
+            "sessions": 1
+          }
+        }
+      ]
+    },
+    {
       "step": "with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent",
       "guards": [
         {

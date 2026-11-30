@@ -8,26 +8,30 @@ use std::sync::Arc;
 use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity,
-    EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    div, px, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Div,
+    Entity, EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
     Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
 };
+use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
+use gpui_component::Selectable;
 use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::session::transcript::{is_terminal, Attachment, AttachmentKind};
+use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
 use hyprlayer_models::{GoalSource, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::popover::popover;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -83,6 +87,105 @@ fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
     tone.map_or((t.edge.opacity(0.6), t.ink_dim), |c| (c.opacity(0.1), c))
 }
 
+/// A tile a `Popover` opens from; its open state is the composer's, not the tile's.
+#[derive(IntoElement)]
+struct MenuTile(Stateful<Div>, bool);
+
+impl Selectable for MenuTile {
+    fn selected(mut self, selected: bool) -> Self {
+        self.1 = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.1
+    }
+}
+
+impl RenderOnce for MenuTile {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.0
+    }
+}
+
+/// `OptionMenuList`: the current option is ink with a check, not a highlight.
+fn menu_rows(
+    which: Popup,
+    stage: Stage,
+    weak: &WeakEntity<Composer>,
+    cx: &App,
+) -> Vec<gpui::AnyElement> {
+    let t = tokens(cx);
+    let row = |id: String, key: Key, label: &'static str, tone: Hsla, current: bool| {
+        tracked(
+            id.clone(),
+            div()
+                .id(SharedString::from(id))
+                .relative()
+                .h(px(30.))
+                .rounded(px(3.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .cursor_pointer()
+                .text_color(if current { t.ink } else { t.ink_dim })
+                .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                .child(div().text_color(tone).child(icon(key, Size::Sm)))
+                .child(label)
+                .when(current, |el| {
+                    el.child(
+                        div()
+                            .ml_auto()
+                            .text_color(t.ink)
+                            .child(icon(Key::Check, Size::Sm)),
+                    )
+                }),
+        )
+    };
+    match which {
+        Popup::None => Vec::new(),
+        Popup::Mode => MODES
+            .iter()
+            .map(|&mode| {
+                let weak = weak.clone();
+                row(
+                    format!("composer:mode:{}", mode.as_str()),
+                    mode_icon(mode),
+                    stage_label(mode),
+                    mode_tone(mode, &t).1,
+                    mode == stage,
+                )
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.pick_mode(mode, window, cx));
+                })
+                .into_any_element()
+            })
+            .collect(),
+        Popup::Attach => [
+            (false, Key::Doc, "Add files…"),
+            (true, Key::Image, "Add screenshots…"),
+        ]
+        .into_iter()
+        .map(|(images, key, label)| {
+            let weak = weak.clone();
+            let which = if images { "screenshots" } else { "files" };
+            row(
+                format!("composer:attach:{which}"),
+                key,
+                label,
+                t.ink_dim,
+                false,
+            )
+            .on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.pick_files(images, cx));
+            })
+            .into_any_element()
+        })
+        .collect(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Popup {
     None,
@@ -95,8 +198,8 @@ pub enum ComposerEvent {
     Sent,
     /// `openGoalFromDraft`: the goal sheet, with the draft as its objective.
     Goal(Box<StartRequest>),
-    /// The first send started this session; the tab opens it.
-    Started(String),
+    /// The first send started this session; the tab opens it from this row.
+    Started(Box<ActiveSession>),
     /// `handleClear`: end this session and start over in the same tab.
     Clear,
 }
@@ -718,7 +821,7 @@ impl Composer {
             return;
         };
         self.starting = true;
-        let (workstream, stage) = (self.workstream.id.clone(), self.stage);
+        let (workstream, stage) = (self.workstream.clone(), self.stage);
         let docs = self.attachments.iter().map(|a| a.path.clone()).collect();
         let reply = (self.io).spawn(start(client, workstream, stage, text, docs, prompt_name));
         cx.spawn_in(window, async move |this, cx| {
@@ -731,7 +834,7 @@ impl Composer {
                     Ok(session) => {
                         this.attachments.clear();
                         this.set_text("", 0, window, cx);
-                        cx.emit(ComposerEvent::Started(session));
+                        cx.emit(ComposerEvent::Started(Box::new(session)));
                     }
                     Err(e) => this.error = Some(e.message),
                 }
@@ -887,15 +990,6 @@ impl Composer {
         cx.notify();
     }
 
-    fn toggle(&mut self, popup: Popup, cx: &mut Context<Self>) {
-        self.open = if self.open == popup {
-            Popup::None
-        } else {
-            popup
-        };
-        cx.notify();
-    }
-
     fn pick_mode(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = stage;
         self.open = Popup::None;
@@ -927,90 +1021,36 @@ impl Composer {
         self.set_text("", 0, window, cx);
     }
 
-    fn popup(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let t = tokens(cx);
-        // `OptionMenuList`: the current option is ink with a check, not a highlight.
-        let row = |id: String, key: Key, label: &'static str, tone: Hsla, current: bool| {
-            tracked(
-                id.clone(),
-                div()
-                    .id(SharedString::from(id))
-                    .relative()
-                    .h(px(30.))
-                    .rounded(px(4.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .cursor_pointer()
-                    .text_color(if current { t.ink } else { t.ink_dim })
-                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                    .child(div().text_color(tone).child(icon(key, Size::Sm)))
-                    .child(label)
-                    .when(current, |el| {
-                        el.child(
-                            div()
-                                .ml_auto()
-                                .text_color(t.ink)
-                                .child(icon(Key::Check, Size::Sm)),
-                        )
-                    }),
-            )
-        };
-        let rows: Vec<gpui::AnyElement> = match self.open {
-            Popup::None => return None,
-            Popup::Mode => MODES
-                .iter()
-                .map(|&stage| {
-                    row(
-                        format!("composer:mode:{}", stage.as_str()),
-                        mode_icon(stage),
-                        stage_label(stage),
-                        mode_tone(stage, &t).1,
-                        stage == self.stage,
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.pick_mode(stage, window, cx)),
-                    )
-                    .into_any_element()
-                })
-                .collect(),
-            Popup::Attach => [
-                (false, Key::Doc, "Add files…"),
-                (true, Key::Image, "Add screenshots…"),
-            ]
-            .into_iter()
-            .map(|(images, key, label)| {
-                let id = format!(
-                    "composer:attach:{}",
-                    if images { "screenshots" } else { "files" }
-                );
-                row(id, key, label, t.ink_dim, false)
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_files(images, cx)))
-                    .into_any_element()
+    /// `AgentModePicker` and `AttachMenu`: a `Popover` (ADR-0006), open while `self.open` is `which`.
+    fn menu_popover(
+        &self,
+        which: Popup,
+        tile: MenuTile,
+        anchor: Anchor,
+        cx: &mut Context<Self>,
+    ) -> Popover {
+        let (weak, stage) = (cx.weak_entity(), self.stage);
+        let close = weak.clone();
+        popover(SharedString::from(format!("composer:menu:{which:?}")))
+            .anchor(anchor)
+            .open(self.open == which)
+            .on_open_change(move |open, _, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.open = if *open { which } else { Popup::None };
+                    cx.notify();
+                });
             })
-            .collect(),
-        };
-        let panel = div()
-            .absolute()
-            .bottom_full()
-            .mb(px(4.))
-            .min_w(px(176.))
             .p(px(4.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel)
-            .shadow_lg()
-            .typed(Type::Ui)
-            .children(rows);
-        Some(
-            match self.open {
-                Popup::Mode => panel.left(px(4.)),
-                _ => panel.right_0(),
-            }
-            .into_any_element(),
-        )
+            .rounded(px(5.))
+            .min_w(px(176.))
+            .trigger(tile)
+            .content(move |_, _, cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .typed(Type::Ui)
+                    .children(menu_rows(which, stage, &weak, cx))
+            })
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -1412,7 +1452,6 @@ impl Render for Composer {
             (false, false, true) => t.accent.opacity(0.5),
             (false, false, false) => t.edge,
         };
-        let popup = self.popup(cx);
         let tile = |id: &'static str| {
             div()
                 .id(id)
@@ -1431,18 +1470,25 @@ impl Render for Composer {
                 .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
         };
         let (mode_bg, mode_ink) = mode_tone(self.stage, &t);
-        let mode = tracked(
+        let mode_tile = tracked(
             "composer:mode",
             tile("composer:mode")
                 .bg(mode_bg)
                 .text_color(mode_ink)
-                .when(!started, |el| {
-                    el.cursor_pointer()
-                        .hover(|s| s.opacity(0.8))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle(Popup::Mode, cx)))
-                })
+                .when(!started, |el| el.cursor_pointer().hover(|s| s.opacity(0.8)))
                 .child(icon(mode_icon(self.stage), Size::Md)),
         );
+        let mode = match started {
+            true => mode_tile.into_any_element(),
+            false => self
+                .menu_popover(
+                    Popup::Mode,
+                    MenuTile(mode_tile, false),
+                    Anchor::BottomLeft,
+                    cx,
+                )
+                .into_any_element(),
+        };
         let goal = tracked(
             "composer:goal",
             ghost("composer:goal")
@@ -1462,12 +1508,17 @@ impl Render for Composer {
                     .child(icon(Key::Clear, Size::Md)),
             )
         });
-        let attach = tracked(
+        let attach_tile = tracked(
             "composer:attach",
             ghost("composer:attach")
                 .tooltip(|window, cx| Tooltip::new("Attach context").build(window, cx))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle(Popup::Attach, cx)))
                 .child(icon(Key::Add, Size::Md)),
+        );
+        let attach = self.menu_popover(
+            Popup::Attach,
+            MenuTile(attach_tile, false),
+            Anchor::BottomRight,
+            cx,
         );
         let stop = busy.then(|| {
             tracked(
@@ -1566,20 +1617,19 @@ impl Render for Composer {
                         }))
                         // A menu closes before Esc reaches the turn.
                         .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
-                            if this.open != Popup::None {
-                                this.open = Popup::None;
-                                cx.stop_propagation();
-                                cx.notify();
-                            } else if open {
-                                this.menu.dismissed = this.trigger(cx).map(|t| t.key());
-                                cx.stop_propagation();
-                                cx.notify();
+                            match (this.open, open) {
+                                (Popup::None, false) => return,
+                                (Popup::None, true) => {
+                                    this.menu.dismissed = this.trigger(cx).map(|t| t.key())
+                                }
+                                _ => this.open = Popup::None,
                             }
+                            cx.stop_propagation();
+                            cx.notify();
                         }))
                         .on_action(cx.listener(|this, _: &Escape, _, cx| this.interrupt(cx)))
                         .when_some(strip, |el, s| el.child(s))
                         .when_some(dropdown, |el, d| el.child(d))
-                        .when_some(popup, |el, p| el.child(p))
                         .when_some(chips, |el, c| el.child(c))
                         .child(
                             div()
@@ -1639,18 +1689,19 @@ fn stage_label(stage: Stage) -> &'static str {
 
 /// `startSession`: opens the session, launches its harness, and hands back its id; the tab's own
 /// model attaches once the row is listed.
+/// A launch that fails still binds the tab, as `startSession` does: the session records the exit.
 async fn start(
     client: Arc<RpcClient>,
-    workstream_id: String,
+    workstream: Workstream,
     stage: Stage,
     input: String,
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
-) -> Result<String, WireError> {
+) -> Result<ActiveSession, WireError> {
     let settings = client.get_app_settings().await.ok();
     let launch = Launch::from_settings(settings.as_ref());
     let request = StreamRequest::StartStageSession {
-        workstream_id,
+        workstream_id: workstream.id.clone(),
         stage,
         input,
         attached_docs,
@@ -1673,8 +1724,13 @@ async fn start(
             "start_stage_session was answered with another command's response",
         ));
     };
-    let launched = client.launch_and_converse(session.id.clone()).await;
+    if let Err(e) = client.launch_and_converse(session.id.clone()).await {
+        log::warn!("session {} failed to launch: {}", session.id, e.message);
+    }
     let _ = client.cancel_stream(stream_id).await;
     drop(events);
-    launched.map(|_| session.id)
+    Ok(ActiveSession {
+        session,
+        workstream,
+    })
 }
