@@ -27,6 +27,7 @@ const STEPS: [&str; 4] = ["Your name", "Hyprlayer CLI", "AI agents", "Thoughts"]
 const AGENTS_TITLE: &str = "Link your agents";
 const AGENTS_LEDE: &str =
     "Hyprlayer's agents, skills and commands are installed once and shared by Claude Code and Codex.";
+const REDETECT_HINT: &str = "Still missing? Restart the app, or use “Locate…” below.";
 
 fn machine() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -444,6 +445,7 @@ impl Onboarding {
                     .when(hint, |el| {
                         el.child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
@@ -461,7 +463,7 @@ impl Onboarding {
                                         .text_color(t.ink_dim)
                                         .child("↵"),
                                 )
-                                .child("to continue"),
+                                .child(div().min_w_0().child("to continue")),
                         )
                     })
                     .children(next),
@@ -511,6 +513,7 @@ impl Onboarding {
                         .child(check_dot(t))
                         .child(
                             div()
+                                .min_w_0()
                                 .typed(Type::Body)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.ink)
@@ -581,9 +584,10 @@ impl Onboarding {
                         ))
                         .child(
                             div()
+                                .min_w_0()
                                 .typed(Type::Ui)
                                 .text_color(t.ink_dim)
-                                .child("Still missing? Restart the app, or use “Locate…” below."),
+                                .child(REDETECT_HINT),
                         ),
                 )
         });
@@ -631,7 +635,7 @@ impl Onboarding {
                 .typed(Type::Body)
                 .text_color(t.ink_dim)
                 .child(spinner(t))
-                .child(format!("Installing{label}…"))
+                .child(div().min_w_0().child(format!("Installing{label}…")))
         }
             (None, Some(_), None) if !available.is_empty() => {
             let labels = available
@@ -661,6 +665,7 @@ impl Onboarding {
                 .gap(px(12.0))
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .child(
@@ -834,7 +839,7 @@ impl Onboarding {
                 .typed(Type::Body)
                 .text_color(t.ink_dim)
                 .child(spinner(t))
-                .child(label)
+                .child(div().min_w_0().child(label))
                 .into_any_element()
         };
         let repair = |primary: bool, label: &'static str, cx: &mut Context<Self>| {
@@ -935,6 +940,7 @@ impl Onboarding {
                             .child(check_dot(t))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .typed(Type::Body)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.ink)
@@ -1112,7 +1118,7 @@ impl Onboarding {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.ink)
                                     .child(icon(glyph, IconSize::Sm))
-                                    .child(label),
+                                    .child(div().min_w_0().child(label)),
                             )
                             .child(
                                 div()
@@ -1279,13 +1285,16 @@ impl Render for Onboarding {
                         .relative()
                         .flex_1()
                         .min_h_0()
+                        // Main-axis auto margins: taffy's cross-axis ones go negative on overflow and clip the top.
                         .flex()
+                        .flex_col()
                         .overflow_y_scroll()
                         .bg(t.surface)
                         .child(blank_art(self.step, t))
                         .child(
                             div()
                                 .relative()
+                                .flex_none()
                                 .my_auto()
                                 .w(px(760.0))
                                 .max_w_full()

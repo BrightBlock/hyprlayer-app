@@ -305,6 +305,7 @@ impl Tour {
                 .child(div().text_color(t.ok).child(icon(Key::Check, IconSize::Xs)))
                 .child(
                     div()
+                        .min_w_0()
                         .typed(Type::Meta)
                         .text_color(t.ink_2)
                         .child(try_it.done),
@@ -811,7 +812,13 @@ impl Tour {
                                     .text_color(t.ink)
                                     .child(icon(Key::Lead, IconSize::Sm)),
                             )
-                            .child(div().typed(Type::H3).text_color(t.ink).child(intro.title)),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .typed(Type::H3)
+                                    .text_color(t.ink)
+                                    .child(intro.title),
+                            ),
                     )
                     .child(
                         div()
