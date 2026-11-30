@@ -3,14 +3,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, AppContext as _, Context, Div, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, px, relative, AnyElement, AppContext as _, Context, Div, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::AgentLibrarySettings;
-use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -27,7 +26,7 @@ use super::model::{
 use super::parts::{chip, editor_section, form_row, radio_row, FolderCombo};
 use super::{follow_combo, AgentLibrary, Field, FieldState, Menu};
 use crate::features::workshop::chrome::{
-    badge, callout, segmented, strip_tab, toggle, Segment, Tone,
+    badge, callout, segmented, strip_tab, text_area, text_input, toggle, Btn, Segment, Tone,
 };
 
 /// `max-w-6xl`, the editor's centred column.
@@ -119,9 +118,23 @@ impl AgentLibrary {
             };
             self.fields.insert(field.clone(), state);
         }
+        // A disabled fieldset fades its `TextInput`s; its textareas keep their look.
         let el = match &self.fields[&field].0 {
-            FieldState::Line(s) => Input::new(s).disabled(ro).into_any_element(),
-            FieldState::Area(s) => Textarea::new(s).disabled(ro).into_any_element(),
+            FieldState::Line(s) => div()
+                .when(ro, |el| el.opacity(0.5))
+                .child(text_input(s, cx).readonly(ro))
+                .into_any_element(),
+            FieldState::Area(s) if field == Field::Prompt => text_area(s, Type::Meta, cx)
+                .readonly(ro)
+                .line_height(relative(1.65))
+                .px(px(4.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .into_any_element(),
+            FieldState::Area(s) => text_area(s, Type::Body, cx)
+                .readonly(ro)
+                .rounded(px(6.0))
+                .into_any_element(),
         };
         tracked(Self::field_id(&field), div().relative().w_full().child(el)).into_any_element()
     }
@@ -222,27 +235,15 @@ impl AgentLibrary {
             )
         });
         let cancel = (dirty || is_new).then(|| {
-            tracked(
-                "agent-cancel",
-                button("agent-cancel", "Cancel", Variant::Subtle, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
-            )
+            Btn::new("agent-cancel", "Cancel")
+                .render(cx.listener(|this, _, _, cx| this.back(cx)), cx)
         });
         let save = (!managed).then(|| {
-            tracked(
-                "agent-save",
-                button("agent-save", "Save", Variant::Primary, cx)
-                    .when(self.saving, |b| {
-                        b.flex_row_reverse().child(icon(Key::Loading, IconSize::Sm))
-                    })
-                    .map(|b| {
-                        if can_save {
-                            b.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
-                        } else {
-                            b.opacity(0.5).cursor_default()
-                        }
-                    }),
-            )
+            Btn::new("agent-save", "Save")
+                .primary()
+                .busy(self.saving)
+                .disabled(!can_save)
+                .render(cx.listener(|this, _, _, cx| this.save(cx)), cx)
         });
         let header = column()
             .flex_none()
@@ -880,33 +881,26 @@ impl AgentLibrary {
         let tool_actions = div()
             .flex()
             .gap(px(6.0))
-            .child(tracked(
-                "agent-tools:all",
-                button("agent-tools:all", "Enable all", Variant::Subtle, cx)
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .when(!ro, |b| {
-                        b.on_click(
-                            cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.tools.clear())),
-                        )
-                    }),
-            ))
-            .child(tracked(
-                "agent-tools:read-only",
-                button(
-                    "agent-tools:read-only",
-                    "Read-only preset",
-                    Variant::Subtle,
-                    cx,
-                )
-                .h(px(24.0))
-                .px(px(8.0))
-                .when(!ro, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| {
-                        this.patch(cx, |w| w.agent.tools = read_only_tools(&w.agent))
-                    }))
-                }),
-            ))
+            .child(
+                Btn::new("agent-tools:all", "Enable all")
+                    .small()
+                    .disabled(ro)
+                    .render(
+                        cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.tools.clear())),
+                        cx,
+                    ),
+            )
+            .child(
+                Btn::new("agent-tools:read-only", "Read-only preset")
+                    .small()
+                    .disabled(ro)
+                    .render(
+                        cx.listener(|this, _, _, cx| {
+                            this.patch(cx, |w| w.agent.tools = read_only_tools(&w.agent))
+                        }),
+                        cx,
+                    ),
+            )
             .into_any_element();
         let also = |names: Vec<String>, cx: &mut Context<Self>| {
             (!names.is_empty()).then(|| {
@@ -1440,18 +1434,18 @@ impl AgentLibrary {
                     .into_any_element()
             })
             .collect();
-        let add = tracked(
-            "agent-rule-add",
-            button("agent-rule-add", "Add rule", Variant::Subtle, cx).when(!ro, |b| {
-                b.on_click(cx.listener(|this, _, _, cx| {
+        let add = Btn::new("agent-rule-add", "Add rule")
+            .disabled(ro)
+            .render(
+                cx.listener(|this, _, _, cx| {
                     this.patch(cx, |w| {
                         let rule = new_rule(&w.overlay.rules);
                         w.overlay.rules.push(rule)
                     })
-                }))
-            }),
-        )
-        .into_any_element();
+                }),
+                cx,
+            )
+            .into_any_element();
         out.push(
             editor_section(
                 false,

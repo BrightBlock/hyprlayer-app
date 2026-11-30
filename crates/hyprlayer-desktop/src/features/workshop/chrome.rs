@@ -3,10 +3,11 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, px, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    anchored, canvas, deferred, div, px, AnyElement, App, ClickEvent, Div, ElementId, Entity,
+    FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
+use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -15,6 +16,8 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use crate::error::UiError;
 
 pub const NAV_WIDTH: f32 = 220.0;
+/// The app rail left of the page.
+const RAIL_WIDTH: f32 = 48.0;
 /// `uiStore`'s `WORKSHOP_LIST_WIDTH`; dragging it (260 to 480) isn't ported.
 pub const LIST_WIDTH: f32 = 330.0;
 
@@ -190,6 +193,7 @@ pub fn list_card_row(
                     div()
                         .mt(px(2.0))
                         .line_clamp(1)
+                        .text_ellipsis()
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .child(d)
@@ -235,11 +239,58 @@ pub fn frame(list: impl IntoElement, detail: impl IntoElement, cx: &App) -> Div 
         .child(
             div()
                 .id("workshop-detail")
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .overflow_y_scroll()
-                .child(detail),
+                .child(detail)
+                .child(
+                    canvas(
+                        |bounds, window, cx| {
+                            let width = f32::from(bounds.size.width);
+                            if cx.default_global::<DetailWidth>().0.replace(width) != Some(width) {
+                                window.refresh();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
         )
+}
+
+/// The detail column's width in the last frame: the webview's container queries read it.
+#[derive(Default)]
+struct DetailWidth(Option<f32>);
+
+impl Global for DetailWidth {}
+
+pub fn detail_width(window: &Window, cx: &App) -> f32 {
+    cx.try_global::<DetailWidth>()
+        .and_then(|w| w.0)
+        .unwrap_or_else(|| {
+            f32::from(window.viewport_size().width) - RAIL_WIDTH - NAV_WIDTH - LIST_WIDTH
+        })
+}
+
+/// `TextInput`: `text-body` on `panel-2` inside an `edge` border, 3px round.
+pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
+    let t = tokens(cx);
+    Input::new(state)
+        .typed(Type::Body)
+        .bg(t.panel_2)
+        .border_color(t.edge)
+        .rounded(px(3.0))
+}
+
+/// A `<textarea>` on `panel-2` in `token`. It pads 10×8 inside; a caller adds what its `p-*` needs beyond that.
+pub fn text_area(state: &Entity<TextareaState>, token: Type, cx: &App) -> Textarea {
+    let t = tokens(cx);
+    Textarea::new(state)
+        .typed(token)
+        .bg(t.panel_2)
+        .border_color(t.edge)
 }
 
 pub type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -259,6 +310,7 @@ pub struct Btn {
     pub small: bool,
     pub busy: bool,
     pub disabled: bool,
+    pub glyph: Option<Key>,
 }
 
 impl Btn {
@@ -270,7 +322,14 @@ impl Btn {
             small: false,
             busy: false,
             disabled: false,
+            glyph: None,
         }
+    }
+
+    /// An icon before the label, as `<Button><Icon />Label</Button>`.
+    pub fn icon(mut self, glyph: Key) -> Self {
+        self.glyph = Some(glyph);
+        self
     }
 
     pub fn primary(mut self) -> Self {
@@ -305,6 +364,7 @@ impl Btn {
     ) -> Stateful<Div> {
         let t = tokens(cx);
         let inert = self.busy || self.disabled;
+        let glyph_size = if self.small { Size::Xs } else { Size::Sm };
         let el = div()
             .id(ElementId::Name(self.id.clone()))
             .relative()
@@ -339,12 +399,8 @@ impl Btn {
             })
             .when(inert, |el| el.opacity(0.5))
             .when(!inert, |el| el.cursor_pointer().on_click(on_click))
-            .when(self.busy, |el| {
-                el.child(icon(
-                    Key::Loading,
-                    if self.small { Size::Xs } else { Size::Sm },
-                ))
-            })
+            .when(self.busy, |el| el.child(icon(Key::Loading, glyph_size)))
+            .children(self.glyph.map(|g| icon(g, glyph_size)))
             .child(self.label);
         tracked(self.id, el)
     }
@@ -534,6 +590,16 @@ pub fn empty_state(title: impl Into<SharedString>, cx: &App) -> Div {
         )
 }
 
+/// `--color-track`: `ink-dim` mixed into `panel`, 55% dark and 26.7% light.
+fn track(cx: &App) -> Hsla {
+    let t = tokens(cx);
+    let share = match hyprlayer_ui::theme::mode(cx) {
+        hyprlayer_ui::theme::Mode::Light => 0.267,
+        _ => 0.55,
+    };
+    t.panel.blend(t.ink_dim.opacity(share))
+}
+
 /// `Toggle`'s track and knob.
 fn switch(on: bool, cx: &App) -> Div {
     let t = tokens(cx);
@@ -543,11 +609,7 @@ fn switch(on: bool, cx: &App) -> Div {
         .w(px(34.0))
         .h(px(18.0))
         .rounded_full()
-        .bg(if on {
-            t.accent
-        } else {
-            t.ink_dim.opacity(0.27)
-        })
+        .bg(if on { t.accent } else { track(cx) })
         .child(
             div()
                 .absolute()
@@ -715,6 +777,30 @@ pub fn menu(
     window: &Window,
     cx: &App,
 ) -> Div {
+    placed_menu(id, min_width, items, on_dismiss, false, window, cx)
+}
+
+/// `Popover side="top"`: the caller puts it before its trigger, so it opens upward from the trigger's top.
+pub fn menu_above(
+    id: &'static str,
+    min_width: f32,
+    items: Vec<AnyElement>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    placed_menu(id, min_width, items, on_dismiss, true, window, cx)
+}
+
+fn placed_menu(
+    id: &'static str,
+    min_width: f32,
+    items: Vec<AnyElement>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    above: bool,
+    window: &Window,
+    cx: &App,
+) -> Div {
     let t = tokens(cx);
     let size = window.viewport_size();
     let backdrop = deferred(
@@ -732,13 +818,20 @@ pub fn menu(
     .with_priority(1);
     let panel = deferred(
         anchored()
+            .when(above, |a| a.anchor(gpui::Anchor::BottomLeft))
             .snap_to_window_with_margin(px(8.0))
             .child(tracked(
                 id,
                 div()
                     .id(id)
                     .relative()
-                    .mt(px(4.0))
+                    .map(|el| {
+                        if above {
+                            el.mb(px(4.0))
+                        } else {
+                            el.mt(px(4.0))
+                        }
+                    })
                     .min_w(px(min_width))
                     .max_h(px(288.0))
                     .overflow_y_scroll()

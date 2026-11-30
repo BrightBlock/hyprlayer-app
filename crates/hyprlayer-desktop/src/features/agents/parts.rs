@@ -8,13 +8,14 @@ use gpui::{
     Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::{mode, tokens, Mode};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::folder_suggestions;
+use crate::features::workshop::chrome::text_input;
 
 /// `PHASE_COLOR`'s stage colours per mode; any other folder gets the muted dot.
 pub fn folder_color(folder: &str, cx: &App) -> Hsla {
@@ -457,7 +458,7 @@ impl Render for FolderCombo {
                 div()
                     .relative()
                     .w_full()
-                    .child(Input::new(&self.input).disabled(self.disabled)),
+                    .child(text_input(&self.input, cx).disabled(self.disabled)),
             ))
             .children(list)
     }

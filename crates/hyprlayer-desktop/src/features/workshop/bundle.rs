@@ -438,7 +438,7 @@ fn failure_body(
 fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let Some(outcome) = footer.read(cx).outcome.clone() else {
-            return sized(dialog, Size::Lg);
+            return sized(dialog, Size::Lg).close_button(false);
         };
         let closed = {
             let footer = footer.downgrade();
@@ -455,6 +455,7 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
         };
         match outcome {
             Outcome::Report { report, from, to } => sized(dialog, Size::Lg)
+                .close_button(false)
                 .title("Agents updated")
                 .on_close(closed)
                 .child(tracked(
@@ -493,6 +494,7 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
                     }
                 };
                 sized(dialog, Size::Lg)
+                    .close_button(false)
                     .title("Agent update failed")
                     .on_close(closed)
                     .child(tracked(

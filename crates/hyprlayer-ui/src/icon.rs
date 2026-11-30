@@ -152,7 +152,7 @@ impl Key {
             Self::Lead => IconName::CircleUser,
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
-            Self::More => IconName::Ellipsis,
+            Self::More => IconName::EllipsisVertical,
             Self::Pin => IconName::Star,
             Self::Restore => IconName::Undo2,
             Self::Retry => IconName::RotateCw,

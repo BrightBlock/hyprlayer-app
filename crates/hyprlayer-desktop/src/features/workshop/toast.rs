@@ -1,6 +1,6 @@
 //! `Toast.tsx`: the Workshop's one toast, which every section posts to.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -23,6 +23,15 @@ struct Shown {
     title: String,
     message: String,
     bad: bool,
+    at: Instant,
+}
+
+impl Shown {
+    /// The dismiss chip's countdown, in whole seconds as `Toast.tsx` rounds it.
+    fn remaining(&self) -> u64 {
+        let left = SHOWN_FOR.saturating_sub(self.at.elapsed());
+        left.as_millis().div_ceil(1000) as u64
+    }
 }
 
 /// `useToast`: the last `show` until it times out, is dismissed or is replaced.
@@ -47,6 +56,7 @@ impl Toast {
             title: title.into(),
             message: message.into(),
             bad,
+            at: Instant::now(),
         });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SHOWN_FOR).await;
@@ -55,6 +65,20 @@ impl Toast {
                     this.hide(cx);
                 }
             });
+        })
+        .detach();
+        // Repaints the countdown on the webview's 200ms tick.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let live = this.update(cx, |this, cx| {
+                cx.notify();
+                this.shown == shown && this.current.is_some()
+            });
+            if !live.unwrap_or(false) {
+                break;
+            }
         })
         .detach();
         cx.notify();
@@ -75,6 +99,7 @@ impl Toast {
 /// The card at the page's bottom right, left of the lost-link card while that shows.
 pub fn card(toast: &Entity<Toast>, lost: bool, cx: &App) -> Option<AnyElement> {
     let shown = toast.read(cx).current.clone()?;
+    let remaining = shown.remaining();
     let t = tokens(cx);
     let (glyph, bg) = if shown.bad {
         (Key::Close, t.bad)
@@ -90,31 +115,9 @@ pub fn card(toast: &Entity<Toast>, lost: bool, cx: &App) -> Option<AnyElement> {
                 .right(px(if lost { BESIDE_RECOVERY } else { 24.0 }))
                 .bottom(px(24.0))
                 .flex()
+                // Card first, chip second: the chip paints over the card's edge, as its `z-10` does.
+                .flex_row_reverse()
                 .items_start()
-                .child(tracked(
-                    "workshop-toast-dismiss",
-                    div()
-                        .id("workshop-toast-dismiss")
-                        .relative()
-                        .mr(px(-16.0))
-                        .mt(px(8.0))
-                        .h(px(24.0))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(t.edge)
-                        .bg(t.panel_2)
-                        .px(px(8.0))
-                        .text_color(t.ink_dim)
-                        .cursor_pointer()
-                        .hover(move |s| s.text_color(t.ink))
-                        .on_click(move |_, _, cx| {
-                            let _ = toast.update(cx, |t, cx| t.hide(cx));
-                        })
-                        .child(icon(Key::Close, Size::Xs)),
-                ))
                 .child(
                     div()
                         .min_w(px(288.0))
@@ -161,7 +164,38 @@ pub fn card(toast: &Entity<Toast>, lost: bool, cx: &App) -> Option<AnyElement> {
                                     )
                                 }),
                         ),
-                ),
+                )
+                .child(tracked(
+                    "workshop-toast-dismiss",
+                    div()
+                        .id("workshop-toast-dismiss")
+                        .relative()
+                        .mr(px(-16.0))
+                        .mt(px(8.0))
+                        .h(px(24.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel_2)
+                        .px(px(8.0))
+                        .text_color(t.ink_dim)
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(t.ink))
+                        .on_click(move |_, _, cx| {
+                            let _ = toast.update(cx, |t, cx| t.hide(cx));
+                        })
+                        .gap(px(4.0))
+                        .child(icon(Key::Close, Size::Xs))
+                        .child(
+                            div()
+                                .typed(Type::UiSm)
+                                .line_height(px(11.5))
+                                .child(format!("{remaining}s")),
+                        ),
+                )),
         )
         .into_any_element(),
     )

@@ -9,15 +9,14 @@ use std::rc::Rc;
 use gpui::Focusable as _;
 use gpui::{
     div, px, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, KeyDownEvent,
-    KeystrokeEvent, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window,
+    KeystrokeEvent, ParentElement as _, Styled as _, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_models::{SessionState, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{PromptContext as Resolved, WorkstreamView};
 use hyprlayer_server::streams::{SessionEvents, StreamRequest, StreamResponse, StreamStartOpts};
-use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::theme::tokens;
@@ -29,6 +28,7 @@ use super::chord;
 use super::model::{is_runnable, PromptInput, RunPlan};
 use super::PromptContext;
 use crate::features::goals::Launch;
+use crate::features::workshop::chrome::{text_input, Btn};
 use crate::navigation::Navigation;
 use crate::tabs::kinds::{self, Change, TabPlace, TabUpdate};
 use crate::tabs::tree::{TabSpec, SESSION};
@@ -275,11 +275,12 @@ impl Navigation {
                     )
                     .child(tracked(
                         field,
-                        div().relative().w_full().child(Input::new(input)),
+                        div().relative().w_full().child(text_input(input, cx)),
                     ))
             });
             let run = run.clone();
             sized(dialog, Size::Sm)
+                .close_button(false)
                 .title(
                     div()
                         .flex()
@@ -316,20 +317,18 @@ impl Navigation {
                         .flex()
                         .justify_end()
                         .gap(px(8.0))
-                        .child(tracked(
-                            "prompt-args:cancel",
-                            button("prompt-args:cancel", "Cancel", Variant::Subtle, cx).on_click(
-                                move |_, w, cx| {
-                                    cancel_ask(id, cx);
-                                    w.close_dialog(cx);
-                                },
-                            ),
+                        .child(Btn::new("prompt-args:cancel", "Cancel").render(
+                            move |_, w, cx| {
+                                cancel_ask(id, cx);
+                                w.close_dialog(cx);
+                            },
+                            cx,
                         ))
-                        .child(tracked(
-                            "prompt-args:run",
-                            button("prompt-args:run", "Run", Variant::Primary, cx)
-                                .on_click(move |_, w, cx| run(w, cx)),
-                        )),
+                        .child(
+                            Btn::new("prompt-args:run", "Run")
+                                .primary()
+                                .render(move |_, w, cx| run(w, cx), cx),
+                        ),
                 )
         });
     }

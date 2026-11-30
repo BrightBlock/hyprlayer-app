@@ -1,7 +1,6 @@
 //! The `components/ui.tsx` pieces only the prompt screens draw: `Kbd`, `ChordPill` and the code
 //! chips.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, App, Div, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
     Styled as _,
@@ -89,11 +88,6 @@ pub fn code_chip(text: impl Into<SharedString>, tint: Hsla) -> Div {
         .font_family(hyprlayer_ui::fonts::MONO)
         .text_color(tint)
         .child(text.into())
-}
-
-/// A disabled `Button` at half strength; the caller leaves off `on_click`.
-pub fn idle(el: Stateful<Div>, enabled: bool) -> Stateful<Div> {
-    el.when(!enabled, |el| el.opacity(0.5).cursor_default())
 }
 
 /// The list header's 24px icon buttons.

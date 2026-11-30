@@ -9,10 +9,9 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::settings::{AppSettings, CustomPrompt};
-use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -26,7 +25,7 @@ use super::model::{
 use super::parts::{chord_hint, icon_button, mac};
 use super::preview::Preview;
 use crate::connection::Notice;
-use crate::features::workshop::chrome::{badge, Tone};
+use crate::features::workshop::chrome::{badge, text_input, Btn, Tone};
 use crate::features::workshop::chrome::{
     frame, list_card_row, list_header, nav_filter_row, nav_group_label, Card,
 };
@@ -497,15 +496,12 @@ impl PromptLibrary {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         Some(
-            tracked(
-                "prompt-library:new",
-                button("prompt-library:new", "New prompt", Variant::Primary, cx)
-                    .w_full()
-                    .typed(Type::Body)
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-            )
-            .into_any_element(),
+            Btn::new("prompt-library:new", "New prompt")
+                .primary()
+                .render(cx.listener(|this, _, window, cx| this.add(window, cx)), cx)
+                .w_full()
+                .justify_center()
+                .into_any_element(),
         )
     }
 
@@ -698,7 +694,7 @@ impl PromptLibrary {
                     .p(px(12.0))
                     .child(tracked(
                         "prompt-library:filter",
-                        div().relative().child(Input::new(&self.query)),
+                        div().relative().child(text_input(&self.query, cx)),
                     )),
             )
             .child(

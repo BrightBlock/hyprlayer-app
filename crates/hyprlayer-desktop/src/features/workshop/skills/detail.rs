@@ -32,15 +32,10 @@ use super::{
 use crate::error::UiError;
 use crate::features::agents::AgentTab;
 use crate::features::workshop::chrome::{
-    badge, error_note, menu_item, strip_tab, Btn, Tone, LIST_WIDTH, NAV_WIDTH,
+    badge, detail_width, error_note, menu_item, strip_tab, Btn, Tone,
 };
 use crate::query::{fetch, Query};
 use crate::services::Services;
-
-/// The detail column's width, standing in for the webview's container queries.
-pub fn detail_width(window: &Window) -> f32 {
-    f32::from(window.viewport_size().width) - NAV_WIDTH - LIST_WIDTH
-}
 
 /// `SkillDetailFrame`: header and tabs over the body, with the rail beside it from 720px.
 pub fn detail_frame(
@@ -54,7 +49,7 @@ pub fn detail_frame(
 ) -> AnyElement {
     let t = tokens(cx);
     let is_wide = *wide.read(cx);
-    let beside = detail_width(window) >= 720.0;
+    let beside = detail_width(window, cx) >= 720.0;
     let column = move |el: gpui::Div| {
         el.mx_auto()
             .w_full()
@@ -725,7 +720,7 @@ impl SkillDetail {
         } else {
             "SKILL.md".to_string()
         };
-        let side = detail_width(window) >= 960.0;
+        let side = detail_width(window, cx) >= 960.0;
         let list: Vec<AnyElement> = rows
             .iter()
             .map(|row| {
@@ -1142,10 +1137,10 @@ fn open_remove_dialog(detail: Entity<SkillDetail>, window: &mut Window, cx: &mut
             }
         };
         sized(dialog, Size::Md)
+            .close_button(false)
             .title(format!("Remove {name}?"))
             .overlay_closable(!busy)
             .keyboard(!busy)
-            .close_button(!busy)
             .on_close(closed)
             .child(tracked(
                 "skill-remove-dialog",

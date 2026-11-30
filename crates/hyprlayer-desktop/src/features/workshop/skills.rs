@@ -17,7 +17,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::AgentFile;
@@ -40,7 +40,7 @@ use self::install::{AddEvent, AddSkill, FlowEvent, InstallFlow, Mode};
 use self::widgets::{empty_note, spinner, step_list, step_row};
 use super::chrome::{
     badge, empty_state, error_note, frame, list_card_row, list_header, nav_filter_row,
-    nav_group_label, Btn, Card, Tone,
+    nav_group_label, text_input, Btn, Card, Tone,
 };
 use super::toast::Toast;
 use super::{AgentSkills, Scope, SkillFiles, WorkshopRequest};
@@ -624,7 +624,7 @@ impl SkillLibrary {
             written: written.clone(),
             toast: scope.toast.clone(),
         };
-        let wide = cx.new(|_| false);
+        let wide = cx.new(|_| true);
         let subscriptions = vec![
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -1272,7 +1272,7 @@ impl SkillLibrary {
                     .p(px(12.0))
                     .child(tracked(
                         "skills-search",
-                        div().relative().child(Input::new(&self.search)),
+                        div().relative().child(text_input(&self.search, cx)),
                     )),
             )
             .child(
@@ -1516,6 +1516,7 @@ fn open_restore_dialog(library: Entity<SkillLibrary>, window: &mut Window, cx: &
             }
         };
         sized(dialog, Size::Lg)
+            .close_button(false)
             .title("Restore skills")
             .on_close(closed)
             .child(tracked(

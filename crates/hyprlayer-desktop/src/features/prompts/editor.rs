@@ -5,13 +5,12 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, Keystroke,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px, relative, AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement,
+    Keystroke, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, TextRun, Window,
 };
-use gpui_component::input::{Input, Textarea};
 use gpui_component::WindowExt as _;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::tokens;
@@ -22,8 +21,10 @@ use serde_json::{json, Value};
 use super::chord;
 use super::library::{Menu, PromptLibrary, Recording, Selected};
 use super::model::{is_builtin_modified, slug, BuiltinId, PROMPT_INPUT_TOKEN, PROMPT_VARS};
-use super::parts::{chord_pill, code_chip, idle, label, mac};
-use crate::features::workshop::chrome::{badge, card, error_note, menu, menu_item, toggle, Tone};
+use super::parts::{chord_pill, code_chip, label, mac};
+use crate::features::workshop::chrome::{
+    badge, card, error_note, menu, menu_above, menu_item, text_area, text_input, toggle, Btn, Tone,
+};
 
 impl PromptLibrary {
     /// The shortcut the selection has now: a built-in's command chord or the prompt's own.
@@ -151,27 +152,27 @@ impl PromptLibrary {
         });
         window.open_dialog(cx, move |dialog, _, cx| {
             let go = go.clone();
-            sized(dialog, DialogSize::Md).title(title.clone()).footer(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(tracked(
-                        "prompt-delete-cancel",
-                        button("prompt-delete-cancel", "Cancel", Variant::Subtle, cx)
-                            .on_click(|_, w, cx| w.close_dialog(cx)),
-                    ))
-                    .child(tracked(
-                        "prompt-delete-confirm",
-                        button("prompt-delete-confirm", "Delete", Variant::Danger, cx).on_click(
+            sized(dialog, DialogSize::Md)
+                .close_button(false)
+                .title(title.clone())
+                .footer(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            Btn::new("prompt-delete-cancel", "Cancel")
+                                .render(|_, w, cx| w.close_dialog(cx), cx),
+                        )
+                        .child(Btn::new("prompt-delete-confirm", "Delete").danger().render(
                             move |_, w, cx| {
                                 w.close_dialog(cx);
                                 go(w, cx);
                             },
-                        ),
-                    )),
-            )
+                            cx,
+                        )),
+                )
         });
     }
 
@@ -370,7 +371,7 @@ impl PromptLibrary {
                         .relative()
                         .w(px(240.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(Input::new(&self.name)),
+                        .child(text_input(&self.name, cx).font_weight(gpui::FontWeight::MEDIUM)),
                 )),
             })
             .when(prompt.is_some() && !slugged.is_empty(), |el| {
@@ -397,39 +398,27 @@ impl PromptLibrary {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(tracked(
-                        "prompt-editor:export",
-                        idle(
-                            button("prompt-editor:export", "Export", Variant::Subtle, cx)
-                                .child(icon(Key::Export, Size::Sm)),
-                            !self.exporting,
-                        )
-                        .when(!self.exporting, |el| {
-                            el.on_click(
+                    .child(
+                        Btn::new("prompt-editor:export", "Export")
+                            .icon(Key::Export)
+                            .disabled(self.exporting)
+                            .render(
                                 cx.listener(|this, _, window, cx| this.export_selected(window, cx)),
-                            )
-                        }),
-                    ))
-                    .children(builtin.filter(|_| modified).map(|id| {
-                        tracked(
-                            "prompt-editor:reset",
-                            button(
-                                "prompt-editor:reset",
-                                "Reset to default",
-                                Variant::Subtle,
                                 cx,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| this.reset_builtin(id, window, cx),
-                            )),
+                            ),
+                    )
+                    .children(builtin.filter(|_| modified).map(|id| {
+                        Btn::new("prompt-editor:reset", "Reset to default").render(
+                            cx.listener(move |this, _, window, cx| {
+                                this.reset_builtin(id, window, cx)
+                            }),
+                            cx,
                         )
                     }))
                     .children(prompt.as_ref().map(|_| {
-                        tracked(
-                            "prompt-editor:delete",
-                            button("prompt-editor:delete", "Delete", Variant::Danger, cx).on_click(
-                                cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)),
-                            ),
+                        Btn::new("prompt-editor:delete", "Delete").danger().render(
+                            cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)),
+                            cx,
                         )
                     })),
             );
@@ -695,14 +684,17 @@ impl PromptLibrary {
                     .pt(px(2.0))
                     .pb(px(4.0))
                     .typed(Type::UiSm)
-                    .text_color(t.ink_dim.opacity(0.8))
-                    .child(
-                        "Name the field with {{input:which module}}. Repeat a token to fill it once and use it twice.",
-                    )
+                    .line_height(relative(1.65))
+                    .child(with_code(
+                        "Name the field with ",
+                        "{{input:which module}}",
+                        ". Repeat a token to fill it once and use it twice.",
+                        t.ink_dim.opacity(0.8),
+                    ))
                     .into_any_element(),
             );
             let this = cx.weak_entity();
-            menu(
+            menu_above(
                 "prompt-var-menu",
                 176.0,
                 items,
@@ -728,12 +720,13 @@ impl PromptLibrary {
             )
             .child(tracked(
                 "prompt-editor:body",
-                div()
-                    .relative()
-                    .w_full()
-                    .min_h(px(160.0))
-                    .typed(Type::Meta)
-                    .child(Textarea::new(&self.body)),
+                div().relative().w_full().min_h(px(160.0)).child(
+                    text_area(&self.body, Type::Meta, cx)
+                        .line_height(relative(1.65))
+                        .px(px(2.0))
+                        .py(px(2.0))
+                        .rounded(px(6.0)),
+                ),
             ))
             .child(
                 div()
@@ -745,6 +738,7 @@ impl PromptLibrary {
                             .relative()
                             .flex()
                             .flex_col()
+                            .children(vars)
                             .child(tracked(
                                 "prompt-editor:vars",
                                 div()
@@ -768,25 +762,14 @@ impl PromptLibrary {
                                     }))
                                     .child(icon(Key::Braces, Size::Xs))
                                     .child("Insert variable"),
-                            ))
-                            .children(vars),
+                            )),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(4.0))
-                            .typed(Type::Ui)
-                            .text_color(t.ink_dim)
-                            .child("Variables resolve from the worktree;")
-                            .child(
-                                div()
-                                    .font_family(hyprlayer_ui::fonts::MONO)
-                                    .child(PROMPT_INPUT_TOKEN),
-                            )
-                            .child("asks you when the prompt runs."),
-                    ),
+                    .child(div().typed(Type::Ui).child(with_code(
+                        "Variables resolve from the worktree; ",
+                        PROMPT_INPUT_TOKEN,
+                        " asks you when the prompt runs.",
+                        t.ink_dim,
+                    ))),
             )
             .into_any_element()
     }
@@ -829,28 +812,26 @@ impl PromptLibrary {
                                         .child("Press a shortcut…"),
                                 }),
                             ))
-                            .child(tracked(
-                                "prompt-chord:save",
-                                idle(
-                                    button("prompt-chord:save", "Save", Variant::Primary, cx),
-                                    ready,
-                                )
-                                .when_some(
-                                    candidate.clone(),
-                                    |el, c| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.commit_chord(c.clone(), cx)
-                                        }))
-                                    },
-                                ),
-                            ))
-                            .child(tracked(
-                                "prompt-chord:cancel",
-                                button("prompt-chord:cancel", "Cancel", Variant::Subtle, cx)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.recording = None;
-                                        cx.notify();
-                                    })),
+                            .child({
+                                let c = candidate.clone();
+                                Btn::new("prompt-chord:save", "Save")
+                                    .primary()
+                                    .disabled(!ready || c.is_none())
+                                    .render(
+                                        cx.listener(move |this, _, _, cx| {
+                                            if let Some(c) = c.clone() {
+                                                this.commit_chord(c, cx)
+                                            }
+                                        }),
+                                        cx,
+                                    )
+                            })
+                            .child(Btn::new("prompt-chord:cancel", "Cancel").render(
+                                cx.listener(|this, _, _, cx| {
+                                    this.recording = None;
+                                    cx.notify();
+                                }),
+                                cx,
                             )),
                     )
                     .when(!conflicts.is_empty(), |el| {
@@ -880,21 +861,15 @@ impl PromptLibrary {
                         "prompt-chord:current",
                         div().relative().child(chord_pill(current.as_deref(), cx)),
                     ))
-                    .child(tracked(
-                        "prompt-chord:edit",
-                        button("prompt-chord:edit", "Edit", Variant::Subtle, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.start_recording(cx))),
-                    ))
-                    .child(tracked(
-                        "prompt-chord:clear",
-                        idle(
-                            button("prompt-chord:clear", "Clear", Variant::Subtle, cx),
-                            set,
-                        )
-                        .when(set, |el| {
-                            el.on_click(cx.listener(|this, _, _, cx| this.set_chord(None, cx)))
-                        }),
-                    ))
+                    .child(
+                        Btn::new("prompt-chord:edit", "Edit")
+                            .render(cx.listener(|this, _, _, cx| this.start_recording(cx)), cx),
+                    )
+                    .child(
+                        Btn::new("prompt-chord:clear", "Clear")
+                            .disabled(!set)
+                            .render(cx.listener(|this, _, _, cx| this.set_chord(None, cx)), cx),
+                    )
             }
         };
         let pin = match (builtin, prompt) {
@@ -932,6 +907,7 @@ impl PromptLibrary {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
@@ -947,6 +923,7 @@ impl PromptLibrary {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
@@ -981,4 +958,21 @@ fn var_row(chip: Div, desc: &'static str, cx: &App) -> Div {
                 .text_color(tokens(cx).ink_dim)
                 .child(desc),
         )
+}
+
+/// Prose with one `<code>` span, wrapping as one paragraph.
+fn with_code(before: &str, code: &str, after: &str, color: Hsla) -> StyledText {
+    let run = |len: usize, family: &'static str| TextRun {
+        len,
+        font: gpui::font(family),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    StyledText::new(format!("{before}{code}{after}")).with_runs(vec![
+        run(before.len(), hyprlayer_ui::fonts::SANS),
+        run(code.len(), hyprlayer_ui::fonts::MONO),
+        run(after.len(), hyprlayer_ui::fonts::SANS),
+    ])
 }

@@ -16,7 +16,6 @@ use hyprlayer_core::runtime::prompts::{
     PromptConflictAction, PromptImportDecision, PromptImportMode, PROMPTS_FILE_EXT,
 };
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::tokens;
@@ -32,10 +31,10 @@ use super::model::{
     will_import_count, write_export, BuiltinId, ExportEntry, ExportOptions, ImportDecision,
     ImportRow, BUILTIN_PROMPTS,
 };
-use super::parts::{idle, mac};
+use super::parts::mac;
 use crate::error::UiError;
 use crate::features::settings::store;
-use crate::features::workshop::chrome::{badge, Tone};
+use crate::features::workshop::chrome::{badge, Btn, Tone};
 
 /// The paths the next file prompts answer with, oldest first, so the drive bridge and the E2E
 /// tier never reach a native picker.
@@ -541,37 +540,32 @@ impl PromptLibrary {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(tracked(
-                                    "prompt-export:cancel",
-                                    button("prompt-export:cancel", "Cancel", Variant::Subtle, cx)
-                                        .on_click({
-                                            let library = library.clone();
-                                            move |_, w, cx| {
-                                                w.close_dialog(cx);
-                                                let _ = library.update(cx, |this, cx| {
-                                                    this.export = None;
-                                                    cx.notify();
-                                                });
-                                            }
-                                        }),
+                                .child(Btn::new("prompt-export:cancel", "Cancel").render(
+                                    {
+                                        let library = library.clone();
+                                        move |_, w, cx| {
+                                            w.close_dialog(cx);
+                                            let _ = library.update(cx, |this, cx| {
+                                                this.export = None;
+                                                cx.notify();
+                                            });
+                                        }
+                                    },
+                                    cx,
                                 ))
-                                .child(tracked(
-                                    "prompt-export:run",
-                                    idle(
-                                        button(
-                                            "prompt-export:run",
-                                            format!("Export {}", plural_prompts(count)),
-                                            Variant::Primary,
-                                            cx,
-                                        ),
-                                        count > 0 && !busy,
+                                .child(
+                                    Btn::new(
+                                        "prompt-export:run",
+                                        format!("Export {}", plural_prompts(count)),
                                     )
-                                    .when(count > 0 && !busy, |el| el.on_click(run)),
-                                )),
+                                    .primary()
+                                    .disabled(count == 0 || busy)
+                                    .render(run, cx),
+                                ),
                         ),
                 );
             let library = library.clone();
-            sized(dialog, DialogSize::Lg)
+            sized(dialog, DialogSize::Lg).close_button(false)
                 .title(
                     div()
                         .flex()
@@ -895,37 +889,32 @@ impl PromptLibrary {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(tracked(
-                            "prompt-import:cancel",
-                            button("prompt-import:cancel", "Cancel", Variant::Subtle, cx).on_click(
-                                {
-                                    let library = library.clone();
-                                    move |_, w, cx| {
-                                        w.close_dialog(cx);
-                                        let _ = library.update(cx, |this, cx| {
-                                            this.import = None;
-                                            cx.notify();
-                                        });
-                                    }
-                                },
-                            ),
+                        .child(Btn::new("prompt-import:cancel", "Cancel").render(
+                            {
+                                let library = library.clone();
+                                move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    let _ = library.update(cx, |this, cx| {
+                                        this.import = None;
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                            cx,
                         ))
-                        .child(tracked(
-                            "prompt-import:run",
-                            idle(
-                                button(
-                                    "prompt-import:run",
-                                    format!("Import {}", plural_prompts(will)),
-                                    Variant::Primary,
-                                    cx,
-                                ),
-                                will > 0,
+                        .child(
+                            Btn::new(
+                                "prompt-import:run",
+                                format!("Import {}", plural_prompts(will)),
                             )
-                            .when(will > 0, |el| el.on_click(confirm)),
-                        )),
+                            .primary()
+                            .disabled(will == 0)
+                            .render(confirm, cx),
+                        ),
                 );
             let closing = library.clone();
             sized(dialog, DialogSize::Xl)
+                .close_button(false)
                 .title(
                     div()
                         .flex()

@@ -11,7 +11,7 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_core::skill_sources::skills_sh::{SkillSearchResult, SkillsShView};
 use hyprlayer_core::skill_sources::{SkillInstallPreview, SkillSourceInput};
@@ -28,8 +28,8 @@ use super::{
 };
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
-    badge, empty_state, error_note, frame, list_card_row, list_header, segmented, strip_tab, Btn,
-    Card, Segment, Tone,
+    badge, empty_state, error_note, frame, list_card_row, list_header, segmented, strip_tab,
+    text_input, Btn, Card, Segment, Tone,
 };
 use crate::services::Services;
 
@@ -430,7 +430,7 @@ impl SkillSourceBrowse {
                     .p(px(12.0))
                     .child(tracked(
                         "skills-sh-search",
-                        div().relative().child(Input::new(&self.input)),
+                        div().relative().child(text_input(&self.input, cx)),
                     ))
                     .when(!searching, |el| {
                         el.child(

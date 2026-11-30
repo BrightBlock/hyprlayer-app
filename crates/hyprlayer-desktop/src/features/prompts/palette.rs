@@ -401,11 +401,9 @@ impl Render for PromptPalette {
                             )
                             .child(tracked(
                                 "prompts-palette:input",
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .typed(Type::Body)
-                                    .child(Input::new(&self.input).appearance(false)),
+                                div().relative().flex_1().typed(Type::Body).child(
+                                    Input::new(&self.input).appearance(false).typed(Type::Body),
+                                ),
                             ))
                             .child(kbd("esc", cx)),
                     )

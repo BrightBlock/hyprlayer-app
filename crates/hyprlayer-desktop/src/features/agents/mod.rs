@@ -14,14 +14,13 @@ use gpui::{
     Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::{AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay};
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::settings::{AgentLibrarySettings, AppSettings};
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::theme::tokens;
@@ -39,7 +38,7 @@ use self::parts::{context_menu, folder_color, ComboEvent, FolderCombo};
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
     badge, empty_state, frame, list_card_row, list_header, menu_item, nav_filter_row,
-    nav_group_label, toggle, Card, Tone,
+    nav_group_label, text_input, toggle, Btn, Card, Tone,
 };
 use crate::features::workshop::{Scope, WorkshopRequest};
 use crate::query::{fetch, Query};
@@ -676,15 +675,15 @@ impl AgentLibrary {
         self.agents_loaded(cx)?;
         let folder = self.folder.clone();
         Some(
-            tracked(
-                "agent-new",
-                button("agent-new", "New agent", Variant::Primary, cx)
-                    .w_full()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.create_agent(folder.clone(), cx)),
-                    ),
-            )
-            .into_any_element(),
+            Btn::new("agent-new", "New agent")
+                .primary()
+                .render(
+                    cx.listener(move |this, _, _, cx| this.create_agent(folder.clone(), cx)),
+                    cx,
+                )
+                .w_full()
+                .justify_center()
+                .into_any_element(),
         )
     }
 
@@ -1112,7 +1111,10 @@ impl AgentLibrary {
                     .p(px(12.0))
                     .child(tracked(
                         "agent-search",
-                        div().relative().w_full().child(Input::new(&self.search)),
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(text_input(&self.search, cx)),
                     )),
             )
             .child(
@@ -1349,20 +1351,17 @@ impl AgentLibrary {
                 }
             };
             sized(dialog, Size::Md)
+                .close_button(false)
                 .title("New folder")
                 .child(tracked(
                     "agent-folder-name",
-                    div().relative().child(Input::new(&input)),
+                    div().relative().child(text_input(&input, cx)),
                 ))
                 .footer(dialog_footer(
-                    button("agent-folder-create", "Create folder", Variant::Primary, cx).map(|b| {
-                        if ready {
-                            b.on_click(create)
-                        } else {
-                            b.opacity(0.5)
-                        }
-                    }),
-                    "agent-folder-create",
+                    Btn::new("agent-folder-create", "Create folder")
+                        .primary()
+                        .disabled(!ready)
+                        .render(create, cx),
                     cx,
                 ))
         });
@@ -1386,11 +1385,13 @@ impl AgentLibrary {
                 }
             };
             sized(dialog, Size::Md)
+                .close_button(false)
                 .title("Move to folder")
                 .child(combo.clone())
                 .footer(dialog_footer(
-                    button("agent-move-submit", "Move", Variant::Primary, cx).on_click(submit),
-                    "agent-move-submit",
+                    Btn::new("agent-move-submit", "Move")
+                        .primary()
+                        .render(submit, cx),
                     cx,
                 ))
         });
@@ -1408,7 +1409,7 @@ impl AgentLibrary {
                     library.update(cx, |this, cx| this.remove(vec![agent.clone()], cx));
                 }
             };
-            sized(dialog, Size::Md)
+            sized(dialog, Size::Md).close_button(false)
                 .title("Delete agent")
                 .child(
                     div()
@@ -1433,8 +1434,9 @@ impl AgentLibrary {
                         )),
                 )
                 .footer(dialog_footer(
-                    button("agent-delete-confirm", "Delete", Variant::Danger, cx).on_click(confirm),
-                    "agent-delete-confirm",
+                    Btn::new("agent-delete-confirm", "Delete")
+                        .danger()
+                        .render(confirm, cx),
                     cx,
                 ))
         });
@@ -1472,21 +1474,14 @@ impl AgentLibrary {
 }
 
 /// `ConfirmDialog`'s footer: Cancel, then the committing action.
-fn dialog_footer(
-    action: gpui::Stateful<gpui::Div>,
-    id: &'static str,
-    cx: &App,
-) -> impl IntoElement {
+fn dialog_footer(action: gpui::Stateful<gpui::Div>, cx: &App) -> impl IntoElement {
     div()
         .w_full()
         .flex()
         .justify_end()
         .gap(px(8.0))
-        .child(
-            button("dialog-cancel", "Cancel", Variant::Subtle, cx)
-                .on_click(|_, w, cx| w.close_dialog(cx)),
-        )
-        .child(tracked(id, action))
+        .child(Btn::new("dialog-cancel", "Cancel").render(|_, w, cx| w.close_dialog(cx), cx))
+        .child(action)
 }
 
 impl Render for AgentLibrary {

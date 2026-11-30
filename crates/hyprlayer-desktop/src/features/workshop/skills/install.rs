@@ -12,7 +12,7 @@ use gpui::{
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::skill_sources::{
@@ -34,7 +34,7 @@ use super::{
 };
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
-    badge, callout, card, error_note, segmented, toggle_row, Btn, Segment, Tone,
+    badge, callout, card, error_note, segmented, text_input, toggle_row, Btn, Segment, Tone,
 };
 use crate::query::{fetch, Query};
 use crate::services::Services;
@@ -336,8 +336,10 @@ impl InstallFlow {
             Mode::Add => "Add to your skills".to_string(),
             Mode::Replace { .. } => format!("{} skill", self.verb()),
         };
+        // `space-y-3` is each child's bottom margin, and `CardTitle`'s `mb-0` drops the title's.
         let mut body = card(cx).flex().flex_col().gap(px(12.0)).child(
             div()
+                .mb(px(-12.0))
                 .typed(Type::Body)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.ink)
@@ -822,7 +824,7 @@ impl AddSkill {
             .gap(px(12.0))
             .child(tracked(
                 "skill-add-link",
-                div().relative().child(Input::new(&self.link)),
+                div().relative().child(text_input(&self.link, cx)),
             ))
             .when(!rows.is_empty(), |el| {
                 el.child(div().flex().flex_col().gap(px(2.0)).children(rows))
@@ -902,10 +904,10 @@ pub fn open_add_dialog(add: Entity<AddSkill>, window: &mut Window, cx: &mut App)
         }
         let busy = add.read(cx).busy(cx);
         sized(dialog, Size::Lg)
+            .close_button(false)
             .title("Add skill")
             .overlay_closable(!busy)
             .keyboard(!busy)
-            .close_button(!busy)
             .child(add.clone())
     });
 }
@@ -946,10 +948,10 @@ pub fn open_review_dialog(
             )
         });
         sized(dialog, Size::Lg)
+            .close_button(false)
             .title(title)
             .overlay_closable(!busy)
             .keyboard(!busy)
-            .close_button(!busy)
             .on_close(closed)
             .child(
                 div()
@@ -993,10 +995,10 @@ pub fn open_pick_dialog(
             }
         };
         sized(dialog, Size::Lg)
+            .close_button(false)
             .title("Add skill")
             .overlay_closable(!busy)
             .keyboard(!busy)
-            .close_button(!busy)
             .on_close(closed)
             .child(
                 div()
