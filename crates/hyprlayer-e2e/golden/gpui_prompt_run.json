@@ -109,6 +109,17 @@
             ],
             "lines": 4
           }
+        },
+        {
+          "guard": "a repeat that lands in the dialog the first press opened asks nothing again",
+          "ok": true,
+          "evidence": {
+            "runs": [
+              5,
+              5
+            ],
+            "asking": "Hold"
+          }
         }
       ]
     },
@@ -119,7 +130,7 @@
           "guard": "mod+k opens the palette, and Shadow never runs",
           "ok": true,
           "evidence": {
-            "runs": 4,
+            "runs": 5,
             "messages": 4
           }
         },
@@ -128,7 +139,7 @@
           "ok": true,
           "evidence": {
             "dispatched": false,
-            "runs": 4
+            "runs": 5
           }
         }
       ]

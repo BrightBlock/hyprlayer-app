@@ -129,6 +129,12 @@ fn gpui_prompt_run() {
                 Some("mod+alt+j"),
             ),
             prompt("e2e-ping", "Ping", "Ping the session.", Some("mod+alt+u")),
+            prompt(
+                "e2e-hold",
+                "Hold",
+                "Look at {{input:what}}",
+                Some("mod+alt+y"),
+            ),
             prompt("e2e-shadow", "Shadow", "Never sent.", Some("mod+k")),
             prompt(
                 "e2e-claimed",
@@ -277,6 +283,25 @@ fn gpui_prompt_run() {
             && lines.len() == 4
             && lines.get(3) == Some(&status),
         json!({ "runs": [before, repeated, pressed], "lines": lines.len() }),
+    );
+    // An input prompt's first press moves focus into its dialog, where the repeats then land.
+    shell.key(&keymap::keystroke("mod+alt+y", mac()));
+    let (asking, d) = shell.wait(SETTLE, |d| {
+        prompts(d)["asking"]["name"] == "Hold" && painted(d, "prompt-args:run")
+    });
+    let asked = prompts(&d)["runs"].clone();
+    shell.key_held(&keymap::keystroke("mod+alt+y", mac()));
+    let d = shell.dump();
+    let (held, still) = (
+        prompts(&d)["runs"].clone(),
+        prompts(&d)["asking"]["name"].clone(),
+    );
+    shell.click("prompt-args:cancel");
+    shell.wait(SETTLE, |d| prompts(d)["asking"].is_null());
+    j.guard(
+        "a repeat that lands in the dialog the first press opened asks nothing again",
+        asking && held == asked && still == "Hold",
+        json!({ "runs": [asked, held], "asking": still }),
     );
 
     j.step("a shortcut a command owns runs the command, not the prompt");
