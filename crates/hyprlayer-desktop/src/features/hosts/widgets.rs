@@ -7,9 +7,13 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
+use gpui::{Entity, HighlightStyle, StyledText};
+use gpui_component::input::{Input, InputState};
 use gpui_component::spinner::Spinner;
+use gpui_component::FocusableExt as _;
 use gpui_component::Sizable as _;
 use hyprlayer_ui::dialog::Size;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -283,8 +287,9 @@ pub struct Modal {
     pub top: bool,
     pub seams: bool,
     pub title: Option<AnyElement>,
-    /// Shows the close button; Escape and the backdrop call it too.
+    /// Escape and the backdrop call it; `closable` also shows the close button.
     pub on_close: Option<OnClick>,
+    pub closable: bool,
     pub body: AnyElement,
     pub footer: Option<AnyElement>,
 }
@@ -292,7 +297,7 @@ pub struct Modal {
 /// `Dialog`: a backdrop and a panel, drawn above the shell. Input below it is occluded.
 pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
     let t = tokens(cx);
-    let header = m.title.is_some() || m.on_close.is_some();
+    let header = m.title.is_some() || m.closable;
     let close = m.on_close.map(std::rc::Rc::new);
     let mut panel = div()
         .id(SharedString::from(format!("{}-panel", m.id)))
@@ -327,7 +332,7 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
                     .text_color(t.ink)
                     .children(m.title),
             );
-        if let Some(close) = close.clone() {
+        if let Some(close) = close.clone().filter(|_| m.closable) {
             row = row.child(icon_button(
                 format!("{}-close", m.id),
                 Key::Close,
@@ -380,6 +385,45 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
             .child(panel),
     )
     .into_any_element()
+}
+
+/// One paragraph whose `(text, strong)` parts flow inline; strong parts take `strong`.
+pub fn rich(token: Type, base: Hsla, strong: Hsla, parts: &[(&str, bool)]) -> Div {
+    let mut text = String::new();
+    let mut highlights = Vec::new();
+    for (part, is_strong) in parts {
+        let start = text.len();
+        text.push_str(part);
+        if *is_strong {
+            highlights.push((
+                start..text.len(),
+                HighlightStyle {
+                    color: Some(strong),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    div()
+        .typed(token)
+        .text_color(base)
+        .child(StyledText::new(text).with_highlights(highlights))
+}
+
+/// `TextInput`: a destination field is monospace, and a refused value has a red border.
+pub fn field(input: &Entity<InputState>, mono: bool, invalid: bool, cx: &App) -> Input {
+    let t = tokens(cx);
+    let field = Input::new(input);
+    let field = if mono {
+        field.font_family(fonts::MONO)
+    } else {
+        field
+    };
+    if invalid {
+        field.border_color(t.bad.opacity(0.6)).focus_ring(false)
+    } else {
+        field
+    }
 }
 
 pub fn text(token: Type, color: Hsla, body: impl Into<SharedString>) -> Div {

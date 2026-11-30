@@ -285,7 +285,11 @@ impl Navigation {
         );
         tracked(
             "status-popover",
-            Self::panel(t).w(px(306.0)).p(px(6.0)).child(menu),
+            Self::panel(t)
+                .w(px(306.0))
+                .p(px(6.0))
+                .bottom(px(38.0))
+                .child(menu),
         )
         .into_any_element()
     }
@@ -431,6 +435,7 @@ impl Navigation {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .typed(Type::Ui)
                             .text_color(if toast.bad { t.bad_ink } else { t.ink })
                             .child(toast.message),

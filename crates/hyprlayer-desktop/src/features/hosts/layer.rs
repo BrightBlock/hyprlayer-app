@@ -8,7 +8,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::HostsFile;
 use hyprlayer_client::provision::HostServerState;
 use hyprlayer_client::ssh::{SshPrompt, SshPromptKind};
@@ -22,7 +22,8 @@ use serde_json::{json, Value};
 use super::domain::{self, host_name, sign_in_action, LinkState, NO_SERVER, SERVER_OUTDATED};
 use super::list::{local_servers, HostList};
 use super::widgets::{
-    badge, error_note, modal, remedy, spinner, text, work_status, Button, Modal, Tone, Variant,
+    badge, error_note, field, modal, remedy, rich, spinner, text, work_status, Button, Modal, Tone,
+    Variant,
 };
 use super::{Confirm, Hosts};
 
@@ -244,6 +245,7 @@ impl HostsLayer {
                 top: true,
                 seams: true,
                 title: Some(div().child("Hyprlayer server").into_any_element()),
+                closable: close.is_some(),
                 on_close: close,
                 body: body.into_any_element(),
                 footer: Some(footer.into_any_element()),
@@ -281,6 +283,7 @@ impl HostsLayer {
         div()
             .flex()
             .flex_col()
+            .items_start()
             .gap(px(12.0))
             .children(note.map(|n| text(Type::Body, t.ink_dim, n)))
             .map(|el| {
@@ -342,6 +345,7 @@ impl HostsLayer {
         div()
             .flex()
             .flex_col()
+            .items_start()
             .gap(px(12.0))
             .when(connected, |el| {
                 el.child(tracked(
@@ -389,6 +393,15 @@ impl HostsLayer {
             .map(|l| l.where_())
             .unwrap_or_else(|| "this machine".into());
         let para = |s: String| text(Type::Body, t.ink_dim, s).into_any_element();
+        let named = |before: &str, name: &str, after: &str| {
+            rich(
+                Type::Body,
+                t.ink_dim,
+                t.ink,
+                &[(before, false), (name, true), (after, false)],
+            )
+            .into_any_element()
+        };
         let (id, title, label, danger, body): (
             &'static str,
             String,
@@ -415,7 +428,7 @@ impl HostsLayer {
                     },
                 };
                 let live = link.as_ref().is_none_or(|l| l.state != LinkState::Failed);
-                let mut body = vec![para(format!("Hyprlayer will restart on {joining}."))];
+                let mut body = vec![named("Hyprlayer will restart on ", &joining, ".")];
                 if live {
                     body.push(para(format!(
                             "Agents and terminals on {where_} keep running — they live on the server, not in this window, and are still there when you switch back."
@@ -442,9 +455,11 @@ impl HostsLayer {
                         "Remove server?".into(),
                         "Remove",
                         true,
-                        vec![para(format!(
-                            "Hyprlayer forgets {name}. Nothing on it is stopped or deleted; adding it again brings its layout back."
-                        ))],
+                        vec![named(
+                            "Hyprlayer forgets ",
+                            &name,
+                            ". Nothing on it is stopped or deleted; adding it again brings its layout back.",
+                        )],
                     )
             }
             Confirm::Update | Confirm::BarUpdate => {
@@ -455,14 +470,16 @@ impl HostsLayer {
                     ("Restart the server?", "Restart server")
                 };
                 (
-                        "hosts-update-confirm",
-                        title.into(),
-                        label,
-                        true,
-                        vec![para(format!(
-                            "Every agent and terminal running on {where_} will stop. Hyprlayer reconnects once the updated server is up."
-                        ))],
-                    )
+                    "hosts-update-confirm",
+                    title.into(),
+                    label,
+                    true,
+                    vec![named(
+                        "Every agent and terminal running on ",
+                        &where_,
+                        " will stop. Hyprlayer reconnects once the updated server is up.",
+                    )],
+                )
             }
         };
         let error = match confirm {
@@ -546,6 +563,7 @@ impl HostsLayer {
                     )
                     .into_any_element(),
                 ),
+                closable: false,
                 on_close: Some(Box::new(move |_, _, cx| {
                     cancel.update(cx, |h, cx| {
                         h.confirm = None;
@@ -662,13 +680,12 @@ impl HostsLayer {
                     ))
                     .child(tracked(
                         "ssh-prompt-secret",
-                        div()
-                            .relative()
-                            .rounded(px(3.0))
-                            .when(prompt.retry, |el| {
-                                el.border_1().border_color(t.bad.opacity(0.6))
-                            })
-                            .child(Input::new(&secret.input)),
+                        div().relative().rounded(px(3.0)).child(field(
+                            &secret.input,
+                            false,
+                            prompt.retry,
+                            cx,
+                        )),
                     ))
                     .when(prompt.retry, |el| {
                         el.child(tracked(
@@ -693,24 +710,17 @@ impl HostsLayer {
                         .gap(px(10.0))
                         .child(tracked(
                             "ssh-prompt-message",
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_wrap()
-                                .typed(Type::Body)
-                                .text_color(t.ink_dim)
-                                .child("First connection to ")
-                                .child(
-                                    div().text_color(t.ink).child(
-                                        prompt
-                                            .key_host
-                                            .clone()
-                                            .unwrap_or_else(|| prompt.host.destination.clone()),
-                                    ),
-                                )
-                                .child(
-                                    ". Trust it only if this fingerprint matches that host's key.",
-                                ),
+                            rich(
+                                Type::Body,
+                                t.ink_dim,
+                                t.ink,
+                                &[
+                                    ("First connection to ", false),
+                                    (prompt.key_host.as_deref().unwrap_or(&prompt.host.destination), true),
+                                    (". Trust it only if this fingerprint matches that host's key.", false),
+                                ],
+                            )
+                            .relative(),
                         ))
                         .child(tracked(
                             "ssh-prompt-fingerprint",
@@ -722,16 +732,17 @@ impl HostsLayer {
                                 .border_1()
                                 .border_color(t.edge)
                                 .bg(t.panel_2)
-                                .typed(Type::Meta)
-                                .text_color(t.ink)
-                                .flex()
-                                .flex_wrap()
-                                .children(
-                                    prompt.key_type.clone().map(|k| {
-                                        div().text_color(t.ink_dim).child(format!("{k} "))
-                                    }),
-                                )
-                                .child(fingerprint.clone()),
+                                .child(
+                                    rich(
+                                        Type::Meta,
+                                        t.ink,
+                                        t.ink_dim,
+                                        &[
+                                            (&prompt.key_type.as_ref().map(|k| format!("{k} ")).unwrap_or_default(), true),
+                                            (fingerprint, false),
+                                        ],
+                                    ),
+                                ),
                         ))
                         .into_any_element(),
                     None => message(&prompt.message),
@@ -806,6 +817,7 @@ impl HostsLayer {
                             .font_weight(FontWeight::SEMIBOLD)
                             .into_any_element(),
                     ),
+                    closable: false,
                     on_close: None,
                     body,
                     footer: None,

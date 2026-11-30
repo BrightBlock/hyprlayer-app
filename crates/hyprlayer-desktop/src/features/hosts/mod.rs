@@ -82,6 +82,7 @@ pub struct Hosts {
     /// The prompt answered and waiting to leave the queue.
     pub answered: Option<String>,
     pub dialog_open: bool,
+    was_blocking: bool,
     pub menu_open: bool,
     pub confirm: Option<Confirm>,
     pub install: Install,
@@ -159,6 +160,7 @@ impl Hosts {
             prompts: Vec::new(),
             answered: None,
             dialog_open: false,
+            was_blocking: false,
             menu_open: false,
             confirm: None,
             install: Install::default(),
@@ -229,6 +231,12 @@ impl Hosts {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
+        // A blocking dialog opens on its own, so it reads this machine's other servers itself.
+        let blocking = self.blocking(cx);
+        if blocking && !self.was_blocking {
+            self.refresh_local_servers(cx);
+        }
+        self.was_blocking = blocking;
         let link = self.link(cx);
         let connected = link
             .as_ref()

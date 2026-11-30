@@ -11,7 +11,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::{Host, HostsFile};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::theme::tokens;
@@ -20,7 +20,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::domain::{self, to_host, validate_destination, validate_host_list, NO_SERVER};
-use super::widgets::{dot, icon_button, label, spinner, work_status};
+use super::widgets::{dot, field, icon_button, label, spinner, work_status};
 use super::Hosts;
 
 type Row = (String, String);
@@ -485,10 +485,19 @@ impl HostList {
             }
             Some(editor) => {
                 let error = errors.get(&i);
-                let field = |input: &Entity<InputState>| Input::new(input).small();
                 el = el
-                    .child(div().w(px(144.0)).flex_none().child(field(&editor.label)))
-                    .child(div().flex_1().min_w_0().child(field(&editor.destination)))
+                    .child(
+                        div()
+                            .w(px(144.0))
+                            .flex_none()
+                            .child(field(&editor.label, false, false, cx).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(field(&editor.destination, true, error.is_some(), cx).small()),
+                    )
                     .child(icon_button(
                         id("done"),
                         Key::Check,
@@ -636,82 +645,81 @@ impl Render for HostList {
                 }),
                 cx,
             ));
-        let adding = self.adding.as_ref().map(|editor| {
-            let field = |input: &Entity<InputState>| Input::new(input).small();
-            tracked(
-                "hosts-adding",
-                div()
-                    .relative()
-                    .p(px(6.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(t.edge)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(tracked(
-                                "hosts-add-label",
-                                div()
-                                    .relative()
-                                    .w(px(144.0))
-                                    .flex_none()
-                                    .child(field(&editor.label)),
-                            ))
-                            .child(tracked(
-                                "hosts-add-destination",
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(field(&editor.destination)),
-                            ))
-                            .child(icon_button(
-                                "hosts-add-cancel",
-                                Key::Close,
-                                false,
-                                true,
-                                Box::new({
-                                    let this = cx.entity();
-                                    move |_, _, cx| {
-                                        this.update(cx, |this, cx| {
-                                            this.adding = None;
-                                            cx.notify();
-                                        })
-                                    }
-                                }),
-                                cx,
-                            ))
-                            .child(icon_button(
-                                "hosts-add-confirm",
-                                Key::Add,
-                                false,
-                                can_add,
-                                Box::new({
-                                    let this = cx.entity();
-                                    move |_, window, cx| {
-                                        this.update(cx, |this, cx| this.confirm_add(window, cx))
-                                    }
-                                }),
-                                cx,
-                            )),
-                    )
-                    .children(add_error.map(|e| {
-                        tracked(
-                            "hosts-add-error",
+        let adding =
+            self.adding.as_ref().map(|editor| {
+                let invalid = add_error.is_some();
+                tracked(
+                    "hosts-adding",
+                    div()
+                        .relative()
+                        .p(px(6.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(t.edge)
+                        .child(
                             div()
-                                .relative()
-                                .mt(px(4.0))
-                                .pl(px(4.0))
-                                .typed(Type::Ui)
-                                .text_color(t.bad)
-                                .child(e),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(tracked(
+                                    "hosts-add-label",
+                                    div()
+                                        .relative()
+                                        .w(px(144.0))
+                                        .flex_none()
+                                        .child(field(&editor.label, false, false, cx).small()),
+                                ))
+                                .child(tracked(
+                                    "hosts-add-destination",
+                                    div().relative().flex_1().min_w_0().child(
+                                        field(&editor.destination, true, invalid, cx).small(),
+                                    ),
+                                ))
+                                .child(icon_button(
+                                    "hosts-add-cancel",
+                                    Key::Close,
+                                    false,
+                                    true,
+                                    Box::new({
+                                        let this = cx.entity();
+                                        move |_, _, cx| {
+                                            this.update(cx, |this, cx| {
+                                                this.adding = None;
+                                                cx.notify();
+                                            })
+                                        }
+                                    }),
+                                    cx,
+                                ))
+                                .child(icon_button(
+                                    "hosts-add-confirm",
+                                    Key::Add,
+                                    false,
+                                    can_add,
+                                    Box::new({
+                                        let this = cx.entity();
+                                        move |_, window, cx| {
+                                            this.update(cx, |this, cx| this.confirm_add(window, cx))
+                                        }
+                                    }),
+                                    cx,
+                                )),
                         )
-                    })),
-            )
-        });
+                        .children(add_error.map(|e| {
+                            tracked(
+                                "hosts-add-error",
+                                div()
+                                    .relative()
+                                    .mt(px(4.0))
+                                    .pl(px(4.0))
+                                    .typed(Type::Ui)
+                                    .text_color(t.bad)
+                                    .child(e),
+                            )
+                        })),
+                )
+            });
         let empty = draft.is_empty() && self.adding.is_none();
         div()
             .flex()

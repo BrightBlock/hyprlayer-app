@@ -8,8 +8,16 @@ use gpui::{px, AssetSource, Pixels, SharedString, Styled};
 use gpui_component::{Icon, IconName};
 
 /// Lucide glyphs the bundled subset lacks.
-const VENDORED: [(&str, &[u8]); 2] = [
+const VENDORED: [(&str, &[u8]); 4] = [
     ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
+    (
+        "icons/pen-line.svg",
+        include_bytes!("../assets/icons/pen-line.svg"),
+    ),
+    (
+        "icons/server.svg",
+        include_bytes!("../assets/icons/server.svg"),
+    ),
     ("icons/zap.svg", include_bytes!("../assets/icons/zap.svg")),
 ];
 
@@ -94,13 +102,15 @@ impl Key {
         match self {
             Self::Lock => Some("icons/lock.svg"),
             Self::Prompt => Some("icons/zap.svg"),
+            Self::Edit => Some("icons/pen-line.svg"),
+            Self::Server => Some("icons/server.svg"),
             _ => None,
         }
     }
 
     fn glyph(self) -> IconName {
         match self {
-            Self::Lock | Self::Prompt => IconName::Info,
+            Self::Lock | Self::Prompt | Self::Edit | Self::Server => IconName::Info,
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
             Self::Archive => IconName::Inbox,
@@ -115,8 +125,6 @@ impl Key {
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
             Self::Doc => IconName::FileText,
-            // The bundled subset has no pen; `edit` opens a check's settings.
-            Self::Edit => IconName::Settings2,
             Self::Folder => IconName::Folder,
             // No target glyph either; a goal loops until its checks pass.
             Self::Goal => IconName::RefreshCw,
@@ -125,13 +133,12 @@ impl Key {
             Self::Lead => IconName::CircleUser,
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
-            Self::More => IconName::Ellipsis,
+            Self::More => IconName::EllipsisVertical,
             Self::Pin => IconName::Star,
             Self::Restore => IconName::Undo2,
             Self::Retry => IconName::RotateCw,
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
-            Self::Server => IconName::HardDrive,
             Self::Settings => IconName::Settings,
             Self::Star => IconName::Star,
             Self::Sidebar => IconName::PanelLeft,

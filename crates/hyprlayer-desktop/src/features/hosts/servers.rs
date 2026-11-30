@@ -22,7 +22,8 @@ use super::domain::{
     LinkState, RowState, ServerRow, HOST_KEY_CHANGED, NO_SERVER,
 };
 use super::widgets::{
-    card, dot, error_note, icon_button, label, remedy, spinner, text, work_status, Button, Variant,
+    card, dot, error_note, field, icon_button, label, remedy, spinner, text, work_status, Button,
+    Variant,
 };
 use super::Hosts;
 
@@ -471,7 +472,7 @@ impl ServersPage {
                         .child(tracked(
                             "server-edit-destination",
                             div().relative().flex_1().min_w_0().child(
-                                Input::new(&fields.destination)
+                                field(&fields.destination, true, problem.is_some(), cx)
                                     .small()
                                     .disabled(row.is_default),
                             ),
@@ -546,6 +547,7 @@ impl Render for ServersPage {
             .collect();
         let save_error = h.save_error.clone();
         let add_problem = self.add_problem(cx);
+        let add_invalid = add_problem.is_some();
         let can_add = !self.add.values(cx).0.trim().is_empty() && add_problem.is_none();
         let add_card = card(cx)
             .child(
@@ -574,11 +576,12 @@ impl Render for ServersPage {
                             .gap(px(8.0))
                             .child(tracked(
                                 "servers-add-destination",
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.add.destination)),
+                                div().relative().flex_1().min_w_0().child(field(
+                                    &self.add.destination,
+                                    true,
+                                    add_invalid,
+                                    cx,
+                                )),
                             ))
                             .child(tracked(
                                 "servers-add-label",
