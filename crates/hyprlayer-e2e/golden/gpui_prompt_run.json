@@ -50,21 +50,64 @@
       ]
     },
     {
+      "step": "a shortcut pressed right after the start sends into that session, not a new one",
+      "guards": [
+        {
+          "guard": "the session's second user message is Ping's text, and there is still one session and one tab",
+          "ok": true,
+          "evidence": {
+            "last": {
+              "title": "Ping",
+              "outcome": "sent"
+            },
+            "lines": [
+              "Review parser on $BRANCH",
+              "Ping the session."
+            ],
+            "tabs": [
+              [
+                "Review module: parser",
+                "$SESSION"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "the prompt's own shortcut sends into the focused live session",
       "guards": [
         {
           "guard": "the session's next user message is the resolved text, and no second session starts",
           "ok": true,
           "evidence": {
-            "runsBefore": 1,
+            "runsBefore": 2,
             "last": {
               "title": "Status",
               "outcome": "sent"
             },
             "lines": [
               "Review parser on $BRANCH",
+              "Ping the session.",
               "Summarize the state of $BRANCH."
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a held shortcut runs its prompt once, and the next press runs it again",
+      "guards": [
+        {
+          "guard": "the OS's repeat runs nothing, and a fresh press sends Status again",
+          "ok": true,
+          "evidence": {
+            "runs": [
+              3,
+              3,
+              4
+            ],
+            "lines": 4
           }
         }
       ]
@@ -76,8 +119,16 @@
           "guard": "mod+k opens the palette, and Shadow never runs",
           "ok": true,
           "evidence": {
-            "runs": 2,
-            "messages": 2
+            "runs": 4,
+            "messages": 4
+          }
+        },
+        {
+          "guard": "mod+alt+o, which an override gives Close Pane, dispatches nothing and Claimed never runs",
+          "ok": true,
+          "evidence": {
+            "dispatched": false,
+            "runs": 4
           }
         }
       ]

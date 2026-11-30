@@ -1,6 +1,7 @@
 //! Running prompts against `goal_stub`'s claude: from the palette with an `{{input}}`, which starts
-//! one general session in the empty agent tab, then by the prompt's own shortcut, which sends into
-//! that live session; a shortcut a command owns runs the command instead. Needs `--features gpui`.
+//! one general session in the empty agent tab, then by a prompt's own shortcut, which sends into
+//! that session even right after its start. A held key runs its prompt once; a shortcut a command
+//! owns, by default or by override, runs no prompt. Needs `--features gpui`.
 #![cfg(unix)] // windows: its stub agent is a #!/bin/sh script
 
 use std::time::{Duration, Instant};
@@ -127,8 +128,19 @@ fn gpui_prompt_run() {
                 "Summarize the state of {{branch}}.",
                 Some("mod+alt+j"),
             ),
+            prompt("e2e-ping", "Ping", "Ping the session.", Some("mod+alt+u")),
             prompt("e2e-shadow", "Shadow", "Never sent.", Some("mod+k")),
+            prompt(
+                "e2e-claimed",
+                "Claimed",
+                "Never sent either.",
+                Some("mod+alt+o"),
+            ),
         ];
+        settings
+            .keybindings
+            .overrides
+            .insert("pane.close".into(), Some("mod+alt+o".into()));
         j.call(&client, Request::SetAppSettings { settings })
             .await
             .expect("set_app_settings");
@@ -181,19 +193,22 @@ fn gpui_prompt_run() {
     let (started, d) = shell.wait(START, |d| {
         prompts(d)["last"]["outcome"] == "started" && !session_tabs(d).is_empty()
     });
-    let sessions = sessions_in(&io, &client, &ws);
-    let session = sessions
-        .first()
-        .map(|(id, _)| id.clone())
-        .unwrap_or_default();
-    j.alias(&session, "$SESSION");
+    // Ping has no variables, so it decides at once: mid-launch, before the desktop lists the session.
+    shell.key(&keymap::keystroke("mod+alt+u", mac()));
     let tabs = session_tabs(&d);
+    let session = tabs.first().map(|(_, key)| key.clone()).unwrap_or_default();
+    j.alias(&session, "$SESSION");
+    let sessions = poll(START, || {
+        let listed = sessions_in(&io, &client, &ws);
+        (!listed.is_empty()).then_some(listed)
+    })
+    .unwrap_or_default();
     let first = poll(SETTLE, || user_lines(&sandbox, &session).into_iter().next());
     j.guard(
         "one general session reads the resolved text, and the empty agent tab now shows it",
         started
             && sessions.len() == 1
-            && sessions[0].1 == Stage::General
+            && sessions[0] == (session.clone(), Stage::General)
             && tabs == vec![("Review module: parser".to_string(), session.clone())]
             && first.as_deref() == Some(format!("Review parser on {branch}").as_str())
             && prompts(&d)["asking"].is_null(),
@@ -205,17 +220,9 @@ fn gpui_prompt_run() {
         }),
     );
 
-    j.step("the prompt's own shortcut sends into the focused live session");
-    let runs = prompts(&d)["runs"].clone();
-    // The run reads the desktop's session list, so the chord waits for it, not the server's.
-    let (live, _) = shell.wait(SETTLE, |d| {
-        d["lists"]["sessions"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|r| r["key"] == session.as_str()))
-    });
-    shell.key(&keymap::keystroke("mod+alt+j", mac()));
-    let (sent, d) = shell.wait(START, |d| {
-        prompts(d)["last"]["outcome"] == "sent" && prompts(d)["last"]["title"] == "Status"
+    j.step("a shortcut pressed right after the start sends into that session, not a new one");
+    let (pinged, d) = shell.wait(START, |d| {
+        prompts(d)["last"]["outcome"] == "sent" && prompts(d)["last"]["title"] == "Ping"
     });
     let lines = poll(SETTLE, || {
         let lines = user_lines(&sandbox, &session);
@@ -224,17 +231,52 @@ fn gpui_prompt_run() {
     .unwrap_or_default();
     let after = sessions_in(&io, &client, &ws);
     j.guard(
-        "the session's next user message is the resolved text, and no second session starts",
-        live && sent
-            && lines.get(1).map(String::as_str)
-                == Some(format!("Summarize the state of {branch}.").as_str())
+        "the session's second user message is Ping's text, and there is still one session and one tab",
+        pinged
+            && lines.get(1).map(String::as_str) == Some("Ping the session.")
             && after.len() == 1
             && session_tabs(&d).len() == 1,
+        json!({ "last": prompts(&d)["last"], "lines": lines, "tabs": session_tabs(&d) }),
+    );
+
+    j.step("the prompt's own shortcut sends into the focused live session");
+    let runs = prompts(&d)["runs"].clone();
+    shell.key(&keymap::keystroke("mod+alt+j", mac()));
+    let (sent, d) = shell.wait(START, |d| {
+        prompts(d)["last"]["outcome"] == "sent" && prompts(d)["last"]["title"] == "Status"
+    });
+    let status = format!("Summarize the state of {branch}.");
+    let lines = poll(SETTLE, || {
+        let lines = user_lines(&sandbox, &session);
+        (lines.len() >= 3).then_some(lines)
+    })
+    .unwrap_or_default();
+    let after = sessions_in(&io, &client, &ws);
+    j.guard(
+        "the session's next user message is the resolved text, and no second session starts",
+        sent && lines.get(2) == Some(&status) && after.len() == 1 && session_tabs(&d).len() == 1,
         json!({
             "runsBefore": runs,
             "last": prompts(&d)["last"],
             "lines": lines,
         }),
+    );
+
+    j.step("a held shortcut runs its prompt once, and the next press runs it again");
+    let before = prompts(&shell.dump())["runs"].clone();
+    shell.key_held(&keymap::keystroke("mod+alt+j", mac()));
+    let repeated = prompts(&shell.dump())["runs"].clone();
+    shell.key(&keymap::keystroke("mod+alt+j", mac()));
+    let pressed = prompts(&shell.dump())["runs"].clone();
+    shell.wait(START, |_| user_lines(&sandbox, &session).len() >= 4);
+    let lines = user_lines(&sandbox, &session);
+    j.guard(
+        "the OS's repeat runs nothing, and a fresh press sends Status again",
+        repeated == before
+            && pressed.as_u64() == before.as_u64().map(|n| n + 1)
+            && lines.len() == 4
+            && lines.get(3) == Some(&status),
+        json!({ "runs": [before, repeated, pressed], "lines": lines.len() }),
     );
 
     j.step("a shortcut a command owns runs the command, not the prompt");
@@ -244,11 +286,19 @@ fn gpui_prompt_run() {
     let unchanged = prompts(&d)["runs"] == before;
     shell.key("escape");
     shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+    // This client binds no override, so the keystroke reaches the prompt chords unclaimed.
+    let dispatched = shell.key(&keymap::keystroke("mod+alt+o", mac()));
+    let claimed = prompts(&shell.dump())["runs"].clone();
     let still = user_lines(&sandbox, &session).len();
     j.guard(
         "mod+k opens the palette, and Shadow never runs",
-        palette && unchanged && still == 2,
+        palette && unchanged && still == 4,
         json!({ "runs": prompts(&d)["runs"], "messages": still }),
+    );
+    j.guard(
+        "mod+alt+o, which an override gives Close Pane, dispatches nothing and Claimed never runs",
+        !dispatched && claimed == before,
+        json!({ "dispatched": dispatched, "runs": claimed }),
     );
 
     shell.quit();

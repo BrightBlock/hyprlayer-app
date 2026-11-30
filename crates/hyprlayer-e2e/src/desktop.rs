@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, Window, WindowHandle,
+    AppContext as _, Context, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, Window,
+    WindowHandle,
 };
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
@@ -113,15 +114,7 @@ impl Shell {
 
     /// A keystroke in GPUI's syntax; whether a binding handled it.
     pub fn key(&mut self, keystroke: &str) -> bool {
-        let key = Keystroke::parse_with_os(
-            keystroke,
-            if mac() {
-                gpui::OperatingSystem::Mac
-            } else {
-                gpui::OperatingSystem::Linux
-            },
-        )
-        .expect("a keystroke");
+        let key = parse(keystroke);
         let handled = self
             .cx
             .update_window(self.window.into(), |_, window, cx| {
@@ -130,6 +123,20 @@ impl Shell {
             .unwrap_or(false);
         self.cx.run_until_parked();
         handled
+    }
+
+    /// `key` as the OS repeats it while the key stays down.
+    pub fn key_held(&mut self, keystroke: &str) {
+        let keystroke = parse(keystroke).with_simulated_ime();
+        let held = PlatformInput::KeyDown(KeyDownEvent {
+            keystroke,
+            is_held: true,
+            prefer_character_input: false,
+        });
+        let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+            window.dispatch_event(held, cx)
+        });
+        self.cx.run_until_parked();
     }
 
     /// A `commands.ts` command's default chord on this platform.
@@ -228,6 +235,15 @@ impl Shell {
     pub fn quit(self) {
         self.cx.update(|cx| cx.quit());
     }
+}
+
+fn parse(keystroke: &str) -> Keystroke {
+    let os = if mac() {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    Keystroke::parse_with_os(keystroke, os).expect("a keystroke")
 }
 
 pub fn painted(dump: &Value, id: &str) -> bool {
