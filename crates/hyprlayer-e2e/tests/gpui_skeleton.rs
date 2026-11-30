@@ -25,8 +25,6 @@ const SETTLE: Duration = Duration::from_secs(30);
 /// Past the server's 256-frame queue plus a Linux socket buffer (~208 KiB) of ~150-byte events.
 const FLOOD_EVENTS: usize = 4000;
 const FLOOD_WORKERS: usize = 16;
-/// Past the pacer's 1, 2 and 5 s retries, so its next one is 15 s away.
-const PAST_PACED: Duration = Duration::from_secs(10);
 
 /// Forwards each desktop connection to the server's socket; `stalled` stops the server's half.
 struct Proxy {
@@ -308,38 +306,41 @@ fn gpui_skeleton() {
     j.step("Retry on the notice reconnects without waiting for the pacer");
     let connects = count(&dump, "connects");
     let killed = kill(&io, &mut server);
+    // An attempt in flight would make the click a no-op, so wait for the pacer's to fail.
     let (recovering, _) = wait(&mut cx, &desktop, SETTLE, |d| {
-        state(d) == "lost" && painted(d, "recovery-retry")
+        state(d) == "lost" && painted(d, "recovery-retry") && d["attempting"] == json!(false)
     });
-    let lost_at = Instant::now();
-    // Pumped, not slept: a paced retry queued meanwhile would otherwise fire after the restart.
-    wait(&mut cx, &desktop, PAST_PACED, |_| false);
+    // No pumping from here to the click, so no paced retry can run before it.
     drop(server);
     let server = io.handle().block_on(Server::start(&sandbox));
     let retry = cx.read(|cx| Tracker::find(cx, "recovery-retry"));
-    let clicked = retry.is_some_and(|bounds| {
+    let attempting =
+        |desktop: &Desktop, cx: &gpui::App| desktop.dump(cx)["attempting"] == json!(true);
+    let started = retry.and_then(|bounds| {
         window
-            .update(&mut cx, |_, window, cx| {
-                drive::click(window, bounds.center(), cx)
+            .update(&mut cx, |desktop, window, cx| {
+                let before = attempting(desktop, cx);
+                drive::click(window, bounds.center(), cx);
+                !before && attempting(desktop, cx)
             })
-            .is_ok()
+            .ok()
     });
-    let (back, dump) = wait(&mut cx, &desktop, Duration::from_secs(5), |d| {
+    let (back, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         state(d) == "connected" && count(d, "connects") > connects
     });
-    let paced_retry_due = Duration::from_secs(1 + 2 + 5 + 15);
-    j.note(
-        "retry",
-        json!({ "seconds_after_drop": lost_at.elapsed().as_secs_f64() }),
-    );
     j.guard(
         "the notice shows Retry while the server is down",
-        killed && recovering && clicked,
+        killed && recovering && started.is_some(),
         json!({}),
     );
     j.guard(
-        "the click reconnects, before the next paced retry was due",
-        back && lost_at.elapsed() < paced_retry_due,
+        "the click starts an attempt itself, in the same turn",
+        started == Some(true),
+        json!({}),
+    );
+    j.guard(
+        "and reconnects",
+        back,
         json!({ "connection": dump["connection"] }),
     );
 
