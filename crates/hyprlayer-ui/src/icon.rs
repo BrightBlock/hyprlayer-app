@@ -1,8 +1,9 @@
 //! Semantic icon keys and size tiers (ADR-0006 "Icons"); keys and glyphs follow `Icon.tsx`.
-//! Only gpui-component's bundled Lucide subset is embedded, so a new key must name one of those.
+//! A glyph gpui-component's bundled Lucide subset lacks is an SVG in `assets/glyph/`, copied
+//! from Tauri's lucide-react or `BrandMark.tsx` and served by `art::Assets`.
 
-use gpui::{px, Pixels, Styled};
-use gpui_component::{Icon, IconName};
+use gpui::{px, Pixels, SharedString, Styled};
+use gpui_component::{Icon, IconName, IconNamed};
 
 pub use gpui_kit_assets::Assets;
 
@@ -19,6 +20,9 @@ pub enum Key {
     Check,
     ChevronDown,
     ChevronRight,
+    CirclePlus,
+    /// Vendor mark from `BrandMark.tsx`, filled.
+    Claude,
     Close,
     Console,
     Copy,
@@ -35,6 +39,8 @@ pub enum Key {
     Library,
     Loading,
     More,
+    /// Vendor mark from `BrandMark.tsx` (Codex), stroked.
+    OpenAi,
     Pin,
     Restore,
     Retry,
@@ -44,6 +50,7 @@ pub enum Key {
     Settings,
     Sidebar,
     Stop,
+    Tool,
     Warning,
 }
 
@@ -68,54 +75,87 @@ impl Size {
     }
 }
 
+const LAMBDA: &str = "glyph/lambda.svg";
+const HISTORY: &str = "glyph/history.svg";
+const WRENCH: &str = "glyph/wrench.svg";
+const CIRCLE_PLUS: &str = "glyph/circle-plus.svg";
+const CLAUDE: &str = "glyph/claude.svg";
+const OPENAI: &str = "glyph/openai.svg";
+
+pub(crate) const GLYPHS: &[(&str, &[u8])] = &[
+    (LAMBDA, include_bytes!("../assets/glyph/lambda.svg")),
+    (HISTORY, include_bytes!("../assets/glyph/history.svg")),
+    (WRENCH, include_bytes!("../assets/glyph/wrench.svg")),
+    (
+        CIRCLE_PLUS,
+        include_bytes!("../assets/glyph/circle-plus.svg"),
+    ),
+    (CLAUDE, include_bytes!("../assets/glyph/claude.svg")),
+    (OPENAI, include_bytes!("../assets/glyph/openai.svg")),
+];
+
+enum Glyph {
+    Kit(IconName),
+    Asset(&'static str),
+}
+
 impl Key {
-    fn glyph(self) -> IconName {
+    fn glyph(self) -> Glyph {
+        use Glyph::{Asset, Kit};
         match self {
-            Self::Add => IconName::Plus,
-            Self::Agents => IconName::Bot,
-            Self::Archive => IconName::Inbox,
-            Self::ArrowDown => IconName::ArrowDown,
-            Self::ArrowLeft => IconName::ArrowLeft,
-            Self::ArrowRight => IconName::ArrowRight,
-            Self::ArrowUp => IconName::ArrowUp,
-            Self::Branch => IconName::Network,
-            Self::Check => IconName::Check,
-            Self::ChevronDown => IconName::ChevronDown,
-            Self::ChevronRight => IconName::ChevronRight,
-            Self::Close => IconName::Close,
-            Self::Console => IconName::SquareTerminal,
-            Self::Copy => IconName::Copy,
-            Self::Delete => IconName::Delete,
-            Self::Doc => IconName::FileText,
+            Self::Add => Kit(IconName::Plus),
+            Self::Agents => Kit(IconName::Bot),
+            Self::Archive => Kit(IconName::Inbox),
+            Self::ArrowDown => Kit(IconName::ArrowDown),
+            Self::ArrowLeft => Kit(IconName::ArrowLeft),
+            Self::ArrowRight => Kit(IconName::ArrowRight),
+            Self::ArrowUp => Kit(IconName::ArrowUp),
+            Self::Branch => Kit(IconName::Network),
+            Self::Check => Kit(IconName::Check),
+            Self::ChevronDown => Kit(IconName::ChevronDown),
+            Self::ChevronRight => Kit(IconName::ChevronRight),
+            Self::CirclePlus => Asset(CIRCLE_PLUS),
+            Self::Claude => Asset(CLAUDE),
+            Self::Close => Kit(IconName::Close),
+            Self::Console => Kit(IconName::SquareTerminal),
+            Self::Copy => Kit(IconName::Copy),
+            Self::Delete => Kit(IconName::Delete),
+            Self::Doc => Kit(IconName::FileText),
             // The bundled subset has no pen; `edit` opens a check's settings.
-            Self::Edit => IconName::Settings2,
-            Self::Folder => IconName::Folder,
-            Self::Github => IconName::Github,
+            Self::Edit => Kit(IconName::Settings2),
+            Self::Folder => Kit(IconName::Folder),
+            Self::Github => Kit(IconName::Github),
             // No target glyph either; a goal loops until its checks pass.
-            Self::Goal => IconName::RefreshCw,
-            // No history glyph in the subset; undo is the closest turn-back arrow.
-            Self::History => IconName::Undo,
-            Self::Home => IconName::LayoutDashboard,
-            Self::Info => IconName::Info,
-            Self::Lead => IconName::CircleUser,
-            Self::Library => IconName::BookOpen,
-            Self::Loading => IconName::LoaderCircle,
-            Self::More => IconName::Ellipsis,
-            Self::Pin => IconName::Star,
-            Self::Restore => IconName::Undo2,
-            Self::Retry => IconName::RotateCw,
-            Self::Run => IconName::Play,
-            Self::Search => IconName::Search,
-            Self::Server => IconName::HardDrive,
-            Self::Settings => IconName::Settings,
-            Self::Sidebar => IconName::PanelLeft,
-            Self::Stop => IconName::Square,
-            Self::Warning => IconName::TriangleAlert,
+            Self::Goal => Kit(IconName::RefreshCw),
+            Self::History => Asset(HISTORY),
+            Self::Home => Kit(IconName::LayoutDashboard),
+            Self::Info => Kit(IconName::Info),
+            Self::Lead => Asset(LAMBDA),
+            Self::Library => Kit(IconName::BookOpen),
+            Self::Loading => Kit(IconName::LoaderCircle),
+            Self::More => Kit(IconName::Ellipsis),
+            Self::OpenAi => Asset(OPENAI),
+            Self::Pin => Kit(IconName::Star),
+            Self::Restore => Kit(IconName::Undo2),
+            Self::Retry => Kit(IconName::RotateCw),
+            Self::Run => Kit(IconName::Play),
+            Self::Search => Kit(IconName::Search),
+            Self::Server => Kit(IconName::HardDrive),
+            Self::Settings => Kit(IconName::Settings),
+            Self::Sidebar => Kit(IconName::PanelLeft),
+            Self::Stop => Kit(IconName::Square),
+            Self::Tool => Asset(WRENCH),
+            Self::Warning => Kit(IconName::TriangleAlert),
         }
     }
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
-    Icon::new(key.glyph()).size(size.px())
+    Icon::default()
+        .path(match key.glyph() {
+            Glyph::Kit(name) => name.path(),
+            Glyph::Asset(path) => SharedString::from(path),
+        })
+        .size(size.px())
 }

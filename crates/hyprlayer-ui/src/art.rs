@@ -1,4 +1,5 @@
-//! The blank-state art, the Hyprlayer mark and the tour's caret, served beside the icons.
+//! The blank-state art, the Hyprlayer mark, the tour's caret and `icon`'s own glyphs, served
+//! beside the bundled icons.
 
 use std::borrow::Cow;
 
@@ -42,7 +43,11 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        match FILES.iter().find(|(p, _)| *p == path) {
+        match FILES
+            .iter()
+            .chain(crate::icon::GLYPHS)
+            .find(|(p, _)| *p == path)
+        {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
             None => crate::icon::Assets.load(path),
         }
@@ -53,6 +58,7 @@ impl AssetSource for Assets {
         paths.extend(
             FILES
                 .iter()
+                .chain(crate::icon::GLYPHS)
                 .filter(|(p, _)| p.starts_with(path))
                 .map(|(p, _)| SharedString::from(*p)),
         );
