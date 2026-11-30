@@ -764,12 +764,20 @@ fn relaunch(
 ) -> bool {
     use hyprlayer_core::Stage;
 
+    let earlier: Vec<String> = io
+        .handle()
+        .block_on(client.list_sessions(ws.to_string()))
+        .expect("list_sessions")
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    // The general sessions this step started.
     let general = || {
         io.handle()
             .block_on(client.list_sessions(ws.to_string()))
             .expect("list_sessions")
             .into_iter()
-            .filter(|s| s.stage == Stage::General)
+            .filter(|s| s.stage == Stage::General && !earlier.contains(&s.id))
             .collect::<Vec<_>>()
     };
     to_review(shell);
@@ -784,9 +792,8 @@ fn relaunch(
         .find(|s| s.stage == Stage::Implement)
         .map(|s| s.id)
         .unwrap_or_default();
-    io.handle()
-        .block_on(client.kill_session(implement.clone()))
-        .expect("kill_session");
+    // Not live already when round 3 missed it.
+    let _ = io.handle().block_on(client.kill_session(implement.clone()));
     let (ended, _) = shell.wait(SETTLE, |d| {
         d["lists"]["sessions"]
             .as_array()
