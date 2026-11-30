@@ -14,6 +14,7 @@ gpui_kit_assets::icon_assets!(
         ArrowUpRight,
         Braces,
         Download,
+        FolderOpen,
         GitCommitHorizontal,
         GitPullRequest,
         Import,
@@ -95,6 +96,7 @@ pub enum Key {
     Download,
     Ship,
     Tool,
+    FolderOpen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +172,7 @@ impl Key {
             Self::Download => IconName::Download,
             Self::Ship => IconName::Rocket,
             Self::Tool => IconName::Wrench,
+            Self::FolderOpen => IconName::FolderOpen,
         }
     }
 
