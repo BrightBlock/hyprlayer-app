@@ -41,6 +41,7 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// `changed.txt` there when `dirty`).
 /// `--stub-trust` first shows claude 2.1.332's folder-trust prompt, firing no hook: "No, exit" is
 /// highlighted, ↓/↑ move, and Enter confirms, logging `trust` and going on, or `no` and exiting.
+/// `--stub-trust-again` shows it once more after the first "Yes", back on "No", as a live run did.
 /// Without `--stub-tui` it paints claude's empty input box at launch and after each line, a
 /// permission or question prompt after `ask` or `question` (a lone Esc cancels it with no hook, as
 /// claude 2.1.332 does), the `/model` picker after `picker`, and
@@ -68,7 +69,7 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 pub const PTY_CLAUDE: &str = r#"#!/bin/sh
 base="$(dirname "$0")/../agent-control"
 sid=""; settings=""; mcp=""; prev=""
-tui=""; dialog=""; ignore_allow=""; silent=""; narrow=""; v330=""; trust=""
+tui=""; dialog=""; ignore_allow=""; silent=""; narrow=""; v330=""; trust=""; again=""
 for a in "$@"; do
   case "$prev" in
     --session-id|--resume) sid="$a" ;;
@@ -83,6 +84,7 @@ for a in "$@"; do
     --stub-narrow) narrow=1 ;;
     --stub-330) v330=1 ;;
     --stub-trust) trust=1 ;;
+    --stub-trust-again) again=1 ;;
   esac
   prev="$a"
 done
@@ -234,7 +236,11 @@ if [ -n "$trust" ]; then
         case "$seq" in "[B") yes=1 ;; "[A") yes="" ;; esac
         trust_screen ;;
       "$cr"|"$lf")
-        if [ -n "$yes" ]; then printf 'trust\n' >> "$dir/stdin.log"; break; fi
+        if [ -n "$yes" ]; then
+          printf 'trust\n' >> "$dir/stdin.log"
+          [ -n "$again" ] || break
+          again=""; yes=""; trust_screen; continue
+        fi
         printf 'no\n' >> "$dir/stdin.log"; exit 0 ;;
     esac
   done

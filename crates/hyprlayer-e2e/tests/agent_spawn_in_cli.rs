@@ -195,7 +195,14 @@ async fn agent_spawn_in_cli() {
         json!({ "started": started, "exited": exited, "shelvedListed": listed.contains(&shelved), "reviewerListed": listed.contains(&terminal), "leadLive": lead_live }),
     );
     j.step("a spawn into a worktree hyprlayer made gets past claude's folder-trust prompt");
-    set_engine(&mut j, &c, "claude-code", &pty_claude, &["--stub-trust"]).await;
+    set_engine(
+        &mut j,
+        &c,
+        "claude-code",
+        &pty_claude,
+        &["--stub-trust", "--stub-trust-again"],
+    )
+    .await;
     let trusted = terminal_of(
         &mcp.call(
             "spawn_agent",
@@ -212,14 +219,14 @@ async fn agent_spawn_in_cli() {
         .await,
     );
     let stdin = launch_log(&sandbox, &trusted).join("stdin.log");
-    let mut expected = vec!["trust".to_string()];
+    let mut expected = vec!["trust".to_string(), "trust".to_string()];
     expected.extend(delivered(&format!("E2E_OWNED\n\n{header}\n\n{note}")));
     let typed = eventually(IO, || lines(&stdin) == expected).await;
     let pending = mcp.call("wake_when", json!({})).await;
     let never_asked = tool_text(&pending).contains(&asked);
     mcp.call("wake_when", json!({ "cancel": asked })).await;
     j.guard(
-        "hyprlayer answers yes for its own worktree without ever showing the agent as needing you, then the prompt arrives",
+        "hyprlayer answers yes for its own worktree, again when the prompt comes back, without ever showing the agent as needing you, then the prompt arrives",
         typed && never_asked,
         json!({ "typed": lines(&stdin).first(), "neverAsked": never_asked }),
     );
@@ -233,6 +240,7 @@ async fn agent_spawn_in_cli() {
     j.step(
         "a spawn into a folder hyprlayer didn't make waits on the person, then sends its prompt",
     );
+    set_engine(&mut j, &c, "claude-code", &pty_claude, &["--stub-trust"]).await;
     let main = j
         .call(
             &c,
