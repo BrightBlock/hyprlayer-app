@@ -8,25 +8,31 @@ use std::sync::Arc;
 use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter,
-    Image, ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    div, px, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Div,
+    Entity, EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
     Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
 };
+use gpui_component::popover::Popover;
+use gpui_component::tooltip::Tooltip;
+use gpui_component::Selectable;
 use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::session::transcript::{is_terminal, Attachment, AttachmentKind};
+use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
-use hyprlayer_models::Workstream;
+use hyprlayer_models::{GoalSource, Stage, Workstream};
 use hyprlayer_proto::WireError;
+use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::popover::popover;
+use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
@@ -36,10 +42,12 @@ use super::drafts::{self, Drafts};
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
 use super::store;
+use super::store::SessionEntry;
 use super::sync::{SyncPhase, SyncState};
 use super::tools::base_name;
 use super::transcript::attachments;
 use crate::connection::Connection;
+use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 use crate::io::Io;
 
 const FILE_LIMIT: u32 = 20;
@@ -48,9 +56,152 @@ const IMAGE_EXTENSIONS: [&str; 12] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "heif", "tiff", "tif", "avif",
 ];
 
+/// `MODE_STAGES`: what an unstarted tab can launch as.
+const MODES: [Stage; 5] = [
+    Stage::General,
+    Stage::Research,
+    Stage::Plan,
+    Stage::Implement,
+    Stage::Validate,
+];
+
+fn mode_icon(stage: Stage) -> Key {
+    match stage {
+        Stage::Research => Key::Search,
+        Stage::Plan => Key::Tasks,
+        Stage::Implement => Key::Code,
+        Stage::Validate => Key::Validate,
+        _ => Key::Chat,
+    }
+}
+
+/// `MODE_STYLES[stage].badge`: (background, ink).
+fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
+    let tone = match stage {
+        Stage::Research => Some(t.stages.research),
+        Stage::Plan => Some(t.stages.plan),
+        Stage::Implement => Some(t.stages.implement),
+        Stage::Validate => Some(t.stages.validate),
+        _ => None,
+    };
+    tone.map_or((t.edge.opacity(0.6), t.ink_dim), |c| (c.opacity(0.1), c))
+}
+
+/// A tile a `Popover` opens from; its open state is the composer's, not the tile's.
+#[derive(IntoElement)]
+struct MenuTile(Stateful<Div>, bool);
+
+impl Selectable for MenuTile {
+    fn selected(mut self, selected: bool) -> Self {
+        self.1 = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.1
+    }
+}
+
+impl RenderOnce for MenuTile {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.0
+    }
+}
+
+/// `OptionMenuList`: the current option is ink with a check, not a highlight.
+fn menu_rows(
+    which: Popup,
+    stage: Stage,
+    weak: &WeakEntity<Composer>,
+    cx: &App,
+) -> Vec<gpui::AnyElement> {
+    let t = tokens(cx);
+    let row = |id: String, key: Key, label: &'static str, tone: Hsla, current: bool| {
+        tracked(
+            id.clone(),
+            div()
+                .id(SharedString::from(id))
+                .relative()
+                .h(px(30.))
+                .rounded(px(3.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .cursor_pointer()
+                .text_color(if current { t.ink } else { t.ink_dim })
+                .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                .child(div().text_color(tone).child(icon(key, Size::Sm)))
+                .child(label)
+                .when(current, |el| {
+                    el.child(
+                        div()
+                            .ml_auto()
+                            .text_color(t.ink)
+                            .child(icon(Key::Check, Size::Sm)),
+                    )
+                }),
+        )
+    };
+    match which {
+        Popup::None => Vec::new(),
+        Popup::Mode => MODES
+            .iter()
+            .map(|&mode| {
+                let weak = weak.clone();
+                row(
+                    format!("composer:mode:{}", mode.as_str()),
+                    mode_icon(mode),
+                    stage_label(mode),
+                    mode_tone(mode, &t).1,
+                    mode == stage,
+                )
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.pick_mode(mode, window, cx));
+                })
+                .into_any_element()
+            })
+            .collect(),
+        Popup::Attach => [
+            (false, Key::Doc, "Add files…"),
+            (true, Key::Image, "Add screenshots…"),
+        ]
+        .into_iter()
+        .map(|(images, key, label)| {
+            let weak = weak.clone();
+            let which = if images { "screenshots" } else { "files" };
+            row(
+                format!("composer:attach:{which}"),
+                key,
+                label,
+                t.ink_dim,
+                false,
+            )
+            .on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.pick_files(images, cx));
+            })
+            .into_any_element()
+        })
+        .collect(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Popup {
+    None,
+    Mode,
+    Attach,
+}
+
 pub enum ComposerEvent {
     /// A message went out: the transcript follows the tail again.
     Sent,
+    /// `openGoalFromDraft`: the goal sheet, with the draft as its objective.
+    Goal(Box<StartRequest>),
+    /// The first send started this session; the tab opens it from this row.
+    Started(Box<ActiveSession>),
+    /// `handleClear`: end this session and start over in the same tab.
+    Clear,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -145,7 +296,12 @@ struct Menu {
 }
 
 pub struct Composer {
-    model: Entity<SessionModel>,
+    /// `None` until the first send starts one (`handleStart`).
+    session: Option<Entity<SessionModel>>,
+    /// The agent mode a start launches in; fixed once a session runs.
+    stage: Stage,
+    starting: bool,
+    open: Popup,
     connection: Entity<Connection>,
     io: Io,
     drafts: Entity<Drafts>,
@@ -161,11 +317,16 @@ pub struct Composer {
     /// The remote rev a dismissed "new turns" strip covered.
     dismissed: Option<u64>,
     _subscriptions: Vec<Subscription>,
+    _session: Vec<Subscription>,
 }
 
 impl Composer {
+    /// `draft` keys the unsent text: the session's id, or the unstarted tab's.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        model: Entity<SessionModel>,
+        session: Option<Entity<SessionModel>>,
+        stage: Stage,
+        draft: &str,
         workstream: Workstream,
         connection: Entity<Connection>,
         io: Io,
@@ -173,13 +334,12 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let draft_key = drafts::key(&connection.read(cx).target().name(), model.read(cx).id());
+        let draft_key = drafts::key(&connection.read(cx).target().name(), draft);
         let draft = drafts.read(cx).get(&draft_key).to_string();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
-                .placeholder("Message the agent")
                 .default_value(draft.clone())
         });
         let subscriptions =
@@ -193,15 +353,12 @@ impl Composer {
                         _ => {}
                     }
                 }),
-                cx.observe(&model, |this, _, cx| this.follow_model(cx)),
-                cx.subscribe_in(&model, window, |this, _, notice, window, cx| {
-                    if *notice == SessionNotice::Returned {
-                        this.take_returned(window, cx);
-                    }
-                }),
             ];
         let mut this = Self {
-            model,
+            session: None,
+            stage,
+            starting: false,
+            open: Popup::None,
             connection,
             io,
             drafts,
@@ -216,13 +373,62 @@ impl Composer {
             error: None,
             dismissed: None,
             _subscriptions: subscriptions,
+            _session: Vec::new(),
         };
         this.load_menus(cx);
         if !draft.trim().is_empty() {
             this.changed(cx);
         }
-        this.follow_model(cx);
+        if let Some(model) = session {
+            this.attach(model, stage, window, cx);
+        }
         this
+    }
+
+    /// Follows the session its first send started, or the one its tab opened.
+    pub fn attach(
+        &mut self,
+        model: Entity<SessionModel>,
+        stage: Stage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.connection.read(cx).target().name();
+        self.draft_key = drafts::key(&target, model.read(cx).id());
+        self.stage = stage;
+        self._session = vec![
+            cx.observe(&model, |this, _, cx| this.follow_model(cx)),
+            cx.subscribe_in(&model, window, |this, _, notice, window, cx| {
+                if *notice == SessionNotice::Returned {
+                    this.take_returned(window, cx);
+                }
+            }),
+        ];
+        self.session = Some(model);
+        self.follow_model(cx);
+    }
+
+    /// Back to an unstarted tab's composer, keeping the mode it ran in.
+    pub fn detach(&mut self, draft: &str, cx: &mut Context<Self>) {
+        let target = self.connection.read(cx).target().name();
+        self.draft_key = drafts::key(&target, draft);
+        self.session = None;
+        self._session.clear();
+        self.question = None;
+        self.dismissed = None;
+        cx.notify();
+    }
+
+    fn entry<'a>(&self, cx: &'a App) -> Option<&'a SessionEntry> {
+        self.session.as_ref()?.read(cx).entry()
+    }
+
+    fn update_session<R>(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SessionModel, &mut Context<SessionModel>) -> R,
+    ) -> Option<R> {
+        self.session.as_ref().map(|m| m.update(cx, f))
     }
 
     fn client(&self, cx: &App) -> Option<Arc<RpcClient>> {
@@ -282,18 +488,16 @@ impl Composer {
 
     /// A question opens its own card; the composer waits until it is answered.
     fn follow_model(&mut self, cx: &mut Context<Self>) {
-        let pending = self
-            .model
-            .read(cx)
-            .entry()
-            .and_then(|e| e.view.pending_question.clone());
+        let pending = self.entry(cx).and_then(|e| e.view.pending_question.clone());
         match pending {
             Some(p)
                 if self.question.as_ref().map(|q| q.read(cx).request_id())
                     != Some(&p.request_id) =>
             {
-                let model = self.model.clone();
-                self.question = Some(cx.new(|_| Question::new(model, p)));
+                self.question = self
+                    .session
+                    .clone()
+                    .map(|model| cx.new(|_| Question::new(model, p)));
             }
             None if self.question.is_some() => self.question = None,
             _ => {}
@@ -309,8 +513,7 @@ impl Composer {
         let text = self.text(cx);
         let key = self.draft_key.clone();
         self.drafts.update(cx, |d, _| d.set(&key, &text));
-        self.model
-            .update(cx, |m, cx| m.note_composer_input(&text, cx));
+        self.update_session(cx, |m, cx| m.note_composer_input(&text, cx));
         self.search_files(cx);
         cx.notify();
     }
@@ -348,7 +551,7 @@ impl Composer {
     }
 
     fn commands(&self, cx: &App) -> Vec<Command> {
-        let harness = self.model.read(cx).entry().and_then(|e| e.harness);
+        let harness = self.entry(cx).and_then(|e| e.harness);
         complete::commands(
             &self.offered(),
             self.project(),
@@ -368,7 +571,7 @@ impl Composer {
     fn suggestions(&self, trigger: &Trigger, cx: &App) -> Vec<Suggestion> {
         match trigger.kind {
             TriggerKind::Command => {
-                let entry = self.model.read(cx).entry();
+                let entry = self.entry(cx);
                 let sigil = complete::skill_sigil(
                     entry.and_then(|e| e.harness),
                     entry.and_then(|e| e.view.model.as_deref()),
@@ -480,7 +683,9 @@ impl Composer {
     }
 
     fn take_returned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let returned = self.model.update(cx, |m, _| m.take_returned());
+        let returned = self
+            .update_session(cx, |m, _| m.take_returned())
+            .unwrap_or_default();
         if returned.is_empty() {
             return;
         }
@@ -494,9 +699,7 @@ impl Composer {
     }
 
     fn sync_blocks(&self, cx: &App) -> bool {
-        self.model
-            .read(cx)
-            .entry()
+        self.entry(cx)
             .and_then(|e| e.sync.as_ref())
             .is_some_and(|s| !s.can_send())
     }
@@ -509,7 +712,7 @@ impl Composer {
     fn send(&mut self, steer: bool, guarded: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx).trim().to_string();
         if steer && text.is_empty() && self.attachments.is_empty() {
-            self.model.update(cx, |m, cx| m.steer_queued(cx));
+            self.update_session(cx, |m, cx| m.steer_queued(cx));
             return;
         }
         if text.is_empty() && self.attachments.is_empty() {
@@ -594,8 +797,11 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         self.error = None;
+        let Some(model) = self.session.clone() else {
+            return self.start(text, prompt_name, window, cx);
+        };
         let attachments = std::mem::take(&mut self.attachments);
-        self.model.update(cx, |m, cx| {
+        model.update(cx, |m, cx| {
             m.clear_divider(cx);
             m.send_message(text, attachments, prompt_name, steer, cx);
         });
@@ -603,14 +809,46 @@ impl Composer {
         cx.emit(ComposerEvent::Sent);
     }
 
+    /// `handleStart`: the text and attachments stay until the start succeeds.
+    fn start(
+        &mut self,
+        text: String,
+        prompt_name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client(cx).filter(|_| !self.starting) else {
+            return;
+        };
+        self.starting = true;
+        let (workstream, stage) = (self.workstream.clone(), self.stage);
+        let docs = self.attachments.iter().map(|a| a.path.clone()).collect();
+        let reply = (self.io).spawn(start(client, workstream, stage, text, docs, prompt_name));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = reply
+                .await
+                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.starting = false;
+                match result {
+                    Ok(session) => {
+                        this.attachments.clear();
+                        this.set_text("", 0, window, cx);
+                        cx.emit(ComposerEvent::Started(Box::new(session)));
+                    }
+                    Err(e) => this.error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn interrupt(&mut self, cx: &mut Context<Self>) {
-        let busy = self
-            .model
-            .read(cx)
-            .entry()
-            .is_some_and(|e| store::is_busy(&e.view));
+        let busy = self.entry(cx).is_some_and(|e| store::is_busy(&e.view));
         if busy {
-            self.model.update(cx, |m, cx| m.interrupt(cx));
+            self.update_session(cx, |m, cx| m.interrupt(cx));
         }
     }
 
@@ -729,7 +967,9 @@ impl Composer {
         cx.notify();
     }
 
-    fn pick_files(&mut self, cx: &mut Context<Self>) {
+    /// "Add files…" or "Add screenshots…"; the prompt has no type filter, so screenshots keep images.
+    fn pick_files(&mut self, images: bool, cx: &mut Context<Self>) {
+        self.open = Popup::None;
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -740,14 +980,82 @@ impl Composer {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
             };
+            let paths = paths
+                .into_iter()
+                .filter(|p| !images || is_image(p))
+                .collect();
             let _ = this.update(cx, |this, cx| this.import(paths, cx));
         })
         .detach();
+        cx.notify();
+    }
+
+    fn pick_mode(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = stage;
+        self.open = Popup::None;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// `openGoalFromDraft`: a running session's goal targets it; an unstarted tab's starts one.
+    fn goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx).trim().to_string();
+        let target = match &self.session {
+            Some(model) => GoalTarget::Session {
+                id: model.read(cx).id().to_string(),
+            },
+            None => GoalTarget::NewSession {
+                stage: self.stage,
+                attached: Vec::new(),
+            },
+        };
+        cx.emit(ComposerEvent::Goal(Box::new(StartRequest {
+            source: GoalSource::Composer,
+            text: (!text.is_empty()).then_some(text),
+            plan: None,
+            phases: Vec::new(),
+            manual: None,
+            spec: None,
+            target,
+        })));
+        self.set_text("", 0, window, cx);
+    }
+
+    /// `AgentModePicker` and `AttachMenu`: a `Popover` (ADR-0006), open while `self.open` is `which`.
+    fn menu_popover(
+        &self,
+        which: Popup,
+        tile: MenuTile,
+        anchor: Anchor,
+        cx: &mut Context<Self>,
+    ) -> Popover {
+        let (weak, stage) = (cx.weak_entity(), self.stage);
+        let close = weak.clone();
+        popover(SharedString::from(format!("composer:menu:{which:?}")))
+            .anchor(anchor)
+            .open(self.open == which)
+            .on_open_change(move |open, _, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.open = if *open { which } else { Popup::None };
+                    cx.notify();
+                });
+            })
+            .p(px(4.))
+            .rounded(px(5.))
+            .min_w(px(176.))
+            .trigger(tile)
+            .content(move |_, _, cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .typed(Type::Ui)
+                    .children(menu_rows(which, stage, &weak, cx))
+            })
     }
 
     pub fn dump(&self, cx: &App) -> Value {
         let menu = self.menu(cx);
-        let entry = self.model.read(cx).entry();
+        let entry = self.entry(cx);
         let notice = entry.and_then(|e| {
             let terminal = is_terminal(e.view.state);
             e.sync
@@ -771,7 +1079,7 @@ impl Composer {
 
     fn notice_view(&self, notice: &Notice, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = tokens(cx);
-        let model = self.model.clone();
+        let model = self.session.clone();
         let pull = move |label: &str, primary: bool, disabled: bool| {
             let model = model.clone();
             let b = Button::new("composer:pull")
@@ -779,7 +1087,11 @@ impl Composer {
                 .label(label.to_string())
                 .small()
                 .disabled(disabled)
-                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.pull_now(cx)));
+                .on_click(move |_, _, cx| {
+                    if let Some(model) = &model {
+                        model.update(cx, |m, cx| m.pull_now(cx));
+                    }
+                });
             tracked("composer:pull", if primary { b.primary() } else { b })
         };
         let line = || {
@@ -801,9 +1113,7 @@ impl Composer {
                     "New from ".into()
                 };
                 let rev = self
-                    .model
-                    .read(cx)
-                    .entry()
+                    .entry(cx)
                     .and_then(|e| e.sync.as_ref())
                     .map(|s| s.remote_rev);
                 div()
@@ -957,10 +1267,9 @@ fn png_bytes(image: &Image, svg: gpui::SvgRenderer) -> Option<Vec<u8>> {
 }
 
 impl Render for Composer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let model = self.model.read(cx);
-        let entry = model.entry();
+        let entry = self.entry(cx);
         let busy = entry.is_some_and(|e| store::is_busy(&e.view));
         let sync = entry.and_then(|e| e.sync.as_ref());
         let terminal = entry.is_some_and(|e| is_terminal(e.view.state));
@@ -986,13 +1295,6 @@ impl Render for Composer {
             .as_ref()
             .filter(|_| behind)
             .map(|n| self.notice_view(n, cx));
-        let border = if guard {
-            t.warn.opacity(0.5)
-        } else if behind {
-            t.info.opacity(0.4)
-        } else {
-            t.edge
-        };
         let dropdown = menu.map(|(trigger, rows)| {
             let active = self.menu.active;
             let title = match trigger.kind {
@@ -1119,154 +1421,316 @@ impl Render for Composer {
                 )
         });
         let paste = cx.weak_entity();
+        // Its own text size is 14px; Tauri's composer is the body scale with a 20px line.
         let input = Textarea::new(&self.input)
             .appearance(false)
             .bordered(false)
+            .text_size(px(13.))
+            .line_height(px(20.))
             .disabled(asking)
             .on_paste(move |item, _, cx| {
                 paste
                     .update(cx, |this, cx| this.paste(item, cx))
                     .unwrap_or(false)
             });
-        let send_title = if busy { "Queue message" } else { "Send" };
-        let sendable = can_submit && pending_arg.is_none() && !asking && !blocked;
-        div()
-            .flex()
-            .flex_col()
-            .px(px(20.))
-            .pb(px(14.))
-            .when_some(self.question.clone(), |el, q| el.child(q))
-            .when_some(above, |el, n| el.child(n))
-            .when_some(self.error.clone(), |el, e| {
-                el.child(
-                    div()
-                        .mb(px(6.))
-                        .typed(Type::Ui)
-                        .text_color(t.bad)
-                        .child(e),
+        let started = self.session.is_some();
+        let send_title = match (started, busy) {
+            (false, _) => "Start session",
+            (true, true) => "Queue message",
+            (true, false) => "Send",
+        };
+        let sendable = can_submit && pending_arg.is_none() && !asking && !blocked && !self.starting;
+        let focused = self
+            .input
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        let border = match (guard, behind, focused) {
+            (true, _, _) => t.warn.opacity(0.5),
+            (false, true, true) => t.info.opacity(0.6),
+            (false, true, false) => t.info.opacity(0.4),
+            (false, false, true) => t.accent.opacity(0.5),
+            (false, false, false) => t.edge,
+        };
+        let tile = |id: &'static str| {
+            div()
+                .id(id)
+                .relative()
+                .size(px(32.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+        };
+        let ghost = |id: &'static str| {
+            tile(id)
+                .cursor_pointer()
+                .text_color(t.ink_dim)
+                .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+        };
+        let (mode_bg, mode_ink) = mode_tone(self.stage, &t);
+        let mode_tile = tracked(
+            "composer:mode",
+            tile("composer:mode")
+                .bg(mode_bg)
+                .text_color(mode_ink)
+                .when(!started, |el| el.cursor_pointer().hover(|s| s.opacity(0.8)))
+                .child(icon(mode_icon(self.stage), Size::Md)),
+        );
+        let mode = match started {
+            true => mode_tile.into_any_element(),
+            false => self
+                .menu_popover(
+                    Popup::Mode,
+                    MenuTile(mode_tile, false),
+                    Anchor::BottomLeft,
+                    cx,
                 )
-            })
-            .child(
-                div()
-                    .id("composer")
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(t.panel_2)
-                    .key_context("Composer")
-                    .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
-                        if open {
-                            let n = this.menu(cx).map_or(0, |(_, r)| r.len()).max(1);
-                            this.menu.active = (this.menu.active + n - 1) % n;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }))
-                    .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
-                        if open {
-                            let n = this.menu(cx).map_or(0, |(_, r)| r.len()).max(1);
-                            this.menu.active = (this.menu.active + 1) % n;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }))
-                    .capture_action(cx.listener(move |this, _: &Enter, window, cx| {
-                        if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
-                            cx.stop_propagation();
-                            this.apply(this.menu.active, window, cx);
-                        }
-                    }))
-                    .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
-                        if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
-                            cx.stop_propagation();
-                            this.apply(this.menu.active, window, cx);
-                        }
-                    }))
-                    // The menu closes before Esc reaches the turn.
-                    .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
-                        if open {
-                            this.menu.dismissed = this.trigger(cx).map(|t| t.key());
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }))
-                    .on_action(cx.listener(|this, _: &Escape, _, cx| this.interrupt(cx)))
-                    .when_some(strip, |el, s| el.child(s))
-                    .when_some(dropdown, |el, d| el.child(d))
-                    .when_some(chips, |el, c| el.child(c))
-                    .child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap(px(4.))
-                            .pr(px(4.))
-                            .child(tracked(
-                                "composer:input",
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px(px(4.))
-                                    .py(px(2.))
-                                    .typed(Type::Body)
-                                    .child(input),
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .pb(px(4.))
-                                    .when_some(pending_arg, |el, arg| {
-                                        el.child(
-                                            div()
-                                                .typed(Type::Meta)
-                                                .text_color(t.ink_dim)
-                                                .child(format!("‹{arg}›")),
-                                        )
-                                    })
-                                    .child(tracked(
-                                        "composer:attach",
-                                        Button::new("composer:attach")
-                                            .relative()
-                                            .icon(icon(Key::Attachment, Size::Md))
-                                            .ghost()
-                                            .small()
-                                            .tooltip("Attach files")
-                                            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-                                    ))
-                                    .when(busy, |el| {
-                                        el.child(tracked(
-                                            "composer:stop",
-                                            Button::new("composer:stop")
-                                                .relative()
-                                                .icon(icon(Key::Stop, Size::Md))
-                                                .danger()
-                                                .small()
-                                                .tooltip("Stop the current turn (interrupt, then force-stop if it doesn't respond)")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.model.update(cx, |m, cx| m.stop(cx))
-                                                })),
-                                        ))
-                                    })
-                                    .child(tracked(
-                                        "composer:send",
-                                        Button::new("composer:send")
-                                            .relative()
-                                            .icon(icon(Key::Send, Size::Md))
-                                            .primary()
-                                            .small()
-                                            .tooltip(send_title)
-                                            .disabled(!sendable)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.submit(false, window, cx)
-                                            })),
-                                    )),
-                            ),
-                    ),
+                .into_any_element(),
+        };
+        let goal = tracked(
+            "composer:goal",
+            ghost("composer:goal")
+                .tooltip(|window, cx| Tooltip::new("Run until a goal is met").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.goal(window, cx)))
+                .child(icon(Key::Goal, Size::Md)),
+        );
+        let clear = started.then(|| {
+            tracked(
+                "composer:clear",
+                ghost("composer:clear")
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Clear context, ending this conversation to start fresh")
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Clear)))
+                    .child(icon(Key::Clear, Size::Md)),
             )
+        });
+        let attach_tile = tracked(
+            "composer:attach",
+            ghost("composer:attach")
+                .tooltip(|window, cx| Tooltip::new("Attach context").build(window, cx))
+                .child(icon(Key::Add, Size::Md)),
+        );
+        let attach = self.menu_popover(
+            Popup::Attach,
+            MenuTile(attach_tile, false),
+            Anchor::BottomRight,
+            cx,
+        );
+        let stop = busy.then(|| {
+            tracked(
+                "composer:stop",
+                tile("composer:stop")
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(t.bad.opacity(0.4))
+                    .bg(t.bad.opacity(0.1))
+                    .text_color(t.bad)
+                    .hover(move |s| s.bg(t.bad.opacity(0.2)))
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Stop the current turn (interrupt, then force-stop if it doesn't respond)")
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_session(cx, |m, cx| m.stop(cx));
+                    }))
+                    .child(icon(Key::Stop, Size::Md)),
+            )
+        });
+        let send = tracked(
+            "composer:send",
+            tile("composer:send")
+                .map(|el| match sendable {
+                    true => el
+                        .cursor_pointer()
+                        .bg(t.accent)
+                        .text_color(t.accent_ink)
+                        .hover(move |s| s.bg(t.accent.opacity(0.9)))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.submit(false, window, cx)),
+                        ),
+                    false => el.bg(t.edge.opacity(0.7)).text_color(t.ink_dim),
+                })
+                .tooltip(move |window, cx| Tooltip::new(send_title).build(window, cx))
+                .child(icon(
+                    if self.starting {
+                        Key::Loading
+                    } else {
+                        Key::Send
+                    },
+                    Size::Md,
+                )),
+        );
+        div().px(px(16.)).pb(px(16.)).pt(px(8.)).child(
+            div()
+                .mx_auto()
+                .w(relative(0.9))
+                .flex()
+                .flex_col()
+                .when_some(self.error.clone(), |el, e| {
+                    el.child(div().mb(px(8.)).typed(Type::Ui).text_color(t.bad).child(e))
+                })
+                .when_some(self.question.clone(), |el, q| el.child(q))
+                .when_some(above, |el, n| el.child(n))
+                .child(tracked(
+                    "composer:box",
+                    div()
+                        .id("composer")
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(t.panel_2)
+                        .key_context("Composer")
+                        .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                            if open {
+                                let n = this.menu(cx).map_or(0, |(_, r)| r.len()).max(1);
+                                this.menu.active = (this.menu.active + n - 1) % n;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                        .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                            if open {
+                                let n = this.menu(cx).map_or(0, |(_, r)| r.len()).max(1);
+                                this.menu.active = (this.menu.active + 1) % n;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                        .capture_action(cx.listener(move |this, _: &Enter, window, cx| {
+                            if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
+                                cx.stop_propagation();
+                                this.apply(this.menu.active, window, cx);
+                            }
+                        }))
+                        .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
+                            if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
+                                cx.stop_propagation();
+                                this.apply(this.menu.active, window, cx);
+                            }
+                        }))
+                        // A menu closes before Esc reaches the turn.
+                        .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
+                            match (this.open, open) {
+                                (Popup::None, false) => return,
+                                (Popup::None, true) => {
+                                    this.menu.dismissed = this.trigger(cx).map(|t| t.key())
+                                }
+                                _ => this.open = Popup::None,
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .on_action(cx.listener(|this, _: &Escape, _, cx| this.interrupt(cx)))
+                        .when_some(strip, |el, s| el.child(s))
+                        .when_some(dropdown, |el, d| el.child(d))
+                        .when_some(chips, |el, c| el.child(c))
+                        .child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .gap(px(4.))
+                                .pr(px(4.))
+                                .child(div().flex_shrink_0().pb(px(4.)).pl(px(4.)).child(mode))
+                                .child(tracked(
+                                    "composer:input",
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .min_w_0()
+                                        // The textarea pads 10/8 itself; Tauri's is 12/10.
+                                        .px(px(2.))
+                                        .py(px(2.))
+                                        .typed(Type::Body)
+                                        .child(input),
+                                ))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .pb(px(4.))
+                                        .when_some(pending_arg, |el, arg| {
+                                            el.child(
+                                                div()
+                                                    .typed(Type::Meta)
+                                                    .text_color(t.ink_dim)
+                                                    .child(format!("‹{arg}›")),
+                                            )
+                                        })
+                                        .child(goal)
+                                        .when_some(clear, |el, c| el.child(c))
+                                        .child(attach)
+                                        .when_some(stop, |el, s| el.child(s))
+                                        .child(send),
+                                ),
+                        ),
+                )),
+        )
     }
+}
+
+fn stage_label(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Research => "Research",
+        Stage::Plan => "Plan",
+        Stage::Implement => "Implement",
+        Stage::Validate => "Validate",
+        _ => "General",
+    }
+}
+
+/// `startSession`: opens the session, launches its harness, and hands back its id; the tab's own
+/// model attaches once the row is listed.
+/// A launch that fails still binds the tab, as `startSession` does: the session records the exit.
+async fn start(
+    client: Arc<RpcClient>,
+    workstream: Workstream,
+    stage: Stage,
+    input: String,
+    attached_docs: Vec<String>,
+    prompt_name: Option<String>,
+) -> Result<ActiveSession, WireError> {
+    let settings = client.get_app_settings().await.ok();
+    let launch = Launch::from_settings(settings.as_ref());
+    let request = StreamRequest::StartStageSession {
+        workstream_id: workstream.id.clone(),
+        stage,
+        input,
+        attached_docs,
+        opts: StreamStartOpts {
+            harness: Some(launch.harness),
+            model: launch.model,
+            effort: launch.effort,
+            permission_mode: launch.permission,
+            prompt_name,
+            ..StreamStartOpts::default()
+        },
+        echo_user_messages: false,
+        with_meta: false,
+        all_partials: false,
+    };
+    let (response, stream_id, events) = client.open_session_stream(request).await?;
+    let StreamResponse::StartStageSession { session, .. } = response else {
+        let _ = client.cancel_stream(stream_id).await;
+        return Err(WireError::protocol(
+            "start_stage_session was answered with another command's response",
+        ));
+    };
+    if let Err(e) = client.launch_and_converse(session.id.clone()).await {
+        log::warn!("session {} failed to launch: {}", session.id, e.message);
+    }
+    let _ = client.cancel_stream(stream_id).await;
+    drop(events);
+    Ok(ActiveSession {
+        session,
+        workstream,
+    })
 }

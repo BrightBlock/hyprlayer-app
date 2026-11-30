@@ -76,3 +76,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_idle"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_agent_tab"
+required-features = ["gpui"]

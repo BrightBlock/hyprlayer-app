@@ -39,6 +39,9 @@ pub enum Target {
 #[serde(rename_all = "camelCase")]
 pub struct StartRequest {
     pub source: GoalSource,
+    /// The composer's draft, which `derive_goal` turns into the objective.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     #[serde(default)]
     pub plan: Option<String>,
     #[serde(default)]
@@ -90,6 +93,7 @@ impl GoalRequest {
             kind: KIND.into(),
             key: Some(self.key()),
             title: self.title().into(),
+            adopted: false,
         }
     }
 }

@@ -474,6 +474,7 @@ impl PlanView {
             kind: SESSION.into(),
             key: Some(session),
             title: "Implement".into(),
+            adopted: false,
         };
         self.open_tab(spec, cx);
     }
@@ -624,6 +625,7 @@ impl PlanView {
             (None, _) => GoalSource::PlanPhase,
         };
         StartRequest {
+            text: None,
             source,
             plan: Some(self.path.clone()),
             phases,
