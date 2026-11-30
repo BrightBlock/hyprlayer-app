@@ -2,8 +2,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, px, svg, AnyElement, App, Bounds, Context, Div, ElementId, Entity, Focusable as _,
-    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    canvas, div, px, relative, svg, AnyElement, App, Bounds, Context, Div, ElementId, Entity,
+    Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, StyledText, Window,
 };
@@ -25,6 +25,9 @@ const INTRO_WIDTH: f32 = 480.0;
 const CARD_WIDTH: f32 = 392.0;
 /// `STATUS_BAR_HEIGHT`: the card sits 12px above the bar.
 const STATUS_BAR: f32 = 28.0;
+const RESUME_HEIGHT: f32 = 24.0;
+/// `ui.tsx`'s Popover `GAP`.
+const RESUME_GAP: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fix {
@@ -156,28 +159,35 @@ fn card_frame(t: Tokens, cx: &App) -> Div {
 
 /// The edge facing the anchor gets the caret: a 9px square turned 45°.
 fn caret(side: Side, offset: f32, t: Tokens) -> Div {
+    let at = px(offset - 2.0);
+    let el = caret_glyph(side, t);
+    match side {
+        Side::Top => el.bottom(px(-7.0)).left(at),
+        Side::Bottom => el.top(px(-7.0)).left(at),
+        Side::Left => el.right(px(-7.0)).top(at),
+        Side::Right => el.left(px(-7.0)).top(at),
+    }
+}
+
+/// The caret's 13px box, unplaced.
+fn caret_glyph(side: Side, t: Tokens) -> Div {
     let edge = match side {
         Side::Top => art::CARET_TOP,
         Side::Bottom => art::CARET_BOTTOM,
         Side::Left => art::CARET_LEFT,
         Side::Right => art::CARET_RIGHT,
     };
-    let at = px(offset - 2.0);
-    let el = div().absolute().size(px(13.0));
-    let el = match side {
-        Side::Top => el.bottom(px(-7.0)).left(at),
-        Side::Bottom => el.top(px(-7.0)).left(at),
-        Side::Left => el.right(px(-7.0)).top(at),
-        Side::Right => el.left(px(-7.0)).top(at),
-    };
-    el.child(
-        svg()
-            .absolute()
-            .inset_0()
-            .path(art::CARET_FILL)
-            .text_color(t.panel),
-    )
-    .child(svg().absolute().inset_0().path(edge).text_color(t.edge))
+    div()
+        .absolute()
+        .size(px(13.0))
+        .child(
+            svg()
+                .absolute()
+                .inset_0()
+                .path(art::CARET_FILL)
+                .text_color(t.panel),
+        )
+        .child(svg().absolute().inset_0().path(edge).text_color(t.edge))
 }
 
 fn paragraph(text: String, chords: Vec<std::ops::Range<usize>>, t: Tokens) -> StyledText {
@@ -1010,7 +1020,7 @@ impl Tour {
             div()
                 .id("tour-resume")
                 .relative()
-                .h(px(24.0))
+                .h(px(RESUME_HEIGHT))
                 .px(px(8.0))
                 .flex()
                 .flex_none()
@@ -1036,7 +1046,8 @@ impl Tour {
                         .child(format!("{}/{total}", paused.index + 1)),
                 ),
         );
-        let row = |id: &'static str, label: &'static str, strong: bool| {
+        let row = |id: &'static str, label: &'static str, glyph: Option<Key>| {
+            let strong = glyph.is_some();
             div()
                 .id(id)
                 .relative()
@@ -1054,6 +1065,7 @@ impl Tour {
                 })
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.edge.opacity(0.5)))
+                .children(glyph.map(|g| icon(g, IconSize::Xs)))
                 .child(div().flex_1().child(label))
         };
         let (resume, restart, end) = (tour.clone(), tour.clone(), tour.clone());
@@ -1064,12 +1076,11 @@ impl Tour {
                 .occlude()
                 .absolute()
                 .left(px(0.0))
-                .bottom(px(32.0))
+                .bottom(px(RESUME_HEIGHT + RESUME_GAP))
                 .w(px(300.0))
                 .p(px(6.0))
                 .flex()
                 .flex_col()
-                .child(caret(Side::Top, 12.0, t))
                 .child(
                     div()
                         .px(px(12.0))
@@ -1090,13 +1101,12 @@ impl Tour {
                 )
                 .child(tracked(
                     "tour-resume-resume",
-                    row("tour-resume-resume", "Resume", true)
-                        .on_click(move |_, _, cx| resume.update(cx, |t, cx| t.resume(cx)))
-                        .child(icon(Key::Run, IconSize::Xs)),
+                    row("tour-resume-resume", "Resume", Some(Key::Run))
+                        .on_click(move |_, _, cx| resume.update(cx, |t, cx| t.resume(cx))),
                 ))
                 .child(tracked(
                     "tour-resume-restart",
-                    row("tour-resume-restart", "Start over", false).on_click(move |_, _, cx| {
+                    row("tour-resume-restart", "Start over", None).on_click(move |_, _, cx| {
                         restart.update(cx, |t, cx| {
                             t.update_store(cx, |s| s.start(path, &steps, None))
                         })
@@ -1104,7 +1114,7 @@ impl Tour {
                 ))
                 .child(tracked(
                     "tour-resume-end",
-                    row("tour-resume-end", "End the tour", false).on_click(move |_, _, cx| {
+                    row("tour-resume-end", "End the tour", None).on_click(move |_, _, cx| {
                         end.update(cx, |t, cx| t.update_store(cx, |s| s.end(Some(path))))
                     }),
                 ))
@@ -1116,6 +1126,13 @@ impl Tour {
                 .items_center()
                 .child(button)
                 .children(popover)
+                // A sibling, so it centres on the button whatever its `n/m` width.
+                .children(this.resume_open.then(|| {
+                    caret_glyph(Side::Top, t)
+                        .left(relative(0.5))
+                        .ml(px(-6.5))
+                        .bottom(px(RESUME_HEIGHT + RESUME_GAP - 6.0))
+                }))
                 .into_any_element(),
         )
     }
