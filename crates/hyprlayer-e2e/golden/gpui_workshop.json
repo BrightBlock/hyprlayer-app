@@ -17,7 +17,12 @@
               "kind": "agents",
               "tab": "yours",
               "project": null,
-              "selected": null
+              "selected": null,
+              "folder": null,
+              "search": "",
+              "editor": null,
+              "menu": null,
+              "toast": null
             },
             "scopeShown": true
           }
@@ -68,7 +73,12 @@
                 "kind": "agents",
                 "tab": "system",
                 "project": null,
-                "selected": null
+                "selected": null,
+                "folder": null,
+                "search": "",
+                "editor": null,
+                "menu": null,
+                "toast": null
               },
               "scope": true
             },
@@ -93,7 +103,12 @@
                 "kind": "agents",
                 "tab": "yours",
                 "project": null,
-                "selected": null
+                "selected": null,
+                "folder": null,
+                "search": "",
+                "editor": null,
+                "menu": null,
+                "toast": null
               },
               "scope": true
             }
@@ -139,7 +154,12 @@
               "kind": "agents",
               "tab": "yours",
               "project": null,
-              "selected": null
+              "selected": null,
+              "folder": null,
+              "search": "",
+              "editor": null,
+              "menu": null,
+              "toast": null
             },
             "back": true
           }
