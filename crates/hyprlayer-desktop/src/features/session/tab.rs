@@ -1,9 +1,10 @@
 //! Sessions as `session` tabs (`tabs::kinds`): each tab builds its model and view once the
-//! session's row is listed, and a closed tab's sends wait for the session's next tab.
+//! session's row is listed. A closed tab ends its session unless an agent spawned it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -11,9 +12,11 @@ use gpui::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_models::SessionOrigin;
+use hyprlayer_server::client::RpcClient;
 use serde_json::Value;
 
-use super::drafts::Drafts;
+use super::drafts::{self, Drafts};
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store::{self, Unsent};
 use super::view::SessionView;
@@ -34,7 +37,7 @@ struct Shared {
     watch: Entity<Watch>,
     drafts: Entity<Drafts>,
     navigation: WeakEntity<Navigation>,
-    /// Each closed tab's sends, which outlive its model.
+    /// A detached session's sends, for its next tab.
     kept: RefCell<HashMap<String, Unsent>>,
 }
 
@@ -69,19 +72,129 @@ impl TabKind for SessionTabs {
             .into()
     }
 
-    /// Detaches only: the session keeps running, and its sends wait for its next tab.
-    fn close(&self, _: &TabPlace, view: &AnyView, _archived: bool, cx: &mut App) {
-        let Some(model) = SessionTab::of(view).and_then(|tab| tab.read(cx).model.clone()) else {
+    fn close(&self, place: &TabPlace, view: &AnyView, archived: bool, cx: &mut App) {
+        let Some(id) = place.spec.key.clone() else {
             return;
         };
-        let (id, unsent) = model.update(cx, |m, _| (m.id().to_string(), m.take_unsent()));
-        self.0.kept.borrow_mut().insert(id, unsent);
+        let tab = SessionTab::of(view).map(|tab| tab.read(cx));
+        let origin = (tab.and_then(|t| t.origin))
+            .or_else(|| self.0.row(&id, cx).map(|r| r.session.origin))
+            .unwrap_or_default();
+        let model = tab.and_then(|t| t.model.clone());
+        let unsent = model.map(|m| m.update(cx, |m, _| m.take_unsent()));
+        match Leave::of(origin, archived) {
+            Leave::Detach => {
+                if let Some(unsent) = unsent {
+                    self.0.kept.borrow_mut().insert(id, unsent);
+                }
+            }
+            leave => {
+                let kept = self.0.kept.borrow_mut().remove(&id);
+                self.0.hand_back(&id, unsent.into_iter().chain(kept), cx);
+                self.0.end(id, leave == Leave::Archive, cx);
+            }
+        }
         // The server stops counting this client a viewer of it.
         self.0.watch.update(cx, |w, _| w.schedule());
     }
 
+    fn working(&self, view: &AnyView, cx: &App) -> bool {
+        SessionTab::of(view).is_some_and(|tab| {
+            let tab = tab.read(cx);
+            let entry = tab.model.as_ref().and_then(|m| m.read(cx).entry());
+            tab.origin != Some(SessionOrigin::Agent)
+                && entry.is_some_and(|e| store::is_working(&e.view))
+        })
+    }
+
+    fn shown(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
+        let composer = SessionTab::of(view)
+            .and_then(|tab| Some(tab.read(cx).view.as_ref()?.read(cx).composer.clone()));
+        if let Some(composer) = composer {
+            composer.update(cx, |c, cx| c.focus(window, cx));
+        }
+    }
+
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
         SessionTab::of(view).map_or(Value::Null, |tab| tab.read(cx).dump(cx))
+    }
+}
+
+/// What closing a tab does to its session: `endOrDetach`, and `archiveShellNow` for `tab.archive`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leave {
+    /// An agent spawned it, so it runs for every desktop; its sends wait for its next tab.
+    Detach,
+    End,
+    /// Ends it and marks it archived.
+    Archive,
+}
+
+impl Leave {
+    fn of(origin: SessionOrigin, archived: bool) -> Self {
+        match (origin, archived) {
+            (SessionOrigin::Agent, _) => Self::Detach,
+            (_, false) => Self::End,
+            (_, true) => Self::Archive,
+        }
+    }
+}
+
+/// Matches `archiveStoppedSession`'s wait for a killed harness's exit.
+const BUSY_RETRY: Duration = Duration::from_millis(250);
+const BUSY_RETRY_LIMIT: Duration = Duration::from_secs(10);
+
+impl Shared {
+    fn row(&self, id: &str, cx: &App) -> Option<ActiveSession> {
+        let rows = self.sessions.read(cx).current(cx)?;
+        rows.iter().find(|a| a.session.id == id).cloned()
+    }
+
+    /// An ended session's undelivered sends go back to its draft, which outlives the app.
+    fn hand_back(&self, id: &str, unsent: impl Iterator<Item = Unsent>, cx: &mut App) {
+        let messages: Vec<_> = unsent
+            .flat_map(|u| u.unechoed.into_iter().chain(u.queued))
+            .collect();
+        if messages.is_empty() {
+            return;
+        }
+        let key = drafts::key(&self.connection.read(cx).target().name(), id);
+        let texts: Vec<&str> = messages.iter().map(|m| m.text.as_str()).collect();
+        self.drafts.update(cx, |d, _| d.hand_back(&key, &texts));
+    }
+
+    /// `endSession`, then for an archive `archiveStoppedSession`.
+    fn end(&self, id: String, archive: bool, cx: &App) {
+        let Some(client) = self.connection.read(cx).client() else {
+            log::warn!("could not end {id}: not connected");
+            return;
+        };
+        self.io.handle().spawn(async move {
+            match client.kill_session(id.clone()).await {
+                // Not live: nothing to end.
+                Err(e) if e.code == "session_not_found" => {}
+                Err(e) => log::warn!("ending {id} failed: {}", e.message),
+                Ok(()) => {}
+            }
+            if archive {
+                archive_stopped(&client, &id).await;
+            }
+        });
+    }
+}
+
+/// The server refuses to archive a session until its killed harness has exited.
+async fn archive_stopped(client: &RpcClient, id: &str) {
+    let mut waited = Duration::ZERO;
+    loop {
+        match client.set_session_archived(id.to_string(), true).await {
+            Err(e) if e.code == "session_busy" && waited < BUSY_RETRY_LIMIT => {
+                tokio::time::sleep(BUSY_RETRY).await;
+                waited += BUSY_RETRY;
+            }
+            Err(e) => return log::warn!("archiving {id} failed: {}", e.message),
+            Ok(()) => return,
+        }
     }
 }
 
@@ -91,6 +204,8 @@ pub struct SessionTab {
     fallback: AnyView,
     /// A click inside the tab lands here, so it stays in the `Session` key context.
     focus: FocusHandle,
+    /// Known once the session's row is listed.
+    origin: Option<SessionOrigin>,
     model: Option<Entity<SessionModel>>,
     pub view: Option<Entity<SessionView>>,
     _sessions: Subscription,
@@ -113,6 +228,7 @@ impl SessionTab {
             place,
             fallback,
             focus: cx.focus_handle(),
+            origin: None,
             model: None,
             view: None,
             _sessions: sessions,
@@ -153,6 +269,7 @@ impl SessionTab {
         else {
             return;
         };
+        self.origin = Some(row.session.origin);
         let unsent = match self.model.take() {
             Some(old) => old.update(cx, |m, _| m.take_unsent()),
             None => self

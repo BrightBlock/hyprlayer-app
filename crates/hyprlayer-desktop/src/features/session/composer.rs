@@ -32,7 +32,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
-use super::drafts::Drafts;
+use super::drafts::{self, Drafts};
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
 use super::store;
@@ -173,11 +173,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let draft_key = format!(
-            "{}/{}",
-            connection.read(cx).target().name(),
-            model.read(cx).id()
-        );
+        let draft_key = drafts::key(&connection.read(cx).target().name(), model.read(cx).id());
         let draft = drafts.read(cx).get(&draft_key).to_string();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -488,16 +484,8 @@ impl Composer {
         if returned.is_empty() {
             return;
         }
-        // `returnQueuedToDraft`: the returned messages go ahead of the draft, none of it lost.
         let current = self.text(cx);
-        let text = returned
-            .iter()
-            .map(|m| m.text.as_str())
-            .chain([current.as_str()])
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let text = drafts::ahead_of(returned.iter().map(|m| m.text.as_str()), &current);
         for message in returned {
             self.attachments.extend(message.attachments);
         }

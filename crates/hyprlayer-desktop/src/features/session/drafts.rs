@@ -14,11 +14,27 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 
 pub struct Drafts {
     path: PathBuf,
-    /// By `<host>/<session id>`, so two hosts' sessions never share one.
+    /// By `key`.
     texts: BTreeMap<String, String>,
     io: Io,
     /// Typing saves once it pauses; only the newest write lands.
     latest: Arc<AtomicU64>,
+}
+
+/// By host as well as session, so two hosts' sessions never share one.
+pub fn key(host: &str, session: &str) -> String {
+    format!("{host}/{session}")
+}
+
+/// `returnQueuedToDraft`: returned messages go ahead of the draft, none of it lost.
+pub fn ahead_of<'a>(returned: impl IntoIterator<Item = &'a str>, draft: &'a str) -> String {
+    returned
+        .into_iter()
+        .chain([draft])
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 impl Drafts {
@@ -49,6 +65,12 @@ impl Drafts {
         if changed {
             self.save();
         }
+    }
+
+    /// A session that ended with sends it never delivered keeps their text for its next tab.
+    pub fn hand_back(&mut self, key: &str, returned: &[&str]) {
+        let text = ahead_of(returned.iter().copied(), self.get(key));
+        self.set(key, &text);
     }
 
     fn save(&self) {
