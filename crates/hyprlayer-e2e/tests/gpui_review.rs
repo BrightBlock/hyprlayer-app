@@ -137,6 +137,10 @@ fn gpui_review() {
     let repo = sandbox.fixture_repo("demo", &[(README, README_BASE), (CALC, CALC_BASE)]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
+    // windows: no claude, so the cut desktop leaving would stop the server unless this client stays announced.
+    io.handle()
+        .block_on(client.announce_client("e2e".into(), "e2e".into(), vec![]))
+        .expect("announce_client");
     let (project, view) = io.handle().block_on(async {
         let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
         let view = create_workstream(&mut j, &client, &project, "Review in GPUI").await;
