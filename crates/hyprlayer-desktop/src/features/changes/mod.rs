@@ -228,6 +228,7 @@ fn glyph(change: &str, t: &Tokens) -> (&'static str, gpui::Hsla) {
 
 /// `docKindForPath`: the docs card lists only these.
 fn doc_kind(path: &str) -> Option<&'static str> {
+    let path = path.replace('\\', "/");
     if !path.ends_with(".md") {
         return None;
     }
