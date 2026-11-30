@@ -1,10 +1,50 @@
 //! Semantic icon keys and size tiers (ADR-0006 "Icons"); keys and glyphs follow `Icon.tsx`.
-//! Only gpui-component's bundled Lucide subset is embedded, so a new key must name one of those.
+//! The app embeds gpui-component's bundled Lucide subset plus `Extra`'s glyphs, so a key outside
+//! the subset adds its glyph to `Extra`.
 
-use gpui::{px, Pixels, Styled};
-use gpui_component::{Icon, IconName};
+use std::borrow::Cow;
 
-pub use gpui_kit_assets::Assets;
+use gpui::{px, AssetSource, Pixels, SharedString, Styled};
+use gpui_component::Icon;
+use gpui_kit_assets::IconName;
+
+gpui_kit_assets::icon_assets!(
+    Extra,
+    [
+        ArrowUpRight,
+        Braces,
+        Download,
+        GitCommitHorizontal,
+        GitPullRequest,
+        Import,
+        Layers,
+        Puzzle,
+        Rocket,
+        Share,
+        Shield,
+        Sparkle,
+        Wrench,
+        Zap,
+    ]
+);
+
+/// The asset source the app runs with: gpui-component's bundle, then `Extra`.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        match Extra.load(path)? {
+            Some(svg) => Ok(Some(svg)),
+            None => gpui_kit_assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit_assets::Assets.list(path)?;
+        paths.extend(Extra.list(path)?);
+        Ok(paths)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -41,6 +81,20 @@ pub enum Key {
     Sidebar,
     Stop,
     Warning,
+    Layers,
+    Plugin,
+    Skill,
+    Prompt,
+    Import,
+    Export,
+    PullRequest,
+    Permissions,
+    External,
+    Braces,
+    Commit,
+    Download,
+    Ship,
+    Tool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +156,26 @@ impl Key {
             Self::Sidebar => IconName::PanelLeft,
             Self::Stop => IconName::Square,
             Self::Warning => IconName::TriangleAlert,
+            Self::Layers => IconName::Layers,
+            Self::Plugin => IconName::Puzzle,
+            Self::Skill => IconName::Sparkle,
+            Self::Prompt => IconName::Zap,
+            Self::Import => IconName::Import,
+            Self::Export => IconName::Share,
+            Self::PullRequest => IconName::GitPullRequest,
+            Self::Permissions => IconName::Shield,
+            Self::External => IconName::ArrowUpRight,
+            Self::Braces => IconName::Braces,
+            Self::Commit => IconName::GitCommitHorizontal,
+            Self::Download => IconName::Download,
+            Self::Ship => IconName::Rocket,
+            Self::Tool => IconName::Wrench,
         }
+    }
+
+    /// The SVG the app's asset source serves for this key.
+    pub fn path(self) -> SharedString {
+        self.glyph().path()
     }
 }
 
