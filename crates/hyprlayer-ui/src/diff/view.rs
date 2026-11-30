@@ -662,7 +662,8 @@ fn line_json(line: &Line) -> Value {
     json!({ "kind": kind, "old": line.old, "new": line.new, "text": line.text, "words": words })
 }
 
-pub(super) fn row_json(ix: usize, row: &Row) -> Value {
+/// A row at `ix` as `dump` lists it, so E2E can compare paint with its own `diff`.
+pub fn row_json(ix: usize, row: &Row) -> Value {
     match row {
         Row::Line(line) => {
             let mut v = line_json(line);
@@ -673,7 +674,7 @@ pub(super) fn row_json(ix: usize, row: &Row) -> Value {
     }
 }
 
-pub(super) fn split_json(ix: usize, row: &SplitRow) -> Value {
+pub fn split_json(ix: usize, row: &SplitRow) -> Value {
     match row {
         SplitRow::Pair(pair) => json!({
             "ix": ix,

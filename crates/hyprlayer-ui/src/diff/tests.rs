@@ -21,8 +21,7 @@ use gpui::{
 };
 use serde_json::{json, Value};
 
-use super::view::{row_json, split_json};
-use super::{diff, DiffView, Kind, Line, Mode, Pair, Row, Side, SplitRow};
+use super::{diff, row_json, split_json, DiffView, Kind, Line, Mode, Pair, Row, Side, SplitRow};
 use crate::theme::{self, Tokens};
 use crate::track::Tracker;
 
