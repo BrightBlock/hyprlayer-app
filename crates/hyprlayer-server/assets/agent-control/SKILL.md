@@ -82,5 +82,5 @@ A refusal carries a code, a message and a remedy. Don't retry it: change course,
   - a child would run above your own permission mode, or, unless you are the Lead, in a stage that pre-approves tools yours doesn't;
   - a goal has a command check and you are not in bypass mode;
   - the session you message runs in a higher permission mode than yours and is not one you spawned;
-  - the PTY engine is not one the user configured.
+  - the PTY engine is not one the user configured, or is not claude-code for a stage other than general.
 - `agent_limit_reached`: a child would be more than 2 agents deep, you already have 4 live children, or an agent got 6 agent messages with no human turn in between. Ask the user to step in; they can raise these limits in Settings → Agent control. It also comes when you already have 8 pending wakes; cancel one first. A wake counts as an agent message, so one past the hop limit is dropped.
