@@ -131,8 +131,8 @@ async fn fresh_harness(c: &RpcClient, implement: Option<&Session>) -> Option<Har
 
 impl ReviewTab {
     pub(super) fn open_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submit.take().is_some() {
-            cx.notify();
+        if self.submit.is_some() {
+            self.close_submit(cx);
             return;
         }
         let Some(review) = self.data(cx) else {
@@ -163,6 +163,14 @@ impl ReviewTab {
             _events: events,
         });
         cx.notify();
+    }
+
+    /// A round in flight keeps the popover, so its error has somewhere to show.
+    fn close_submit(&mut self, cx: &mut Context<Self>) {
+        if self.submit.as_ref().is_some_and(|s| !s.sending) {
+            self.submit = None;
+            cx.notify();
+        }
     }
 
     fn choose_verdict(&mut self, verdict: ReviewVerdict, cx: &mut Context<Self>) {
@@ -449,10 +457,7 @@ impl Submit {
                 .flex_col()
                 .gap(px(12.))
                 .on_action(move |_: &Escape, _, cx| {
-                    let _ = close.update(cx, |tab, cx| {
-                        tab.submit = None;
-                        cx.notify();
-                    });
+                    let _ = close.update(cx, |tab, cx| tab.close_submit(cx));
                 })
                 .when(unsent > 0, |d| {
                     d.child(div().typed(Type::Ui).text_color(t.ink_2).child(format!(
@@ -504,10 +509,8 @@ impl Submit {
                                 .small()
                                 .outline()
                                 .label("Cancel")
-                                .on_click(act(weak, |tab, _, cx| {
-                                    tab.submit = None;
-                                    cx.notify();
-                                })),
+                                .disabled(self.sending)
+                                .on_click(act(weak, |tab, _, cx| tab.close_submit(cx))),
                         ))
                         .child(tracked(
                             "review-submit-send",
