@@ -61,9 +61,10 @@ cmd_launch() {
   case "$mode" in
     isolated|shared) ;;
     attach) [ -d "$attach" ] || die "launch attach needs the target server's app-data dir" ;;
-    *) die "launch needs isolated|shared|attach <app-data-dir>" ;;
+    container) [ -f "$attach/run.env" ] || die "launch container needs a container.sh run dir" ;;
+    *) die "launch needs isolated|shared|attach <app-data-dir>|container <run>" ;;
   esac
-  local id run conf port identifier ready="connected to this machine"
+  local id run conf port identifier ready="connected to this machine" extra=()
   if [ "$mode" = shared ]; then
     # Someone else's .dev instance owns 1430: attach to it, never start a competitor.
     if [ -n "$(listener_pid 1430)" ]; then
@@ -86,6 +87,17 @@ cmd_launch() {
     printf '{"hosts":[],"active":null,"localProfile":"%s"}\n' "$attach" > "$(config_dir "$identifier")/hosts.json"
     ready="connected to "
   fi
+  if [ "$mode" = container ]; then
+    mkdir -p "$(config_dir "$identifier")"
+    if [ "$(run_var "$attach" MODE)" = socket ]; then
+      printf '{"hosts":[],"active":null,"localProfile":"%s"}\n' "$attach/srv/data" > "$(config_dir "$identifier")/hosts.json"
+    else
+      local box; box=$(run_var "$attach" NAME)
+      printf '{"hosts":[{"destination":"%s","label":"%s"}],"active":"%s"}\n' "$box" "$box" "$box" > "$(config_dir "$identifier")/hosts.json"
+      extra=(HYPRLAYER_SSH="$attach/ssh/ssh")
+    fi
+    ready="connected to "
+  fi
   if [ "$mode" != shared ]; then
     conf="$run/tauri.verify.conf.json"
     cat > "$conf" <<EOF
@@ -104,7 +116,7 @@ EOF
   local evidence="$REPO/target/verify/$id"
   mkdir -p "$evidence"
   # exec, with every fd redirected outside the subshell, so a caller's `| tail` isn't held open.
-  (cd "$REPO" && exec "${CLEAN_ENV[@]}" nohup pnpm exec tauri dev --config "$conf") > "$run/dev.log" 2>&1 < /dev/null &
+  (cd "$REPO" && exec "${CLEAN_ENV[@]}" ${extra[@]+"${extra[@]}"} nohup pnpm exec tauri dev --config "$conf") > "$run/dev.log" 2>&1 < /dev/null &
   echo $! > "$run/pid"
   mkdir -p "$run/seed/verify-demo" && echo "# demo" > "$run/seed/verify-demo/README.md"
   printf 'MODE=%s\nIDENTIFIER=%s\nVITE_PORT=%s\nPID=%s\nEVIDENCE=%s\nSEED=%s\nATTACH=%s\n' \
@@ -125,8 +137,8 @@ EOF
 cmd_doctor() {
   local run="${1:-}" ok=1
   [ -f "$run/run.env" ] || die "doctor needs a run dir from launch"
-  local pid port bridge app server identifier attach profile ready
-  pid=$(run_var "$run" PID); port=$(run_var "$run" VITE_PORT); identifier=$(run_var "$run" IDENTIFIER)
+  local pid port bridge app server identifier attach profile ready mode
+  mode=$(run_var "$run" MODE); pid=$(run_var "$run" PID); port=$(run_var "$run" VITE_PORT); identifier=$(run_var "$run" IDENTIFIER)
   attach=$(run_var "$run" ATTACH); profile="${attach:-$(data_dir "$identifier")}"
   ready="connected to this machine"; [ -n "$attach" ] && ready="connected to "
   bridge=$(sed -n "s/.*MCP Bridge plugin initialized.*on [0-9.]*:\([0-9]*\).*/\1/p" "$run/dev.log" | tail -1)
@@ -137,8 +149,13 @@ cmd_doctor() {
   check "vite owns :$port" "[ -n \"\$(listener_pid $port)\" ]"
   check "bridge :${bridge:-?} owned by the app" "[ -n '$bridge' ] && [ \"\$(listener_pid $bridge)\" = '$app' ]"
   check "app connected to its server" "grep -q '$ready' '$run/dev.log'"
-  server=$(pgrep -f "target/debug/hyprlayer-server" | while read -r s; do serves_profile "$s" "$profile" && echo "$s"; done | head -1 || true)
-  check "server (pid ${server:-none}) serves $profile" "[ -n '$server' ]"
+  if [ "$mode" = container ]; then
+    local box; box=$(run_var "$attach" NAME)
+    check "container $box runs" "[ \"\$(docker inspect -f '{{.State.Running}}' $box 2>/dev/null)\" = true ]"
+  else
+    server=$(pgrep -f "target/debug/hyprlayer-server" | while read -r s; do serves_profile "$s" "$profile" && echo "$s"; done | head -1 || true)
+    check "server (pid ${server:-none}) serves $profile" "[ -n '$server' ]"
+  fi
   if [ -n "$attach" ]; then
     own=$(pgrep -f "target/debug/hyprlayer-server" | while read -r s; do serves_profile "$s" "$(data_dir "$identifier")" && echo "$s"; done | head -1 || true)
     check "app spawned no server of its own" "[ -z '$own' ]"
@@ -176,5 +193,5 @@ case "${1:-}" in
   launch) shift; cmd_launch "$@" ;;
   doctor) shift; cmd_doctor "$@" ;;
   cleanup) shift; cmd_cleanup "$@" ;;
-  *) echo "usage: $0 launch isolated|shared|attach <app-data-dir> | doctor <run-dir> | cleanup <run-dir>" >&2; exit 2 ;;
+  *) echo "usage: $0 launch isolated|shared|attach <app-data-dir>|container <run> | doctor <run-dir> | cleanup <run-dir>" >&2; exit 2 ;;
 esac

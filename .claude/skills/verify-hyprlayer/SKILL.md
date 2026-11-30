@@ -11,7 +11,7 @@ The GPUI client is driven differently: see [The GPUI client](#the-gpui-client-hy
 
 A server a live check starts runs in a Docker container, and so does a remote host; the client runs on the real machine (plan Decision 27). See [Test servers in containers](#test-servers-in-containers).
 
-Helper: `.claude/skills/verify-hyprlayer/verify.sh launch isolated|shared|attach <app-data-dir> | doctor <run-dir> | cleanup <run-dir>`. Run it from the repo root. It runs on macOS and Linux.
+Helper: `.claude/skills/verify-hyprlayer/verify.sh launch isolated|shared|attach <app-data-dir>|container <run> | doctor <run-dir> | cleanup <run-dir>`. Run it from the repo root. It runs on macOS and Linux.
 
 ## Platform paths and keys
 
@@ -37,6 +37,7 @@ Pick the mode by what the feature needs:
   ```
   The script prints the run dir (`$TMPDIR/hl-verify/verify-<ts>`), then blocks until the log says `connected to this machine`, then runs doctor. It takes about 1–2 minutes warm and several minutes cold. Ready means doctor passed. Attach only after that: attaching while setup is still connecting deadlocks the app.
 - **shared**: the `.dev` profile (`ai.brightblock.hyprlayer.dev`, Vite 1430), with the user's real projects, sessions and thoughts tree. Use it only for features that need real data, such as a plan under `thoughts/shared/plans`. If 1430 is already listening, the script says so and exits: attach to that instance, never start a competitor or kill it.
+- **container**: an isolated app that is a client of a `container.sh` run's server: `verify.sh launch container <run>`. See [Test servers in containers](#test-servers-in-containers).
 - **attach**: an isolated app that is a client of another profile's server, for a second desktop on one session (session-sync.md) or the `review_lifecycle` sandbox (review-workspace.md). It writes `hosts.json` with `localProfile` set to that server's app-data dir, waits for `connected to`, and never spawns a server of its own.
   ```bash
   .claude/skills/verify-hyprlayer/verify.sh launch attach <app-data-dir>
@@ -134,9 +135,9 @@ $C serve <run>                # socket mode: start the server again after a kill
 $C stop <run>                 # refuses while the client runs; saves logs, removes the container by name, audits ~, removes the run dir
 ```
 
-- Every container is named `hl-verify-<suffix>` and labelled `hyprlayer-verify=1` and `hyprlayer-verify.run=<run dir>`. Every subcommand checks the label against the run dir before acting, and `stop` removes only that exact name. List your own with `docker ps --filter label=hyprlayer-verify=1`. Leave other labels alone: `hyprlayer-e2e=1` is the tier, and other agents use their own.
+- Every container is named `hl-verify-<suffix>` and labelled `hyprlayer-verify=1` and `hyprlayer-verify.run=<run dir>`. Every subcommand that acts on a run checks the container's label against the run dir first. `stop` removes only that exact name, and if the container is already gone it still cleans up the run dir. List your own with `docker ps --filter label=hyprlayer-verify=1`. Leave other labels alone: `hyprlayer-e2e=1` is the tier, and other agents use their own.
 - The client gets `TMPDIR` and `XDG_CACHE_HOME` inside the run dir. `TMPDIR` holds its drive socket and ssh control sockets. Without `XDG_CACHE_HOME`, Mesa's Vulkan driver writes `~/.cache/radv_builtin_shaders` on nexus.
-- `start` touches `<run>/audit.stamp` first. `stop` lists every path under `~` changed since then (a metadata walk, `find -newer`) into `$EV/audit-*.txt`. It skips `node_modules`, `target` and, on macOS, the TCC-protected folders, whose access would put a prompt on the user's screen. It prints two counts that must be zero: paths naming the run, and `~/.ssh`, `~/.hyprlayer`, Saved Application State and Mesa's shader caches. Other agents and apps write under `~` all the time, so attribute every other line in the list; the PR's `attribution.md` files show how.
+- `start` touches `<run>/audit.stamp` first. `stop` lists every path under `~` changed since then (a metadata walk, `find -newer`) into `$EV/audit-*.txt`. It skips `node_modules`, `target` and, on macOS, the TCC-protected folders, whose access would put a prompt on the user's screen. It sees only paths that still exist: a dir created and removed during the run shows up only as its parent's mtime. It prints two counts that must be zero: paths naming the run, and `~/.ssh`, `~/.hyprlayer`, Saved Application State and Mesa's shader caches. Other agents and apps write under `~` all the time, so attribute every other line in the list. `thoughts/shared/plans/assets/2026-11-30-verify-containers/` has worked examples.
 - Seed a project the way `remote_host` does. Onboard first, because a launch needs the CLI config, which lands in the container:
   ```bash
   H=$(sed -n 's/^HHOME=//p' <run>/run.env)
@@ -152,11 +153,11 @@ $C stop <run>                 # refuses while the client runs; saves logs, remov
 - This covers the real supervisor, ssh, provisioning check, relay and handshake, as a remote host does. It doesn't cover what only a local server does: spawning and evicting it, the `.server-socket` handoff, the local CLI config, `SSH_AUTH_SOCK`/`DISPLAY` in the env overlay (dropped for a remote), local paths in the Files pane, and opening an editor or a folder on this machine. A change in those needs nexus's socket mode or the E2E tier.
 - The client's ssh ControlMaster outlives the client until `stop` removes the container.
 
-**Linux (nexus): `start socket`.** `start` bind-mounts `<run>/srv` at the same path in the container and runs `serve` there as your uid, with `HOME` and the three `HYPRLAYER_APP_*_DIR` inside it and `XDG_RUNTIME_DIR` unset. The socket and `.server-socket` land in `<run>/srv/data` and mean the same on both sides, so `--attach <run>/srv/data` and `rpc` reach it directly. This covers the local attach path. `start ssh` works on Linux too. To restart the server, take its pid from `docker top <name> -o pid,args`, `kill -9` that pid, then run `$C serve <run>`.
+**Linux (nexus): `start socket`.** `start` bind-mounts `<run>/srv` at the same path in the container and runs `serve` there as your uid, with `HOME` and the three `HYPRLAYER_APP_*_DIR` inside it and `XDG_RUNTIME_DIR` unset. The socket and `.server-socket` land in `<run>/srv/data` and mean the same on both sides, so `--attach <run>/srv/data` and `rpc` reach it directly. This covers the local attach path. `start ssh` works on Linux too. To restart the server, take its pid from `docker top <name> -o pid,args`, `kill -9` that pid, then run `$C serve <run>` (not yet run end to end).
 - Build the client from a bundle in a scratch clone under `/var/tmp`, never the user's checkout, with `CARGO_TARGET_DIR` beside it and `ZIG=~/.local/share/mise/installs/zig/0.16.0/zig`. `/tmp` is a 14 GB tmpfs, too small for a target dir.
 - Two runs' `hlverify` rules both match class `Hyprlayer-Debug`, so a window can land on another agent's silent workspace. It still stays off the user's, so check `hyprctl activeworkspace` before and after.
 
-**Tauri parity captures.** `verify.sh launch isolated` still spawns its own server on the machine, under a throwaway identifier that `cleanup` removes. On Linux, `verify.sh launch attach <run>/srv/data` makes it a client of a socket-mode container instead. On macOS the Tauri client takes the ssh route through the same `hosts.json` and `HYPRLAYER_SSH`, but `verify.sh` doesn't write them yet: unproven.
+**Tauri parity captures.** `verify.sh launch container <run>` makes the Tauri dev app a client of a container. It writes the identifier's `hosts.json`: the active host in ssh mode, with `HYPRLAYER_SSH` in `tauri dev`'s env, or `localProfile` in socket mode. Doctor then checks that the container runs and that the app spawned no server. On macOS (ssh mode) it connected and `get_bootstrap` listed the container's project; socket mode on Linux is unproven. The app's own profile (`~/Library/Application Support/<identifier>`, WebKit data) is the client's and `cleanup` removes it. Seed in the container (`$C sh`, `$C rpc`), not with `SEED`, which is a path on this machine. `launch isolated` still spawns a server on the machine, and the feature recipes still use it, so prefer `container` for new captures.
 
 ## The GPUI client (`hyprlayer-native`)
 

@@ -90,7 +90,7 @@ start() {
     HHOME=/home/e2e
   fi
   docker run --detach --rm --label "$LABEL=1" --label "$LABEL.run=$R" --name "$NAME" \
-    --platform $PLATFORM --publish 127.0.0.1::22 "${mount[@]}" "$IMAGE" > /dev/null
+    --platform $PLATFORM --publish 127.0.0.1::22 ${mount[@]+"${mount[@]}"} "$IMAGE" > /dev/null
   PORT=$(docker port "$NAME" 22/tcp | head -1 | sed 's/.*://')
   cat > "$R/run.env" << EOF
 NAME=$NAME
