@@ -159,7 +159,9 @@ impl AgentControlService<'_> {
             )));
         }
         // A stage's pre-approved tools run unasked whatever the mode, so they must not widen the caller's.
-        if own != PermissionMode::BypassPermissions {
+        // A Lead hands out stage work it cannot do itself, so its children get their stage's lists.
+        let lead = identity.lead && limits.lead().enabled;
+        if own != PermissionMode::BypassPermissions && !lead {
             let own_stage = self.caller_stage(identity).await;
             if !pipeline::pre_approves_within(stage, own_stage) {
                 return Err(denied(&format!(

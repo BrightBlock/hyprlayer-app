@@ -1,0 +1,177 @@
+{
+  "scenario": "lead_stage_spawn",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "permissionMode": "auto"
+          },
+          "guard": "whoami reports a General Lead in auto",
+          "ok": true
+        }
+      ],
+      "step": "the project's Lead starts in its default auto mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "children": [
+              {
+                "firstLine": "/research_codebase E2E_RESEARCH",
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "research",
+                "stageAllowed": true,
+                "stageDenied": true
+              },
+              {
+                "firstLine": "/create_plan E2E_PLAN",
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "plan",
+                "stageAllowed": true,
+                "stageDenied": true
+              },
+              {
+                "firstLine": "/implement_plan E2E_IMPLEMENT",
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "implement",
+                "stageAllowed": true,
+                "stageDenied": true
+              },
+              {
+                "firstLine": "/validate_plan E2E_VALIDATE",
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "validate",
+                "stageAllowed": true,
+                "stageDenied": true
+              },
+              {
+                "firstLine": "/commit",
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "commit",
+                "stageAllowed": true,
+                "stageDenied": true
+              },
+              {
+                "firstLine": "/commit",
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "ship",
+                "stageAllowed": true,
+                "stageDenied": true
+              },
+              {
+                "firstLine": "[from agent \"Lead Engineer\" · $LEAD]",
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "revise",
+                "stageAllowed": true,
+                "stageDenied": true
+              },
+              {
+                "firstLine": "[from agent \"Lead Engineer\" · $LEAD]",
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "general",
+                "stageAllowed": true,
+                "stageDenied": true
+              }
+            ]
+          },
+          "guard": "each launches in the Lead's auto mode, under its stage's full allow and deny lists, opening on the stage's command",
+          "ok": true
+        }
+      ],
+      "step": "the Lead spawns every stage"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "spawns": [
+              {
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "implement",
+                "tool": "approve_plan"
+              },
+              {
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "validate",
+                "tool": "validate_plan"
+              }
+            ]
+          },
+          "guard": "approve_plan opens an implement child and validate_plan a validate child, both in auto",
+          "ok": true
+        }
+      ],
+      "step": "the Lead approves and validates a plan"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "disallowedTools": [
+              "Bash(git push:*)",
+              "EnterPlanMode"
+            ],
+            "opened": true,
+            "permissionMode": [
+              "auto"
+            ],
+            "spawn": "ok"
+          },
+          "guard": "its claude opens on /create_plan in auto under plan's deny list",
+          "ok": true
+        }
+      ],
+      "step": "the Lead spawns a plan agent in the user's default terminal engine"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refusal": "agent_control_denied: agent control refused this: a child cannot run in bypass mode, above this agent's own auto"
+          },
+          "guard": "a bypass plan child is agent_control_denied, above the Lead's own auto",
+          "ok": true
+        }
+      ],
+      "step": "a child still cannot run above the Lead's mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "acceptEdits": "agent_control_denied: agent control refused this: a child cannot run in accept-edits mode, above this agent's own default",
+            "permissionMode": "default",
+            "spawn": "ok"
+          },
+          "guard": "the plan child launches in default, not plan's own acceptEdits, and an acceptEdits ask is refused",
+          "ok": true
+        }
+      ],
+      "step": "a Lead lowered to default still spawns plan, clamped to default"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refusal": "agent_control_denied: agent control refused this: a child cannot run the plan stage, which pre-approves tools this agent's general stage does not"
+          },
+          "guard": "its plan child is refused by the stage comparison every other caller meets",
+          "ok": true
+        }
+      ],
+      "step": "a Lead the user turned off loses the exemption"
+    }
+  ]
+}

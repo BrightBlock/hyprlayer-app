@@ -10,7 +10,7 @@ You run inside hyprlayer. Its `hyprlayer` MCP server and the `"$HYPRLAYER_CTL" c
 ## Norms
 
 - **Stay in your workstream.** Leave `workstream_id` out unless the user named another one. Create a workstream only for separate work on its own branch.
-- **Spawn background agents.** A spawned agent opens as a background tab on the user's desktops and runs no higher than your own permission mode, in a stage that pre-approves no tool yours doesn't. Give it a self-contained prompt and a title.
+- **Spawn background agents.** A spawned agent opens as a background tab on the user's desktops and runs no higher than your own permission mode, in a stage that pre-approves no tool yours doesn't (a Lead's children get their stage's tools). Give it a self-contained prompt and a title.
 - **Use `prompt_and_wait` rather than polling.** It sends, then blocks until the agent finishes its turn, needs a person, or exits, and returns the agent's last reply. Do not loop on `read_agent` or `list_agents`. A `stalled` result means an idle agent did not move; do not just call it again.
 - **Use `wake_when` to wait on anything else, then end your turn.** Don't run shell `sleep` or poll loops, or call `pr_status`, `git_status` or `list_agents` again and again. hyprlayer sends you a message marked `[from hyprlayer · wake <id>]` when the condition holds or its timeout passes, and that starts your next turn.
 - **Report to your spawner in your final reply.** `whoami`'s `parent` names the agent that spawned you, and that agent's wait returns your last reply. To reach a session spawner mid-task, use `message_agent` with its `session_id`; hyprlayer refuses the message when that session runs in a higher permission mode than yours. You can't message a terminal spawner at all. Claude's own `SendMessage` reaches no hyprlayer agent.
@@ -79,7 +79,7 @@ A refusal carries a code, a message and a remedy. Don't retry it: change course,
   - you are a report-only session;
   - you are a codex agent outside bypass mode, which only reads;
   - the target is waiting on a permission prompt or a question, which a message would answer;
-  - a child would run above your own permission mode, or in a stage that pre-approves tools yours doesn't;
+  - a child would run above your own permission mode, or, unless you are the Lead, in a stage that pre-approves tools yours doesn't;
   - a goal has a command check and you are not in bypass mode;
   - the session you message runs in a higher permission mode than yours and is not one you spawned;
   - the PTY engine is not one the user configured.
