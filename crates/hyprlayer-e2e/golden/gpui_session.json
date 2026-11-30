@@ -904,10 +904,10 @@
       ]
     },
     {
-      "step": "session.stop's chord ends a running turn, in a new tab that focused its composer",
+      "step": "session.stop's chord ends a running turn, in a reopened tab that focused its composer",
       "guards": [
         {
-          "guard": "the new tab takes typing, and the chord stops the turn without a kill",
+          "guard": "the reopened tab takes typing, and the chord stops the turn without a kill",
           "ok": true,
           "evidence": {
             "typed": true,

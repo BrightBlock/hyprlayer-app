@@ -1420,7 +1420,7 @@ fn gpui_session() {
     );
     compare(&mut j, "reconnect.resync", &resynced);
 
-    j.step("session.stop's chord ends a running turn, in a new tab that focused its composer");
+    j.step("session.stop's chord ends a running turn, in a reopened tab that focused its composer");
     let archived = run.chord("tab.archive");
     let (opened, _) = run.open(&s5);
     run.settle(&s5, at_rest);
@@ -1436,7 +1436,7 @@ fn gpui_session() {
     let handled = run.chord("session.stop");
     let stopped = run.settle(&s5, at_rest);
     j.guard(
-        "the new tab takes typing, and the chord stops the turn without a kill",
+        "the reopened tab takes typing, and the chord stops the turn without a kill",
         archived
             && opened
             && typed
