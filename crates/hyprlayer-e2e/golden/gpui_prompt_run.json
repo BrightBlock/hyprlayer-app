@@ -1,0 +1,86 @@
+{
+  "scenario": "gpui_prompt_run",
+  "steps": [
+    {
+      "step": "a palette run asks for its input, then starts one general session in the empty tab",
+      "guards": [
+        {
+          "guard": "the query finds the prompt by its text, Enter closes the palette and the dialog asks its one input",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              {
+                "key": "custom:e2e-review",
+                "name": "Review module",
+                "chord": null,
+                "disabled": null
+              }
+            ],
+            "asking": {
+              "name": "Review module",
+              "fields": [
+                {
+                  "label": "which module",
+                  "value": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "guard": "one general session reads the resolved text, and the empty agent tab now shows it",
+          "ok": true,
+          "evidence": {
+            "last": {
+              "title": "Review module: parser",
+              "outcome": "started"
+            },
+            "tabs": [
+              [
+                "Review module: parser",
+                "$SESSION"
+              ]
+            ],
+            "sent": "Review parser on $BRANCH",
+            "stages": [
+              "general"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the prompt's own shortcut sends into the focused live session",
+      "guards": [
+        {
+          "guard": "the session's next user message is the resolved text, and no second session starts",
+          "ok": true,
+          "evidence": {
+            "runsBefore": 1,
+            "last": {
+              "title": "Status",
+              "outcome": "sent"
+            },
+            "lines": [
+              "Review parser on $BRANCH",
+              "Summarize the state of $BRANCH."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a shortcut a command owns runs the command, not the prompt",
+      "guards": [
+        {
+          "guard": "mod+k opens the palette, and Shadow never runs",
+          "ok": true,
+          "evidence": {
+            "runs": 2,
+            "messages": 2
+          }
+        }
+      ]
+    }
+  ]
+}
