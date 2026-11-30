@@ -1,5 +1,6 @@
 //! `ServerMenu.tsx`: the status bar's server switcher. The Servers page keeps add, edit and install.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -46,7 +47,11 @@ pub fn render(
         let can = row.state != RowState::Unreachable && !row.is_default;
         let id = SharedString::from(format!("server-menu:{}", row.key));
         let check = row.host.as_ref().and_then(|x| h.checks.get(&x.destination));
-        let mut el = div()
+        let (hosts, active) = (
+            hosts.clone(),
+            row.host.as_ref().map(|x| x.destination.clone()),
+        );
+        let el = div()
             .id(id.clone())
             .relative()
             .w_full()
@@ -62,27 +67,22 @@ pub fn render(
                 worktrees.filter(|_| row.is_connected),
                 false,
                 cx,
-            ));
-        if can {
-            let (hosts, active) = (
-                hosts.clone(),
-                row.host.as_ref().map(|x| x.destination.clone()),
-            );
-            el = el
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.edge.opacity(0.5)))
-                .on_click(move |_, _, cx| {
-                    let active = active.clone();
-                    hosts.update(cx, |h, cx| {
-                        let file = HostsFile {
-                            active,
-                            local_profile: None,
-                            ..h.file.clone()
-                        };
-                        h.request_switch(file, cx)
+            ))
+            .when(can, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(t.edge.opacity(0.5)))
+                    .on_click(move |_, _, cx| {
+                        let active = active.clone();
+                        hosts.update(cx, |h, cx| {
+                            let file = HostsFile {
+                                active,
+                                local_profile: None,
+                                ..h.file.clone()
+                            };
+                            h.request_switch(file, cx)
+                        })
                     })
-                });
-        }
+            });
         tracked(id, el)
     });
     let update = outdated.then(|| {

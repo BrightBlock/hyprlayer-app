@@ -96,37 +96,34 @@ impl Hosts {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         // Timers stall while the machine sleeps; a lull spanning that gap was never observed.
-        if now.duration_since(self.auto.last_tick) > POLL * 2 {
-            self.auto.idle_since = None;
-        }
+        let slept = now.duration_since(self.auto.last_tick) > POLL * 2;
+        self.auto.idle_since = self.auto.idle_since.filter(|_| !slept);
         self.auto.last_tick = now;
-        if !self.auto.enabled
+        let busy = !self.auto.enabled
             || self.updating
             || self.auto.checking
             || self.auto.retry_after.is_some_and(|t| now < t)
-        {
-            return;
-        }
-        let Some(link) = self.link(cx) else {
+            // Another profile's server belongs to whoever started it, and nothing here respawns it.
+            || matches!(self.connection.read(cx).target(), Target::LocalProfile(_));
+        let Some(link) = self.link(cx).filter(|_| !busy) else {
             return;
         };
-        // Another profile's server belongs to whoever started it, and nothing here respawns it.
-        if matches!(self.connection.read(cx).target(), Target::LocalProfile(_)) {
-            return;
+        let attempting = self.connection.read(cx).attempting();
+        match (&link.state, attempting) {
+            (LinkState::Lost, _) | (_, true) => self.auto.idle_since = None,
+            (LinkState::Failed, false) => self.update_refused_host(cx),
+            (LinkState::Connected, false)
+                if !link.outdated || !is_release_pair(link.release.as_deref()) =>
+            {
+                self.auto.idle_since = None
+            }
+            (LinkState::Connected, false) => self.update_when_idle(link.host.is_none(), now, cx),
         }
-        if self.connection.read(cx).attempting() || link.state == LinkState::Lost {
-            self.auto.idle_since = None;
-            return;
-        }
-        if link.state == LinkState::Failed {
-            self.update_refused_host(cx);
-            return;
-        }
-        let fresh = !self.auto.active_since_launch && link.host.is_none();
-        if !link.outdated || !is_release_pair(link.release.as_deref()) {
-            self.auto.idle_since = None;
-            return;
-        }
+    }
+
+    /// Updates a connected, outdated server once a read shows nothing running on it.
+    fn update_when_idle(&mut self, local: bool, now: Instant, cx: &mut Context<Self>) {
+        let fresh = !self.auto.active_since_launch && local;
         let quiet = if fresh {
             IDLE
         } else {
@@ -140,28 +137,27 @@ impl Hosts {
                 this.auto.checking = false;
                 let idle = matches!(&activity, Ok((sessions, scripts))
                     if is_idle(sessions.iter().map(|a| &a.session), *scripts, quiet));
-                if !idle {
-                    this.auto.idle_since = None;
-                    return;
-                }
-                let since = *this.auto.idle_since.get_or_insert_with(Instant::now);
                 // A session between turns reads idle for a moment; only a sustained lull counts.
                 let settle = if fresh { LAUNCH_SETTLE } else { POLL / 2 };
-                if since.elapsed() < settle {
-                    if fresh {
-                        cx.spawn(async move |this, cx| {
+                let since = idle.then(|| *this.auto.idle_since.get_or_insert_with(Instant::now));
+                match since.map(|since| since.elapsed() >= settle) {
+                    None => this.auto.idle_since = None,
+                    Some(true) => {
+                        log::info!(
+                            "the server is idle{}; updating it",
+                            if fresh { " at launch" } else { "" }
+                        );
+                        this.update_server(false, cx);
+                    }
+                    // At launch the next check comes after the settle, not the next poll.
+                    Some(false) if fresh => cx
+                        .spawn(async move |this, cx| {
                             cx.background_executor().timer(settle).await;
                             let _ = this.update(cx, |this, cx| this.tick(cx));
                         })
-                        .detach();
-                    }
-                    return;
+                        .detach(),
+                    Some(false) => {}
                 }
-                log::info!(
-                    "the server is idle{}; updating it",
-                    if fresh { " at launch" } else { "" }
-                );
-                this.update_server(false, cx);
             });
         })
         .detach();
@@ -183,13 +179,12 @@ impl Hosts {
 
     /// A host below the minimum leaves the app unusable, so it updates as soon as it idles.
     fn update_refused_host(&mut self, cx: &mut Context<Self>) {
-        let Some(link) = self.link(cx) else {
-            return;
-        };
-        let Some(host) = link.host.filter(|_| {
-            link.error
-                .as_ref()
-                .is_some_and(|e| e.code == SERVER_OUTDATED)
+        let Some(host) = self.link(cx).and_then(|link| {
+            link.host.filter(|_| {
+                link.error
+                    .as_ref()
+                    .is_some_and(|e| e.code == SERVER_OUTDATED)
+            })
         }) else {
             return;
         };
@@ -205,13 +200,12 @@ impl Hosts {
             let activity = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.auto.checking = false;
-                let Ok(Ok(activity)) = activity else {
-                    return;
-                };
                 // Never connected, so nothing on this client can be busy.
-                if is_release_pair(activity.server_release.as_deref())
-                    && is_idle(&activity.sessions, activity.running_scripts.len(), IDLE)
-                {
+                let ready = activity.ok().and_then(Result::ok).is_some_and(|a| {
+                    is_release_pair(a.server_release.as_deref())
+                        && is_idle(&a.sessions, a.running_scripts.len(), IDLE)
+                });
+                if ready {
                     this.update_server(false, cx);
                 }
             });

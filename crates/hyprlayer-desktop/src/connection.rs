@@ -334,21 +334,25 @@ impl Connection {
                     Status::Lost { .. } => Status::Lost { error: Some(error) },
                     _ => Status::Blocked { title, error },
                 };
-                if let Some(halt) = halt {
-                    log::error!(
-                        "stopped retrying ({halt:?}): only the user can clear this failure"
-                    );
-                    self.halted = Some(halt);
-                    self.stop_pacer();
-                } else if self.pacer.is_none() {
-                    self.start_pacer();
+                match halt {
+                    Some(halt) => {
+                        log::error!(
+                            "stopped retrying ({halt:?}): only the user can clear this failure"
+                        );
+                        self.halted = Some(halt);
+                        self.stop_pacer();
+                    }
+                    None if self.pacer.is_none() => self.start_pacer(),
+                    None => {}
                 }
-                if std::mem::take(&mut self.retry_queued) {
-                    self.retry(cx);
-                } else if launch_sign_in {
+                match (std::mem::take(&mut self.retry_queued), launch_sign_in) {
+                    (true, _) => self.retry(cx),
                     // The launch could not ask for anything; now the window can (`signInAfterLaunch`).
-                    self.signed_in_after_launch = true;
-                    self.attempt(true, cx);
+                    (false, true) => {
+                        self.signed_in_after_launch = true;
+                        self.attempt(true, cx);
+                    }
+                    (false, false) => {}
                 }
                 cx.notify();
             }

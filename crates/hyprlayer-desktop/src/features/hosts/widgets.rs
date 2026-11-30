@@ -240,25 +240,24 @@ pub fn error_note(id: &str, error: &UiError, cx: &App) -> AnyElement {
 /// `Remedy`: a backticked command reads as code, to paste into a terminal.
 pub fn remedy(text: &str, cx: &App) -> Div {
     let t = tokens(cx);
-    let mut line = div()
+    // Odd parts sat between backticks.
+    let parts = text
+        .split('`')
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(i, part)| match i % 2 {
+            1 => div()
+                .typed(Type::Meta)
+                .text_color(t.ink)
+                .child(part.to_string()),
+            _ => div().child(part.to_string()),
+        });
+    div()
         .flex()
         .flex_wrap()
         .typed(Type::Body)
-        .text_color(t.ink_dim);
-    for (i, part) in text.split('`').enumerate() {
-        if part.is_empty() {
-            continue;
-        }
-        line = line.child(if i % 2 == 1 {
-            div()
-                .typed(Type::Meta)
-                .text_color(t.ink)
-                .child(part.to_string())
-        } else {
-            div().child(part.to_string())
-        });
-    }
-    line
+        .text_color(t.ink_dim)
+        .children(parts)
 }
 
 pub fn label(text: &str, cx: &App) -> Div {
@@ -299,23 +298,18 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let header = m.title.is_some() || m.closable;
     let close = m.on_close.map(std::rc::Rc::new);
-    let mut panel = div()
-        .id(SharedString::from(format!("{}-panel", m.id)))
-        .relative()
-        .w_full()
-        .max_w(m.size.width())
-        .max_h_full()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .rounded(px(5.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel)
-        .shadow_2xl()
-        .on_click(|_, _, cx| cx.stop_propagation());
-    if header {
-        let mut row = div()
+    let header_row = header.then(|| {
+        let button = close.clone().filter(|_| m.closable).map(|close| {
+            icon_button(
+                format!("{}-close", m.id),
+                Key::Close,
+                false,
+                true,
+                Box::new(move |e, w, cx| close(e, w, cx)),
+                cx,
+            )
+        });
+        div()
             .flex_none()
             .flex()
             .items_start()
@@ -331,20 +325,25 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink)
                     .children(m.title),
-            );
-        if let Some(close) = close.clone().filter(|_| m.closable) {
-            row = row.child(icon_button(
-                format!("{}-close", m.id),
-                Key::Close,
-                false,
-                true,
-                Box::new(move |e, w, cx| close(e, w, cx)),
-                cx,
-            ));
-        }
-        panel = panel.child(row);
-    }
-    panel = panel
+            )
+            .children(button)
+    });
+    let panel = div()
+        .id(SharedString::from(format!("{}-panel", m.id)))
+        .relative()
+        .w_full()
+        .max_w(m.size.width())
+        .max_h_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+        .shadow_2xl()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .children(header_row)
         .child(
             div()
                 .id(SharedString::from(format!("{}-body", m.id)))
@@ -365,7 +364,7 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
                 .child(f)
         }));
     let top = window.viewport_size().height * 0.06;
-    let backdrop = close.clone();
+    let backdrop = close;
     tracked(
         m.id,
         div()
@@ -389,21 +388,23 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
 
 /// One paragraph whose `(text, strong)` parts flow inline; strong parts take `strong`.
 pub fn rich(token: Type, base: Hsla, strong: Hsla, parts: &[(&str, bool)]) -> Div {
-    let mut text = String::new();
-    let mut highlights = Vec::new();
-    for (part, is_strong) in parts {
-        let start = text.len();
-        text.push_str(part);
-        if *is_strong {
-            highlights.push((
-                start..text.len(),
-                HighlightStyle {
-                    color: Some(strong),
-                    ..Default::default()
-                },
-            ));
-        }
-    }
+    let text: String = parts.iter().map(|(part, _)| *part).collect();
+    let highlights: Vec<_> = parts
+        .iter()
+        .scan(0, |start, (part, is_strong)| {
+            let range = *start..*start + part.len();
+            *start = range.end;
+            Some((range, *is_strong))
+        })
+        .filter(|(_, is_strong)| *is_strong)
+        .map(|(range, _)| {
+            let style = HighlightStyle {
+                color: Some(strong),
+                ..Default::default()
+            };
+            (range, style)
+        })
+        .collect();
     div()
         .typed(token)
         .text_color(base)
@@ -413,17 +414,11 @@ pub fn rich(token: Type, base: Hsla, strong: Hsla, parts: &[(&str, bool)]) -> Di
 /// `TextInput`: a destination field is monospace, and a refused value has a red border.
 pub fn field(input: &Entity<InputState>, mono: bool, invalid: bool, cx: &App) -> Input {
     let t = tokens(cx);
-    let field = Input::new(input);
-    let field = if mono {
-        field.font_family(fonts::MONO)
-    } else {
-        field
-    };
-    if invalid {
-        field.border_color(t.bad.opacity(0.6)).focus_ring(false)
-    } else {
-        field
-    }
+    Input::new(input)
+        .when(mono, |field| field.font_family(fonts::MONO))
+        .when(invalid, |field| {
+            field.border_color(t.bad.opacity(0.6)).focus_ring(false)
+        })
 }
 
 pub fn text(token: Type, color: Hsla, body: impl Into<SharedString>) -> Div {

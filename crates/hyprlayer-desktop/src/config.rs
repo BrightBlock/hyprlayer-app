@@ -46,14 +46,15 @@ impl Launch {
 
     /// The profile flags a relaunch keeps. Not `--attach`, which would override the switch.
     pub fn relaunch_args(&self) -> Vec<String> {
-        let mut args = Vec::new();
-        if let Some(id) = &self.identifier {
-            args.extend(["--identifier".to_string(), id.clone()]);
-        }
-        if let Some(dir) = &self.profile_dir {
-            args.extend(["--profile-dir".to_string(), dir.display().to_string()]);
-        }
-        args
+        let identifier = self
+            .identifier
+            .iter()
+            .flat_map(|id| ["--identifier".to_string(), id.clone()]);
+        let profile = self
+            .profile_dir
+            .iter()
+            .flat_map(|dir| ["--profile-dir".to_string(), dir.display().to_string()]);
+        identifier.chain(profile).collect()
     }
 
     pub fn identifier(&self) -> String {

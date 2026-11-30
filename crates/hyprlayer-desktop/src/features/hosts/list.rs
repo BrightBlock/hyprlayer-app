@@ -105,21 +105,16 @@ impl HostList {
     }
 
     fn build(&self, rows: &[Row], active: Option<&str>) -> Option<HostsFile> {
-        if !validate_host_list(rows).is_empty() {
-            return None;
-        }
-        let hosts: Vec<Host> = rows.iter().map(|(l, d)| to_host(d, l)).collect();
-        let active = active
-            .filter(|a| hosts.iter().any(|h| h.destination == *a))
-            .map(str::to_string);
-        Some(HostsFile {
-            local_profile: if active.is_some() {
-                None
-            } else {
-                self.sent.local_profile.clone()
-            },
-            hosts,
-            active,
+        validate_host_list(rows).is_empty().then(|| {
+            let hosts: Vec<Host> = rows.iter().map(|(l, d)| to_host(d, l)).collect();
+            let active = active
+                .filter(|a| hosts.iter().any(|h| h.destination == *a))
+                .map(str::to_string);
+            HostsFile {
+                local_profile: self.sent.local_profile.clone().filter(|_| active.is_none()),
+                hosts,
+                active,
+            }
         })
     }
 
@@ -228,11 +223,12 @@ impl HostList {
     fn add_problem(&self, cx: &App) -> Option<String> {
         let editor = self.adding.as_ref()?;
         let destination = editor.destination.read(cx).value().trim().to_string();
-        if let Some(why) = validate_destination(&destination) {
-            return Some(format!("Destination {why}."));
+        match validate_destination(&destination) {
+            Some(why) => Some(format!("Destination {why}.")),
+            None => (!destination.is_empty()
+                && self.draft.iter().any(|(_, d)| d.trim() == destination))
+            .then(|| "Another host already uses this destination.".to_string()),
         }
-        (!destination.is_empty() && self.draft.iter().any(|(_, d)| d.trim() == destination))
-            .then(|| "Another host already uses this destination.".to_string())
     }
 
     fn confirm_add(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -267,18 +263,15 @@ impl HostList {
         i: usize,
         row: &Row,
         errors: &HashMap<usize, String>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
         let hosts = self.hosts.read(cx);
-        let disabled = false;
         let (label, destination) = (row.0.clone(), row.1.trim().to_string());
-        let name = if row.0.trim().is_empty() {
-            "host".to_string()
-        } else {
-            row.0.trim().to_string()
-        };
+        let name = Some(row.0.trim())
+            .filter(|l| !l.is_empty())
+            .unwrap_or("host")
+            .to_string();
         let is_active =
             !destination.is_empty() && Some(destination.as_str()) == self.sent.active.as_deref();
         let check = hosts.checks.get(&destination).cloned();
@@ -301,7 +294,7 @@ impl HostList {
         let testing = hosts.testing.as_deref() == Some(destination.as_str());
         let id = |part: &str| SharedString::from(format!("host-{part}:{destination}"));
         let editing = self.editing.get(&i);
-        let mut el = div()
+        let base = div()
             .id(SharedString::from(format!("host-row:{i}")))
             .relative()
             .flex()
@@ -321,7 +314,7 @@ impl HostList {
                     .hover(move |s| s.bg(t.edge.opacity(0.4)))
             })
             .text_color(t.ink);
-        match editing {
+        let el = match editing {
             None => {
                 let select = {
                     let hosts = self.hosts.clone();
@@ -392,10 +385,9 @@ impl HostList {
                             _ => el,
                         })
                 };
-                el = el.child(tracked(id("select"), select));
-                if can_install && install_step.is_none() {
+                let install = (can_install && install_step.is_none()).then(|| {
                     let (hosts, host) = (self.hosts.clone(), to_host(&row.1, &row.0));
-                    el = el.child(tracked(
+                    tracked(
                         id("install"),
                         div()
                             .id(id("install"))
@@ -415,12 +407,11 @@ impl HostList {
                                     })
                             })
                             .child("Install"),
-                    ));
-                }
+                    )
+                });
                 let test = {
                     let (hosts, host) = (self.hosts.clone(), to_host(&row.1, &row.0));
-                    let enabled =
-                        !disabled && !destination.is_empty() && !testing && !installing_any;
+                    let enabled = !destination.is_empty() && !testing && !installing_any;
                     if testing {
                         div()
                             .size(px(24.0))
@@ -443,7 +434,7 @@ impl HostList {
                         )
                     }
                 };
-                el = el.child(test).child(icon_button(
+                let more = icon_button(
                     id("more"),
                     Key::More,
                     false,
@@ -452,77 +443,73 @@ impl HostList {
                         let this = cx.entity();
                         move |_, _, cx| {
                             this.update(cx, |this, cx| {
-                                this.menu_for = if this.menu_for == Some(i) {
-                                    None
-                                } else {
-                                    Some(i)
-                                };
+                                this.menu_for = (this.menu_for != Some(i)).then_some(i);
                                 cx.notify();
                             })
                         }
                     }),
                     cx,
-                ));
-                if self.menu_for == Some(i) {
-                    // A portal, as `Popover` is: the dialog's scroll area would clip it.
-                    el = el.child(
-                        deferred(
-                            anchored()
-                                .anchor(Anchor::TopRight)
-                                .snap_to_window()
-                                .child(self.render_menu(i, cx)),
-                        )
-                        .with_priority(40),
-                    );
-                }
+                );
+                // A portal, as `Popover` is: the dialog's scroll area would clip it.
+                let menu = (self.menu_for == Some(i)).then(|| {
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .snap_to_window()
+                            .child(self.render_menu(i, cx)),
+                    )
+                    .with_priority(40)
+                });
                 let dragged = name.clone();
-                el = el
+                base.child(tracked(id("select"), select))
+                    .children(install)
+                    .child(test)
+                    .child(more)
+                    .children(menu)
                     .on_drag(Dragged(i), move |_, _, _, cx| {
                         cx.new(|_| DragGhost(dragged.clone().into()))
                     })
                     .drag_over::<Dragged>(move |s, _, _, _| s.border_color(t.accent.opacity(0.4)))
-                    .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.reorder(d.0, i, cx)));
+                    .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.reorder(d.0, i, cx)))
             }
             Some(editor) => {
                 let error = errors.get(&i);
-                el = el
-                    .child(
-                        div()
-                            .w(px(144.0))
-                            .flex_none()
-                            .child(field(&editor.label, false, false, cx).small()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(field(&editor.destination, true, error.is_some(), cx).small()),
-                    )
-                    .child(icon_button(
-                        id("done"),
-                        Key::Check,
-                        false,
-                        error.is_none(),
-                        Box::new({
-                            let this = cx.entity();
-                            move |_, _, cx| this.update(cx, |this, cx| this.done(i, cx))
-                        }),
-                        cx,
-                    ))
-                    .child(icon_button(
-                        id("cancel"),
-                        Key::Close,
-                        false,
-                        true,
-                        Box::new({
-                            let this = cx.entity();
-                            move |_, _, cx| this.update(cx, |this, cx| this.cancel_edit(i, cx))
-                        }),
-                        cx,
-                    ));
-                let _ = window;
+                base.child(
+                    div()
+                        .w(px(144.0))
+                        .flex_none()
+                        .child(field(&editor.label, false, false, cx).small()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(field(&editor.destination, true, error.is_some(), cx).small()),
+                )
+                .child(icon_button(
+                    id("done"),
+                    Key::Check,
+                    false,
+                    error.is_none(),
+                    Box::new({
+                        let this = cx.entity();
+                        move |_, _, cx| this.update(cx, |this, cx| this.done(i, cx))
+                    }),
+                    cx,
+                ))
+                .child(icon_button(
+                    id("cancel"),
+                    Key::Close,
+                    false,
+                    true,
+                    Box::new({
+                        let this = cx.entity();
+                        move |_, _, cx| this.update(cx, |this, cx| this.cancel_edit(i, cx))
+                    }),
+                    cx,
+                ))
             }
-        }
+        };
         let error = editing.and(errors.get(&i)).cloned();
         tracked(
             SharedString::from(format!("host-row:{destination}")),
@@ -596,14 +583,15 @@ impl HostList {
 
 impl Render for HostList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(i) = self.pending_edit.take() {
-            if let Some((label, destination)) = self.draft.get(i).cloned() {
-                let editor = self.editor(&label, &destination, Some(i), window, cx);
-                self.editing.insert(i, editor);
-            }
+        let edit = self
+            .pending_edit
+            .take()
+            .and_then(|i| self.draft.get(i).cloned().map(|row| (i, row)));
+        if let Some((i, (label, destination))) = edit {
+            let editor = self.editor(&label, &destination, Some(i), window, cx);
+            self.editing.insert(i, editor);
         }
-        if self.pending_add {
-            self.pending_add = false;
+        if std::mem::take(&mut self.pending_add) {
             self.adding = Some(self.editor("", "", None, window, cx));
         }
         let t = tokens(cx);
@@ -612,7 +600,7 @@ impl Render for HostList {
         let rows: Vec<AnyElement> = draft
             .iter()
             .enumerate()
-            .map(|(i, row)| self.render_row(i, row, &errors, window, cx))
+            .map(|(i, row)| self.render_row(i, row, &errors, cx))
             .collect();
         let add_error = self.add_problem(cx);
         let can_add = self
@@ -755,11 +743,11 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
         return None;
     }
     let t = tokens(cx);
-    let active = if h.file.active.is_some() {
-        None
-    } else {
-        h.file.local_profile.clone()
-    };
+    let active = h
+        .file
+        .local_profile
+        .clone()
+        .filter(|_| h.file.active.is_none());
     let rows = h.local_servers.iter().map(|server| {
         let is_active = Some(&server.data_dir) == active.as_ref();
         let problem = server.error.as_ref().map(|e| e.message.clone());

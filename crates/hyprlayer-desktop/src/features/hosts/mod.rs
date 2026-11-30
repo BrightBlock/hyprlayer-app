@@ -185,21 +185,18 @@ impl Hosts {
             Target::LocalProfile(dir) => (None, Some(hosts::server_name(dir))),
             Target::Remote(host) => (Some(host.clone()), None),
         };
-        let mut key_changed = None;
-        let (state, outdated, error) = match c.status() {
+        let (state, outdated, error, key_changed) = match c.status() {
             Status::Connecting => return None,
-            Status::Connected { outdated } => (LinkState::Connected, *outdated, None),
+            Status::Connected { outdated } => (LinkState::Connected, *outdated, None, None),
             // `server_disconnected` is what a drop can promise; the retry's own failure is shown
             // only when it is a changed key, which only the user can clear.
-            Status::Lost { error } => {
-                key_changed = error.clone().filter(|e| e.code == domain::HOST_KEY_CHANGED);
-                (
-                    LinkState::Lost,
-                    false,
-                    Some(UiError::from(hyprlayer_proto::WireError::disconnected())),
-                )
-            }
-            Status::Blocked { error, .. } => (LinkState::Failed, false, Some(error.clone())),
+            Status::Lost { error } => (
+                LinkState::Lost,
+                false,
+                Some(UiError::from(hyprlayer_proto::WireError::disconnected())),
+                error.clone().filter(|e| e.code == domain::HOST_KEY_CHANGED),
+            ),
+            Status::Blocked { error, .. } => (LinkState::Failed, false, Some(error.clone()), None),
         };
         Some(Link {
             state,
@@ -246,23 +243,25 @@ impl Hosts {
             (Some(Restart::Dropped), true) => None,
             (r, _) => r,
         };
-        if self.menu_open && !connected {
-            self.menu_open = false;
-        }
+        self.menu_open &= connected;
         let outdated = link.as_ref().is_some_and(|l| l.outdated);
-        if self.confirm == Some(Confirm::BarUpdate) && !(connected && outdated) {
-            self.confirm = None;
-        }
-        if let Some(settle) = &mut self.settle {
+        // The bar's update confirm closes once there is nothing left to update.
+        self.confirm = self
+            .confirm
+            .take()
+            .filter(|c| *c != Confirm::BarUpdate || (connected && outdated));
+        let (up, halted) = {
             let c = self.connection.read(cx);
-            if c.client().is_none() {
-                settle.dropped = true;
-            } else if settle.dropped {
-                self.settled(cx);
-            }
-            if self.settle.is_some() && self.connection.read(cx).halted().is_some() {
-                self.settled(cx);
-            }
+            (c.client().is_some(), c.halted().is_some())
+        };
+        // An update settles once its drop has reconnected, or the retries need the user.
+        let settled = self.settle.as_mut().is_some_and(|settle| {
+            let back = up && settle.dropped;
+            settle.dropped |= !up;
+            back || halted
+        });
+        if settled {
+            self.settled(cx);
         }
         if !self.show_install(cx) && self.install_host.is_some() {
             self.install = Install::default();
@@ -441,9 +440,11 @@ impl Hosts {
                     Ok(()) => this.test(host, cx).detach(),
                     Err(e) => {
                         // Still the code that offers Install, so a retry stays one click.
-                        let mut check = Check::failed(Some(&e));
-                        check.code = Some(NO_SERVER.into());
-                        check.short = "Install failed".into();
+                        let check = Check {
+                            code: Some(NO_SERVER.into()),
+                            short: "Install failed".into(),
+                            ..Check::failed(Some(&e))
+                        };
                         this.checks.insert(destination, check);
                     }
                 }

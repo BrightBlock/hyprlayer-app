@@ -128,8 +128,16 @@ impl ServersPage {
             return;
         }
         let host = to_host(&destination, &label);
-        let mut file = self.file(cx);
-        file.hosts.push(host.clone());
+        let current = self.file(cx);
+        let file = HostsFile {
+            hosts: current
+                .hosts
+                .iter()
+                .cloned()
+                .chain(std::iter::once(host.clone()))
+                .collect(),
+            ..current
+        };
         let saved = self.hosts.update(cx, |h, cx| h.save(file, cx));
         if !saved {
             return;
@@ -144,9 +152,10 @@ impl ServersPage {
         let (key, fields) = self.editing.as_ref()?;
         let (destination, _) = fields.values(cx);
         if destination.trim().is_empty() {
-            return Some("SSH destination required.".into());
+            Some("SSH destination required.".into())
+        } else {
+            destination_problem(&destination, &self.file(cx).hosts, Some(key))
         }
-        destination_problem(&destination, &self.file(cx).hosts, Some(key))
     }
 
     fn save_edit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -157,12 +166,21 @@ impl ServersPage {
             return;
         };
         let (destination, label) = fields.values(cx);
-        let mut file = self.file(cx);
-        for h in &mut file.hosts {
-            if &h.destination == key {
-                *h = to_host(&destination, &label);
-            }
-        }
+        let current = self.file(cx);
+        let file = HostsFile {
+            hosts: current
+                .hosts
+                .iter()
+                .map(|h| {
+                    if &h.destination == key {
+                        to_host(&destination, &label)
+                    } else {
+                        h.clone()
+                    }
+                })
+                .collect(),
+            ..current
+        };
         if self.hosts.update(cx, |h, cx| h.save(file, cx)) {
             self.editing = None;
         }
@@ -230,10 +248,9 @@ impl ServersPage {
                 cx.notify();
             }))
             .child(icon(Key::Info, IconSize::Sm));
-        let mut el = div().relative().child(tracked("servers-info", toggle));
-        if self.info_open {
-            let p = |s: &'static str| div().child(s);
-            el = el.child(tracked(
+        let p = |s: &'static str| div().child(s);
+        let popover = self.info_open.then(|| {
+            tracked(
                 "servers-info-popover",
                 div()
                     .absolute()
@@ -256,9 +273,13 @@ impl ServersPage {
                     .child(p("Hyprlayer runs `ssh <destination>` with your SSH config and agent, so keys, ports and jump hosts come from ~/.ssh/config. It stores only the destination and label."))
                     .child(p("When ssh needs a password or a new host's key trusted, Hyprlayer asks here and stores neither. One connection per host is shared for 10 minutes after its last use, unless your config sets its own ControlPath."))
                     .child(p("If the host has no Hyprlayer server, Test offers to install one.")),
-            ));
-        }
-        el.into_any_element()
+            )
+        });
+        div()
+            .relative()
+            .child(tracked("servers-info", toggle))
+            .children(popover)
+            .into_any_element()
     }
 
     fn render_item(&mut self, row: &ServerRow, cx: &mut Context<Self>) -> AnyElement {
@@ -300,13 +321,11 @@ impl ServersPage {
         let worktrees = (self.worktrees)(cx).filter(|_| row.is_connected);
         let key = row.key.clone();
         let id = |part: &str| SharedString::from(format!("server-{part}:{key}"));
-        let mut actions = div().flex_none().flex().items_center().gap(px(6.0));
-        if let Some(step) = install_step {
-            actions = actions.child(work_status(domain::step_label(step), cx));
-        } else {
-            if can_install {
-                let (hosts, host) = (self.hosts.clone(), row.host.clone());
-                actions = actions.child(
+        let buttons: Vec<AnyElement> = match install_step {
+            Some(step) => vec![work_status(domain::step_label(step), cx).into_any_element()],
+            None => [
+                can_install.then(|| {
+                    let (hosts, host) = (self.hosts.clone(), row.host.clone());
                     Button::new(id("install"), "Install", Variant::Ghost)
                         .small(true)
                         .enabled(!probing)
@@ -317,13 +336,11 @@ impl ServersPage {
                                 }
                             })),
                             cx,
-                        ),
-                );
-            }
-            if unreachable {
-                let this = cx.entity();
-                let r = row.clone();
-                actions = actions.child(
+                        )
+                }),
+                unreachable.then(|| {
+                    let this = cx.entity();
+                    let r = row.clone();
                     Button::new(
                         id("retry"),
                         sign_in_action(row.failure_code.as_deref()).unwrap_or("Retry"),
@@ -336,12 +353,10 @@ impl ServersPage {
                             this.update(cx, |this, cx| this.retry(&r, cx))
                         })),
                         cx,
-                    ),
-                );
-            }
-            if outdated {
-                let hosts = self.hosts.clone();
-                actions = actions.child(
+                    )
+                }),
+                outdated.then(|| {
+                    let hosts = self.hosts.clone();
                     Button::new(id("update"), "Update", Variant::Ghost)
                         .small(true)
                         .render(
@@ -349,68 +364,77 @@ impl ServersPage {
                                 hosts.update(cx, |h, cx| h.open_dialog(cx))
                             })),
                             cx,
-                        ),
-                );
-            }
-            if !unreachable && !row.is_default {
-                let hosts = self.hosts.clone();
-                let active = row.host.as_ref().map(|h| h.destination.clone());
-                actions = actions.child(icon_button(
-                    id("default"),
-                    Key::Star,
-                    false,
-                    true,
-                    Box::new(move |_, _, cx| {
-                        let active = active.clone();
-                        hosts.update(cx, |h, cx| {
-                            let file = HostsFile {
-                                active,
-                                local_profile: None,
-                                ..h.file.clone()
-                            };
-                            h.request_switch(file, cx)
-                        })
-                    }),
-                    cx,
-                ));
-            }
-            if row.host.is_some() {
-                let this = cx.entity();
-                let key = row.key.clone();
-                actions = actions.child(icon_button(
-                    id("edit"),
-                    Key::Edit,
-                    false,
-                    true,
-                    Box::new(move |_, _, cx| {
-                        let key = key.clone();
-                        this.update(cx, |this, cx| {
-                            this.pending_edit = Some(key);
-                            cx.notify();
-                        })
-                    }),
-                    cx,
-                ));
-            }
-            if row.host.is_some() && !row.is_default {
-                let hosts = self.hosts.clone();
-                let key = row.key.clone();
-                actions = actions.child(icon_button(
-                    id("remove"),
-                    Key::Close,
-                    true,
-                    true,
-                    Box::new(move |_, _, cx| {
-                        let key = key.clone();
-                        hosts.update(cx, |h, cx| {
-                            h.confirm = Some(super::Confirm::Remove(key));
-                            cx.notify();
-                        })
-                    }),
-                    cx,
-                ));
-            }
-        }
+                        )
+                }),
+                (!unreachable && !row.is_default).then(|| {
+                    let hosts = self.hosts.clone();
+                    let active = row.host.as_ref().map(|h| h.destination.clone());
+                    icon_button(
+                        id("default"),
+                        Key::Star,
+                        false,
+                        true,
+                        Box::new(move |_, _, cx| {
+                            let active = active.clone();
+                            hosts.update(cx, |h, cx| {
+                                let file = HostsFile {
+                                    active,
+                                    local_profile: None,
+                                    ..h.file.clone()
+                                };
+                                h.request_switch(file, cx)
+                            })
+                        }),
+                        cx,
+                    )
+                }),
+                row.host.is_some().then(|| {
+                    let this = cx.entity();
+                    let key = row.key.clone();
+                    icon_button(
+                        id("edit"),
+                        Key::Edit,
+                        false,
+                        true,
+                        Box::new(move |_, _, cx| {
+                            let key = key.clone();
+                            this.update(cx, |this, cx| {
+                                this.pending_edit = Some(key);
+                                cx.notify();
+                            })
+                        }),
+                        cx,
+                    )
+                }),
+                (row.host.is_some() && !row.is_default).then(|| {
+                    let hosts = self.hosts.clone();
+                    let key = row.key.clone();
+                    icon_button(
+                        id("remove"),
+                        Key::Close,
+                        true,
+                        true,
+                        Box::new(move |_, _, cx| {
+                            let key = key.clone();
+                            hosts.update(cx, |h, cx| {
+                                h.confirm = Some(super::Confirm::Remove(key));
+                                cx.notify();
+                            })
+                        }),
+                        cx,
+                    )
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        };
+        let actions = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .children(buttons);
         tracked(
             id("row"),
             div()
@@ -666,59 +690,62 @@ fn detail(row: &ServerRow, check: Option<&Check>, worktrees: Option<usize>) -> S
         .host
         .as_ref()
         .map_or("this machine".to_string(), |h| h.destination.clone());
-    if row.state == RowState::Unreachable {
-        // A check's own words beat its code: an "Install failed" is still `remote_cli_missing`.
-        let failure = check.filter(|c| !row.is_connected && !c.ok);
-        let reason = failure
-            .map(|c| c.short.clone())
-            .unwrap_or_else(|| match &row.failure_code {
-                Some(code) => short_failure(Some(code)).to_string(),
-                None => "unreachable".into(),
-            });
-        return format!("{where_} · {reason}");
+    match row.state {
+        RowState::Unreachable => {
+            // A check's own words beat its code: an "Install failed" is still `remote_cli_missing`.
+            let reason = check
+                .filter(|c| !row.is_connected && !c.ok)
+                .map(|c| c.short.clone())
+                .unwrap_or_else(|| match &row.failure_code {
+                    Some(code) => short_failure(Some(code)).to_string(),
+                    None => "unreachable".into(),
+                });
+            format!("{where_} · {reason}")
+        }
+        state => {
+            let release = row.release.as_ref().map(|r| format!("v{r}"));
+            let count = match (state, worktrees) {
+                (RowState::Ok, Some(1)) => Some("1 worktree".to_string()),
+                (RowState::Ok, Some(n)) => Some(format!("{n} worktrees")),
+                _ => None,
+            };
+            std::iter::once(where_)
+                .chain(release)
+                .chain(count)
+                .collect::<Vec<_>>()
+                .join(" · ")
+        }
     }
-    let mut parts = vec![where_];
-    if let Some(release) = &row.release {
-        parts.push(format!("v{release}"));
-    }
-    if let (RowState::Ok, Some(n)) = (row.state, worktrees) {
-        parts.push(format!(
-            "{n} {}",
-            if n == 1 { "worktree" } else { "worktrees" }
-        ));
-    }
-    parts.join(" · ")
 }
 
 fn actions(row: &ServerRow, link: &Option<Link>, installing: bool) -> Vec<&'static str> {
-    if installing {
-        return vec!["installing"];
-    }
     let unreachable = row.state == RowState::Unreachable;
-    let mut out = Vec::new();
-    if unreachable && row.host.is_some() && row.failure_code.as_deref() == Some(NO_SERVER) {
-        out.push("install");
-    }
-    if unreachable {
-        out.push(sign_in_action(row.failure_code.as_deref()).unwrap_or("retry"));
-    }
-    if row.is_connected
+    let has_host = row.host.is_some();
+    let outdated = row.is_connected
         && link
             .as_ref()
-            .is_some_and(|l| l.state == LinkState::Connected && l.outdated)
-    {
-        out.push("update");
+            .is_some_and(|l| l.state == LinkState::Connected && l.outdated);
+    if installing {
+        vec!["installing"]
+    } else {
+        [
+            (
+                unreachable && has_host && row.failure_code.as_deref() == Some(NO_SERVER),
+                "install",
+            ),
+            (
+                unreachable,
+                sign_in_action(row.failure_code.as_deref()).unwrap_or("retry"),
+            ),
+            (outdated, "update"),
+            (!unreachable && !row.is_default, "default"),
+            (has_host, "edit"),
+            (has_host && !row.is_default, "remove"),
+        ]
+        .into_iter()
+        .filter_map(|(shown, action)| shown.then_some(action))
+        .collect()
     }
-    if !unreachable && !row.is_default {
-        out.push("default");
-    }
-    if row.host.is_some() {
-        out.push("edit");
-    }
-    if row.host.is_some() && !row.is_default {
-        out.push("remove");
-    }
-    out
 }
 
 /// `ServerSummary`: a server's dot, name and detail line.

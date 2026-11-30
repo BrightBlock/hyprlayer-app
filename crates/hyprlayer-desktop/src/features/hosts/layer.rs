@@ -96,11 +96,10 @@ impl HostsLayer {
             .unwrap_or_else(|| "This machine".into());
         let lost = state == Some(LinkState::Lost);
         let error = link.as_ref().and_then(|l| {
-            if lost {
-                l.key_changed.clone().or(l.error.clone())
-            } else {
-                l.error.clone()
-            }
+            l.key_changed
+                .clone()
+                .filter(|_| lost)
+                .or_else(|| l.error.clone())
         });
         let code = link.as_ref().and_then(|l| l.code().map(str::to_string));
         let show_install = remote.is_some() && code.as_deref() == Some(NO_SERVER);
@@ -130,11 +129,7 @@ impl HostsLayer {
         let file = hosts.file.clone();
         let local_failed =
             blocking && remote.is_none() && link.as_ref().is_some_and(|l| l.local_name.is_none());
-        let local_profile = if file.active.is_some() {
-            None
-        } else {
-            file.local_profile.clone()
-        };
+        let local_profile = file.local_profile.clone().filter(|_| file.active.is_none());
         let using_local = file.active.is_none() && local_profile.is_none();
         let save_error = hosts.save_error.clone();
 
@@ -190,14 +185,15 @@ impl HostsLayer {
                 )
             }));
 
-        let mut body = div().flex().flex_col().gap(px(20.0)).child(header);
-        if show_install {
-            body = body.child(self.render_install(cx));
-        }
-        if show_update {
-            body = body.child(self.render_update(&link, &where_, cx));
-        }
-        body = body
+        let install = show_install.then(|| self.render_install(cx));
+        let update = show_update.then(|| self.render_update(&link, &where_, cx));
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(header)
+            .children(install)
+            .children(update)
             .children(local_servers(&self.hosts, cx))
             .child(self.list.clone())
             .children(save_error.map(|e| error_note("hosts-save-error", &e, cx)));
@@ -286,29 +282,25 @@ impl HostsLayer {
             .items_start()
             .gap(px(12.0))
             .children(note.map(|n| text(Type::Body, t.ink_dim, n)))
-            .map(|el| {
-                if install.done {
-                    el.child(tracked(
-                        "hosts-installed",
-                        text(Type::Body, t.ink, "Installed. Relaunch to connect.").relative(),
-                    ))
-                } else if install.running {
-                    el
-                } else {
-                    el.child(
-                        Button::new(
-                            "hosts-install",
-                            format!("Install server {}", info.version),
-                            Variant::Primary,
-                        )
-                        .render(
-                            Some(Box::new(move |_, _, cx| {
-                                hosts.update(cx, |h, cx| h.start_install(cx))
-                            })),
-                            cx,
-                        ),
+            .map(|el| match (install.done, install.running) {
+                (true, _) => el.child(tracked(
+                    "hosts-installed",
+                    text(Type::Body, t.ink, "Installed. Relaunch to connect.").relative(),
+                )),
+                (false, true) => el,
+                (false, false) => el.child(
+                    Button::new(
+                        "hosts-install",
+                        format!("Install server {}", info.version),
+                        Variant::Primary,
                     )
-                }
+                    .render(
+                        Some(Box::new(move |_, _, cx| {
+                            hosts.update(cx, |h, cx| h.start_install(cx))
+                        })),
+                        cx,
+                    ),
+                ),
             })
             .children(
                 install
@@ -428,12 +420,11 @@ impl HostsLayer {
                     },
                 };
                 let live = link.as_ref().is_none_or(|l| l.state != LinkState::Failed);
-                let mut body = vec![named("Hyprlayer will restart on ", &joining, ".")];
-                if live {
-                    body.push(para(format!(
-                            "Agents and terminals on {where_} keep running — they live on the server, not in this window, and are still there when you switch back."
-                        )));
-                }
+                let body = std::iter::once(named("Hyprlayer will restart on ", &joining, "."))
+                    .chain(live.then(|| para(format!(
+                        "Agents and terminals on {where_} keep running — they live on the server, not in this window, and are still there when you switch back."
+                    ))))
+                    .collect();
                 (
                     "hosts-switch",
                     "Switch server?".into(),
@@ -880,14 +871,14 @@ impl Render for HostsLayer {
             }
             self.top = top;
         }
-        let mut layers: Vec<AnyElement> = Vec::new();
-        if dialog {
-            layers.push(self.render_dialog(window, cx));
-        }
-        layers.extend(self.render_confirm(window, cx));
-        if let Some(prompt) = prompt {
-            layers.push(self.render_prompt(prompt, window, cx));
-        }
+        let layers: Vec<AnyElement> = [
+            dialog.then(|| self.render_dialog(window, cx)),
+            self.render_confirm(window, cx),
+            prompt.map(|prompt| self.render_prompt(prompt, window, cx)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if layers.is_empty() {
             return div().into_any_element();
         }

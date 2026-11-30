@@ -194,9 +194,7 @@ impl Navigation {
             cx.observe(&archived, |_, _, cx| cx.notify()),
             cx.observe(&leads, |_, _, cx| cx.notify()),
             cx.observe(&hosts, |this, hosts, cx| {
-                if hosts.read(cx).confirm.is_some() {
-                    this.status_open = false;
-                }
+                this.status_open &= hosts.read(cx).confirm.is_none();
                 cx.notify();
             }),
             cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| match event {
@@ -248,9 +246,7 @@ impl Navigation {
     }
 
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
-        if self.connection.read(cx).client().is_none() {
-            self.status_open = false;
-        }
+        self.status_open &= self.connection.read(cx).client().is_some();
         let lost = matches!(self.connection.read(cx).status(), Status::Lost { .. });
         if lost && self.lost_at.is_none() {
             self.lost_at = Some(Instant::now());

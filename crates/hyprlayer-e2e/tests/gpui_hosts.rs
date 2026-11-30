@@ -70,13 +70,15 @@ fn gpui_hosts() {
     );
 
     j.step("a destination ssh would misread is refused before it is saved");
-    let mut refused = Vec::new();
-    for bad in ["-oProxyCommand=sh", "local", "https://devbox", "two words"] {
-        shell.fill("servers-add-destination", bad);
-        let d = shell.dump();
-        shell.click("servers-add");
-        refused.push(json!({ "typed": bad, "error": servers(&d)["addError"] }));
-    }
+    let refused: Vec<Value> = ["-oProxyCommand=sh", "local", "https://devbox", "two words"]
+        .into_iter()
+        .map(|bad| {
+            shell.fill("servers-add-destination", bad);
+            let d = shell.dump();
+            shell.click("servers-add");
+            json!({ "typed": bad, "error": servers(&d)["addError"] })
+        })
+        .collect();
     let all_refused = refused.iter().all(|r| r["error"].is_string());
     j.guard(
         "each names its problem, and Add server writes nothing",
@@ -175,11 +177,19 @@ fn gpui_hosts() {
 
     j.step("switch servers from the status-bar menu");
     // As another client of this profile would have written it.
-    let mut file = saved(&config_dir);
-    file.hosts.push(Host {
-        destination: "e2e-later".into(),
-        label: "Later".into(),
-    });
+    let before = saved(&config_dir);
+    let file = HostsFile {
+        hosts: before
+            .hosts
+            .iter()
+            .cloned()
+            .chain(std::iter::once(Host {
+                destination: "e2e-later".into(),
+                label: "Later".into(),
+            }))
+            .collect(),
+        ..before
+    };
     hosts::save(&config_dir, &file).expect("write hosts.json");
     shell.click("status");
     let d = shell.dump();
