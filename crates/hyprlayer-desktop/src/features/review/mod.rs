@@ -24,7 +24,7 @@ use hyprlayer_core::runtime::reviews::{
 use hyprlayer_models::review::ReviewSide;
 use hyprlayer_models::{Session, Stage, WorktreeMode};
 use hyprlayer_proto::WireError;
-use hyprlayer_ui::diff::{DiffView, Side};
+use hyprlayer_ui::diff::{diff, Diff, DiffView, Side};
 use serde_json::{json, Value};
 
 use crate::connection::Notice;
@@ -88,10 +88,20 @@ pub fn open(nav: &mut Navigation, cx: &mut Context<Navigation>) {
 struct Pane {
     path: String,
     oid: String,
-    sides: Option<Result<ReviewFileSides, UiError>>,
+    /// The latest read; a diff built for older sides is dropped.
+    sides: Option<Result<Arc<ReviewFileSides>, UiError>>,
     diff: Option<Entity<DiffView>>,
     /// One stable view per (side, line) with blocks: the diff remeasures a row whose view changes.
     slots: BTreeMap<(Side, u32), Entity<Slot>>,
+}
+
+fn same_sides(a: &ReviewFileSides, b: &ReviewFileSides) -> bool {
+    a.original == b.original
+        && a.modified == b.modified
+        && a.original_exists == b.original_exists
+        && a.modified_exists == b.modified_exists
+        && a.binary == b.binary
+        && a.too_large == b.too_large
 }
 
 /// An open text box; it clears only once its send lands.
@@ -374,38 +384,69 @@ impl ReviewTab {
                 else {
                     return;
                 };
-                let shown = result.as_ref().ok().filter(|s| !s.binary && !s.too_large);
-                match (shown, &pane.diff) {
-                    (Some(sides), Some(diff)) => diff.update(cx, |d, cx| {
-                        d.set_sides(&sides.original, &sides.modified, cx)
-                    }),
-                    (Some(sides), None) => {
-                        // A tab opened inside the shell's render can't read its choice until now.
-                        if let Some(nav) = this.services.nav.upgrade() {
-                            this.mode = nav.read(cx).state.diff_mode;
-                        }
-                        let mode = this.mode.into();
-                        let diff = cx.new(|cx| {
-                            DiffView::new(&sides.original, &sides.modified, Some(&path), mode, cx)
-                        });
-                        let tab = cx.weak_entity();
-                        let on_add: hyprlayer_ui::diff::OnAdd =
-                            Rc::new(move |side, line, window, cx| {
-                                let _ =
-                                    tab.update(cx, |t, cx| t.compose_line(side, line, window, cx));
-                            });
-                        diff.update(cx, |d, cx| d.set_on_add(Some(on_add), cx));
-                        pane.diff = Some(diff);
+                let result = result.map(Arc::new);
+                let latest = pane.sides.as_ref().and_then(|s| s.as_ref().ok());
+                if let (Ok(new), Some(old)) = (&result, latest) {
+                    // Its diff is shown, or still building.
+                    if same_sides(new, old) {
+                        return;
+                    }
+                }
+                match result.as_ref().ok().filter(|s| !s.binary && !s.too_large) {
+                    Some(sides) => {
+                        let asked = sides.clone();
+                        let built = cx
+                            .background_executor()
+                            .spawn(async move { diff(&asked.original, &asked.modified) });
+                        let sides = sides.clone();
+                        cx.spawn(async move |this, cx| {
+                            let built = built.await;
+                            let _ = this.update(cx, |this, cx| this.adopt(&sides, built, cx));
+                        })
+                        .detach();
                     }
                     // A failed read is retried by the next refresh; the diff it had stays.
-                    (None, _) if result.is_err() => pane.oid.clear(),
-                    (None, _) => pane.diff = None,
+                    None if result.is_err() => pane.oid.clear(),
+                    None => pane.diff = None,
                 }
                 pane.sides = Some(result);
                 this.place(cx);
             },
             cx,
         );
+    }
+
+    /// Shows a diff built off the UI thread, if its sides are still the latest read.
+    fn adopt(&mut self, sides: &Arc<ReviewFileSides>, built: Diff, cx: &mut Context<Self>) {
+        // A tab opened inside the shell's render can't read its choice until now.
+        if let Some(nav) = self.services.nav.upgrade() {
+            self.mode = nav.read(cx).state.diff_mode;
+        }
+        let mode = self.mode.into();
+        let tab = cx.weak_entity();
+        let Some(pane) = self.pane.as_mut().filter(|p| {
+            p.sides
+                .as_ref()
+                .is_some_and(|s| s.as_ref().is_ok_and(|s| Arc::ptr_eq(s, sides)))
+        }) else {
+            return;
+        };
+        let (original, modified) = (&sides.original, &sides.modified);
+        match &pane.diff {
+            Some(diff) => diff.update(cx, |d, cx| d.set_diff(built, original, modified, cx)),
+            None => {
+                let path = pane.path.clone();
+                let diff = cx.new(|cx| {
+                    DiffView::with_diff(built, original, modified, Some(&path), mode, cx)
+                });
+                let on_add: hyprlayer_ui::diff::OnAdd = Rc::new(move |side, line, window, cx| {
+                    let _ = tab.update(cx, |t, cx| t.compose_line(side, line, window, cx));
+                });
+                diff.update(cx, |d, cx| d.set_on_add(Some(on_add), cx));
+                pane.diff = Some(diff);
+            }
+        }
+        self.place(cx);
     }
 
     /// Recomputes where every note, thread and line composer goes, and hands the diff its blocks.

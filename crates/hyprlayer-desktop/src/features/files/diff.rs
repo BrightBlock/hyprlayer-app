@@ -1,6 +1,8 @@
 //! The `diff` tab (`DiffTab.tsx`): a file's working-tree, staged or commit diff, unified or side
 //! by side as last chosen, re-read when its worktree changes.
 
+use std::sync::Arc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -8,7 +10,7 @@ use gpui::{
 };
 use hyprlayer_core::gitops::FileSides;
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_ui::diff::{DiffView, Mode};
+use hyprlayer_ui::diff::{diff, DiffView, Mode};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -82,6 +84,31 @@ impl DiffKey {
     }
 }
 
+/// The review's caps, which its server reads apply; this tab's sides come uncapped.
+const MAX_SIDE_BYTES: usize = 2 * 1024 * 1024;
+const BINARY_SNIFF_BYTES: usize = 8000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    Text,
+    Binary,
+    TooLarge,
+}
+
+fn shown(sides: &FileSides) -> Shown {
+    let sides = [sides.original.as_bytes(), sides.modified.as_bytes()];
+    if sides.iter().any(|s| s.len() > MAX_SIDE_BYTES) {
+        Shown::TooLarge
+    } else if sides
+        .iter()
+        .any(|s| s[..s.len().min(BINARY_SNIFF_BYTES)].contains(&0))
+    {
+        Shown::Binary
+    } else {
+        Shown::Text
+    }
+}
+
 fn same(a: &FileSides, b: &FileSides) -> bool {
     a.original == b.original
         && a.modified == b.modified
@@ -98,7 +125,8 @@ pub struct DiffTab {
     services: Services,
     workstream: String,
     key: Option<DiffKey>,
-    sides: Option<FileSides>,
+    /// The latest sides read; a diff built for older ones is dropped.
+    sides: Option<Arc<FileSides>>,
     view: Option<Entity<DiffView>>,
     error: Option<UiError>,
     reading: bool,
@@ -194,20 +222,52 @@ impl DiffTab {
         if self.sides.as_ref().is_some_and(|s| same(s, &sides)) {
             return;
         }
+        let sides = Arc::new(sides);
+        self.sides = Some(sides.clone());
+        if shown(&sides) != Shown::Text {
+            self.view = None;
+            return;
+        }
+        let asked = sides.clone();
+        let built = cx
+            .background_executor()
+            .spawn(async move { diff(&asked.original, &asked.modified) });
+        cx.spawn(async move |this, cx| {
+            let built = built.await;
+            let _ = this.update(cx, |this, cx| this.adopt(&sides, built, cx));
+        })
+        .detach();
+    }
+
+    fn adopt(
+        &mut self,
+        sides: &Arc<FileSides>,
+        built: hyprlayer_ui::diff::Diff,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sides.as_ref().is_some_and(|s| Arc::ptr_eq(s, sides)) {
+            return;
+        }
+        let (original, modified) = (&sides.original, &sides.modified);
         match &self.view {
             // A watcher tick with new text keeps the file's view; only its opened regions reset.
-            Some(view) => view.update(cx, |v, cx| {
-                v.set_sides(&sides.original, &sides.modified, cx)
-            }),
+            Some(view) => view.update(cx, |v, cx| v.set_diff(built, original, modified, cx)),
             None => {
                 let mode = self.wanted(cx).into();
                 let path = self.key.as_ref().map(|k| k.path.clone());
                 self.view = Some(cx.new(|cx| {
-                    DiffView::new(&sides.original, &sides.modified, path.as_deref(), mode, cx)
+                    DiffView::with_diff(built, original, modified, path.as_deref(), mode, cx)
                 }));
             }
         }
-        self.sides = Some(sides);
+        cx.notify();
+    }
+
+    /// Unified and split need two text sides.
+    fn toggles(&self) -> bool {
+        self.sides
+            .as_deref()
+            .is_some_and(|s| !one_sided(s) && shown(s) == Shown::Text)
     }
 
     fn wanted(&self, cx: &App) -> DiffMode {
@@ -219,7 +279,7 @@ impl DiffTab {
     }
 
     fn choose(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
-        if self.sides.as_ref().is_none_or(one_sided) {
+        if !self.toggles() {
             return;
         }
         if let Some(nav) = self.services.nav.upgrade() {
@@ -243,7 +303,12 @@ impl DiffTab {
             "key": self.key.as_ref().map(DiffKey::key),
             "heading": self.heading(),
             "badge": self.key.as_ref().map(DiffKey::badge),
-            "oneSided": self.sides.as_ref().map(one_sided),
+            "oneSided": self.sides.as_deref().map(one_sided),
+            "shown": self.sides.as_deref().map(|s| match shown(s) {
+                Shown::Text => "text",
+                Shown::Binary => "binary",
+                Shown::TooLarge => "tooLarge",
+            }),
             "error": self.error.as_ref().map(|e| &e.code),
             "view": self.view.as_ref().map(|v| v.read(cx).dump()),
         })
@@ -259,8 +324,8 @@ impl DiffTab {
 impl Render for DiffTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let disabled = self.sides.as_ref().is_none_or(one_sided);
-        let shown = self.painted_mode(cx);
+        let disabled = !self.toggles();
+        let painted = self.painted_mode(cx);
         let toggle = [
             (DiffMode::Unified, "Unified"),
             (DiffMode::Split, "Side by side"),
@@ -271,7 +336,7 @@ impl Render for DiffTab {
                 DiffMode::Unified => "diff-mode:unified",
                 DiffMode::Split => "diff-mode:split",
             };
-            let on = shown == Some(mode.into());
+            let on = painted == Some(mode.into());
             tracked(
                 id,
                 div()
@@ -333,27 +398,32 @@ impl Render for DiffTab {
                     .overflow_hidden()
                     .children(toggle),
             );
-        let body = match (&self.view, &self.error) {
-            (_, Some(e)) => div()
-                .p(px(16.0))
-                .typed(Type::Body)
-                .text_color(t.bad_ink)
-                .child(e.message.clone())
-                .into_any_element(),
-            (Some(view), None) => tracked(
-                "diff-view",
-                div().relative().flex_1().min_h_0().child(view.clone()),
-            )
-            .into_any_element(),
-            (None, None) => div()
+        let centered = |text: &'static str| {
+            div()
                 .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
                 .typed(Type::Ui)
                 .text_color(t.ink_4)
-                .child("Loading…")
+                .child(text)
+                .into_any_element()
+        };
+        let body = match (&self.view, &self.error, self.sides.as_deref().map(shown)) {
+            (_, Some(e), _) => div()
+                .p(px(16.0))
+                .typed(Type::Body)
+                .text_color(t.bad_ink)
+                .child(e.message.clone())
                 .into_any_element(),
+            (_, None, Some(Shown::Binary)) => centered("Binary file"),
+            (_, None, Some(Shown::TooLarge)) => centered("File too large to diff"),
+            (Some(view), None, _) => tracked(
+                "diff-view",
+                div().relative().flex_1().min_h_0().child(view.clone()),
+            )
+            .into_any_element(),
+            (None, None, _) => centered("Loading…"),
         };
         div()
             .size_full()

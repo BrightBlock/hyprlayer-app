@@ -82,11 +82,30 @@ impl DiffView {
         modified: &str,
         path: Option<&str>,
         mode: Mode,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_diff(
+            model::diff(original, modified),
+            original,
+            modified,
+            path,
+            mode,
+            cx,
+        )
+    }
+
+    /// `new` over a `diff(original, modified)` built off the UI thread.
+    pub fn with_diff(
+        diff: Diff,
+        original: &str,
+        modified: &str,
+        path: Option<&str>,
+        mode: Mode,
         _: &mut Context<Self>,
     ) -> Self {
         let language = path.and_then(language_for_path);
         let mut this = Self {
-            diff: model::diff(original, modified),
+            diff,
             language,
             syntax: [syntax(language, original), syntax(language, modified)],
             mode,
@@ -125,9 +144,9 @@ impl DiffView {
         }
     }
 
-    /// New text for the same file; collapsed ids restart with the new diff.
-    pub fn set_sides(&mut self, original: &str, modified: &str, cx: &mut Context<Self>) {
-        self.diff = model::diff(original, modified);
+    /// New text for the same file, with its `diff(original, modified)`; collapsed ids restart.
+    pub fn set_diff(&mut self, diff: Diff, original: &str, modified: &str, cx: &mut Context<Self>) {
+        self.diff = diff;
         self.commentable = commentable(original, modified);
         self.syntax = [
             syntax(self.language, original),
