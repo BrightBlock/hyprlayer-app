@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A test server in a Docker container with a throwaway data dir; the client runs on this machine (Decision 27).
-# usage: container.sh build | start ssh|socket | attach <run> | sh <run> <script> | serve <run> | rpc <run> <cmd> [json] | drive <run> <op>... | audit <run> | stop <run>
+# usage: container.sh build | start ssh|socket [--profile <dir>] | attach <run> | sh <run> <script> | serve <run> | rpc <run> <cmd> [json] | drive <run> <op>... | audit <run> | stop <run>
 set -euo pipefail
 
 ROOT=$(git rev-parse --show-toplevel)
@@ -61,18 +61,22 @@ in_box() {
 
 # Socket mode: serve in the container and wait for the socket. XDG_RUNTIME_DIR is unset, so it lands in the data dir.
 serve() {
-  rm -f "$R/srv/data/.server-socket"
-  docker exec --detach --user "$(id -u):$(id -g)" -w "$HHOME" -e HOME="$HHOME" \
-    -e HYPRLAYER_APP_CONFIG_DIR="$R/srv/config" -e HYPRLAYER_APP_DATA_DIR="$R/srv/data" \
-    -e HYPRLAYER_APP_LOG_DIR="$R/srv/logs" "$NAME" "$R/srv/bin/hyprlayer-server" serve
-  for _ in $(seq 1 120); do [ -S "$(cat "$R/srv/data/.server-socket" 2> /dev/null)" ] && return; sleep 0.5; done
-  die "the server in $NAME never listened; see $R/srv/logs"
+  rm -f "$DATA/.server-socket"
+  docker exec --detach --user "$(id -u):$(id -g)" -w "$HHOME" -e HOME="$HHOME" -e GIT_CONFIG_NOSYSTEM=1 \
+    -e HYPRLAYER_APP_CONFIG_DIR="$CONF" -e HYPRLAYER_APP_DATA_DIR="$DATA" -e HYPRLAYER_APP_LOG_DIR="$LOGS" \
+    "$NAME" /opt/hl/hyprlayer-server serve
+  for _ in $(seq 1 120); do [ -S "$(cat "$DATA/.server-socket" 2> /dev/null)" ] && return; sleep 0.5; done
+  die "the server in $NAME never listened; see $LOGS"
 }
 
+# --profile serves an existing profile dir laid out as an E2E sandbox (home, app-config, app-data, logs, tmp).
 start() {
-  local mode=${1:-}; MODE=$mode
-  [ "$mode" = ssh ] || [ "$mode" = socket ] || die "start ssh|socket"
+  local mode=${1:-} profile=''
+  [ "${2:-}" != --profile ] || profile=$(cd "${3:?--profile needs a dir}" && pwd -P)
+  MODE=$mode
+  [ "$mode" = ssh ] || [ "$mode" = socket ] || die "start ssh|socket [--profile <dir>]"
   [ "$mode" = ssh ] || [ "$(uname -s)" = Linux ] || die "socket mode needs Linux: Docker Desktop doesn't carry a Unix socket across its VM"
+  [ -z "$profile" ] || [ -d "$profile/app-data" ] || die "$profile has no app-data: not a sandbox"
   [ -x "$OUT/hyprlayer-server" ] && [ -x "$OUT/goal_claude" ] || die "run container.sh build first"
   # Short, so the client's sockets under it bind.
   R=$(cd "$(mktemp -d /tmp/hlc-XXXXXX)" && pwd -P)
@@ -80,23 +84,32 @@ start() {
   NAME=hl-verify-${R##*-}
   EV=$ROOT/target/verify/$NAME
   mkdir -p "$R/ssh" "$R/tmp" "$R/cache" "$R/client/config" "$R/client/data" "$EV"
+  # A mounted dir sits at the same path on both sides, so .server-socket and stored paths mean the same.
   local mount=()
-  if [ "$mode" = socket ]; then
-    HHOME=$R/srv/home
-    mkdir -p "$R/srv/config" "$R/srv/data" "$R/srv/logs" "$R/srv/bin" "$HHOME"
-    # The same path on both sides, so .server-socket names a socket the client can open.
+  if [ -n "$profile" ]; then
+    CONF=$profile/app-config DATA=$profile/app-data LOGS=$profile/logs HHOME=$profile/home
+    mount=(--volume "$profile:$profile")
+  elif [ "$mode" = socket ]; then
+    CONF=$R/srv/config DATA=$R/srv/data LOGS=$R/srv/logs HHOME=$R/srv/home
+    mkdir -p "$CONF" "$DATA" "$LOGS" "$R/srv/bin" "$HHOME"
     mount=(--volume "$R/srv:$R/srv")
   else
-    HHOME=/home/e2e
+    CONF=/home/e2e/.config/ai.brightblock.hyprlayer DATA=/home/e2e/.local/share/ai.brightblock.hyprlayer LOGS='' HHOME=/home/e2e
   fi
+  # PermitUserEnvironment lets --profile point the relay's server at the mounted profile.
   docker run --detach --rm --label "$LABEL=1" --label "$LABEL.run=$R" --name "$NAME" \
-    --platform $PLATFORM --publish 127.0.0.1::22 ${mount[@]+"${mount[@]}"} "$IMAGE" > /dev/null
+    --platform $PLATFORM --publish 127.0.0.1::22 ${mount[@]+"${mount[@]}"} "$IMAGE" \
+    sh -c 'exec /usr/sbin/sshd -D -e -o PermitUserEnvironment=yes' > /dev/null
   PORT=$(docker port "$NAME" 22/tcp | head -1 | sed 's/.*://')
   cat > "$R/run.env" << EOF
 NAME=$NAME
 MODE=$mode
 R=$R
 EV=$EV
+PROFILE=$profile
+CONF=$CONF
+DATA=$DATA
+LOGS=$LOGS
 HHOME=$HHOME
 PORT=$PORT
 VERSION=$VERSION
@@ -121,24 +134,37 @@ EOF
   printf '#!/bin/sh\nexec /usr/bin/ssh -F "%s" "$@"\n' "$R/ssh/config" > "$R/ssh/ssh"
   chmod +x "$R/ssh/ssh"
   docker exec -i --user e2e "$NAME" sh -c 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat > ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < "$R/ssh/id_ed25519.pub"
+  docker cp -q "$OUT/hyprlayer-server" "$NAME:/tmp/hyprlayer-server"
+  docker cp -q "$OUT/goal_claude" "$NAME:/tmp/claude"
+  docker exec "$NAME" install -D -m 755 /tmp/hyprlayer-server /opt/hl/hyprlayer-server
 
   if [ "$mode" = socket ]; then
-    cp "$OUT/hyprlayer-server" "$OUT/goal_claude" "$R/srv/bin/"
-    mv "$R/srv/bin/goal_claude" "$R/srv/bin/claude"
-    printf '{"binaryOverrides":{"claude":"%s/bin/claude"}}\n' "$R/srv" > "$R/srv/config/settings.json"
+    if [ -z "$profile" ]; then
+      cp "$OUT/goal_claude" "$R/srv/bin/claude"
+      printf '{"binaryOverrides":{"claude":"%s/bin/claude"}}\n' "$R/srv" > "$CONF/settings.json"
+    fi
     serve
   else
-    docker cp -q "$OUT/hyprlayer-server" "$NAME:/tmp/hyprlayer-server"
-    docker cp -q "$OUT/goal_claude" "$NAME:/tmp/claude"
-    in_box "install -D -m 755 /tmp/hyprlayer-server ~/.hyprlayer/server/$VERSION/hyprlayer-server \
-      && install -D -m 755 /tmp/claude ~/bin/claude && mkdir -p ~/.config/ai.brightblock.hyprlayer \
-      && printf '{\"binaryOverrides\":{\"claude\":\"/home/e2e/bin/claude\"}}\n' > ~/.config/ai.brightblock.hyprlayer/settings.json"
+    in_box "install -D -m 755 /opt/hl/hyprlayer-server ~/.hyprlayer/server/$VERSION/hyprlayer-server"
+    if [ -z "$profile" ]; then
+      in_box "install -D -m 755 /tmp/claude ~/bin/claude && mkdir -p $CONF \
+        && printf '{\"binaryOverrides\":{\"claude\":\"/home/e2e/bin/claude\"}}\n' > $CONF/settings.json"
+    else
+      in_box "mkdir -m 700 -p ~/run && printf '%s\n' HYPRLAYER_APP_CONFIG_DIR=$CONF HYPRLAYER_APP_DATA_DIR=$DATA \
+        HYPRLAYER_APP_LOG_DIR=$LOGS TMPDIR=$profile/tmp GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=$HHOME/.gitconfig \
+        XDG_RUNTIME_DIR=/home/e2e/run > ~/.ssh/environment"
+    fi
     printf '{"hosts":[{"destination":"%s","label":"%s"}],"active":"%s"}\n' "$NAME" "$NAME" "$NAME" > "$R/client/config/hosts.json"
     # A staged copy, so the client compares the host's bytes with its own (provision::inspect).
     local cache=$R/client/data/server-cache/$VERSION
     mkdir -p "$cache" && cp "$OUT/hyprlayer-server" "$cache/hyprlayer-server-x86_64-unknown-linux-gnu"
     for _ in $(seq 1 60); do "$R/ssh/ssh" "$NAME" true 2> /dev/null && break; sleep 0.5; done
     "$R/ssh/ssh" "$NAME" true || die "sshd in $NAME never accepted the key"
+  fi
+  # A fresh profile gets the CLI config a launch needs; it lands in the container.
+  if [ -z "$profile" ]; then
+    rpc "$R" init_thoughts_repo "{\"user\":\"verify\",\"source\":{\"Create\":{\"path\":\"$HHOME/thoughts\"}}}" \
+      | grep -q '"ok"' || die "onboarding the server in $NAME failed"
   fi
   echo "run: $R"
   attach "$R"
@@ -151,18 +177,23 @@ attach() {
   local env="TMPDIR=$R/tmp XDG_CACHE_HOME=$R/cache"
   echo "attach the client:"
   if [ "$MODE" = socket ]; then
-    echo "  $env target/debug/hyprlayer-native ${client[*]} --attach $R/srv/data 2> $R/client.log & echo \$! > $R/client.pid"
+    echo "  $env target/debug/hyprlayer-native ${client[*]} --attach $DATA 2> $R/client.log & echo \$! > $R/client.pid"
   else
     echo "  $env HYPRLAYER_SSH=$R/ssh/ssh target/debug/hyprlayer-native ${client[*]} 2> $R/client.log & echo \$! > $R/client.pid"
   fi
   echo "drive socket: \$(cat $R/client/data/native-drive-socket)"
+  if [ "$(uname -s)" = Linux ]; then
+    echo "Hyprland: this run's window class is Hyprlayer-Debug-$NAME. Before launch, and after stop:"
+    echo "  hyprctl eval 'hl.window_rule({ name = \"$NAME\", match = { class = \"^Hyprlayer-Debug-$NAME\$\" }, workspace = \"name:$NAME silent\", no_initial_focus = true, render_unfocused = true })'"
+    echo "  hyprctl eval 'hl.window_rule({ name = \"$NAME\", enabled = false })'"
+  fi
 }
 
 rpc() {
   load "$1"
   local to
   if [ "$MODE" = socket ]; then
-    to=$(cat "$R/srv/data/.server-socket")
+    to=$(cat "$DATA/.server-socket")
   else
     to=$(printf '["%s","%s","\\"$HOME/.hyprlayer/server/%s/hyprlayer-server\\" relay"]' "$R/ssh/ssh" "$NAME" "$VERSION")
   fi
@@ -218,8 +249,8 @@ stop() {
   if [ -f "$R/client.pid" ] && kill -0 "$(cat "$R/client.pid")" 2> /dev/null; then
     die "the client (pid $(cat "$R/client.pid")) still runs: send it {\"op\":\"quit\"} first"
   fi
-  if [ "$MODE" = socket ]; then
-    cp -R "$R/srv/logs" "$EV/server-logs"
+  if [ -n "$LOGS" ]; then
+    cp -R "$LOGS" "$EV/server-logs"
   elif [ -n "$live" ]; then
     in_box "\"\$HOME/.hyprlayer/server/$VERSION/hyprlayer-server\" logs" > "$EV/server.log" 2>&1 || true
   fi
