@@ -207,6 +207,8 @@ impl Navigation {
             connection: connection.clone(),
             io: io.clone(),
         });
+        crate::features::files::register(cx);
+        crate::features::library::register(cx);
         Self {
             connection,
             io,
@@ -474,6 +476,13 @@ impl Navigation {
         let view = kinds::open(&place, window, cx);
         self.views.insert(key, view.clone());
         view
+    }
+
+    /// The focused pane's active tab's view, once it has been shown.
+    pub fn active_view(&self) -> Option<AnyView> {
+        let (ws, tabs) = self.current_tabs()?;
+        let tab = tabs.active_tab()?;
+        self.views.get(&(ws.to_string(), tab.id)).cloned()
     }
 
     // Async calls
