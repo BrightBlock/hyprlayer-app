@@ -105,7 +105,7 @@ impl ReviewTab {
     fn header(&self, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
         let t = tokens(cx);
         let review = self.data(cx);
-        let delivering = super::submit::delivering(&self.ws, cx);
+        let delivering = super::deliver::delivering(&self.ws, cx);
         let label = self.agent_label(cx);
         let chip = review.and_then(|r| model::chip(r, self.shipped(cx), self.agent_working(cx)));
         let chip = chip.map(|chip| match chip {

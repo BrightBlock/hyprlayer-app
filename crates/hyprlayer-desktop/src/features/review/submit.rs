@@ -1,25 +1,16 @@
-//! `SubmitReviewPopover` and `useReviewDelivery`: a verdict, then a change request handed to the
-//! implement agent and marked delivered only once the agent has the text.
-
-use std::collections::HashMap;
+//! `SubmitReviewPopover`: a verdict and an optional summary, closed only once the round is in.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
+    div, px, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::{Disableable as _, Sizable as _};
-use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::is_terminal;
-use hyprlayer_core::runtime::reviews::{ReviewRound, SubmitReviewRequest};
-use hyprlayer_core::Harness;
+use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_models::review::ReviewVerdict;
-use hyprlayer_models::{Session, Stage};
-use hyprlayer_proto::WireError;
-use hyprlayer_server::streams::StreamStartOpts;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -29,8 +20,6 @@ use super::model;
 use super::slots::act;
 use super::ReviewTab;
 use crate::error::UiError;
-
-const REVIEW_PROMPT: &str = "hyprlayer:review";
 
 pub struct Submit {
     verdict: ReviewVerdict,
@@ -46,87 +35,6 @@ fn verdict_name(v: ReviewVerdict) -> &'static str {
         ReviewVerdict::RequestChanges => "request_changes",
         ReviewVerdict::Approve => "approve",
     }
-}
-
-/// A round's hand-over: in flight, or out to the agent but not yet marked (so Resend only marks).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Delivery {
-    Sending,
-    Sent,
-}
-
-/// Per (workstream, round), across every review tab, so no round goes out twice.
-#[derive(Default)]
-struct Deliveries(HashMap<(String, u32), Delivery>);
-
-impl Global for Deliveries {}
-
-pub fn delivering(ws: &str, cx: &App) -> bool {
-    cx.try_global::<Deliveries>().is_some_and(|d| {
-        d.0.iter()
-            .any(|((w, _), s)| w == ws && *s == Delivery::Sending)
-    })
-}
-
-/// What a delivery got to: the session that took the text, and an error if it stopped short.
-struct Outcome {
-    session: Option<(String, String)>,
-    error: Option<UiError>,
-}
-
-/// Sends the text into the live implement session, else starts a general one with it. A start
-/// is only prepared until `launch_and_converse` lands, so its stream stays open until then.
-async fn hand_over(
-    c: &RpcClient,
-    ws: String,
-    implement: Option<Session>,
-    message: String,
-) -> Result<(String, String), WireError> {
-    if let Some(s) = implement.as_ref().filter(|s| !is_terminal(s.state)) {
-        let sent = c
-            .send_user_message(
-                s.id.clone(),
-                message.clone(),
-                vec![],
-                Some(REVIEW_PROMPT.into()),
-                None,
-                None,
-            )
-            .await;
-        match sent {
-            Ok(()) => {
-                let title = s.title.clone().unwrap_or_else(|| "Implement".into());
-                return Ok((s.id.clone(), title));
-            }
-            // Only a harness that is definitely gone falls back; any other failure may have sent.
-            Err(e) if e.code != "session_not_found" => return Err(e),
-            Err(_) => {}
-        }
-    }
-    let opts = StreamStartOpts {
-        harness: fresh_harness(c, implement.as_ref()).await,
-        prompt_name: Some(REVIEW_PROMPT.into()),
-        ..Default::default()
-    };
-    let (session, _, _, events) = c
-        .start_stage_session_stream(ws, Stage::General, message, vec![], opts)
-        .await?;
-    let launched = c.launch_and_converse(session.id.clone()).await;
-    drop(events);
-    launched.map(|()| (session.id, "Review".into()))
-}
-
-/// The ended implement session's harness, else `effectiveHarnessKey` of the settings' default.
-async fn fresh_harness(c: &RpcClient, implement: Option<&Session>) -> Option<Harness> {
-    if let Some(s) = implement {
-        return Some(s.harness);
-    }
-    let settings = c.get_bootstrap().await.ok()?.settings;
-    Some(match settings.providers.default_harness.as_deref() {
-        Some("opencode" | "ollama") => Harness::Opencode,
-        Some("codex") => Harness::Codex,
-        _ => Harness::Claude,
-    })
 }
 
 impl ReviewTab {
@@ -212,7 +120,7 @@ impl ReviewTab {
                         this.submit = None;
                         match (verdict, result.message) {
                             (ReviewVerdict::RequestChanges, Some(message)) => {
-                                this.deliver(&result.round, message, cx)
+                                this.deliver(&result.round, message, false, cx)
                             }
                             (ReviewVerdict::Approve, _) => this.note(
                                 "Approved · Nothing is pushed until you click Ship".into(),
@@ -232,106 +140,6 @@ impl ReviewTab {
             },
             cx,
         );
-    }
-
-    /// "Not delivered · Resend": the latest round again, or only its mark once the text went out.
-    pub(super) fn resend(&mut self, cx: &mut Context<Self>) {
-        let Some(round) = self.data(cx).and_then(|r| r.rounds.last()).cloned() else {
-            return;
-        };
-        if let Some(message) = round.message.clone() {
-            self.deliver(&round, message, cx);
-        }
-    }
-
-    fn deliver(&mut self, round: &ReviewRound, message: String, cx: &mut Context<Self>) {
-        let key = (self.ws.clone(), round.number);
-        let sent = match cx.default_global::<Deliveries>().0.get(&key) {
-            Some(Delivery::Sending) => return,
-            Some(Delivery::Sent) => true,
-            None => false,
-        };
-        let Some(client) = self.services.connection.read(cx).client() else {
-            self.fail(
-                &UiError {
-                    code: "server_disconnected".into(),
-                    message: "Not delivered: not connected to the Hyprlayer server.".into(),
-                    remedy: None,
-                },
-                cx,
-            );
-            return;
-        };
-        cx.default_global::<Deliveries>()
-            .0
-            .insert(key.clone(), Delivery::Sending);
-        cx.notify();
-        let (ws, number, count) = (self.ws.clone(), round.number, round.comment_count as usize);
-        let implement = self.implement(cx).cloned();
-        let agent = self.agent_label(cx);
-        // On the io thread, so closing the tab never drops a launch or skips the mark.
-        let landed = self.services.io.spawn(async move {
-            let session = if sent {
-                None
-            } else {
-                match hand_over(&client, ws.clone(), implement, message).await {
-                    Ok(session) => Some(session),
-                    Err(e) => {
-                        return Outcome {
-                            session: None,
-                            error: Some(e.into()),
-                        }
-                    }
-                }
-            };
-            let error = client
-                .mark_review_round_delivered(ws, number)
-                .await
-                .err()
-                .map(UiError::from);
-            Outcome { session, error }
-        });
-        cx.spawn(async move |this, cx| {
-            let outcome = landed.await.unwrap_or(Outcome {
-                session: None,
-                error: Some(UiError {
-                    code: "cancelled".into(),
-                    message: "The call was cancelled.".into(),
-                    remedy: None,
-                }),
-            });
-            cx.update(|cx| {
-                let deliveries = &mut cx.default_global::<Deliveries>().0;
-                if outcome.error.is_some() && (sent || outcome.session.is_some()) {
-                    deliveries.insert(key, Delivery::Sent);
-                } else {
-                    deliveries.remove(&key);
-                }
-                let _ = this.update(cx, |this, cx| {
-                    if let Some((id, title)) = &outcome.session {
-                        this.open_session(id, title, cx);
-                    }
-                    match &outcome.error {
-                        None => this.note(
-                            format!("{} sent to {agent}", model::plural(count, "comment")),
-                            cx,
-                        ),
-                        Some(e) => this.fail(
-                            &UiError {
-                                message: format!(
-                                    "Not delivered: {agent} didn't receive the review. {}",
-                                    e.message
-                                ),
-                                ..e.clone()
-                            },
-                            cx,
-                        ),
-                    }
-                    this.reread(cx);
-                });
-            });
-        })
-        .detach();
     }
 }
 

@@ -1,6 +1,7 @@
 //! The `review` tab (`ReviewWorkspace`): the branch's changed files, a diff with the comment
 //! gutter and threads, and a submitted round delivered to the implement agent.
 
+mod deliver;
 mod model;
 mod slots;
 mod submit;
@@ -1052,7 +1053,7 @@ impl ReviewTab {
             "pane": pane,
             "composers": composers,
             "submit": self.submit.as_ref().map(|s| s.dump(self, cx)),
-            "delivering": submit::delivering(&self.ws, cx),
+            "delivering": deliver::delivering(&self.ws, cx),
             "agent": self.agent_label(cx),
         })
     }
