@@ -122,13 +122,10 @@ fn answer(
 ) -> Answer {
     let op = text(request, "op").unwrap_or_default();
     let id = text(request, "id").unwrap_or_default();
-    // A covered window draws nothing, so a read paints first rather than report a stale frame.
+    // A read paints first: a covered macOS window, or a Wayland one the compositor stopped
+    // presenting while it still reports visible, draws no frame on its own.
     if matches!(op, "ids" | "find" | "click" | "state") {
-        let _ = window.update(cx, |_, window, cx| {
-            if !window.is_visible() {
-                frame(window, cx);
-            }
-        });
+        let _ = window.update(cx, |_, window, cx| frame(window, cx));
     }
     Answer::Now(match op {
         "ids" => {

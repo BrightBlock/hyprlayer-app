@@ -1,5 +1,6 @@
 //! An idle GPUI window on a project page draws no frames and keeps its bounds, and a drive
-//! bridge read of a covered window repaints it without resizing it: a one-pixel `resize` to force
+//! bridge read of a window that draws no frames on its own (covered, or visible behind a Wayland
+//! lock screen) repaints it once without resizing it: a one-pixel `resize` to force
 //! a frame made the user's window oscillate. Needs `--features gpui`.
 
 use std::time::Duration;
@@ -75,8 +76,8 @@ fn gpui_idle() {
     );
     let drawn = renders(&second) - renders(&first);
     j.guard(
-        "reads draw nothing",
-        drawn == 0,
+        "a read draws one frame",
+        drawn == 1,
         json!({ "renders": drawn }),
     );
 

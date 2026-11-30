@@ -83,7 +83,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw a frame in place when the window isn't visible |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
@@ -172,8 +172,10 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 - `@fontsource` ships only woff and woff2, which neither Core Text nor fontdb loads. The client
   registers no fonts yet, and an uninstalled Inter or JetBrains Mono falls back to the system's.
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
-  display link and draws nothing on its own. A read (`ids`, `find`, `click`, `state`) draws a
-  frame in place first, so `painted` is current; the screen shows it only once the window does.
+  display link and draws nothing on its own, and on Wayland a compositor that stops sending frame
+  callbacks (a lock screen) does the same while `visible` stays true. So every read (`ids`,
+  `find`, `click`, `state`) draws one frame in place first, and `painted` is current; the screen
+  shows it only once the window does.
 - The client follows Omarchy as the Tauri app's default `system` mode does. It has no theme
   picker, so a parsed palette always wins over the OS appearance, a palette that fails to parse
   keeps the last one, and removing `theme.name` falls back to the OS. It polls `theme.name` and
@@ -212,5 +214,5 @@ ctrl+_ for zoom. `terminal.open` opens a shell tab and `scripts.run` starts or s
 - Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
   after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows
   toasts read "Windows PowerShell" until G13's installer registers the AUMID.
-- On Wayland, `visible` stays true while the output is off, so `painted` can be stale.
+- On Wayland, `visible` stays true while the output is off.
 - The fonts above. The terminal uses the first installed monospace family from a fixed list.
