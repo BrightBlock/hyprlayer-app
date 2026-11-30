@@ -682,7 +682,8 @@ launch leaves no row. It sends `UiRequested { OpenSessionTab { focus: false } }`
 session is idle, needs a person, or exits (each `until` also stops at the later ones), when
 an idle session has not moved for 5 s (`stalled`), or at the timeout (capped at 600 s).
 `send_message(&AgentIdentity, &str, &str)` sends a headed, attributed turn and counts a
-hop once it is delivered; past `max_agent_hops` without a human turn it refuses with
+hop once it is delivered, except a Lead's turn into its own descendant and an agent's report
+to the session that spawned it; past `max_agent_hops` without a human turn it refuses with
 `agent_limit_reached` and notifies the user once. A target running in a higher permission
 mode than the caller is refused unless the caller spawned it. `note_human_turn(&str)` resets a target's hops; the server calls
 it for a desktop's `send_user_message`, and `TerminalService::write` for typed input.

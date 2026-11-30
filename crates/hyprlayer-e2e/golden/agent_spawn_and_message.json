@@ -154,10 +154,10 @@
         {
           "evidence": {
             "again": "agent_limit_reached: an agent limit was reached: Partner got 2 agent messages with no human turn between (Max agent hops)",
-            "toLead": "agent_limit_reached: an agent limit was reached: Lead got 2 agent messages with no human turn between (Max agent hops)",
+            "toLead": "idle",
             "toPartner": "agent_limit_reached: an agent limit was reached: Partner got 2 agent messages with no human turn between (Max agent hops)"
           },
-          "guard": "the third message into each target is agent_limit_reached, naming that target",
+          "guard": "the third message into the partner is agent_limit_reached; its third report to its spawner passes",
           "ok": true
         },
         {
@@ -172,19 +172,10 @@
                 "terminalId": null,
                 "title": "An agent needs you",
                 "workstreamId": "$WS"
-              },
-              {
-                "body": "Lead got 2 agent messages in a row. Reply to it to let agents continue.",
-                "fromLead": false,
-                "kind": "notify",
-                "sessionId": null,
-                "terminalId": null,
-                "title": "An agent needs you",
-                "workstreamId": "$WS"
               }
             ]
           },
-          "guard": "each crossing raises one session-less Notify; a further refusal raises none",
+          "guard": "the crossing raises one session-less Notify; a further refusal raises none",
           "ok": true
         }
       ],
@@ -194,14 +185,31 @@
       "guards": [
         {
           "evidence": {
-            "toLead": "agent_limit_reached: an agent limit was reached: Lead got 2 agent messages with no human turn between (Max agent hops)",
+            "toLead": "idle",
             "toPartner": "idle"
           },
-          "guard": "the desktop's turn into the partner lets agents message it again; the lead stays capped",
+          "guard": "the desktop's turn into the partner lets agents message it again; reports to its spawner still pass",
           "ok": true
         }
       ],
       "step": "a human turn resets the hops"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "notifies": 1,
+            "toSibling": [
+              "idle",
+              "idle",
+              "agent_limit_reached: an agent limit was reached: Reviewer got 2 agent messages with no human turn between (Max agent hops)"
+            ]
+          },
+          "guard": "with Max agent hops at 2, the partner's third message to the Reviewer it did not spawn is agent_limit_reached",
+          "ok": true
+        }
+      ],
+      "step": "a message to a sibling still counts"
     },
     {
       "guards": [
@@ -273,7 +281,7 @@
             "live": true,
             "oneResumedLaunch": true,
             "outcome": {
-              "lastReply": "counter is 13",
+              "lastReply": "counter is 18",
               "stalled": false,
               "state": "idle",
               "timedOut": false
