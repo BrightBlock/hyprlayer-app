@@ -87,7 +87,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
-| `type {text}` | text typed into the open session's composer, which it focuses |
+| `type {text, target?}` | text typed into the open session's composer, which it focuses; with `target: "editor"`, into the focused pane's doc or file tab at its cursor |
 | `paste` | the composer's paste with the clipboard's contents: an image or a copied file attaches, text is typed |
 | `clipboard {image?, text?}` | puts an image file or text on the clipboard, overwriting it, and answers what it holds |
 | `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, the installed `theme`) and whether the window is `visible` |
