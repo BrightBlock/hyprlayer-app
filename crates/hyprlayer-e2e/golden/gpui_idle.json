@@ -36,10 +36,31 @@
       "step": "the bridge reads a visible window",
       "guards": [
         {
-          "guard": "reads draw nothing",
+          "guard": "a read draws one frame",
           "ok": true,
           "evidence": {
-            "renders": 0
+            "renders": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "the compositor stops presenting a visible window and the user moves to the Library",
+      "guards": [
+        {
+          "guard": "a read paints it once and sees the Library",
+          "ok": true,
+          "evidence": {
+            "visible": true,
+            "renders": 1,
+            "stale": false
+          }
+        },
+        {
+          "guard": "the window does not resize",
+          "ok": true,
+          "evidence": {
+            "moved": false
           }
         }
       ]

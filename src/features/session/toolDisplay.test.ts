@@ -598,6 +598,11 @@ describe("docKindForPath", () => {
     expect(docKindForPath("/t/shared/plans/x.txt")).toBeNull();
     expect(docKindForPath("C:\\t\\shared\\notes\\x.md")).toBeNull();
   });
+
+  it("ignores a doc nested below a type directory, as core does", () => {
+    expect(docKindForPath("/t/shared/plans/assets/2026-11-30-live/README.md")).toBeNull();
+    expect(docKindForPath("C:\\t\\shared\\plans\\assets\\live\\README.md")).toBeNull();
+  });
 });
 
 describe("formatRunningElapsed", () => {
