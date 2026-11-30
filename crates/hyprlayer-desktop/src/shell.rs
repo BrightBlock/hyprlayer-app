@@ -61,8 +61,8 @@ pub fn init(cx: &mut App) {
     crate::keymap::bind(cx);
 }
 
-/// Tauri's `antialiased` turns off CoreGraphics font smoothing, which GPUI applies unless this
-/// app's `AppleFontSmoothing` is 0. A registered default is volatile, so nothing reaches disk.
+/// Tauri's `antialiased` turns off font smoothing. A volatile `AppleFontSmoothing = 0` stops GPUI's
+/// glyph dilation without writing to disk; CoreGraphics' own smoothing only honours a persisted one.
 #[cfg(target_os = "macos")]
 fn unsmooth_fonts() {
     use core_foundation::base::TCFType as _;

@@ -322,7 +322,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, quit"
         )),
     })
 }
