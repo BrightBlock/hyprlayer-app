@@ -337,6 +337,7 @@ impl PromptLibrary {
             let t = tokens(cx);
             let s = state.read(cx);
             let count = s.checked.len();
+            let busy = library.upgrade().is_some_and(|l| l.read(cx).exporting);
             let toggle = |state: &Entity<ExportState>, f: fn(&mut ExportState)| {
                 let state = state.clone();
                 move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -374,8 +375,8 @@ impl PromptLibrary {
                         .py(px(8.0))
                         .when(!checked, |el| el.opacity(0.5))
                         .child(tracked(
-                            format!("prompt-export:check:{}", e.name),
-                            share_check(format!("prompt-export:check:{}", e.name), checked, cx)
+                            format!("prompt-export:check:{}", e.id),
+                            share_check(format!("prompt-export:check:{}", e.id), checked, cx)
                                 .on_click(flip),
                         ))
                         .child(div().text_color(t.ink_dim).child(icon(row_icon(e.builtin), Size::Sm)))
@@ -551,9 +552,9 @@ impl PromptLibrary {
                                             Variant::Primary,
                                             cx,
                                         ),
-                                        count > 0,
+                                        count > 0 && !busy,
                                     )
-                                    .when(count > 0, |el| el.on_click(run)),
+                                    .when(count > 0 && !busy, |el| el.on_click(run)),
                                 )),
                         ),
                 );
@@ -706,7 +707,7 @@ impl PromptLibrary {
                         .into_iter()
                         .map(|(action, text, slug)| {
                             let on = d.resolution == action;
-                            let id = format!("prompt-import:{slug}:{}", c.name);
+                            let id = format!("prompt-import:{slug}:{}", c.key);
                             let (state, key) = (state.clone(), c.key.clone());
                             tracked(
                                 id.clone(),
@@ -757,7 +758,7 @@ impl PromptLibrary {
                             )
                             .child(div().flex().gap(px(4.0)).children(buttons))
                     });
-                    let check = format!("prompt-import:check:{}", c.name);
+                    let check = format!("prompt-import:check:{}", c.key);
                     div()
                         .flex()
                         .flex_col()

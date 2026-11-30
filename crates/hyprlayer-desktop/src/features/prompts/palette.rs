@@ -96,13 +96,20 @@ impl PromptPalette {
             },
         );
         let settings = cx.observe(&services.settings, |_, _, cx| cx.notify());
+        // A route change drops the palette without `close_overlay`; its field must not keep focus
+        // on nothing, or the shell's chords stop reaching it.
+        let release = cx.on_release_in(window, |this, window, cx| {
+            if this.input.read(cx).focus_handle(cx).is_focused(window) {
+                window.blur(cx);
+            }
+        });
         Self {
             services,
             context,
             input,
             index: 0,
             ready: [false; 2],
-            _subscriptions: vec![typed, settings],
+            _subscriptions: vec![typed, settings, release],
         }
     }
 
@@ -279,8 +286,8 @@ fn rows(
             }
             let gate = match (ready, b.id) {
                 (true, _) => None,
-                (false, BuiltinId::Commit) => Some("Nothing to commit right now"),
-                (false, BuiltinId::Ship) => Some("Nothing to ship right now"),
+                (false, BuiltinId::Commit) => Some("Commit isn't available yet"),
+                (false, BuiltinId::Ship) => Some("Ship isn't available yet"),
             };
             Some(Row {
                 key: format!("builtin:{}", b.id.key()),

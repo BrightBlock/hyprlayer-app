@@ -108,6 +108,25 @@ pub fn dump(cx: &App) -> Value {
     })
 }
 
+/// `bindSessionToShell` for the tab focused when the start began if it was an empty agent tab,
+/// else `openPromptTab`.
+fn show_prompt_session(place: &TabPlace, session: String, title: String, cx: &mut App) {
+    if place.spec.kind == SESSION && place.spec.key.is_none() {
+        let update = TabUpdate {
+            key: Some(session),
+            title: Some(title),
+        };
+        kinds::update(place, update, cx);
+    } else {
+        let spec = TabSpec {
+            kind: SESSION.into(),
+            key: Some(session),
+            title,
+        };
+        kinds::request(place, Change::Open(spec), cx);
+    }
+}
+
 /// The dialog closed without Run.
 fn cancel_ask(id: u64, cx: &mut App) {
     if let Some(ask) = runs(cx).asking.take_if(|a| a.id == id) {
@@ -430,7 +449,7 @@ impl Navigation {
                 match result {
                     Ok(session) => {
                         runs(cx).last = Some((title.clone(), Outcome::Started));
-                        this.show_prompt_session(&view, session, title, cx);
+                        show_prompt_session(&place, session, title, cx);
                     }
                     Err(e) => this.prompt_failed(&name, &e, cx),
                 }
@@ -438,35 +457,6 @@ impl Navigation {
             window,
             cx,
         );
-    }
-
-    /// `bindSessionToShell` for an empty agent tab, else `openPromptTab`.
-    fn show_prompt_session(
-        &mut self,
-        view: &WorkstreamView,
-        session: String,
-        title: String,
-        cx: &mut Context<Self>,
-    ) {
-        let place = self.focused_tab(view);
-        if place.spec.kind == SESSION && place.spec.key.is_none() {
-            kinds::update(
-                &place,
-                TabUpdate {
-                    key: Some(session),
-                    title: Some(title),
-                },
-                cx,
-            );
-        } else {
-            let spec = TabSpec {
-                kind: SESSION.into(),
-                key: Some(session),
-                title,
-            };
-            kinds::request(&place, Change::Open(spec), cx);
-        }
-        cx.notify();
     }
 
     /// `usePromptHotkeys`: a custom prompt's chord, unless a command claims it or it is typing.

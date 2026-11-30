@@ -166,6 +166,14 @@ fn answer(
                 Err(e) => failed(&format!("{keystroke}: {e}")),
             }
         }
+        // The path the next file picker answers with, so a live check gets past it.
+        "pick" => match text(request, "path") {
+            Some(path) => {
+                crate::features::prompts::answer_next_pick(path.into(), cx);
+                json!({ "ok": true, "path": path })
+            }
+            None => failed("pick needs a path"),
+        },
         "state" => {
             let mut state = desktop.read(cx).dump(cx);
             // A hidden window draws no frames, so `painted` is the last visible frame's.
