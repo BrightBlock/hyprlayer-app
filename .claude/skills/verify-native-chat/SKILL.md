@@ -548,7 +548,7 @@ against the models at that commit:
   (tab.rs:69) takes them from the model (`take_unsent`, model.rs:205, and
   `unsent`, store.rs:192: the queued, steered and unechoed chips, and a send
   still waiting on a resume or a pull as a queued one), and the session's next
-  tab's `SessionTab::build` (128) hands them to `restore` (store.rs:533), whose
+  tab's `SessionTab::build` (131) hands them to `restore` (store.rs:533), whose
   `settle_folded` settles each against the folded log, as TS's `keepUnsent`
   and `unsentFromLastLoad` do across a reload. That is `ClientRestart`, which
   `NoLostUserMessage` covers. They are kept in memory, not on disk
@@ -592,7 +592,7 @@ git diff --stat 4221902fe685dd1dde937720e70a61dcf2a1d8ce -- \
 and, for the GPUI client, against the Rust commit (the GPUI lines in this skill are at it):
 
 ```sh
-git diff --stat 21c313b9b794d16fd7135d8347e124fdd4d7ee44 -- \
+git diff --stat aa7cb78f3a075f065e80406a1105822f5fc48335 -- \
   crates/hyprlayer-desktop/src/features/session/store.rs \
   crates/hyprlayer-desktop/src/features/session/sync.rs \
   crates/hyprlayer-desktop/src/features/session/model.rs \
@@ -632,7 +632,7 @@ ask, or what reports the server's death.
 | `Relay` | `spawn_relay`, service.rs (its reader stops at `Exited`; its forwarder releases a held message on its `UserMessage`, keeps the ids of `cancelled` lifecycles, sends each event on, after a `TurnDone` sends the held ones among those ids again (`RelayResend`) before reading on, and after a reportable `Exited` calls `registry.remove` then `held::report_undelivered` for the messages whose sender can be told); `ActorState::handle_event`, forwarder.rs:856 (`author_for` 1056, `close_turn` 1124); the desktop's `applyEvent`, sessionStore.ts:454 (`handedBackBy` 532), `reduceEvent`'s `permissionAsk`/`permissionResolved` (`closeAsk`, transcript.ts:1011), `toolResult` (772, `settleAnsweredPrompt` 403), `turnDone` (853, `parkedState` 351), `exited` (867); `handBack`: after the desktop's Stop (`stopped`, set by `stopSession` and cleared by `sendMessage`) a handed-back chip goes to the composer (`"returned"`) instead of the queue. GPUI: `apply_event`, store.rs:891 (`handed_back_by` 976, `hand_back` 989, which returns them as `Effect::Returned` while `SessionEntry.stopped`, 158, is set by `stop_session` and cleared by `send_message`); `reduce_event`'s arms in hyprlayer-client's transcript.rs: `PermissionAsk` 759, `PermissionResolved` 811 (`close_ask` 1229), `ToolResult` 714 (`settle_answered_prompt` 355), `TurnDone` 839 (`parked_state` 233), `Exited` 859 |
 | `RelayResend` | `held::send_dropped` → `send_again`, held.rs: `reserve_user_turn` and `send_user_turn` with the held nonce; an Err reports a sender who can be told and drops its row, and keeps one no one would hear about |
 | `ClientReload` | `SessionService::list_turns`, service.rs:828 (re-sends the stored asks `pending_requests` names; `open_request_ids`), `settleUnwaitedAsks`, transcript.ts:1031; the attach's `turn_started_at` (`Forwarder::turn_started_at`, `StreamResponse::Session`) and `showOpenTurn` in sessionStore.ts, which shows the forwarder's open turn working unless an ask parks the view. GPUI: `restore`, store.rs:533 (`settle_unwaited_asks`, transcript.rs:1269, on the open read's `open_request_ids`; `restored_view`, 245), then `attached`, 666 → `show_open_turn`, 722 |
-| `ClientRestart` | the desktop window reloading: `restoreSessionIfNeeded` folds the log (`settleUnwaitedAsks` when live, prompts expired when not) and takes the queued, steered and unechoed sends `keepUnsent` wrote to `localStorage` on every `setEntry` that changed them (`unsentFromLastLoad`), then `settleFolded` hands back those an exit or relaunch newer than `heldAfterSeq` dropped. Bounded at one reload (`MaxRestarts`); `CodexTurns` has it too. GPUI: a tab close, not a reload: `SessionTabs::close`, tab.rs:69, takes the model's sends (`take_unsent`, model.rs:205; `unsent`, store.rs:192) and the session's next tab's `SessionTab::build`, 128, hands them to `restore`, 533, in `Meta.unsent`, before its `settle_folded`. In memory, so an app restart loses them (see "The GPUI client's desktop side") |
+| `ClientRestart` | the desktop window reloading: `restoreSessionIfNeeded` folds the log (`settleUnwaitedAsks` when live, prompts expired when not) and takes the queued, steered and unechoed sends `keepUnsent` wrote to `localStorage` on every `setEntry` that changed them (`unsentFromLastLoad`), then `settleFolded` hands back those an exit or relaunch newer than `heldAfterSeq` dropped. Bounded at one reload (`MaxRestarts`); `CodexTurns` has it too. GPUI: a tab close, not a reload: `SessionTabs::close`, tab.rs:69, takes the model's sends (`take_unsent`, model.rs:205; `unsent`, store.rs:192) and the session's next tab's `SessionTab::build`, 131, hands them to `restore`, 533, in `Meta.unsent`, before its `settle_folded`. In memory, so an app restart loses them (see "The GPUI client's desktop side") |
 | `ClientResume` | `ResumeSession` → `launch_driver`, service.rs (fresh driver and inbox, `Relaunched`, then `held::resend`: each held message once more, in order; one already resent is reported) |
 
 `CodexTurns.tla` (the service, relay, actor and desktop rows are as in `SessionTurns`):
@@ -924,4 +924,4 @@ wrong: fix the action, re-run, and say what you changed.
 
 Last confirmed against: `4221902fe685dd1dde937720e70a61dcf2a1d8ce` (`b9c008a0` before the
 repo was recreated); the GPUI client's desktop side against
-`21c313b9b794d16fd7135d8347e124fdd4d7ee44`.
+`aa7cb78f3a075f065e80406a1105822f5fc48335`.
