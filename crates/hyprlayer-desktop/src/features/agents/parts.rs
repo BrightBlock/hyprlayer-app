@@ -170,7 +170,7 @@ pub fn radio_row(
                             .flex()
                             .items_baseline()
                             .gap(px(8.0))
-                            .child(label)
+                            .child(div().min_w_0().child(label))
                             .children(
                                 hint.map(|h| {
                                     div().typed(Type::Meta).text_color(t.ink_dim).child(h)

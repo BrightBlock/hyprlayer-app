@@ -565,7 +565,7 @@ impl PromptLibrary {
                         ),
                 );
             let library = library.clone();
-            sized(dialog, DialogSize::Lg).close_button(false)
+            sized(dialog, DialogSize::Lg)
                 .title(
                     div()
                         .flex()
@@ -914,7 +914,6 @@ impl PromptLibrary {
                 );
             let closing = library.clone();
             sized(dialog, DialogSize::Xl)
-                .close_button(false)
                 .title(
                     div()
                         .flex()

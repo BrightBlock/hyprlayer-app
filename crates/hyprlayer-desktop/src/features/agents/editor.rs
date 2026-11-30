@@ -26,7 +26,8 @@ use super::model::{
 use super::parts::{chip, editor_section, form_row, radio_row, FolderCombo};
 use super::{follow_combo, AgentLibrary, Field, FieldState, Menu};
 use crate::features::workshop::chrome::{
-    badge, callout, segmented, strip_tab, text_area, text_input, toggle, Btn, Segment, Tone,
+    badge, callout, segmented, strip_tab, text_area, text_input, toggle, with_code, Btn, Segment,
+    Tone,
 };
 
 /// `max-w-6xl`, the editor's centred column.
@@ -1451,13 +1452,13 @@ impl AgentLibrary {
                 false,
                 Some("Rules"),
                 Some(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .child("Matched top to bottom; the first hit wins. Patterns use the harness's ")
-                        .child(div().font_family(hyprlayer_ui::fonts::MONO).child("Tool(arg:*)"))
-                        .child(" syntax.")
-                        .into_any_element(),
+                    with_code(
+                        "Matched top to bottom; the first hit wins. Patterns use the harness's ",
+                        "Tool(arg:*)",
+                        " syntax.",
+                        t.ink_dim,
+                    )
+                    .into_any_element(),
                 ),
                 Some(add),
                 cx,
@@ -1469,7 +1470,12 @@ impl AgentLibrary {
                     .child("No rules yet. Every tool call follows the mode above.")
                     .into_any_element()
             } else {
-                div().flex().flex_col().gap(px(6.0)).children(rows).into_any_element()
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .children(rows)
+                    .into_any_element()
             })
             .into_any_element(),
         );

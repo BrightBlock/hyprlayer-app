@@ -5,7 +5,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     anchored, canvas, deferred, div, px, AnyElement, App, ClickEvent, Div, ElementId, Entity,
     FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, TextRun,
+    Window,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -849,4 +850,21 @@ fn placed_menu(
     )
     .with_priority(2);
     div().child(backdrop).child(panel)
+}
+
+/// Prose with one `<code>` span, wrapping as one paragraph.
+pub fn with_code(before: &str, code: &str, after: &str, color: Hsla) -> StyledText {
+    let run = |len: usize, family: &'static str| TextRun {
+        len,
+        font: gpui::font(family),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    StyledText::new(format!("{before}{code}{after}")).with_runs(vec![
+        run(before.len(), hyprlayer_ui::fonts::SANS),
+        run(code.len(), hyprlayer_ui::fonts::MONO),
+        run(after.len(), hyprlayer_ui::fonts::SANS),
+    ])
 }

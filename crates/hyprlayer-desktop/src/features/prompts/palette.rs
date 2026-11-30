@@ -361,6 +361,7 @@ impl Render for PromptPalette {
             .id("prompts-backdrop")
             .size_full()
             .flex()
+            .items_start()
             .justify_center()
             .pt(window.viewport_size().height * 0.12)
             .bg(t.surface.opacity(0.6))
@@ -402,7 +403,12 @@ impl Render for PromptPalette {
                             .child(tracked(
                                 "prompts-palette:input",
                                 div().relative().flex_1().typed(Type::Body).child(
-                                    Input::new(&self.input).appearance(false).typed(Type::Body),
+                                    // A bare `<input>` is one line tall; gpui-component's keeps its 32px.
+                                    Input::new(&self.input)
+                                        .appearance(false)
+                                        .typed(Type::Body)
+                                        .p(px(0.0))
+                                        .h(px(18.0)),
                                 ),
                             ))
                             .child(kbd("esc", cx)),

@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement,
+    div, px, relative, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement,
     Keystroke, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, TextRun, Window,
+    Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::settings::AppSettings;
@@ -23,7 +23,8 @@ use super::library::{Menu, PromptLibrary, Recording, Selected};
 use super::model::{is_builtin_modified, slug, BuiltinId, PROMPT_INPUT_TOKEN, PROMPT_VARS};
 use super::parts::{chord_pill, code_chip, label, mac};
 use crate::features::workshop::chrome::{
-    badge, card, error_note, menu, menu_above, menu_item, text_area, text_input, toggle, Btn, Tone,
+    badge, card, error_note, menu, menu_above, menu_item, text_area, text_input, toggle, with_code,
+    Btn, Tone,
 };
 
 impl PromptLibrary {
@@ -736,6 +737,7 @@ impl PromptLibrary {
                     .child(
                         div()
                             .relative()
+                            .flex_none()
                             .flex()
                             .flex_col()
                             .children(vars)
@@ -764,7 +766,8 @@ impl PromptLibrary {
                                     .child("Insert variable"),
                             )),
                     )
-                    .child(div().typed(Type::Ui).child(with_code(
+                    // GPUI text has no min-content width, so only the hint shrinks; it wraps in what is left.
+                    .child(div().flex_1().min_w_0().typed(Type::Ui).child(with_code(
                         "Variables resolve from the worktree; ",
                         PROMPT_INPUT_TOKEN,
                         " asks you when the prompt runs.",
@@ -872,31 +875,34 @@ impl PromptLibrary {
                     )
             }
         };
-        let pin = match (builtin, prompt) {
-            (Some(_), _) | (None, None) => div()
-                .typed(Type::Body)
-                .text_color(t.ink)
-                .child("Available in every project"),
-            (None, Some(p)) => {
-                let (id, pinned) = (p.id.clone(), p.pinned);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        toggle("prompt-editor:pin", pinned, true, cx).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.update_custom(id.clone(), move |p| p.pinned = !pinned, cx)
+        let pin =
+            match (builtin, prompt) {
+                (Some(_), _) | (None, None) => div()
+                    .typed(Type::Body)
+                    .text_color(t.ink)
+                    .child("Available in every project"),
+                (None, Some(p)) => {
+                    let (id, pinned) = (p.id.clone(), p.pinned);
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            toggle("prompt-editor:pin", pinned, true, cx).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.update_custom(id.clone(), move |p| p.pinned = !pinned, cx)
+                                },
+                            )),
+                        )
+                        .child(div().min_w_0().typed(Type::Body).text_color(t.ink).child(
+                            if pinned {
+                                "Shown in the composer bar"
+                            } else {
+                                "Hidden from the composer bar"
                             },
-                        )),
-                    )
-                    .child(div().typed(Type::Body).text_color(t.ink).child(if pinned {
-                        "Shown in the composer bar"
-                    } else {
-                        "Hidden from the composer bar"
-                    }))
-            }
-        };
+                        ))
+                }
+            };
         div()
             .mt(px(16.0))
             .pt(px(16.0))
@@ -958,21 +964,4 @@ fn var_row(chip: Div, desc: &'static str, cx: &App) -> Div {
                 .text_color(tokens(cx).ink_dim)
                 .child(desc),
         )
-}
-
-/// Prose with one `<code>` span, wrapping as one paragraph.
-fn with_code(before: &str, code: &str, after: &str, color: Hsla) -> StyledText {
-    let run = |len: usize, family: &'static str| TextRun {
-        len,
-        font: gpui::font(family),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    StyledText::new(format!("{before}{code}{after}")).with_runs(vec![
-        run(before.len(), hyprlayer_ui::fonts::SANS),
-        run(code.len(), hyprlayer_ui::fonts::MONO),
-        run(after.len(), hyprlayer_ui::fonts::SANS),
-    ])
 }
