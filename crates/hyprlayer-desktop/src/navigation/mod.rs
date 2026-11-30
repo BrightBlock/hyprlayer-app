@@ -144,7 +144,7 @@ pub struct Navigation {
     /// A route change takes focus back: a hidden page's field would swallow the shell's keys.
     refocus: bool,
     /// The key going down is the OS repeating a held one; keystroke observers can't see that.
-    key_held: bool,
+    pub(crate) key_held: bool,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }

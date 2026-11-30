@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::Focusable as _;
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, Global, KeystrokeEvent, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, px, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, KeyDownEvent,
+    KeystrokeEvent, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::WindowExt as _;
@@ -252,6 +252,7 @@ impl Navigation {
         let first = Rc::new(Cell::new(true));
         let subscriptions = Rc::new(subscriptions);
         let name = plan.name.clone();
+        let shell = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, window, cx| {
             let _keep = &subscriptions;
             if first.replace(false) {
@@ -296,6 +297,13 @@ impl Navigation {
                 .child(tracked(
                     "prompt-args",
                     div()
+                        // Its chord's repeats land here once the first press has opened it.
+                        .capture_key_down({
+                            let shell = shell.clone();
+                            move |e: &KeyDownEvent, _, cx| {
+                                let _ = shell.update(cx, |n, _| n.key_held = e.is_held);
+                            }
+                        })
                         .relative()
                         .flex()
                         .flex_col()
