@@ -1,3 +1,5 @@
 param([string]$Path)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-[Console]::Out.Write([IO.File]::ReadAllText($Path))
+# Shared read, so a log the server holds open can be read.
+$s = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete'); $r = New-Object IO.StreamReader $s
+[Console]::Out.Write($r.ReadToEnd()); $r.Close()
