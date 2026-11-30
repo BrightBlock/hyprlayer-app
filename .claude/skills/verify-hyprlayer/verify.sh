@@ -15,6 +15,15 @@ else
   log_dir() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/$1/logs"; }
 fi
 CONTAINER="$REPO/.claude/skills/verify-hyprlayer/container.sh"
+# On Hyprland, a rule per identifier sends only this app's window (class Hyprlayer-Debug-<suffix>) to a silent workspace.
+hypr_rule() {
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null || return 0
+  if [ "$2" = on ]; then
+    hyprctl eval "hl.window_rule({ name = \"$1\", match = { class = \"^Hyprlayer-Debug-$1\$\" }, workspace = \"name:$1 silent\", no_initial_focus = true, render_unfocused = true })" >/dev/null
+  else
+    hyprctl eval "hl.window_rule({ name = \"$1\", enabled = false })" >/dev/null
+  fi
+}
 
 die() { echo "verify: $*" >&2; exit 1; }
 
@@ -106,6 +115,7 @@ cmd_launch() {
   "bundle": { "externalBin": [] }
 }
 EOF
+  hypr_rule "$id" on
   local evidence="$REPO/target/verify/$id"
   mkdir -p "$evidence"
   # exec, with every fd redirected outside the subshell, so a caller's `| tail` isn't held open.
@@ -162,6 +172,7 @@ cmd_cleanup() {
     ai.brightblock.hyprlayer.verify-*)
       rm -rf "$(config_dir "$identifier")" "$(data_dir "$identifier")" "$(log_dir "$identifier")" ;;
   esac
+  hypr_rule "${identifier##*.}" off
   cp "$run/dev.log" "$evidence/dev.log" 2>/dev/null || true
   # The container this launch started goes too; one another launch shares stays.
   [ "$(run_var "$run" OWNS_BOX)" != 1 ] || "$CONTAINER" stop "$(run_var "$run" BOX)"

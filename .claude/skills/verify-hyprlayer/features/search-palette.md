@@ -21,9 +21,9 @@ A spotlight palette for jumping to a workstream, a live agent, a file in the foc
 
 Preconditions:
 
-- **Isolated**, seeded with `verify-demo` plus one workstream (`Verify map seed` from workstream-create) for `search-workstream`. Docs come from the real `~/thoughts` index in either mode (see library-browse).
-- `search-agent` needs an active session, which costs a live agent. Skip it unless the run already has one.
-- Read-only: nothing is written.
+- **Isolated**, seeded with `verify-demo` plus one workstream (`Verify map seed` from workstream-create) for `search-workstream`. Docs come from the server's thoughts index, which starts empty in a container: seed docs first (library-browse).
+- `search-agent` needs an active session. Start one on the stub claude (session-send.md); it's free.
+- Read-only past the seeds.
 
 Steps:
 

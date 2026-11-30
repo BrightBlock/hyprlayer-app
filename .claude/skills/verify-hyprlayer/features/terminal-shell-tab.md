@@ -23,7 +23,7 @@ Preconditions:
 
 - **Isolated** instance seeded with `verify-demo` and one folder workstream (follow [workstream-create.md](./workstream-create.md), or seed with `create_workstream` `{ projectPath, title: 'Term verify', base: null, mode: 'folder', branch: null, branchPrefix: null }`). Open the workstream.
 - `document.hidden === false`. Check it before every terminal step (see Gotchas).
-- Cost: none. A plain shell spends no model turns.
+- Cost: none. A plain shell spends no model turns. The shell runs in the container, in `<SEED>` (README, The container).
 
 Helpers (paste into `webview_execute_js`):
 
@@ -41,10 +41,10 @@ Helpers (paste into `webview_execute_js`):
 
 Steps:
 
-- **Open dock.** Click `button[aria-label="Terminal and scripts dock"]`. `aria-pressed` becomes `true`, the dock shows a shell tab labelled with `default_shell_name` (the basename of `$SHELL`: `zsh` on macOS, often `bash` on Linux), and an xterm `.xterm-screen` mounts. <!-- src: src/features/statusbar/ScriptsDockButton.tsx:18 --> <!-- src: src/features/session/ScriptDock.tsx:217 -->
+- **Open dock.** Click `button[aria-label="Terminal and scripts dock"]`. `aria-pressed` becomes `true`, the dock shows a shell tab labelled with `default_shell_name` (the basename of the server's `$SHELL`, `/bin/sh` when unset), and an xterm `.xterm-screen` mounts. Over the ssh relay that should be the e2e user's `bash`; under `docker exec` in socket mode `SHELL` looks unset, so `sh`. Neither label is proven. <!-- src: crates/hyprlayer-core/src/runtime/terminals.rs:1193 --> <!-- src: src/features/statusbar/ScriptsDockButton.tsx:18 --> <!-- src: src/features/session/ScriptDock.tsx:217 -->
 - **Shell started.** Within ~3s, the store's `dock[wsId].termIds[1]` holds a uuid. Run the read-back on it: `alive: true`, and the tail shows a shell prompt. <!-- src: src/features/session/ScriptDock.tsx:279 -->
 - **Type.** Click `.xterm-screen`, then `webview_keyboard type` `pwd; echo HL_TERM_OK\n` into `textarea.xterm-helper-textarea`. End the text with `\n`: a separate `press Enter` never reaches the PTY. The read-back tail contains `<SEED>` and `HL_TERM_OK`. Folder mode's worktree path is the project folder. <!-- src: crates/hyprlayer-core/src/runtime/terminals.rs:220 --> <!-- src: node_modules/@xterm/xterm/css/xterm.css:61 -->
-- **Side effect.** Type `touch hl-term-proof\n`. `ls -A <SEED>` shows `hl-term-proof`. Delete it afterwards.
+- **Side effect.** Type `touch hl-term-proof\n`. `$C sh <BOX> 'ls -A verify-demo'` shows `hl-term-proof`. Delete it afterwards.
 - **Add.** Click `button[aria-label="New terminal"]`. A second shell tab is active, and `termIds[2]` appears with a different id. <!-- src: src/features/session/ScriptDock.tsx:192 -->
 - **Close one.** Click the active tab's `[aria-label="Close terminal"]` (a `span[role=button]`). The tab goes, `termIds[2]` is deleted, and the read-back on the old id returns `alive: false`. <!-- src: src/features/session/ScriptDock.tsx:222 -->
 - **Reattach.** Note `termIds[1]`, then click `button[aria-label="Minimize scripts dock"]` and reopen with the status bar button. Closing the active terminal left the dock on the `Run` tab, so click the shell tab (its `default_shell_name` text). <!-- src: src/features/session/scriptsStore.ts:162 --> `termIds[1]` is unchanged, and a screenshot shows the earlier `HL_TERM_OK` output replayed. <!-- src: src/features/session/ScriptDock.tsx:170 --> <!-- src: src/features/session/TerminalTab.tsx:73 -->
@@ -57,8 +57,8 @@ Steps:
 - No handle exposes the live xterm buffer. `Terminal` is private to `XtermEngine`, and the WebGL renderer draws to a canvas, so DOM text is empty. Read output through the attach replay above, and use screenshots only for layout. <!-- src: src/lib/terminal/terminalEngine.ts:113 -->
 - An occluded window stalls `requestAnimationFrame`. `TerminalTab` waits two frames before `terminal_open`, so the pane stays blank and `termIds` stays empty. Bring the window forward and check `document.hidden`. <!-- src: src/features/session/TerminalTab.tsx:82 -->
 - Bridge `type` reaches xterm, including a trailing `\n`; `press Enter` doesn't. `terminal_write` (`{ terminalId, data: base64 }`) only seeds input; it isn't the user path. <!-- src: src/lib/bindings.ts:228 -->
-- The shell is your `$SHELL -l`, so profile output (such as a mise banner) lands in the replay. <!-- src: crates/hyprlayer-core/src/runtime/terminals.rs:1085 -->
+- The shell is the server's `$SHELL -l`, so its profile output lands in the replay: the container's in an isolated run, the user's (such as a mise banner) on shared. <!-- src: crates/hyprlayer-core/src/runtime/terminals.rs:224 -->
 - The replay is capped ring scrollback. Very long output loses its head.
 - Dock position and height persist in webview storage for this Vite origin. Restore `bottom` before cleanup.
 - The `Resize scripts dock` separator is `onPointerDown` only, so a bridge click can't drag it. <!-- src: src/features/session/ScriptDock.tsx:147 -->
-- A local server restart (`kill -TERM` on the server pid doctor printed for this profile) drops the connection, and the app reconnects to a fresh server within ~10s (`reconnected on attempt 1` in `dev.log`). The PTY dies with the old server, so an open shell appends `[process exited]` below its intact output. Resuming a live PTY after a drop needs the server to survive, which a local profile can't arrange (README, Not yet mapped). <!-- src: src/features/session/TerminalTab.tsx:116 -->
+- A server restart drops the connection, and the PTY dies with the old server, so an open shell appends `[process exited]` below its intact output. A local profile's server came back within ~10s (`reconnected on attempt 1` in `dev.log`). Restarting the container's server is in SKILL.md (Test servers in containers); how the app reconnects to it is unproven. Resuming a live PTY needs a relay drop with the server still up, which only ssh mode can arrange (README, Not yet mapped). <!-- src: src/features/session/TerminalTab.tsx:116 -->

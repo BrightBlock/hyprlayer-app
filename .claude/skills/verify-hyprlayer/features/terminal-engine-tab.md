@@ -22,16 +22,16 @@ With Multiplexer mode on, the agent strip's `+` opens a menu of CLI engines (Cla
 
 Preconditions:
 
-- **Isolated** instance seeded with `verify-demo` and one folder workstream, opened. Engines are app settings in that profile's own `settings.json`, not the shared CLI config. <!-- src: crates/hyprlayer-core/src/settings.rs:664 -->
-- A stub engine script in the run dir: `<run-dir>/seed/stub-engine.sh`, containing `#!/bin/sh` + `echo "STUB-ENGINE cwd=$(pwd)"` + `exec cat`, then `chmod +x`.
-- Cost: the stub spends nothing. For `engine-hooked-controls` you need `claude` installed and signed in. An idle claude TUI spends no turn until you send a prompt, but a model change from the bar drives its `/model` picker.
+- **Isolated** instance seeded with `verify-demo` and one folder workstream, opened. Engines are app settings in the server's `settings.json` (README, The container), not the CLI config. <!-- src: crates/hyprlayer-core/src/settings.rs:700 -->
+- A stub engine script where the server can run it, in the container: `$C sh <BOX> 'mkdir -p seed && printf "%s\n" "#!/bin/sh" "echo \"STUB-ENGINE cwd=\$(pwd)\"" "exec cat" > seed/stub-engine.sh && chmod +x seed/stub-engine.sh'`. Its path is `<HHOME>/seed/stub-engine.sh`.
+- Cost: the stub engine spends nothing. `engine-hooked-controls` needs a real model: the container's claude is the stream-json stub, not the TUI, so it runs only on shared, with `claude` installed and signed in. An idle claude TUI spends no turn until you send a prompt, but a model change from the bar drives its `/model` picker.
 
 - **Enable.** Click `button[aria-label="Settings"]`, then `All settings`, then `Advanced` in `nav[aria-label="Settings sections"]` (the popover has no Advanced link), then `input[aria-label="Multiplexer mode"]` (a `role="switch"` checkbox). The engines row, `Default engine` and `App actions open in` appear. <!-- src: src/features/settings/SettingsButton.tsx:41 --> <!-- src: src/features/settings/SettingsNav.tsx:23 --> <!-- src: src/features/settings/AdvancedSettings.tsx:127 -->
 - **Add the stub.**
   - Click `Add CLI…`. A `Add a CLI engine` dialog opens. <!-- src: src/features/settings/AdvancedSettings.tsx:154 --> <!-- src: src/features/settings/AdvancedSettings.tsx:247 -->
   - Type `Stub` into `input[placeholder="My CLI"]` and the script's absolute path into `input[placeholder="my-cli"]`. <!-- src: src/features/settings/AdvancedSettings.tsx:259 --> <!-- src: src/features/settings/AdvancedSettings.tsx:267 -->
   - Click `form button[type="submit"]` (`Add`). A `Stub` chip appears.
-- **Read back the settings.** `invoke('get_app_settings')` has `.multiplexer.enabled === true`, and `.multiplexer.engines` holds `{label:'Stub', command:'<path>', builtin:false}`. Record its `id`, a random uuid. <!-- src: src/features/settings/AdvancedSettings.tsx:86 --> `defaultEngineId` is still `claude-code`, so any workstream created now opens claude in its first tab. Set `Default engine` to `Stub` next (terminal-action-engine.md) unless you mean to launch claude. <!-- src: src/features/multiplexer/engines.ts:28 -->
+- **Read back the settings.** `invoke('get_app_settings')` has `.multiplexer.enabled === true`, and `.multiplexer.engines` holds `{label:'Stub', command:'<path>', builtin:false}`. Record its `id`, a random uuid. <!-- src: src/features/settings/AdvancedSettings.tsx:86 --> `defaultEngineId` is still `claude-code`, so any workstream created now opens claude in its first tab. An engine runs its command from the login shell's `PATH`, not the stub's override, so what that launches in a container is unproven. Set `Default engine` to `Stub` next (terminal-action-engine.md). <!-- src: crates/hyprlayer-core/src/runtime/terminals.rs:552 --> <!-- src: src/features/multiplexer/engines.ts:28 -->
 - **Open.** Go back to the workstream. Click `[aria-label="New agent"]`, then `Stub` (`strategy: "text"`). <!-- src: src/routes/ProjectPage.tsx:1195 --> <!-- src: src/routes/ProjectPage.tsx:1646 --> Expected:
   - A `role="tab"` pill `Agent N` with the `▸` glyph becomes active. <!-- src: src/routes/ProjectPage.tsx:655 -->
   - Within ~3s, the replay shows `STUB-ENGINE cwd=<SEED>`.
@@ -42,7 +42,7 @@ Preconditions:
   - The replay on the old id returns `alive: false`.
   - The new id shows a fresh `STUB-ENGINE` line.
 - **Close.** Click the active tab's `[aria-label="Archive Agent N"]`. The pill goes, its `terminalId` attach returns `false`, and the shell moves to `byWs[wsId].archived`. <!-- src: src/routes/ProjectPage.tsx:235 -->
-- **Hooked controls (optional, needs claude).** Open `Claude Code` from `New agent`, and wait for the TUI to paint. On a seed folder claude first asks `Is this a project you created or one you trust?`; answering it writes the user's real `~/.claude.json`, so stop there unless the user agrees. Until then `list_pty_agents` reports `hooked: true` but `state: "starting"` and `status.model: null`, and the bar shows only `Restart`. Expected:
+- **Hooked controls (needs a real model: shared only).** The container's claude is a stream-json stub with no TUI. On shared, open `Claude Code` from `New agent`, and wait for the TUI to paint. On a new folder claude first asks `Is this a project you created or one you trust?`; answering it writes the user's real `~/.claude.json`, so stop there unless the user agrees. Until then `list_pty_agents` reports `hooked: true` but `state: "starting"` and `status.model: null`, and the bar shows only `Restart`. Expected:
   - `invoke('list_pty_agents', { workstreamId })` returns its row with `hooked: true` and `status.model` set.
   - The status bar shows `[aria-label^="Permission mode: "]`, `[aria-label^="Model: "]` and, once reported, `[aria-label^="Effort: "]`. <!-- src: src/lib/bindings.ts:224 --> <!-- src: src/features/statusbar/SessionControlsCluster.tsx:300 --> <!-- src: src/features/statusbar/SessionControlsCluster.tsx:352 --> <!-- src: src/features/statusbar/SessionControlsCluster.tsx:419 -->
   - Picking a model calls `pty_agent_set_model`. Verify the change with `list_pty_agents` `status.model`, not the agent's own words.
@@ -63,4 +63,4 @@ Preconditions:
 - No handle exposes the xterm buffer. Read text through the attach replay.
 - Occluded window: `AgentPtyTab` waits two frames before `pty_launch`, so nothing launches while `document.hidden`. <!-- src: src/features/multiplexer/AgentPtyTab.tsx:166 -->
 - A codex tab with no session first mints one through `codex exec` and shows `Creating session…` for up to 90s. <!-- src: src/features/multiplexer/AgentPtyTab.tsx:429 -->
-- Engines persist in the profile's settings. Isolated cleanup removes them; on shared, remove the stub (`[aria-label="Remove Stub"]`) and switch Multiplexer back. <!-- src: src/features/settings/AdvancedSettings.tsx:53 -->
+- Engines persist in the server's settings. Isolated cleanup removes the container and them with it; on shared, remove the stub (`[aria-label="Remove Stub"]`) and switch Multiplexer back. <!-- src: src/features/settings/AdvancedSettings.tsx:53 -->

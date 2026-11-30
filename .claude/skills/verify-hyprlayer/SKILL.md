@@ -11,7 +11,7 @@ The GPUI client is driven differently: see [The GPUI client](#the-gpui-client-hy
 
 A server a live check starts runs in a Docker container, and so does a remote host; the client runs on the real machine (plan Decision 27). See [Test servers in containers](#test-servers-in-containers).
 
-Helper: `.claude/skills/verify-hyprlayer/verify.sh launch isolated|shared|attach <app-data-dir>|container <run> | doctor <run-dir> | cleanup <run-dir>`. Run it from the repo root. It runs on macOS and Linux.
+Helper: `.claude/skills/verify-hyprlayer/verify.sh launch isolated|shared|container <run> | doctor <run-dir> | cleanup <run-dir>`. Run it from the repo root. It runs on macOS and Linux.
 
 ## Platform paths and keys
 
@@ -29,43 +29,34 @@ Recipes write ⌘ chords; read them as Ctrl on Linux. A few defaults differ by p
 
 ## Launch
 
-Pick the mode by what the feature needs:
+Every mode's server runs in a container (Decision 27); `verify.sh` never starts one on this machine.
 
-- **isolated** (default): a throwaway Tauri identifier `ai.brightblock.hyprlayer.verify-<ts>`, its own empty SQLite, server and socket, and Vite on the first free port in 1431–1449. It runs beside the release app and anyone's `.dev` instance.
+- **isolated** (default): a throwaway Tauri identifier `ai.brightblock.hyprlayer.verify-<ts>` and Vite on the first free port in 1431–1449. It starts its own container (`container.sh start ssh` on macOS, `socket` on Linux), seeds `verify-demo` there, writes the identifier's `hosts.json` to reach it, and `cleanup` stops it. Run `container.sh build` once first.
   ```bash
   .claude/skills/verify-hyprlayer/verify.sh launch isolated
   ```
-  The script prints the run dir (`$TMPDIR/hl-verify/verify-<ts>`), then blocks until the log says `connected to this machine`, then runs doctor. It takes about 1–2 minutes warm and several minutes cold. Ready means doctor passed. Attach only after that: attaching while setup is still connecting deadlocks the app.
-- **shared**: the `.dev` profile (`ai.brightblock.hyprlayer.dev`, Vite 1430), with the user's real projects, sessions and thoughts tree. Use it only for features that need real data, such as a plan under `thoughts/shared/plans`. If 1430 is already listening, the script says so and exits: attach to that instance, never start a competitor or kill it.
-- **container**: an isolated app that is a client of a `container.sh` run's server: `verify.sh launch container <run>`. See [Test servers in containers](#test-servers-in-containers).
-- **attach**: an isolated app that is a client of another profile's server, for a second desktop on one session (session-sync.md) or the `review_lifecycle` sandbox (review-workspace.md). It writes `hosts.json` with `localProfile` set to that server's app-data dir, waits for `connected to`, and never spawns a server of its own.
-  ```bash
-  .claude/skills/verify-hyprlayer/verify.sh launch attach <app-data-dir>
-  ```
-  The target server must already be serving. On macOS and Linux a server since 0.8.22 records its socket in `<app-data-dir>/.server-socket`, which the app reads. On Windows it records none (see [Windows](#windows-nexus-win)). On Linux an older one must also share the desktop's `XDG_RUNTIME_DIR`, or the app looks for the socket in the wrong place. <!-- src: crates/hyprlayer-server/src/socket.rs:36 -->
-  A free 1430 can still leave a `.dev` server running with live agents. The app attaches to it and replaces it only when it's below `MIN_SERVER_VERSION`, so check its version in the `.dev` log first. Cleanup leaves that server running. `Hyprlayer Dev.app` is the `.main` profile, not `.dev`. <!-- src: src-tauri/src/supervisor.rs:134 -->
+  The script prints the run dir (`$TMPDIR/hl-verify/verify-<ts>`) and the container's run dir (`BOX` in `run.env`), then blocks until the log says `connected to`, then runs doctor. It takes 1–2 minutes warm and several minutes cold. Ready means doctor passed. Attach only after that: attaching while setup is still connecting deadlocks the app.
+- **container**: an isolated app on a container another step started, such as a second desktop on one session (session-sync.md) or a kept E2E sandbox (review-workspace.md): `verify.sh launch container <run>`. `cleanup` leaves that container running.
+- **shared**: the user's running `.dev` instance (Vite 1430), with their real projects, sessions and thoughts tree, for the few recipes that need real data. It only attaches: with nothing on 1430 it refuses, because starting `.dev` would start its server on this machine. Never kill or restart it. `Hyprlayer Dev.app` is the `.main` profile, not `.dev`.
 
-`launch` creates a non-git seed folder and records it as `SEED` in `<run-dir>/run.env`. Run dirs are canonical (`pwd -P`) because the app stores resolved paths: on macOS a `/var/…` path matches nothing stored under `/private/var/…`. Once the page renders (Drive, step 1), import the seed from `webview_execute_js`:
+`launch` records the seed's path inside the container as `SEED` in `<run-dir>/run.env`, and the container's run dir as `BOX`. On macOS (ssh mode) `SEED` is `/home/e2e/verify-demo`, which only the container sees: read or change it with `container.sh sh <BOX> '<script>'`. On Linux (socket mode) it's under the mounted run dir, so the host sees it at the same path. The CLI config, `~/thoughts` and `~/.claude` a recipe touches are the container's, not the user's. Its claude is the stub (`goal_claude`): each turn replies `counter is <n>`, and the controls in `crates/hyprlayer-e2e/src/goal_stub.rs` script asks, permission requests, crashes and slow turns. A step that needs a real model's words can't run in a container. Once the page renders (Drive, step 1), import the seed from `webview_execute_js`:
 ```js
 (async () => { await window.__TAURI__.core.invoke('import_local_folder', { path: '<SEED>', directoryName: null }); location.reload(); })()
 ```
 Then click `a[aria-label^="Home"]`. Don't use `location.replace('/')`: on load the router replays `hyprlayer:last-route`, so `/` lands back on the last route. <!-- src: src/router.tsx:203 -->
-Use a non-git folder. A git import runs `thoughts init`, which writes the shared CLI config (see the platform table) that every profile uses.
+Run dirs are canonical (`pwd -P`), because the app stores resolved paths: on macOS a `/var/…` path matches nothing stored under `/private/var/…`.
 
 Teardown is `cleanup` (below).
 
 ### Keep the window off the user's screen (Hyprland)
 
-Each build reports its own window class: release `Hyprlayer`, the dev install `Hyprlayer-Dev`, and every debug build, this skill's included, `Hyprlayer-Debug`. <!-- src: src-tauri/src/window_class.rs:4 --> So one named class rule routes the verify window away from the user's workspaces without touching their windows. Hyprland's config here is Lua: `hyprctl keyword` is refused, so rules go through `hyprctl eval`. The agent shell may lack `HYPRLAND_INSTANCE_SIGNATURE` (take it from `ls $XDG_RUNTIME_DIR/hypr/`) and `WAYLAND_DISPLAY`/`DISPLAY` (copy them from a user terminal's `/proc/<pid>/environ`).
+Each build reports its own window class: release `Hyprlayer`, the dev install `Hyprlayer-Dev`, the `.dev` debug build `Hyprlayer-Debug`, and a debug build on a throwaway identifier `ai.brightblock.hyprlayer.<suffix>` `Hyprlayer-Debug-<suffix>`, in both clients. <!-- src: src-tauri/src/window_class.rs:6 --> <!-- src: crates/hyprlayer-desktop/src/shell.rs:46 --> So a rule per run routes that run's window, and no one else's, away from the user's workspaces. Hyprland's config here is Lua: `hyprctl keyword` is refused, so rules go through `hyprctl eval`. The agent shell may lack `HYPRLAND_INSTANCE_SIGNATURE` (take it from `ls $XDG_RUNTIME_DIR/hypr/`) and `WAYLAND_DISPLAY`/`DISPLAY` (copy them from a user terminal's `/proc/<pid>/environ`). Export them before `verify.sh` or `container.sh`.
+
+With `HYPRLAND_INSTANCE_SIGNATURE` set, the scripts manage the rule. `verify.sh launch` adds one named `verify-<ts>` for the Tauri app and `cleanup` disables it. `container.sh start` adds one named after the run (`hl-verify-<suffix>`) for the GPUI client on the identifier it prints, and `stop` disables it. Each sends its window to a silent workspace of the same name, with `render_unfocused`, without which the GPUI client draws one frame on the unviewed workspace and then stops.
 
 1. Snapshot the clients and the focus: `hyprctl clients -j | jq -S '[.[] | {address, pid, class, workspace: .workspace.name}] | sort_by(.address)' > before.json` and `hyprctl activeworkspace -j > aw-before.json`.
-2. Add the rule before launch. Name it, so it can be turned off later. Without `render_unfocused` the GPUI client draws one frame on the unviewed workspace and then stops:
-   ```bash
-   hyprctl eval 'hl.window_rule({ name = "hlverify", match = { class = "^Hyprlayer-Debug$" }, workspace = "name:hlverify silent", no_initial_focus = true, render_unfocused = true })'
-   ```
-3. Prove the rule matches before you launch: `foot --app-id=Hyprlayer-Debug sleep 30 &`, check that `hyprctl clients -j` shows it on `hlverify` and that the active workspace did not change, then kill it.
-4. Launch. Check that `hyprctl clients -j` shows the app's pid with class `Hyprlayer-Debug` on `hlverify`.
-5. After `cleanup`, run `hyprctl eval 'hl.window_rule({ name = "hlverify", enabled = false })'`, then diff the snapshot again. Nothing may change.
+2. Launch. Check that `hyprctl clients -j` shows the app's pid with its run's class on the workspace of the same name, and that the active workspace did not change.
+3. After `cleanup` or `stop`, diff the snapshot again. Nothing of the user's may change; other agents' runs may come and go.
 
 Don't create a headless output when `hyprctl monitors` lists only `FALLBACK`, as a session with no display does. Hyprland moves FALLBACK's workspaces onto the new output, and Omarchy's `monitor-workspaces.lua` renumbers them into that output's block on `monitor.added`. The user's terminal went from workspace 1 to 52, and removing the output did not bring it back. Omarchy also records every new output in `~/.local/state/omarchy/monitor-workspaces`. A workspace rule has no name and can't be removed, so one that binds a workspace to an output stays for the rest of the session. A window on a workspace no one is viewing can stall `requestAnimationFrame` (see Gotchas), so drive a screenshot-heavy recipe only where the user isn't watching, or ask first.
 
@@ -74,7 +65,7 @@ Don't create a headless output when `hyprctl monitors` lists only `FALLBACK`, as
 ```bash
 .claude/skills/verify-hyprlayer/verify.sh doctor <run-dir>
 ```
-It is read-only. It checks that `tauri dev` is alive, that the app binary is this repo's `target/debug/Hyprlayer`, that Vite owns its port, that the bridge port is owned by that app pid, that the app connected, and that a `target/debug/hyprlayer-server` serves this profile (by its socket on macOS, by the `HYPRLAYER_APP_DATA_DIR` it was given on Linux). An attach run checks the target's server instead, and that the app spawned none. It prints the git build and the bridge port. Run it before the first drive, after anything surprising, and after any failed drive. A non-zero exit means don't drive.
+It is read-only. It checks that `tauri dev` is alive, that the app binary is this repo's `target/debug/Hyprlayer`, that Vite owns its port, that the bridge port is owned by that app pid, that the app connected, that the run's container is running, and that the app spawned no server of its own. It prints the git build and the bridge port. Run it before the first drive, after anything surprising, and after any failed drive. A non-zero exit means don't drive.
 
 ## Drive
 
@@ -117,7 +108,7 @@ Write everything to the `EVIDENCE` dir from `<run-dir>/run.env`, which is `targe
 ```bash
 .claude/skills/verify-hyprlayer/verify.sh cleanup <run-dir>
 ```
-It kills only the process tree under the recorded pnpm pid. For isolated and attach runs it stops that profile's own server (servers outlive the app by design; an attach run has none) and removes the identifier's config, data and log dirs. It also deletes the run dir, including the seed. It copies `dev.log` into the evidence dir first, and evidence is never removed. Run it after every failed iteration too. Afterwards nothing should listen on the Vite port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`, or `ss -ltn` on Linux). Never `pkill Hyprlayer` or free port 1430: that kills the user's app.
+It kills only the process tree under the recorded pnpm pid and removes the identifier's config, data and log dirs. For an isolated run it then runs `container.sh stop` on the run's container, which audits `~`; a `container` run leaves its container to whoever started it. It copies `dev.log` into the evidence dir first, and evidence is never removed. Run it after every failed iteration too. Afterwards nothing should listen on the Vite port (`lsof -nP -iTCP:<port> -sTCP:LISTEN`, or `ss -ltn` on Linux). Never `pkill Hyprlayer` or free port 1430: that kills the user's app.
 
 ## Test servers in containers
 
@@ -126,7 +117,8 @@ A live check never starts `hyprlayer-server` on the machine itself. `container.s
 ```bash
 C=.claude/skills/verify-hyprlayer/container.sh
 $C build                      # images, then the server and goal_claude into target/e2e/linux[-amd64]/release
-$C start ssh                  # or: start socket (Linux). Prints the run dir and the client's command line
+$C start ssh                  # or: start socket (Linux). Onboards the server, prints the run dir and the client's command line
+$C start ssh --profile <dir>  # serves an existing profile dir laid out as an E2E sandbox, mounted at its own path
 $C attach <run>               # prints that command line again
 $C sh <run> '<script>'        # runs in the container as the server's user, from its home
 $C rpc <run> <cmd> '<json>'   # one raw RPC; cmd start takes {"ws","input"} and starts a claude session
@@ -136,13 +128,13 @@ $C stop <run>                 # refuses while the client runs; saves logs, remov
 ```
 
 - Every container is named `hl-verify-<suffix>` and labelled `hyprlayer-verify=1` and `hyprlayer-verify.run=<run dir>`. Every subcommand that acts on a run checks the container's label against the run dir first. `stop` removes only that exact name, and if the container is already gone it still cleans up the run dir. List your own with `docker ps --filter label=hyprlayer-verify=1`. Leave other labels alone: `hyprlayer-e2e=1` is the tier, and other agents use their own.
+- `--profile <dir>` mounts that dir only and runs the server on its `app-config`, `app-data`, `logs` and `home`. In ssh mode `~/.ssh/environment` points the relay's server at them, and since the mount reads as root-owned, the container user's `~/.gitconfig` includes the profile's and sets `safe.directory = *` for git and libgit2. `stop` leaves the profile dir alone. [review-workspace.md](features/review-workspace.md) serves a kept E2E sandbox this way.
 - The client gets `TMPDIR` and `XDG_CACHE_HOME` inside the run dir. `TMPDIR` holds its drive socket and ssh control sockets. Without `XDG_CACHE_HOME`, Mesa's Vulkan driver writes `~/.cache/radv_builtin_shaders` on nexus.
 - `start` touches `<run>/audit.stamp` first. `stop` lists every path under `~` changed since then (a metadata walk, `find -newer`) into `$EV/audit-*.txt`. It skips `node_modules`, `target` and, on macOS, the TCC-protected folders, whose access would put a prompt on the user's screen. It sees only paths that still exist: a dir created and removed during the run shows up only as its parent's mtime. It prints two counts that must be zero: paths naming the run, and `~/.ssh`, `~/.hyprlayer`, Saved Application State and Mesa's shader caches. Other agents and apps write under `~` all the time, so attribute every other line in the list. `thoughts/shared/plans/assets/2026-11-30-verify-containers/` has worked examples.
-- Seed a project the way `remote_host` does. Onboard first, because a launch needs the CLI config, which lands in the container:
+- `start` onboards a fresh server (`init_thoughts_repo`), because a session launch needs the CLI config; it lands in the container. Seed a project the way `remote_host` does:
   ```bash
   H=$(sed -n 's/^HHOME=//p' <run>/run.env)
   $C sh <run> 'mkdir -p notes && printf hi > notes/README'
-  $C rpc <run> init_thoughts_repo "{\"user\":\"verify\",\"source\":{\"Create\":{\"path\":\"$H/thoughts\"}}}"
   $C rpc <run> import_local_folder "{\"path\":\"$H/notes\",\"directory_name\":null}"
   $C rpc <run> create_workstream "{\"project_path\":\"$H/notes\",\"title\":\"Check\",\"base\":null,\"mode\":\"folder\",\"branch\":null,\"branch_prefix\":null}"
   $C rpc <run> start '{"ws":"<id>","input":"bump the counter"}'   # the stub answers "counter is 1"
@@ -153,11 +145,10 @@ $C stop <run>                 # refuses while the client runs; saves logs, remov
 - This covers the real supervisor, ssh, provisioning check, relay and handshake, as a remote host does. It doesn't cover what only a local server does: spawning and evicting it, the `.server-socket` handoff, the local CLI config, `SSH_AUTH_SOCK`/`DISPLAY` in the env overlay (dropped for a remote), local paths in the Files pane, and opening an editor or a folder on this machine. A change in those needs nexus's socket mode or the E2E tier.
 - The client's ssh ControlMaster outlives the client until `stop` removes the container.
 
-**Linux (nexus): `start socket`.** `start` bind-mounts `<run>/srv` at the same path in the container and runs `serve` there as your uid, with `HOME` and the three `HYPRLAYER_APP_*_DIR` inside it and `XDG_RUNTIME_DIR` unset. The socket and `.server-socket` land in `<run>/srv/data` and mean the same on both sides, so `--attach <run>/srv/data` and `rpc` reach it directly. This covers the local attach path. `start ssh` works on Linux too. To restart the server, take its pid from `docker top <name> -o pid,args`, `kill -9` that pid, then run `$C serve <run>` (not yet run end to end).
+**Linux (nexus): `start socket`.** `start` bind-mounts `<run>/srv` at the same path in the container and runs `serve` there as your uid, with `HOME` and the three `HYPRLAYER_APP_*_DIR` inside it and `XDG_RUNTIME_DIR` unset. The socket and `.server-socket` land in `<run>/srv/data` and mean the same on both sides, so `--attach <run>/srv/data` and `rpc` reach it directly. This covers the local attach path. `start ssh` works on Linux too. To restart the server, take its pid from `docker top <name> -o pid,args` (the line whose args are `/opt/hl/hyprlayer-server serve`), `kill -9` that exact pid, then run `$C serve <run>`. The client goes `lost`, then `connected` with `connects` risen.
 - Build the client from a bundle in a scratch clone under `/var/tmp`, never the user's checkout, with `CARGO_TARGET_DIR` beside it and `ZIG=~/.local/share/mise/installs/zig/0.16.0/zig`. `/tmp` is a 14 GB tmpfs, too small for a target dir.
-- Two runs' `hlverify` rules both match class `Hyprlayer-Debug`, so a window can land on another agent's silent workspace. It still stays off the user's, so check `hyprctl activeworkspace` before and after.
 
-**Tauri parity captures.** `verify.sh launch container <run>` makes the Tauri dev app a client of a container. It writes the identifier's `hosts.json`: the active host in ssh mode, with `HYPRLAYER_SSH` in `tauri dev`'s env, or `localProfile` in socket mode. Doctor then checks that the container runs and that the app spawned no server. On macOS (ssh mode) it connected and `get_bootstrap` listed the container's project; socket mode on Linux is unproven. The app's own profile (`~/Library/Application Support/<identifier>`, WebKit data) is the client's and `cleanup` removes it. Seed in the container (`$C sh`, `$C rpc`), not with `SEED`, which is a path on this machine. `launch isolated` still spawns a server on the machine, and the feature recipes still use it, so prefer `container` for new captures.
+**The Tauri dev app.** `verify.sh launch isolated` starts and seeds its own container, and `launch container <run>` puts a second app, or an app on a `--profile` sandbox, on an existing one (see [Launch](#launch)). Proven on macOS (ssh mode) with doctor, a seed import, the kept `review_lifecycle` sandbox and two apps on one container, and on nexus (socket mode). The app's own profile (`~/Library/Application Support/<identifier>`, WebKit data) belongs to the client, and `cleanup` removes it.
 
 ## The GPUI client (`hyprlayer-native`)
 
@@ -203,7 +194,7 @@ drive '{"op":"state"}' '{"op":"ids"}'        # connection.state "connected"
   codesign -s - --force --deep $A/..
   TMPDIR=$R/tmp XDG_CACHE_HOME=$R/cache HYPRLAYER_SSH=$R/ssh/ssh $A/MacOS/hyprlayer-native --identifier ai.brightblock.hyprlayer.verify-native --profile-dir $R/client &
   ```
-- Linux (Hyprland): a throwaway identifier's window class is `Hyprlayer-Debug`, so the `hlverify` rule above routes it. `.dev` is `Hyprlayer-Dev` and the release is `Hyprlayer`. `capture` runs `grim -g` on the geometry `hyprctl clients -j` gives for the app's pid. A copy check needs `{"op":"key","keystroke":"ctrl-c","mode":"compositor","focus":true}`, because an in-app key has no input serial. `focus` moves keyboard focus, and may switch the visible workspace, to the app's window; the G1 probe focused first. Only a single modifier is proven. Both need `HYPRLAND_INSTANCE_SIGNATURE` and `WAYLAND_DISPLAY` in the app's environment.
+- Linux (Hyprland): a throwaway identifier's window class is `Hyprlayer-Debug-<suffix>`, and `container.sh start` routes it (above). `.dev` is `Hyprlayer-Dev` and the release is `Hyprlayer`. `capture` runs `grim -g` on the geometry `hyprctl clients -j` gives for the app's pid. A copy check needs `{"op":"key","keystroke":"ctrl-c","mode":"compositor","focus":true}`, because an in-app key has no input serial. `focus` moves keyboard focus, and may switch the visible workspace, to the app's window; the G1 probe focused first. Only a single modifier is proven. Both need `HYPRLAND_INSTANCE_SIGNATURE` and `WAYLAND_DISPLAY` in the app's environment.
 - Omarchy: `state.theme` reports the installed `mode`, the Omarchy theme name (`null` when following the OS), `surface` and gpui-component's `titleBar`, which match while the chrome follows. Never touch the user's own theme. On Linux, launch the client with `XDG_STATE_HOME` pointing at a throwaway dir, which `dirs::state_dir` honours when absolute. On macOS that var is ignored, so give the client `HOME=$R/chome` and use `$R/chome/Library/Application Support/omarchy` in place of `$X/omarchy`. `theme.name` must exist before launch, or nothing is watched:
   ```bash
   X=$R/xdg-state; T=~/.local/share/omarchy/themes; ls $T/tokyo-night/colors.toml $T/catppuccin-latte/colors.toml
@@ -218,7 +209,7 @@ drive '{"op":"state"}' '{"op":"ids"}'        # connection.state "connected"
   until drive '{"op":"state"}' | grep -q '"omarchy":null'; do sleep 0.5; done   # back to the OS appearance
   ```
   If `ls` finds no `colors.toml`, set `T=$PWD/crates/hyprlayer-core/tests/fixtures/omarchy`. Capture before and after for the PNGs.
-- Terminal tabs: `drive '{"op":"terminal-spawn","command":"bash"}'` answers a `terminal` id that needs no workstream; `{"op":"terminal-open","kind":"attach","terminal":"<id>"}` opens it as a tab on the shown workstream's page (`shell`, `agent` and `script` too; pass `workstream` to name another, and the page opens). Every tab needs a workstream, so a project-less throwaway profile can't open one: serve a kept E2E sandbox instead (`HYPRLAYER_E2E_KEEP=1` on `gpui_terminal`, then G5's `mac-seam-15e3cd51/serve.sh` in the plan's assets). Type through `key` to test the key path, or `terminal-type` for raw bytes. Each terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` has `painted` (what the grid drew) beside `screen` (its `FrameScreen`); a live program like `top` changes between the two. Its `cell` is the grid's pixel cell, so a click lands at `terminal-grid`'s origin plus `cell` × (col + 0.5, row + 0.5). Mouse goes to a program that tracks it unless `shift` is set on `drag` and `scroll`. A shell with bracketed paste (zsh, bash 5.3) holds a pasted line until Enter.
+- Terminal tabs: `drive '{"op":"terminal-spawn","command":"bash"}'` answers a `terminal` id that needs no workstream; `{"op":"terminal-open","kind":"attach","terminal":"<id>"}` opens it as a tab on the shown workstream's page (`shell`, `agent` and `script` too; pass `workstream` to name another, and the page opens). Every tab needs a workstream, so a project-less throwaway profile can't open one. Seed a folder workstream in the container (above), or serve a kept E2E sandbox (`HYPRLAYER_E2E_KEEP=1` on `gpui_terminal`) with `container.sh start <mode> --profile "$SB"`, never G5's host `serve.sh`. Type through `key` to test the key path, or `terminal-type` for raw bytes. Each terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` has `painted` (what the grid drew) beside `screen` (its `FrameScreen`); a live program like `top` changes between the two. Its `cell` is the grid's pixel cell, so a click lands at `terminal-grid`'s origin plus `cell` × (col + 0.5, row + 0.5). Mouse goes to a program that tracks it unless `shift` is set on `drag` and `scroll`. A shell with bracketed paste (zsh, bash 5.3) holds a pasted line until Enter.
 - macOS draws no frames for a covered window, so the bridge's reads draw one in place without raising or moving it. That updates `painted`, not the screen: bring the window forward before a `capture`. Never send `resize` to force a frame: a run that flipped the width 1280↔1281 before each read made the window visibly jiggle on the user's screen. `capture` needs Screen Recording; without it, state dumps are the evidence.
 - Never run `claude` in a tab against the real home. On Unix the container server's `HOME` is throwaway. On Windows set `CLAUDE_CONFIG_DIR` and `USERPROFILE` in the tab's own shell, not inside a nested `pwsh -Command`, where the outer shell expands the variables first: a G5 run started claude on the real profile that way, and its account sync rewrote credentials and synced skills.
 - The repeatable version of these checks is `cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`. The terminal's is `--test gpui_terminal`, and an idle window's (no frames, fixed bounds, a covered window's read in place) is `--test gpui_idle`.
@@ -313,11 +304,11 @@ ssh nexus-win "schtasks /Query /TN $N" || ssh nexus-win "dir $B" || echo clean  
 
 ## Gotchas
 
-- Never type `/model <x>` or press Enter in claude's `/model` picker inside a PTY tab. From claude 2.1.330 that Enter is "save": it writes the user's default model to `~/.claude/settings.json` and their claude account, which no isolated profile covers. Use the picker's `s` (this session only) or the status bar's model pill, or start the tab with `--model`.
-- An isolated profile does not isolate OpenCode's own config. Setting OpenCode's default model in Settings writes the user's global `~/.config/opencode/opencode.json` (`model`), and a run of an older `opencode` binary with the real `HOME` re-pins `~/.config/opencode/package.json`. Copy both into the evidence dir before touching OpenCode settings and restore them before cleanup; pick the model per session in the status bar instead of changing the default where you can.
+- On shared, never type `/model <x>` or press Enter in claude's `/model` picker inside a PTY tab. From claude 2.1.330 that Enter is "save": it writes the user's default model to `~/.claude/settings.json` and their claude account. A container's claude is the stub, so this only bites on shared. Use the picker's `s` (this session only) or the status bar's model pill, or start the tab with `--model`.
+- On shared, the profile does not isolate OpenCode's own config (the container has no `opencode`). Setting OpenCode's default model in Settings writes the user's global `~/.config/opencode/opencode.json` (`model`), and a run of an older `opencode` binary with the real `HOME` re-pins `~/.config/opencode/package.json`. Copy both into the evidence dir before touching OpenCode settings and restore them before cleanup; pick the model per session in the status bar instead of changing the default where you can.
 - A sign-in action opens the user's real default browser, with their real profile, on the provider's authorize page. On Linux, wrapping `window.__TAURI_INTERNALS__.invoke` in the page to catch `plugin:opener` calls did not stop it: clicking `Sign in with ChatGPT` in Settings → OpenCode launched Chromium anyway. To stop at the authorize URL, read it from the RPC instead of clicking: `opencode_begin_sign_in` (`{ provider, methodId }`) returns the attempt's `url`. Then call `opencode_cancel_sign_in`, which closes the attempt's loopback. If a browser does open, cancel the dialog and close only the window the click started. Never complete a sign-in. <!-- src: src/lib/browser.ts:18 -->
 - Plain `tauri dev` uses the release identifier, so single-instance forwards to the user's app and the dev build exits 0 with an empty log. Always pass a config; the helper does.
-- `tauri dev` doesn't rebuild the externalBin sidecar. After a server change, run `node scripts/build-server-sidecar.mjs --debug` first, or the stale sidecar overwrites `target/debug/hyprlayer-server` (symptom: `unsupported_command`).
+- After a server change, run `container.sh build`: every launch serves that Linux build from a container, not `target/debug/hyprlayer-server`.
 - The shell exports the release profile's `HYPRLAYER_APP_*` dirs. A hand-run `hyprlayer-server stop` without overriding all three stops the release server. The helper's cleanup sets them.
 - Webview storage persists per Vite origin, so an isolated run on a port an earlier run used opens on that run's last route ("No hyprlayer project is mapped at …"). Click the rail's Home; a reload replays the stale route.
 - An occluded dev window stalls `requestAnimationFrame`: terminals never open and screenshots go stale. Check `document.hidden`.

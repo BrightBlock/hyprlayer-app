@@ -11,11 +11,13 @@ die() { echo "container.sh: $*" >&2; exit 1; }
 
 # The client relays only to Linux x86_64 (triple_for_uname), so Apple silicon runs the amd64 image.
 case "$(uname -s)/$(uname -m)" in
-  Darwin/*) TAG=amd64 SUFFIX=-amd64 IMAGE=hyprlayer-e2e/remote-host:amd64 ;;
-  Linux/x86_64) TAG=native SUFFIX='' IMAGE=hyprlayer-e2e/remote-host ;;
+  Darwin/*) TAG=amd64 SUFFIX=-amd64 ;;
+  Linux/x86_64) TAG=native SUFFIX='' ;;
   *) die "no container recipe for $(uname -sm)" ;;
 esac
 PLATFORM=linux/amd64
+# The tier's remote-host Dockerfile on trixie: the released hyprlayer CLI needs glibc 2.38, bookworm has 2.36.
+IMAGE=hyprlayer-verify/remote-host:$TAG
 OUT=$ROOT/target/e2e/linux$SUFFIX/release
 
 ensure_tag() { docker image inspect "$2" > /dev/null 2>&1 || echo "FROM $1" | docker build --quiet --platform $PLATFORM --tag "$2" - > /dev/null; }
@@ -24,9 +26,9 @@ image() { docker build --quiet --platform $PLATFORM --build-arg "BASE=$2" --tag 
 # Mirrors containers.rs: the same images, builder, cache volumes and output dir as the container tier.
 build() {
   ensure_tag rust:1-bookworm hyprlayer-e2e/rust-base:$TAG
-  ensure_tag debian:bookworm-slim hyprlayer-e2e/host-base:$TAG
+  ensure_tag debian:trixie-slim hyprlayer-verify/host-base:$TAG
   image builder hyprlayer-e2e/rust-base:$TAG hyprlayer-e2e/builder:$TAG
-  image remote-host hyprlayer-e2e/host-base:$TAG $IMAGE
+  image remote-host hyprlayer-verify/host-base:$TAG "$IMAGE"
   mkdir -p "$OUT"
   # Two builds, so the server's features match the tier's and its cache doesn't churn.
   docker run --rm --platform $PLATFORM -v "$ROOT:/src:ro" -v "$OUT:/out" \
@@ -36,7 +38,24 @@ build() {
       cargo build --release --locked --quiet --package hyprlayer-server --bin hyprlayer-server \
       && cargo build --release --locked --quiet --package hyprlayer-e2e --bin goal_claude \
       && for b in hyprlayer-server goal_claude; do cp /target/release/$b /out/.$b.tmp && mv -f /out/.$b.tmp /out/$b; done'
-  ls -l "$OUT/hyprlayer-server" "$OUT/goal_claude"
+  # The host's CLI version, as the E2E tier pins it; a git import runs `thoughts init` through it.
+  local cli
+  cli=$(hyprlayer --version | awk '{print $2}')
+  [ -x "$OUT/hyprlayer-$cli" ] || { curl -fsSL -o "$OUT/hyprlayer-$cli" \
+    "https://github.com/BrightBlock/hyprlayer-cli/releases/download/v$cli/hyprlayer-x86_64-unknown-linux-gnu" \
+    && chmod +x "$OUT/hyprlayer-$cli"; }
+  ln -sf "hyprlayer-$cli" "$OUT/hyprlayer"
+  ls -lL "$OUT/hyprlayer-server" "$OUT/goal_claude" "$OUT/hyprlayer"
+}
+
+# On Hyprland, a rule per run sends only that run's window (class Hyprlayer-Debug-<suffix>) to a silent workspace.
+hypr_rule() {
+  [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl > /dev/null || return 0
+  if [ "$2" = on ]; then
+    hyprctl eval "hl.window_rule({ name = \"$1\", match = { class = \"^Hyprlayer-Debug-$1\$\" }, workspace = \"name:$1 silent\", no_initial_focus = true, render_unfocused = true })" > /dev/null
+  else
+    hyprctl eval "hl.window_rule({ name = \"$1\", enabled = false })" > /dev/null
+  fi
 }
 
 run_env() {
@@ -77,7 +96,7 @@ start() {
   [ "$mode" = ssh ] || [ "$mode" = socket ] || die "start ssh|socket [--profile <dir>]"
   [ "$mode" = ssh ] || [ "$(uname -s)" = Linux ] || die "socket mode needs Linux: Docker Desktop doesn't carry a Unix socket across its VM"
   [ -z "$profile" ] || [ -d "$profile/app-data" ] || die "$profile has no app-data: not a sandbox"
-  [ -x "$OUT/hyprlayer-server" ] && [ -x "$OUT/goal_claude" ] || die "run container.sh build first"
+  [ -x "$OUT/hyprlayer-server" ] && [ -x "$OUT/goal_claude" ] && [ -x "$OUT/hyprlayer" ] || die "run container.sh build first"
   # Short, so the client's sockets under it bind.
   R=$(cd "$(mktemp -d /tmp/hlc-XXXXXX)" && pwd -P)
   touch "$R/audit.stamp"
@@ -136,7 +155,9 @@ EOF
   docker exec -i --user e2e "$NAME" sh -c 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat > ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < "$R/ssh/id_ed25519.pub"
   docker cp -q "$OUT/hyprlayer-server" "$NAME:/tmp/hyprlayer-server"
   docker cp -q "$OUT/goal_claude" "$NAME:/tmp/claude"
-  docker exec "$NAME" install -D -m 755 /tmp/hyprlayer-server /opt/hl/hyprlayer-server
+  docker cp -qL "$OUT/hyprlayer" "$NAME:/tmp/hyprlayer"
+  docker exec "$NAME" sh -c 'install -D -m 755 /tmp/hyprlayer-server /opt/hl/hyprlayer-server && install -m 755 /tmp/hyprlayer /usr/local/bin/hyprlayer'
+
 
   if [ "$mode" = socket ]; then
     if [ -z "$profile" ]; then
@@ -150,9 +171,10 @@ EOF
       in_box "install -D -m 755 /tmp/claude ~/bin/claude && mkdir -p $CONF \
         && printf '{\"binaryOverrides\":{\"claude\":\"/home/e2e/bin/claude\"}}\n' > $CONF/settings.json"
     else
+      # The mount reads as root-owned, so git and libgit2 need safe.directory to open its repos.
       in_box "mkdir -m 700 -p ~/run && printf '%s\n' HYPRLAYER_APP_CONFIG_DIR=$CONF HYPRLAYER_APP_DATA_DIR=$DATA \
-        HYPRLAYER_APP_LOG_DIR=$LOGS TMPDIR=$profile/tmp GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=$HHOME/.gitconfig \
-        XDG_RUNTIME_DIR=/home/e2e/run > ~/.ssh/environment"
+        HYPRLAYER_APP_LOG_DIR=$LOGS TMPDIR=$profile/tmp GIT_CONFIG_NOSYSTEM=1 XDG_RUNTIME_DIR=/home/e2e/run > ~/.ssh/environment \
+        && printf '[include]\n\tpath = %s/.gitconfig\n[safe]\n\tdirectory = *\n' $HHOME > ~/.gitconfig"
     fi
     printf '{"hosts":[{"destination":"%s","label":"%s"}],"active":"%s"}\n' "$NAME" "$NAME" "$NAME" > "$R/client/config/hosts.json"
     # A staged copy, so the client compares the host's bytes with its own (provision::inspect).
@@ -166,6 +188,7 @@ EOF
     rpc "$R" init_thoughts_repo "{\"user\":\"verify\",\"source\":{\"Create\":{\"path\":\"$HHOME/thoughts\"}}}" \
       | grep -q '"ok"' || die "onboarding the server in $NAME failed"
   fi
+  hypr_rule "$NAME" on
   echo "run: $R"
   attach "$R"
 }
@@ -182,11 +205,7 @@ attach() {
     echo "  $env HYPRLAYER_SSH=$R/ssh/ssh target/debug/hyprlayer-native ${client[*]} 2> $R/client.log & echo \$! > $R/client.pid"
   fi
   echo "drive socket: \$(cat $R/client/data/native-drive-socket)"
-  if [ "$(uname -s)" = Linux ]; then
-    echo "Hyprland: this run's window class is Hyprlayer-Debug-$NAME. Before launch, and after stop:"
-    echo "  hyprctl eval 'hl.window_rule({ name = \"$NAME\", match = { class = \"^Hyprlayer-Debug-$NAME\$\" }, workspace = \"name:$NAME silent\", no_initial_focus = true, render_unfocused = true })'"
-    echo "  hyprctl eval 'hl.window_rule({ name = \"$NAME\", enabled = false })'"
-  fi
+  [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || echo "Hyprland: the window (class Hyprlayer-Debug-$NAME) goes to the silent workspace $NAME; stop removes the rule."
 }
 
 rpc() {
@@ -256,6 +275,7 @@ stop() {
   fi
   cp "$R/client.log" "$EV/" 2> /dev/null || true
   [ -z "$live" ] || docker rm --force "$NAME" > /dev/null
+  hypr_rule "$NAME" off
   echo "removed $NAME"
   audit
   rm -rf "$R"
