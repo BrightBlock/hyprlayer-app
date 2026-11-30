@@ -4,7 +4,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
+    div, px, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_client::server_version::MIN_SERVER_VERSION;
@@ -366,7 +366,8 @@ impl Navigation {
                                     "recovery-title",
                                     div()
                                         .relative()
-                                        .typed(Type::Ui)
+                                        .typed(Type::Body)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.ink)
                                         .child("Lost connection to the Hyprlayer server"),
                                 )),
@@ -375,7 +376,7 @@ impl Navigation {
                             "recovery-message",
                             div()
                                 .relative()
-                                .typed(Type::UiSm)
+                                .typed(Type::Ui)
                                 .text_color(t.ink_dim)
                                 .child(body),
                         ))

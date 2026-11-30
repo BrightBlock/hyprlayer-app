@@ -2,8 +2,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::tokens;
@@ -74,6 +74,7 @@ impl Navigation {
         let t = tokens(cx);
         let tabs = self.tabs(workstream).clone();
         let focused = tabs.focused == pane && tabs.layout.leaves().len() > 1;
+        let pane_focused = tabs.focused == pane || tabs.layout.leaves().len() <= 1;
         let active = tabs.active.get(&pane).copied();
         let tab = tabs.tabs.iter().find(|tab| Some(tab.id) == active).cloned();
         let body = tab
@@ -101,6 +102,11 @@ impl Navigation {
                         .gap(px(6.0))
                         .cursor_pointer()
                         .typed(Type::Ui)
+                        .font_weight(if selected && pane_focused {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
                         .text_color(if selected { t.ink } else { t.ink_dim })
                         .when(selected, |el| {
                             el.bg(t.surface).child(

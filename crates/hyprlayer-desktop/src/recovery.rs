@@ -68,7 +68,7 @@ impl Recovery {
             .child(text("recovery-title", Type::H3, self.title))
             .child(text("recovery-message", Type::Body, self.message).text_color(t.ink_dim));
         if let Some(remedy) = self.remedy {
-            body = body.child(text("recovery-remedy", Type::Ui, remedy));
+            body = body.child(text("recovery-remedy", Type::Body, remedy));
         }
         let label = if attempting {
             "Reconnecting…"

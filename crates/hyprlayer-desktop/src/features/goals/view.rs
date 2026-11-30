@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    div, px, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::tooltip::Tooltip;
@@ -107,6 +107,14 @@ impl Field {
             self,
             Self::Condition | Self::WorkPrompt | Self::Command(_, CommandField::Command)
         )
+    }
+
+    fn token(&self) -> Type {
+        match self {
+            Self::Condition | Self::WorkPrompt => Type::Body,
+            Self::Command(_, CommandField::Label) => Type::Ui,
+            _ => Type::Meta,
+        }
     }
 }
 
@@ -631,9 +639,10 @@ impl GoalView {
             };
             self.editors.insert(field.clone(), editor);
         }
+        let token = field.token();
         let el = match &self.editors[&field].0 {
-            Editor::Line(state) => Input::new(state).into_any_element(),
-            Editor::Area(state) => Textarea::new(state).into_any_element(),
+            Editor::Line(state) => Input::new(state).typed(token).into_any_element(),
+            Editor::Area(state) => Textarea::new(state).typed(token).into_any_element(),
         };
         track::tracked(field.id(), div().relative().w_full().child(el)).into_any_element()
     }
@@ -798,9 +807,12 @@ impl GoalView {
             let run_in = form.run_in;
             let seg =
                 |id: &'static str, label: &'static str, value: RunIn, cx: &mut Context<Self>| {
-                    segment(id, label, run_in == value, cx).on_click(
-                        cx.listener(move |this, _, _, cx| this.edit_form(cx, |f| f.run_in = value)),
-                    )
+                    let on = run_in == value;
+                    segment(id, label, on, cx)
+                        .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_form(cx, |f| f.run_in = value)
+                        }))
                 };
             col = col.child(div().flex().child(segmented(
                 [
@@ -835,6 +847,7 @@ impl GoalView {
                     harness == h,
                     cx,
                 )
+                .typed(Type::Body)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let settings = this.settings.read(cx).last().cloned();
                     this.edit_form(cx, |f| {
@@ -846,20 +859,22 @@ impl GoalView {
             let model = form.model.clone();
             let mut models =
                 vec![
-                    segment("goal-model:default", "Default model", model.is_none(), cx).on_click(
-                        cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None)),
-                    ),
+                    segment("goal-model:default", "Default model", model.is_none(), cx)
+                        .typed(Type::Body)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None)),
+                        ),
                 ];
             for id in choices {
                 let on = model.as_deref() == Some(id.as_str());
                 let pick = id.clone();
                 models.push(
-                    segment(format!("goal-model:{id}"), id, on, cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    segment(format!("goal-model:{id}"), id, on, cx)
+                        .typed(Type::Body)
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             let pick = pick.clone();
                             this.edit_form(cx, |f| f.model = Some(pick))
-                        },
-                    )),
+                        })),
                 );
             }
             col = col
@@ -876,6 +891,7 @@ impl GoalView {
                         shown == m,
                         cx,
                     )
+                    .typed(Type::Body)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.edit_form(cx, |f| f.permission = Some(m))
                     }))
@@ -955,6 +971,7 @@ impl GoalView {
                     .min_w_0()
                     .truncate()
                     .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(t.ink)
                     .when(!lit, |el| el.opacity(0.5))
                     .child(label),
@@ -1219,6 +1236,7 @@ impl GoalView {
                     div()
                         .flex_none()
                         .typed(Type::Body)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.ink)
                         .child(format!("Phase {pid}")),
                 )
@@ -1347,11 +1365,13 @@ impl GoalView {
         let commands_el = self.cards(commands, None, window, cx);
         let others_block = div().flex().flex_col().gap(px(4.0)).children(others_el);
         let add = self.add_button(None, None, cx);
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(div().typed(Type::Body).text_color(t.ink).child(heading));
+        let mut col = div().flex().flex_col().gap(px(16.0)).child(
+            div()
+                .typed(Type::Body)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.ink)
+                .child(heading),
+        );
         let phased = !phases.is_empty();
         if phased {
             col = col.child(others_block);
@@ -1367,11 +1387,13 @@ impl GoalView {
 
     fn render_manual_page(&self, manual: &[ManualItem], cx: &App) -> AnyElement {
         let t = tokens(cx);
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(div().typed(Type::Body).text_color(t.ink).child("Manual"));
+        let mut col = div().flex().flex_col().gap(px(12.0)).child(
+            div()
+                .typed(Type::Body)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.ink)
+                .child("Manual"),
+        );
         let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
         for item in manual {
             match groups.last_mut() {
@@ -1386,7 +1408,7 @@ impl GoalView {
                     div()
                         .typed(Type::Label)
                         .text_color(t.ink_dim)
-                        .child(format!("PHASE {phase}")),
+                        .child(format!("Phase {phase}").to_uppercase()),
                 );
             }
             for title in titles {
@@ -1427,6 +1449,7 @@ impl GoalView {
                         .min_w_0()
                         .truncate()
                         .text_color(if selected { t.ink } else { t.ink_2 })
+                        .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
                         .when(off, |el| el.opacity(0.5))
                         .child(label),
                 )
@@ -1481,7 +1504,9 @@ impl GoalView {
             Some(GoalRequest::Extend(_)) => "Extend and resume",
             _ => "Start goal",
         };
-        let cancel = button("goal-cancel", "Cancel", Variant::Subtle, cx);
+        let cancel = button("goal-cancel", "Cancel", Variant::Subtle, cx)
+            .typed(Type::Body)
+            .font_weight(FontWeight::MEDIUM);
         let cancel = if busy {
             cancel.opacity(0.5)
         } else {
@@ -1492,7 +1517,9 @@ impl GoalView {
             if busy { "Working…" } else { label },
             Variant::Primary,
             cx,
-        );
+        )
+        .typed(Type::Body)
+        .font_weight(FontWeight::MEDIUM);
         let submit = match (ready, blocked, busy) {
             (true, None, false) => submit.on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             (_, Some(reason), _) => submit
@@ -1621,6 +1648,15 @@ impl GoalView {
 impl Render for GoalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
+        let title = self.title();
+        // Tauri's " · {plan}" suffix is font-normal.
+        let plan_title = title.find(" · ").map(|at| {
+            let normal = HighlightStyle {
+                font_weight: Some(FontWeight::NORMAL),
+                ..Default::default()
+            };
+            (at..title.len(), normal)
+        });
         let header = div()
             .h(px(38.0))
             .flex_none()
@@ -1631,7 +1667,13 @@ impl Render for GoalView {
             .border_b_1()
             .border_color(t.edge)
             .child(div().text_color(t.ink_4).child(icon(Key::Goal, Size::Sm)))
-            .child(div().typed(Type::Ui).text_color(t.ink).child(self.title()));
+            .child(
+                div()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(StyledText::new(title).with_highlights(plan_title)),
+            );
         let error = self.error.as_ref().map(|e| {
             error_note(
                 "goal-error",

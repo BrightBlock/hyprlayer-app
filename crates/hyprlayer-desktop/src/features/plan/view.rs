@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AnyElement, AnyView, App, AppContext as _, Context, Entity,
+    div, px, relative, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -828,7 +828,7 @@ impl PlanView {
                     .gap(px(6.0))
                     .cursor_pointer()
                     .typed(Type::Body)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.flipped.remove(&label) {
@@ -930,7 +930,8 @@ impl PlanView {
                 chip(status_text, t.panel_2, t.ink_2)
             });
         if let Some(author) = &plan.author {
-            chips = chips.child(chip(author.clone(), t.panel_2, t.ink_dim));
+            chips = chips
+                .child(chip(author.clone(), t.panel_2, t.ink_dim).font_weight(FontWeight::NORMAL));
         }
         let mut col = div()
             .px(px(18.0))
@@ -955,7 +956,7 @@ impl PlanView {
             return col
                 .child(
                     div()
-                        .typed(Type::Body)
+                        .typed(Type::BodyLg)
                         .text_color(t.ink_2)
                         .child(plan.body.clone()),
                 )
@@ -975,7 +976,7 @@ impl PlanView {
                     )
                     .child(
                         div()
-                            .typed(Type::Body)
+                            .typed(Type::BodyLg)
                             .text_color(t.ink_2)
                             .child(plan.overview.clone()),
                     ),
@@ -1122,6 +1123,7 @@ impl PlanView {
                         .gap(px(6.0))
                         .cursor_pointer()
                         .typed(Type::Ui)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.ink_4)
                         .hover(move |s| s.text_color(t.ink_2))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1137,7 +1139,12 @@ impl PlanView {
                             Size::Xs,
                         ))
                         .child("Completed")
-                        .child(format!("· {}", plural(completed.len(), "phase"))),
+                        .child(
+                            div()
+                                .font_weight(FontWeight::NORMAL)
+                                .tabular()
+                                .child(format!("· {}", plural(completed.len(), "phase"))),
+                        ),
                 ));
             if !collapsed {
                 for i in completed {
@@ -1156,7 +1163,7 @@ impl PlanView {
         if tracked.phases.is_empty() {
             phases = phases.child(
                 div()
-                    .typed(Type::Body)
+                    .typed(Type::BodyLg)
                     .text_color(t.ink_2)
                     .child(plan.body.clone()),
             );
@@ -1287,7 +1294,9 @@ impl PlanView {
         } else {
             "Approve & build"
         };
-        let el = button("plan-approve", label, Variant::Primary, cx);
+        let el = button("plan-approve", label, Variant::Primary, cx)
+            .typed(Type::UiSm)
+            .font_weight(FontWeight::SEMIBOLD);
         let el = match blocked {
             Some(reason) => el
                 .opacity(0.5)
@@ -1339,6 +1348,9 @@ impl PlanView {
                     build == Build::Once,
                     cx,
                 )
+                .when(build == Build::Once, |el| {
+                    el.font_weight(FontWeight::SEMIBOLD)
+                })
                 .on_click(cx.listener(|this, _, _, cx| this.set_build(Build::Once, cx))),
                 segment(
                     "plan-build-mode:until",
@@ -1346,6 +1358,9 @@ impl PlanView {
                     build == Build::Until,
                     cx,
                 )
+                .when(build == Build::Until, |el| {
+                    el.font_weight(FontWeight::SEMIBOLD)
+                })
                 .on_click(cx.listener(|this, _, _, cx| this.set_build(Build::Until, cx))),
             ],
             cx,
@@ -1414,12 +1429,14 @@ impl PlanView {
         let scope = until.scope;
         let scope_seg =
             |id: &'static str, label: &'static str, s: Scope, cx: &mut Context<Self>| {
-                segment(id, label, scope == s, cx).on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(u) = &mut this.until {
-                        u.scope = s;
-                    }
-                    cx.notify();
-                }))
+                segment(id, label, scope == s, cx)
+                    .when(scope == s, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(u) = &mut this.until {
+                            u.scope = s;
+                        }
+                        cx.notify();
+                    }))
             };
         let pick = |prefix: &'static str, current: &str, cx: &mut Context<Self>| {
             segmented(
@@ -1481,7 +1498,7 @@ impl PlanView {
             (Some((_, Some(error))), _) => {
                 met = met.child(
                     div()
-                        .typed(Type::Ui)
+                        .typed(Type::Body)
                         .text_color(t.bad_ink)
                         .child(error.message.clone()),
                 )
@@ -1534,7 +1551,10 @@ impl PlanView {
                         .child(label)
                         .child(track::tracked(
                             id,
-                            div().relative().w(px(72.0)).child(Input::new(input)),
+                            div()
+                                .relative()
+                                .w(px(72.0))
+                                .child(Input::new(input).typed(Type::Meta)),
                         ))
                         .when(*limit == Limit::Minutes, |el| el.child("min")),
                 );
@@ -1574,7 +1594,9 @@ impl PlanView {
             },
             Variant::Primary,
             cx,
-        );
+        )
+        .typed(Type::UiSm)
+        .font_weight(FontWeight::SEMIBOLD);
         let go = match (&spec, self.building()) {
             (Some(spec), false) => {
                 let spec = spec.clone();
@@ -1787,6 +1809,7 @@ fn header_button(id: &str, label: impl Into<SharedString>, cx: &App) -> gpui::St
         .border_color(t.edge)
         .cursor_pointer()
         .typed(Type::UiSm)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.ink_2)
         .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
         .child(icon(Key::Goal, Size::Xs))
@@ -1804,7 +1827,11 @@ impl Render for PlanView {
                 .items_center()
                 .justify_center()
                 .bg(t.panel)
-                .typed(Type::Ui)
+                .typed(if error.is_some() {
+                    Type::Body
+                } else {
+                    Type::Ui
+                })
                 .text_color(t.ink_4)
                 .child(error.map_or("Loading the plan…".to_string(), |e| e.message))
                 .into_any_element();
@@ -1834,7 +1861,13 @@ impl Render for PlanView {
             .border_b_1()
             .border_color(t.edge)
             .child(div().text_color(t.ink_4).child(icon(Key::Doc, Size::Sm)))
-            .child(div().typed(Type::Ui).text_color(t.ink).child("Plan"))
+            .child(
+                div()
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child("Plan"),
+            )
             .child(div().flex_1())
             .children(goal_action);
         let error = self.error.as_ref().map(|e| {
