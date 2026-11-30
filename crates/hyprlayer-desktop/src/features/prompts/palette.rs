@@ -1,0 +1,452 @@
+//! `PromptPalette.tsx`: `prompts.palette`'s overlay. Search, arrows and enter pick a row; the
+//! shell runs it, so a run outlives the palette.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::Focusable as _;
+use gpui::{
+    div, px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
+use hyprlayer_core::settings::AppSettings;
+use hyprlayer_models::WorktreeMode;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::model::{
+    effective_builtin_body, effective_custom_body, first_line, is_runnable, BuiltinId,
+    BUILTIN_PROMPTS,
+};
+use super::parts::kbd;
+use super::{chord, PromptContext};
+use crate::keymap::{WsCommit, WsShip};
+use crate::services::Services;
+
+/// What the palette asks of the shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteEvent {
+    Close,
+    /// "Manage prompts…": the Workshop's Prompts section.
+    ManagePrompts,
+    /// A custom prompt by id, in the palette's workstream.
+    Run(String),
+    /// `ws.commit` or `ws.ship`, which their own handlers run.
+    Builtin(BuiltinId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pick {
+    Builtin(BuiltinId),
+    Custom(String),
+    Manage,
+}
+
+#[derive(Clone, Debug)]
+struct Row {
+    key: String,
+    pick: Pick,
+    name: String,
+    desc: String,
+    chord: Option<String>,
+    disabled: Option<&'static str>,
+}
+
+const MANAGE: &str = "prompts-palette:manage";
+
+pub struct PromptPalette {
+    pub services: Services,
+    pub context: PromptContext,
+    input: Entity<InputState>,
+    index: usize,
+    /// Whether `ws.commit`/`ws.ship` have a handler here, read at the last render.
+    ready: [bool; 2],
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<PaletteEvent> for PromptPalette {}
+
+fn mac() -> bool {
+    cfg!(target_os = "macos")
+}
+
+impl PromptPalette {
+    pub fn new(
+        services: Services,
+        context: PromptContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Run a prompt…"));
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        let typed = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => {
+                    this.index = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.choose(cx),
+                _ => {}
+            },
+        );
+        let settings = cx.observe(&services.settings, |_, _, cx| cx.notify());
+        Self {
+            services,
+            context,
+            input,
+            index: 0,
+            ready: [false; 2],
+            _subscriptions: vec![typed, settings],
+        }
+    }
+
+    pub fn input(&self) -> &Entity<InputState> {
+        &self.input
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.input.read(cx).value().trim().to_lowercase()
+    }
+
+    fn rows(&self, cx: &App) -> Vec<Row> {
+        let settings = self.services.settings.read(cx).view().unwrap_or_default();
+        rows(&settings, &self.context, &self.query(cx), self.ready)
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.rows(cx).len();
+        if n == 0 {
+            return;
+        }
+        self.index = (self.index as isize + delta).rem_euclid(n as isize) as usize;
+        cx.notify();
+    }
+
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(row) = rows.get(self.index.min(rows.len().saturating_sub(1))) {
+            self.select(row.clone(), cx);
+        }
+    }
+
+    fn select(&mut self, row: Row, cx: &mut Context<Self>) {
+        if row.disabled.is_some() {
+            return;
+        }
+        cx.emit(match row.pick {
+            Pick::Builtin(id) => PaletteEvent::Builtin(id),
+            Pick::Custom(id) => PaletteEvent::Run(id),
+            Pick::Manage => PaletteEvent::ManagePrompts,
+        });
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "up" => self.step(-1, cx),
+            "down" => self.step(1, cx),
+            "escape" => cx.emit(PaletteEvent::Close),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        let tab = self.context.tab.as_ref();
+        let rows = self.rows(cx);
+        json!({
+            "kind": "prompts",
+            "workstream": self.context.workstream.as_ref().map(|w| &w.item.id),
+            "tab": tab.map(|t| json!({ "kind": t.spec.kind, "key": t.spec.key })),
+            "query": self.input.read(cx).value(),
+            "active": rows.get(self.index.min(rows.len().saturating_sub(1))).map(|r| &r.key),
+            "rows": rows.iter().map(|r| json!({
+                "key": r.key,
+                "name": r.name,
+                "chord": r.chord,
+                "disabled": r.disabled,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    fn render_row(&self, i: usize, row: &Row, active: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let id = if row.pick == Pick::Manage {
+            MANAGE.to_string()
+        } else {
+            format!("prompts-palette:row:{}", row.key)
+        };
+        let (glyph, tint) = match &row.pick {
+            Pick::Builtin(BuiltinId::Commit) => (Key::Commit, t.accent),
+            Pick::Builtin(BuiltinId::Ship) => (Key::PullRequest, t.accent),
+            Pick::Custom(_) => (Key::Prompt, t.accent),
+            Pick::Manage => (Key::Edit, t.ink_dim),
+        };
+        let picked = row.clone();
+        let reason = row.disabled;
+        tracked(
+            id.clone(),
+            hyprlayer_ui::rows::row(
+                SharedString::from(id),
+                hyprlayer_ui::rows::Tier::Standard,
+                cx,
+            )
+            .rounded(px(0.0))
+            .px(px(16.0))
+            .gap(px(8.0))
+            .typed(Type::Body)
+            .text_color(t.ink)
+            .when(active, |el| el.bg(t.edge.opacity(0.6)))
+            .when(reason.is_some(), |el| el.opacity(0.5))
+            .when_some(reason, |el, reason| {
+                el.tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered && this.index != i {
+                    this.index = i;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.select(picked.clone(), cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(tint)
+                    .child(icon(glyph, Size::Sm)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(row.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim.opacity(0.7))
+                    .child(row.desc.clone()),
+            )
+            .children(row.chord.as_ref().map(|c| {
+                div()
+                    .flex_none()
+                    .rounded(px(4.0))
+                    .bg(t.edge.opacity(0.6))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .typed(Type::Ui)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(t.ink_dim)
+                    .child(chord::format(c, mac()))
+            })),
+        )
+        .into_any_element()
+    }
+}
+
+/// The rows for `query` (lowercased): built-ins, the custom prompts, then Manage.
+fn rows(
+    settings: &AppSettings,
+    context: &PromptContext,
+    query: &str,
+    ready: [bool; 2],
+) -> Vec<Row> {
+    let ws = context.workstream.as_ref();
+    let no_ws = ws.is_none().then_some("Open a workstream to run prompts");
+    let project = ws.map(|w| w.item.project_path.as_str());
+    let hit = |name: &str, body: &str| {
+        query.is_empty()
+            || name.to_lowercase().contains(query)
+            || body.to_lowercase().contains(query)
+    };
+    let overrides = &settings.keybindings.overrides;
+    let folder = ws.is_some_and(|w| w.item.worktree_mode == WorktreeMode::Folder);
+    let mut out: Vec<Row> = BUILTIN_PROMPTS
+        .iter()
+        .zip(ready)
+        .filter(|_| !folder)
+        .filter_map(|(b, ready)| {
+            let body = effective_builtin_body(settings, b.id);
+            if !hit(b.name, body) {
+                return None;
+            }
+            let gate = match (ready, b.id) {
+                (true, _) => None,
+                (false, BuiltinId::Commit) => Some("Nothing to commit right now"),
+                (false, BuiltinId::Ship) => Some("Nothing to ship right now"),
+            };
+            Some(Row {
+                key: format!("builtin:{}", b.id.key()),
+                pick: Pick::Builtin(b.id),
+                name: b.name.into(),
+                desc: first_line(body).into(),
+                chord: chord::effective(overrides, b.command_id, mac()),
+                disabled: no_ws.or(gate),
+            })
+        })
+        .collect();
+    out.extend(settings.prompts.custom.iter().filter_map(|p| {
+        let name = if p.name.is_empty() { "Prompt" } else { &p.name };
+        let body = effective_custom_body(p, project);
+        if !hit(name, body) {
+            return None;
+        }
+        let empty = (!is_runnable(p, project)).then_some("This prompt has no text yet");
+        Some(Row {
+            key: format!("custom:{}", p.id),
+            pick: Pick::Custom(p.id.clone()),
+            name: name.into(),
+            desc: first_line(body).into(),
+            chord: p.chord.clone(),
+            disabled: no_ws.or(empty),
+        })
+    }));
+    if query.is_empty() || "manage prompts".contains(query) {
+        out.push(Row {
+            key: "manage".into(),
+            pick: Pick::Manage,
+            name: "Manage prompts…".into(),
+            desc: "Edit defaults, add custom prompts, assign shortcuts".into(),
+            chord: None,
+            disabled: None,
+        });
+    }
+    out
+}
+
+impl Render for PromptPalette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        self.ready = [
+            window.is_action_available(&WsCommit, cx),
+            window.is_action_available(&WsShip, cx),
+        ];
+        let rows = self.rows(cx);
+        let active = self.index.min(rows.len().saturating_sub(1));
+        let raw = self.input.read(cx).value();
+        let list: Vec<AnyElement> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| self.render_row(i, row, i == active, cx))
+            .collect();
+        let empty = rows.is_empty().then(|| {
+            div()
+                .px(px(16.0))
+                .py(px(32.0))
+                .text_center()
+                .typed(Type::Body)
+                .text_color(t.ink_dim)
+                .child(format!("No prompts match “{raw}”."))
+        });
+        let footer_note = if self.context.workstream.is_some() {
+            "Prompts run in the focused workstream"
+        } else {
+            "Open a workstream to run prompts"
+        };
+        div()
+            .id("prompts-backdrop")
+            .size_full()
+            .flex()
+            .justify_center()
+            .pt(window.viewport_size().height * 0.12)
+            .bg(t.surface.opacity(0.6))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Close)),
+            )
+            .child(tracked(
+                "prompts-palette",
+                div()
+                    .id("prompts-palette")
+                    .relative()
+                    .w(px(576.0))
+                    .h_auto()
+                    .overflow_hidden()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(t.edge)
+                    .bg(t.panel)
+                    .shadow_2xl()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .capture_key_down(cx.listener(Self::on_key))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .border_b_1()
+                            .border_color(t.edge)
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .child(
+                                div()
+                                    .text_color(t.ink_dim)
+                                    .child(icon(Key::Prompt, Size::Md)),
+                            )
+                            .child(tracked(
+                                "prompts-palette:input",
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .typed(Type::Body)
+                                    .child(Input::new(&self.input).appearance(false)),
+                            ))
+                            .child(kbd("esc", cx)),
+                    )
+                    .child(
+                        div()
+                            .id("prompts-palette-results")
+                            .max_h(px(320.0))
+                            .overflow_y_scroll()
+                            .py(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .children(list)
+                            .children(empty),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .border_t_1()
+                            .border_color(t.edge)
+                            .px(px(16.0))
+                            .py(px(8.0))
+                            .typed(Type::UiSm)
+                            .text_color(t.ink_dim)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(kbd("↑↓", cx))
+                                    .child("navigate"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(kbd("↵", cx))
+                                    .child("run"),
+                            )
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .text_color(t.ink_dim.opacity(0.6))
+                                    .child(footer_note),
+                            ),
+                    ),
+            ))
+    }
+}
