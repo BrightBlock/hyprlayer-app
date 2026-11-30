@@ -39,7 +39,7 @@ Pick the mode by what the feature needs:
   ```bash
   .claude/skills/verify-hyprlayer/verify.sh launch attach <app-data-dir>
   ```
-  The target server must already be serving. A server since 0.8.22 records its socket in `<app-data-dir>/.server-socket`, which the app reads. On Linux an older one must also share the desktop's `XDG_RUNTIME_DIR`, or the app looks for the socket in the wrong place. <!-- src: crates/hyprlayer-server/src/socket.rs:36 -->
+  The target server must already be serving. On macOS and Linux a server since 0.8.22 records its socket in `<app-data-dir>/.server-socket`, which the app reads. On Windows it records none (see [Windows](#windows-nexus-win)). On Linux an older one must also share the desktop's `XDG_RUNTIME_DIR`, or the app looks for the socket in the wrong place. <!-- src: crates/hyprlayer-server/src/socket.rs:36 -->
   A free 1430 can still leave a `.dev` server running with live agents. The app attaches to it and replaces it only when it's below `MIN_SERVER_VERSION`, so check its version in the `.dev` log first. Cleanup leaves that server running. `Hyprlayer Dev.app` is the `.main` profile, not `.dev`. <!-- src: src-tauri/src/supervisor.rs:134 -->
 
 `launch` creates a non-git seed folder and records it as `SEED` in `<run-dir>/run.env`. Run dirs are canonical (`pwd -P`) because the app stores resolved paths: on macOS a `/var/…` path matches nothing stored under `/private/var/…`. Once the page renders (Drive, step 1), import the seed from `webview_execute_js`:
@@ -126,7 +126,7 @@ Never run it bare. Its default profile is `.dev`, and its supervisor replaces a 
 node scripts/build-server-sidecar.mjs --debug
 cargo build -p hyprlayer-desktop -p hyprlayer-server
 R=$(mktemp -d "${TMPDIR:-/tmp}/hl-verify-native-XXXX"); mkdir -p $R/home $R/tmp $R/srv/config $R/srv/data $R/srv/logs
-# Starts the server and waits until it listens: it records its socket in .server-socket on bind.
+# Starts the server and waits until it listens: on Unix it records its socket in .server-socket on bind.
 serve() { rm -f $R/srv/data/.server-socket
   env -i HOME=$R/home PATH=/usr/bin:/bin TMPDIR=$R/tmp USER=verify \
   HYPRLAYER_APP_CONFIG_DIR=$R/srv/config HYPRLAYER_APP_DATA_DIR=$R/srv/data HYPRLAYER_APP_LOG_DIR=$R/srv/logs \
@@ -153,8 +153,12 @@ drive '{"op":"state"}' '{"op":"ids"}'
 - `drive '{"op":"quit"}'` quits cleanly: it saves `$R/client/config/native-window.json` and ends any ssh relay. Then stop the server by its pid, and remove the bridge's socket dir, which lives outside `$R`, before `$R` itself: `S=$(cat $R/client/data/native-drive-socket) && rm -rf "${S%/drive.sock}"; rm -rf "$R"`.
 - Without `--attach` the client starts its own server on `$R/client/data`, as a release launch does. Stop that one with `hyprlayer-server stop` under `HYPRLAYER_APP_CONFIG_DIR=$R/client/config`, `HYPRLAYER_APP_DATA_DIR=$R/client/data` and `HYPRLAYER_APP_LOG_DIR=$R/client/logs`.
 - A second launch with the same `--profile-dir` exits and brings the first window forward.
-- `state` answers `visible`. When it is `false` (the window is covered, minimised, hidden or on another Space), the window draws no frames, `painted` is the last visible frame's, and `click` finds only ids from that frame. On macOS, launch the same command again to bring the window forward. An agent session behind a full-screen app may never get a visible window, so check `visible` before asserting `painted`. On Wayland `visible` stays `true` while the output is off (DPMS or a lock screen), so check `hyprctl monitors -j` too (on a Lua config, `hyprctl dispatch 'hl.dsp.dpms({ action = "on" })'` turns outputs on; `dpms on` and `hl.dsp.dpms("on")` don't); `capture` there grabs whatever covers the window's rectangle, the lock screen included. `pgrep hyprlock` and `loginctl`'s `LockedHint` miss Omarchy's own locker, so open a test capture and check it isn't the lock screen before a run.
-- macOS `capture` answers the window number it gave `screencapture -l`. It needs Screen Recording for the app; without it the reply is `could not create image from window`.
+- `state` answers `visible`. When it is `false` (the window is covered, minimised, hidden or on another Space), the window draws no frames, `painted` is the last visible frame's, and `click` finds only ids from that frame. On macOS, launch the same command again to bring the window forward. An agent session behind a full-screen app may never get a visible window, so check `visible` before asserting `painted`. On Wayland `visible` stays `true` while the output is off (DPMS or a lock screen), so check `hyprctl monitors -j` too; `capture` there grabs whatever covers the window's rectangle, the lock screen included.
+- macOS `capture` answers the window number it gave `screencapture -l`.
+- Before a capture run:
+  - nexus: `pgrep hyprlock` and `loginctl`'s `LockedHint` miss Omarchy's own locker. Open a test capture first and check it isn't the lock screen.
+  - nexus, Lua config: `hyprctl dispatch 'hl.dsp.dpms({ action = "on" })'` turns outputs on; `dpms on` and `hl.dsp.dpms("on")` don't.
+  - macOS: `capture` needs Screen Recording for the app; without it the reply is `could not create image from window`.
 - macOS notifications: the bare binary answers `notify` with `no bundle identifier`. To test one, bundle it, then accept the permission prompt on the first `notify`. The bundle sits under the worktree, not `$TMPDIR`: a three-key plist in `$TMPDIR` is refused with "Notifications are not allowed" and no prompt, while this one reached the prompt (which of the changes matters is untested). A human must click Allow; an unattended prompt was recorded as denied after about 5 s:
   ```bash
   A=$PWD/target/live/HyprlayerNative.app/Contents; mkdir -p $A/MacOS
@@ -188,8 +192,30 @@ drive '{"op":"state"}' '{"op":"ids"}'
 
 ### Windows (`nexus-win`)
 
-A debug cross-build compiles its shaders at run time from the build machine's path, so a Windows check runs a release exe with the bridge, cross-built in the windows builder image into `target/win-live/`. Use fresh named volumes and remove them afterwards:
+The scripts are in `windows/`, taken from the G5 and G10 runs that passed. These are rules, not tips. A run that can't keep one stops.
 
+1. **Never start claude, codex or a server on the user's real profile.** Every process you start gets `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, the three `HYPRLAYER_APP_*_DIR` and `CLAUDE_CONFIG_DIR` inside the run dir. `hlwin.exe start` sets them and refuses a start whose env leaves it. Moving only `HOME`, `USERPROFILE` and `CLAUDE_CONFIG_DIR` left claude's MCP log cache in the real `%LOCALAPPDATA%\claude-cli-nodejs`.
+2. **Never open a console window in the user's session.** Start in-session processes only through `hlwin.exe`, a winexe that starts children with `CreateNoWindow`. A task whose action is `powershell` or `cmd` flashes Windows Terminal, even with `-WindowStyle Hidden`; one flashed over a game. The client's own window is the only window a run opens.
+3. **Over SSH, run a binary directly or `powershell -NoProfile -ExecutionPolicy Bypass -File`; never `-Command`.** A nested `pwsh -Command` expanded the paths in the outer shell and started claude on the real profile. Read and append files with `rf.ps1` and `af.ps1`.
+4. **Run only while the user is idle, measured in their session.** `idle_ok` takes six `GetLastInputInfo` samples through the task and stops unless each is at least 2 min, with explorer in the foreground. An SSH-side check reads uptime, not input, and passed while the user was playing. Gate before anything starts, and before keep-awake, whose mouse nudges reset input idle.
+5. **Leave the user's processes alone** (codex, node, their `hyprlayer-server` and claude). Stop only the pids you started, and snapshot `procs.ps1` before and after.
+
+**Set up**, from the repo root on the Mac. `N` names the task and `%USERPROFILE%\<N>`, `W` is a local scratch dir and `EV` the evidence dir:
+```bash
+N=hl-verify W=<scratch> EV=<evidence>; source .claude/skills/verify-hyprlayer/windows/wrun.sh   # sets B and R
+ssh nexus-win "mkdir $N"; scp -q .claude/skills/verify-hyprlayer/windows/* nexus-win:$N/
+ps1 .claude/skills/verify-hyprlayer/windows/build-helper.ps1 -Name $N   # csc rc=0, then the /IT task
+idle_ok > $EV/idle-check.txt || exit 1   # the user is active: stop
+ps1 .claude/skills/verify-hyprlayer/windows/procs.ps1 > $EV/processes-before.txt; date -u +%FT%TZ > $EV/since.txt
+```
+
+**E2E tier.** Built on the box from a bundle of the branch. `e2e.ps1` filters PATH, because zig aborts on dirs SSH can't read (WinGet's links, Codex's `bin`). It redirects every home and temp variable into `%USERPROFILE%\<N>` and runs the cross-platform `gpui` scenarios. The checkout converts goldens to CRLF, so it compares each report with line endings normalised. It audits the user's dirs before and after.
+```bash
+git bundle create $W/src.bundle <branch> && scp -q $W/src.bundle nexus-win:$N/
+ps1 .claude/skills/verify-hyprlayer/windows/e2e.ps1 -Branch <branch> | tee $EV/e2e.log   # "<t> matches golden", no "AUDIT CHANGED"
+```
+
+**Live check.** A debug cross-build compiles its shaders at run time from the build machine's path, so a live check runs a release exe with the bridge, cross-built in the windows builder image into `target/win-live/`. Use fresh named volumes and remove them afterwards:
 ```bash
 mkdir -p target/win-live
 docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v "$PWD/target/win-live":/out \
@@ -199,21 +225,37 @@ docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v "$PWD/target/win-liv
   -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server --bin hyprlayer-native --bin hyprlayer-server \
   && cp /target/x86_64-pc-windows-msvc/release/hyprlayer-native.exe /target/x86_64-pc-windows-msvc/release/hyprlayer-server.exe /out/'
 ```
-
-- Check that `nexus-win` is idle first: its user runs live agents there. Leave their apps and the Codex process alone.
-- A GUI started over SSH never reaches the console desktop. Start the server and the client through an interactive scheduled task (`schtasks /Create /IT /TN <name> /TR "powershell -File <dir>\runner.ps1"`, then `schtasks /Run`) whose action is a file you rewrite per step. Give the server all three `HYPRLAYER_APP_*_DIR` under the run dir and a `settings.json` whose `worktreeRoot` and `reposRoot` sit inside it; it still reads the real home's CLI `config.json` and thoughts. Kill it by pid with `taskkill /PID <pid> /F`.
-- The pipe is reachable from SSH as the same user. `<data dir>\native-drive-socket` holds `\\.\pipe\hl-native-<hash>-drive`; this sends one op per stdin line (`printf '%s\n' '{"op":"state"}' | ssh nexus-win 'powershell -NoProfile -File drive.ps1 -Data <client data dir>'`):
-  ```powershell
-  param([string]$Data)
-  $name = (Get-Content "$Data\native-drive-socket" -Raw).Trim() -replace '^\\\\\.\\pipe\\'
-  $pipe = New-Object IO.Pipes.NamedPipeClientStream '.', $name, 'InOut'; $pipe.Connect(30000)
-  $w = New-Object IO.StreamWriter $pipe; $w.AutoFlush = $true; $r = New-Object IO.StreamReader $pipe
-  while ($null -ne ($op = [Console]::In.ReadLine())) { if ($op) { $w.WriteLine($op); $r.ReadLine() } }
+Then start the server and the client in the session. Each `wrun start` prints a `pid` line to keep for cleanup:
+```bash
+scp -q target/win-live/hyprlayer-*.exe nexus-win:$N/
+printf '{"worktreeRoot":"C:/Users/jon/%s/run/wt","reposRoot":"C:/Users/jon/%s/run/repos"}' $N $N > $W/settings.json
+scp -q $W/settings.json nexus-win:$N/run/srv/config/
+wrun start "$B\\hyprlayer-server.exe" serve | tee $EV/server-start.txt
+wrun start "$B\\hyprlayer-native.exe" "--identifier ai.brightblock.hyprlayer.verify-<ts> --profile-dir $R\\client --attach $R\\srv\\data" | tee $EV/client-start.txt
+```
+- Extra env goes in `KEY=VALUE` arguments after the args. A shell command runs as `wrun start 'C:\Windows\System32\cmd.exe' '/c "… > out.txt"'`, still windowless (G10's `live_fixture`).
+- The server writes no `.server-socket` on Windows. Its pipe is `\\.\pipe\hyprlayer-<hash>`, named by the `listening on` line in `run\srv\logs\hyprlayer-server.<date>.log`. The hash is the first 12 hex digits of 64-bit FNV-1a over `\\?\` plus the data dir's full path. `--attach` derives it on its own. Check that the same log's `config …` line points inside `run`.
+- The client's bridge pipe is in `<client data dir>\native-drive-socket`. `drive.ps1` relays one op per stdin line and prints UTF-8. Windows' sshd holds stdin until EOF, so send each batch in one call:
+  ```bash
+  printf '%s\n' '{"op":"state"}' '{"op":"ids"}' | ssh nexus-win "powershell -NoProfile -ExecutionPolicy Bypass -File $B\\drive.ps1 -Data $R\\client\\data"
   ```
-- `capture` runs PowerShell's `CopyFromScreen` over the window's DWM frame, so it grabs what the screen shows there. A sleeping display returns its last frame to every capture and holds toasts until it wakes. Keep it on from the interactive session (a process holding `SetThreadExecutionState(0x80000002)`), wake it with a zero-distance `SendInput` mouse move, and check the taskbar clock in the PNG. Use forward slashes in the `path`.
+- A browser the app opens starts on a throwaway profile in `run\localappdata` (G5's Helium did). Close it in the session with `wrun close <pid>`, and never touch the user's own browser windows.
+- `capture` runs PowerShell's `CopyFromScreen` over the window's DWM frame, so it grabs what the screen shows there. A sleeping display returns its last frame to every capture and holds toasts until it wakes. Keep it on from the interactive session: start a process holding `SetThreadExecutionState(0x80000002)` with `wrun start`, after the idle gate. Wake the display with a zero-distance `SendInput` mouse move, and check the taskbar clock in the PNG. Use forward slashes in the `path`.
 - `key` is in-app only. `notify` posts under PowerShell's AUMID, labelled "Windows PowerShell", until `HKCR\AppUserModelId\<identifier>` exists: Windows drops a toast whose AUMID nothing registered. A temporary `HKCU\Software\Classes\AppUserModelId\<identifier>` key tests the other branch; the shell keeps the label from an id's first toast, so register before posting. Delete it, its `HKCU\…\Notifications\Settings\<identifier>` key, and the run's toasts afterwards.
 - Second-launch focus: minimise the window (`ShowWindow(hwnd, 6)`), launch the same command again, then read `IsIconic` and `GetForegroundWindow` from the interactive session. The first instance logs `a later launch asked this window to come forward`.
-- Cleanup: the task, the run dir, the registry keys above and the Docker volumes. No `hyprlayer-*` process or `hl-native-*` pipe should be left.
+
+**Cleanup and audit.**
+```bash
+printf '{"op":"quit"}\n' | ssh nexus-win "powershell -NoProfile -ExecutionPolicy Bypass -File $B\\drive.ps1 -Data $R\\client\\data"
+ssh nexus-win "taskkill /PID <pid> /F"   # each pid wrun start printed: the server, keep-awake, a fixture
+ps1 .claude/skills/verify-hyprlayer/windows/procs.ps1 > $EV/processes-after.txt
+ps1 .claude/skills/verify-hyprlayer/windows/scan.ps1 -Since $(cat $EV/since.txt) -Out "$B\\scan.txt"
+ssh nexus-win "powershell -NoProfile -ExecutionPolicy Bypass -File $B\\rf.ps1 -Path $B\\scan.txt" > $EV/scan.txt
+ssh nexus-win "schtasks /Delete /TN $N /F & rmdir /s /q $B"
+```
+- `processes-after.txt` must list the same user pids as before, and no `hlwin` or `hyprlayer` process of yours. It must show no `hl-native-*` pipe, and no `hyprlayer-*` pipe except the user's.
+- `scan.txt` covers `.claude`, `.claude.json`, `.codex`, `thoughts`, `%APPDATA%\hyprlayer`, `%LOCALAPPDATA%\claude-cli-nodejs` and new `%TEMP%` entries. Account for every hit: codex's `models_cache.json` and the user's own server fetching its repos are known.
+- Also delete the registry keys above and the Docker volumes.
 
 ## Gotchas
 
