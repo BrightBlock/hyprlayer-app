@@ -22,6 +22,7 @@ use tokio::sync::oneshot;
 use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
+use crate::features::files::editor::TextEditor;
 use crate::io::Io;
 
 /// Holds the endpoint's path, for a script that knows only the profile.
@@ -196,6 +197,26 @@ fn answer(
                     Err(e) => failed(&e.to_string()),
                 }
             }));
+        }
+        // The focused pane's doc or file tab.
+        "type" if text(request, "target") == Some("editor") => {
+            let text = text(request, "text").unwrap_or_default().to_string();
+            let nav = desktop.read(cx).navigation.clone();
+            let editor = nav
+                .read(cx)
+                .active_view()
+                .and_then(|v| v.downcast::<TextEditor>().ok());
+            match editor {
+                Some(editor) => {
+                    let typed = window
+                        .update(cx, |_, window, cx| {
+                            editor.update(cx, |e, cx| e.type_text(&text, window, cx))
+                        })
+                        .is_ok();
+                    json!({ "ok": typed })
+                }
+                None => failed("no doc or file tab is active"),
+            }
         }
         "type" => {
             let text = text(request, "text").unwrap_or_default().to_string();

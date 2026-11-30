@@ -287,6 +287,18 @@ impl TextEditor {
         cx.notify();
     }
 
+    /// The drive bridge's typing, at the cursor.
+    pub fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone().filter(|_| !self.read_only()) else {
+            return;
+        };
+        editor.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.insert(text.to_string(), window, cx);
+        });
+        self.edited(cx);
+    }
+
     pub fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         if !self.markdown() {
             return;
