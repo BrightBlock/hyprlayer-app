@@ -2,7 +2,7 @@
 //! iteration, reads its report, summarizes it, and feeds the findings back.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)]
+#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{clear, control, control_for, GOAL_CLAUDE};
+use hyprlayer_e2e::goal_stub::{self, clear, control, control_for};
 use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 
@@ -54,7 +54,7 @@ const SUMMARY_NOTES: &str = r#"{"gate":null,"checks":[{"text":"widget tests","ou
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_until_validated() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo(
         "demo",
         &[("README.md", "# demo\n"), ("app/marker.txt", "here\n")],

@@ -3,7 +3,7 @@
 //! iteration between, two failed turns, or a relaunch that cannot start pause it.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)]
+#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use hyprlayer_core::models::goal::{
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionLogEntry, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{control, control_for, GOAL_CLAUDE};
+use hyprlayer_e2e::goal_stub::{self, control, control_for};
 use hyprlayer_e2e::{
     events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server,
 };
@@ -54,7 +54,7 @@ impl Drop for Unstaged {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_harness_crash() {
     let sandbox = Sandbox::new();
-    let staged = sandbox.stage_tool("claude", GOAL_CLAUDE);
+    let staged = goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("goal_harness_crash", &sandbox);
     let controls = sandbox.root.join("goal-control");

@@ -1,0 +1,141 @@
+{
+  "scenario": "gpui_project_surfaces",
+  "steps": [
+    {
+      "step": "a launch that never connects shows the recovery screen, and clears once the server is up",
+      "guards": [
+        {
+          "guard": "the recovery screen names the problem and offers a retry, with no shell behind it",
+          "ok": true,
+          "evidence": {
+            "state": "blocked",
+            "title": "Hyprlayer cannot start"
+          }
+        },
+        {
+          "guard": "after Retry the shell replaces the screen",
+          "ok": true,
+          "evidence": {
+            "state": "connected"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the board's triage and table views list the project's workstreams",
+      "guards": [
+        {
+          "guard": "the board view lists both cards",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the triage view is selected and lists both",
+          "ok": true,
+          "evidence": {
+            "view": "triage"
+          }
+        },
+        {
+          "guard": "the table view is selected and lists both",
+          "ok": true,
+          "evidence": {
+            "view": "table"
+          }
+        },
+        {
+          "guard": "the board view is selected and lists both",
+          "ok": true,
+          "evidence": {
+            "view": "board"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the Lead's queue follows the server, reorders, and its panel toggles",
+      "guards": [
+        {
+          "guard": "both queued items show, in order",
+          "ok": true,
+          "evidence": {
+            "queue": [
+              "$ITEM_A",
+              "$ITEM_B"
+            ]
+          }
+        },
+        {
+          "guard": "a reorder lands on the server and comes back",
+          "ok": true,
+          "evidence": {
+            "queue": [
+              "$ITEM_B",
+              "$ITEM_A"
+            ]
+          }
+        },
+        {
+          "guard": "view.toggleLeadPanel hides and shows the panel",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a failed ask keeps its text",
+      "guards": [
+        {
+          "guard": "with the Lead off, the send fails and the draft stays",
+          "ok": true,
+          "evidence": {
+            "ask": "E2E_KEEP",
+            "toast": "The Lead Engineer is off."
+          }
+        }
+      ]
+    },
+    {
+      "step": "project.open on a plain folder imports it without git, and create works in place",
+      "guards": [
+        {
+          "guard": "it opens as a folder project, with no repository made",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$FOLDER",
+              "workstream": null
+            },
+            "source": "folder"
+          }
+        },
+        {
+          "guard": "the new workstream runs in the folder itself, still with no repository",
+          "ok": true,
+          "evidence": {
+            "dialog": true,
+            "route": {
+              "page": "workstream",
+              "project": "$FOLDER",
+              "workstream": "$NOTES_WS"
+            },
+            "mode": "folder"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the kept draft, sent with the server gone, stays",
+      "guards": [
+        {
+          "guard": "the send fails at once and the draft stays",
+          "ok": true,
+          "evidence": {
+            "ask": "E2E_KEEP"
+          }
+        }
+      ]
+    }
+  ]
+}

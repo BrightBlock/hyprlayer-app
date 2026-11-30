@@ -3,7 +3,7 @@
 //! to carry on. An idle one stays exited, listed as stopped for its spawner to resume.
 //!
 //! The harness is `agent_stub`'s PTY claude; nothing here covers the real binary.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts in a PTY
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

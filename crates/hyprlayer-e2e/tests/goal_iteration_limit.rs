@@ -4,7 +4,7 @@
 //! is not mistaken for one.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)]
+#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use hyprlayer_core::models::goal::{
 use hyprlayer_core::runtime::goals::{GoalPatch, GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{control_for, GOAL_CLAUDE};
+use hyprlayer_e2e::goal_stub::{self, control_for};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::client::{EventStream, RpcClient};
@@ -29,7 +29,7 @@ const NEVER: &str = r#"echo "not yet"; false"#;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_iteration_limit() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("goal_iteration_limit", &sandbox);
     let server = Server::start(&sandbox).await;

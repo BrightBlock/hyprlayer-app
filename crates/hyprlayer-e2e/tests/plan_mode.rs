@@ -2,11 +2,12 @@
 //! reaches the client as a mode change, stays out of the stored log, and the
 //! server adopts it so a resume in the new mode does not relaunch. A resume
 //! never relaunches; restart does.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, Stage};
+use hyprlayer_e2e::claude_stubs;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::{EventStream, RpcClient};
@@ -14,54 +15,10 @@ use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(20);
 
-/// Logs each session spawn's `--permission-mode` to `<sandbox>/spawns.log`
-/// (the binary probe passes none, so it is not logged). An
-/// `EXIT_PLAN` turn asks to run ExitPlanMode and, once allowed, sends the
-/// `status` line claude 2.1.281 sends at that moment, verbatim. An in-place
-/// `set_permission_mode` is answered with a `status` line naming the new mode.
-const FAKE_CLAUDE: &str = r#"#!/bin/sh
-sid=""
-mode=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --session-id) sid="$2"; shift 2 ;;
-    --resume) sid="$2"; shift 2 ;;
-    --permission-mode) mode="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-[ -n "$mode" ] && printf 'spawn %s\n' "$mode" >> "$(dirname "$0")/../spawns.log"
-printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","permissionMode":"%s","tools":[]}\n' "$sid" "$mode"
-turn=0
-while IFS= read -r line; do
-  case "$line" in
-    *control_response*) continue ;;
-    *set_permission_mode*)
-      to=$(printf '%s' "$line" | sed -n 's/.*"mode":"\([A-Za-z]*\)".*/\1/p')
-      printf '{"type":"system","subtype":"status","status":null,"permissionMode":"%s","session_id":"%s"}\n' "$to" "$sid"
-      continue ;;
-  esac
-  turn=$((turn + 1))
-  case "$line" in
-    *EXIT_PLAN*)
-      printf '{"type":"control_request","request_id":"plan-%s","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"Create hello.txt"},"tool_use_id":"toolu_plan","requires_user_interaction":true}}\n' "$turn"
-      IFS= read -r response || break
-      case "$response" in
-        *'"allow"'*)
-          printf '{"type":"system","subtype":"status","status":null,"permissionMode":"default","uuid":"39419917-7c47-4a09-bb3b-077ccac12720","session_id":"%s"}\n' "$sid"
-          ;;
-      esac
-      ;;
-  esac
-  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_REPLY_%s"}]},"session_id":"%s"}\n' "$turn" "$sid"
-  printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_REPLY_%s","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":11,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":7}}\n' "$turn" "$sid" "$turn"
-done
-"#;
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plan_mode() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", FAKE_CLAUDE);
+    sandbox.stage_tool("claude", claude_stubs::PLAN_MODE);
     let spawns_log = sandbox.root.join("spawns.log");
     let spawns = || -> Vec<String> {
         std::fs::read_to_string(&spawns_log)

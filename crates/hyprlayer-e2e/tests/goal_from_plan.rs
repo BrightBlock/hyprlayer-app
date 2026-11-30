@@ -3,9 +3,8 @@
 //! Plan commands run in the directory their criteria heading or a `Run from` line names.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)]
+#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyprlayer_core::models::goal::{
@@ -13,11 +12,11 @@ use hyprlayer_core::models::goal::{
     GoalStatus,
 };
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
-use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::runtime::providers::ValidationSummary;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{clear, control, GOAL_CLAUDE};
+use hyprlayer_e2e::goal_stub::{self, clear, control};
+use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 
@@ -30,25 +29,6 @@ const FENCED_LABEL: &str = "The app sits in the repo (gh alone would pass)";
 const REPO_COMMAND: &str = "test -f counter.txt";
 const QUESTION: &str = "Where does the counter live?";
 
-const PLAN: &str = "---\ntitle: Counter plan\ntype: plan\nstatus: active\nauthor: e2e\n---\n\n\
-# Counter plan\n\n## Phase 1: Count\n\n### Changes Required\n\nRaise the counter.\n\n\
-```md\n- [ ] a box inside a fence is not a criterion\n```\n\n\
-### Success Criteria\n\n#### Automated Verification:\n\
-- [ ] Counter reaches 3: `test \"$(cat counter.txt)\" -ge 3`\n\n\
-#### Manual Verification:\n- [ ] The counter reads well\n\n\
-## Phase 2: Keep\n\n### Success Criteria\n\n#### Automated Verification:\n\
-- [ ] Counter file exists\n\
-- [ ] The root is a directory: `test -d .`\n\n\
-#### Manual Verification:\n- [ ] Nobody minds the file\n\n\
-## Phase 3: App\n\n### Success Criteria\n\n#### Automated Verification (from `app/`):\n\
-- [ ] Marker is in the app dir: `test -f marker.txt`\n\
-- [ ] The app is a directory: `test -d .`\n\
-- [ ] The app sits in the repo (`gh` alone would pass):\n  ```sh\n  test -f ../README.md &&\n    test -f marker.txt\n  ```\n\n\
-#### Manual Verification:\n- [ ] The app dir looks right\n\n\
-## Phase 4: Again\n\n### Success Criteria\n\n#### Automated Verification:\n\nRun these from `./app`:\n\n\
-- [ ] Marker still there: `test -f marker.txt`\n\
-- [ ] A sample payload:\n  ```json\n  {\"a\": 1}\n  ```\n";
-
 const RESEARCH: &str = "---\ntitle: Counter research\ntype: research\nstatus: draft\n---\n\n\
 # Counter research\n\n## Research Question\n\nWhere does the counter live?\n\n## Summary\n\nTBD.\n";
 
@@ -57,7 +37,7 @@ const SUMMARY: &str = r#"{"gate":"PASS","checks":[{"text":"cargo test","outcome"
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_from_plan() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo(
         "demo",
         &[
@@ -656,43 +636,6 @@ fn evaluator_prompts(sandbox: &Sandbox) -> Vec<String> {
         .filter(|p| !p.trim().is_empty())
         .map(str::to_string)
         .collect()
-}
-
-/// The project's shared thoughts dir, found through a seed note.
-async fn shared_thoughts(j: &mut Journey, client: &RpcClient, project: &str) -> PathBuf {
-    let seed = j
-        .call(
-            client,
-            Request::CreateDoc {
-                input: CreateDocumentRequest {
-                    project_repo_path: Some(project.to_string()),
-                    scope: "shared".into(),
-                    doc_type: "note".into(),
-                    title: "Seed".into(),
-                    date: "2026-01-01".into(),
-                    ticket: None,
-                    tags: vec![],
-                },
-            },
-        )
-        .await
-        .expect("create_doc");
-    let resolved = j
-        .call(
-            client,
-            Request::ResolveDocPath {
-                id: text(&seed, "/id"),
-            },
-        )
-        .await
-        .expect("resolve_doc_path");
-    let shared = Path::new(&text(&resolved, ""))
-        .ancestors()
-        .nth(2)
-        .expect("<shared>/notes/<file>")
-        .to_path_buf();
-    j.alias(shared.display().to_string(), "$SHARED");
-    shared
 }
 
 /// Polls until `done` holds or the wait runs out; the last reading is returned either way.

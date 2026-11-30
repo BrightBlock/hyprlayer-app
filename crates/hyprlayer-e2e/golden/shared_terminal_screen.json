@@ -14,8 +14,16 @@
         },
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0
           },
@@ -43,8 +51,16 @@
         },
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0
           },
@@ -67,8 +83,16 @@
         },
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0
           },
@@ -91,8 +115,16 @@
         },
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0
           },
@@ -121,8 +153,16 @@
         },
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0
           },
@@ -147,8 +187,16 @@
         },
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0
           },
@@ -171,8 +219,16 @@
         },
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0
           },
@@ -196,8 +252,16 @@
         },
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0
           },
@@ -211,8 +275,16 @@
       "guards": [
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0
           },
@@ -226,8 +298,39 @@
       "guards": [
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              1,
+              true
+            ],
+            "mismatched_cells": 0,
+            "raw_output_events": 0
+          },
+          "guard": "the frame client's key encoder reads the modes the program set",
+          "ok": true
+        }
+      ],
+      "step": "frames: the program sets kitty keyboard flags and modifyOtherKeys on the alternate screen"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
+            "grids_match": true,
+            "history_matches": true,
+            "keyboard": [
+              1,
+              true
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0,
             "url_rows_wrapped": true
@@ -242,8 +345,16 @@
       "guards": [
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_matches": true,
+            "keyboard": [
+              0,
+              true
+            ],
             "mismatched_cells": 0,
             "progress_line_finished": true,
             "raw_output_events": 0
@@ -258,13 +369,44 @@
       "guards": [
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
+            "grids_match": true,
+            "history_matches": true,
+            "keyboard": [
+              1,
+              true
+            ],
+            "mismatched_cells": 0,
+            "raw_output_events": 0
+          },
+          "guard": "the frame client's key encoder reads the modes the program set",
+          "ok": true
+        }
+      ],
+      "step": "frames: the program sets them again on the main screen"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "resizes": [
               {
                 "cols": 60,
                 "settled": true,
                 "shows": {
+                  "frame_screen_grids_match": true,
+                  "frame_screen_history_matches": true,
+                  "frame_screen_keyboard_matches": true,
+                  "frame_screen_mismatched_cells": 0,
                   "grids_match": true,
                   "history_matches": true,
+                  "keyboard": [
+                    1,
+                    true
+                  ],
                   "mismatched_cells": 0,
                   "raw_output_events": 0
                 }
@@ -273,8 +415,16 @@
                 "cols": 110,
                 "settled": true,
                 "shows": {
+                  "frame_screen_grids_match": true,
+                  "frame_screen_history_matches": true,
+                  "frame_screen_keyboard_matches": true,
+                  "frame_screen_mismatched_cells": 0,
                   "grids_match": true,
                   "history_matches": true,
+                  "keyboard": [
+                    1,
+                    true
+                  ],
                   "mismatched_cells": 0,
                   "raw_output_events": 0
                 }
@@ -291,9 +441,17 @@
       "guards": [
         {
           "evidence": {
+            "frame_screen_grids_match": true,
+            "frame_screen_history_matches": true,
+            "frame_screen_keyboard_matches": true,
+            "frame_screen_mismatched_cells": 0,
             "grids_match": true,
             "history_kept": true,
             "history_matches": true,
+            "keyboard": [
+              3,
+              false
+            ],
             "mismatched_cells": 0,
             "raw_output_events": 0,
             "resumed": true
@@ -302,21 +460,37 @@
           "ok": true
         }
       ],
-      "step": "frames: C drops its stream, the program writes, and C reattaches from its history count"
+      "step": "frames: C drops its stream, the program changes its key modes, and C reattaches from its history count"
     },
     {
       "guards": [
         {
           "evidence": {
             "c": {
+              "frame_screen_grids_match": true,
+              "frame_screen_history_matches": true,
+              "frame_screen_keyboard_matches": true,
+              "frame_screen_mismatched_cells": 0,
               "grids_match": true,
               "history_matches": true,
+              "keyboard": [
+                1,
+                true
+              ],
               "mismatched_cells": 0,
               "raw_output_events": 0
             },
             "d": {
+              "frame_screen_grids_match": true,
+              "frame_screen_history_matches": true,
+              "frame_screen_keyboard_matches": true,
+              "frame_screen_mismatched_cells": 0,
               "grids_match": true,
               "history_matches": true,
+              "keyboard": [
+                1,
+                true
+              ],
               "mismatched_cells": 0,
               "raw_output_events": 0
             },
@@ -334,14 +508,30 @@
         {
           "evidence": {
             "c": {
+              "frame_screen_grids_match": true,
+              "frame_screen_history_matches": true,
+              "frame_screen_keyboard_matches": true,
+              "frame_screen_mismatched_cells": 0,
               "grids_match": true,
               "history_matches": true,
+              "keyboard": [
+                1,
+                true
+              ],
               "mismatched_cells": 0,
               "raw_output_events": 0
             },
             "d": {
+              "frame_screen_grids_match": true,
+              "frame_screen_history_matches": true,
+              "frame_screen_keyboard_matches": true,
+              "frame_screen_mismatched_cells": 0,
               "grids_match": true,
               "history_matches": true,
+              "keyboard": [
+                1,
+                true
+              ],
               "mismatched_cells": 0,
               "raw_output_events": 0
             },

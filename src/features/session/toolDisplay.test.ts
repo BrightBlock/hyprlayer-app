@@ -6,6 +6,7 @@ import {
   baseName,
   detectHandoffDoc,
   docFromTool,
+  docKindForPath,
   sessionDocs,
   docTitle,
   editDiffFromTool,
@@ -569,6 +570,38 @@ describe("docTitle", () => {
       "libhyprlayer crate extraction",
     );
     expect(docTitle("/t/plans/big_refactor.md")).toBe("big refactor");
+  });
+
+  it("titles a Windows path by its file name", () => {
+    expect(docTitle("C:\\t\\plans\\2026-06-15-big_refactor.md")).toBe("big refactor");
+  });
+});
+
+describe("docKindForPath", () => {
+  const cases = [
+    ["research", "research"],
+    ["plans", "plan"],
+    ["plan", "plan"],
+    ["handoffs", "handoff"],
+    ["handoff", "handoff"],
+  ] as const;
+
+  it.each(cases)("classifies a POSIX %s/ doc", (dir, kind) => {
+    expect(docKindForPath(`/t/shared/${dir}/2026-06-15-x.md`)).toBe(kind);
+  });
+
+  it.each(cases)("classifies a Windows %s\\ doc", (dir, kind) => {
+    expect(docKindForPath(`C:\\t\\shared\\${dir}\\2026-06-15-x.md`)).toBe(kind);
+  });
+
+  it("ignores non-markdown files and other directories", () => {
+    expect(docKindForPath("/t/shared/plans/x.txt")).toBeNull();
+    expect(docKindForPath("C:\\t\\shared\\notes\\x.md")).toBeNull();
+  });
+
+  it("ignores a doc nested below a type directory, as core does", () => {
+    expect(docKindForPath("/t/shared/plans/assets/2026-11-30-live/README.md")).toBeNull();
+    expect(docKindForPath("C:\\t\\shared\\plans\\assets\\live\\README.md")).toBeNull();
   });
 });
 

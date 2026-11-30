@@ -25,7 +25,9 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// `--settings` names for its event, so a launch without injected hooks fires none. `SessionStart`
 /// fires at launch; stdin lines: `work` (prompt, Bash tool, `Stop` replying `done: work`), `hold`
 /// (`UserPromptSubmit` alone, so it stays working), `ask` (`PermissionRequest` for `rm -rf build`),
-/// `question` (`AskUserQuestion`), `tools` (a parallel Read's `PreToolUse` and `PostToolUse` alone),
+/// `question` (`AskUserQuestion`), `question-ask` (its `PreToolUse` then `PermissionRequest`, as in
+/// default mode), `answer` (its `PostToolUse`, then a Read's hooks), `ran` (the asked Bash's
+/// `PostToolUse` alone, its prompt left up), `tools` (a parallel Read's `PreToolUse` and `PostToolUse` alone),
 /// `approve` (the asked tool's `PostToolUse`, then `Stop`), `clear` (`SessionEnd`, then
 /// `SessionStart` as `<id>-cleared`), `bad` (malformed, non-object and empty payloads), `fail`
 /// (`StopFailure` for an expired login, in place of `Stop`), `exit` (`SessionEnd`, then exit),
@@ -37,10 +39,12 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// `worktree-remove` (back to the launch dir, then `WorktreeRemove` for the worktree it left) and
 /// `subagent-stop <id> [dirty]` (`SubagentStop` for `agent-<id>`'s worktree, after writing
 /// `changed.txt` there when `dirty`).
-/// `--stub-trust` first shows claude's folder-trust prompt, firing no hook, and reads one line:
-/// `trust` goes on to the launch; anything else exits, as claude's default "No, exit" does.
+/// `--stub-trust` first shows claude 2.1.332's folder-trust prompt, firing no hook: "No, exit" is
+/// highlighted, ↓/↑ move, and Enter confirms, logging `trust` and going on, or `no` and exiting.
+/// `--stub-trust-again` shows it once more after the first "Yes", back on "No", as a live run did.
 /// Without `--stub-tui` it paints claude's empty input box at launch and after each line, a
-/// permission or question prompt after `ask` or `question`, the `/model` picker after `picker`, and
+/// permission or question prompt after `ask` or `question` (a lone Esc cancels it with no hook, as
+/// claude 2.1.332 does), the `/model` picker after `picker`, and
 /// nothing after `tools`. The statusLine
 /// `--settings` names runs on `status` (its stdout to `statusline.out`, its exit to
 /// `statusline.log`), on shift+tab (`ESC [ Z`: the next mode of the manual → accept edits → plan →
@@ -65,7 +69,7 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 pub const PTY_CLAUDE: &str = r#"#!/bin/sh
 base="$(dirname "$0")/../agent-control"
 sid=""; settings=""; mcp=""; prev=""
-tui=""; dialog=""; ignore_allow=""; silent=""; narrow=""; v330=""; trust=""
+tui=""; dialog=""; ignore_allow=""; silent=""; narrow=""; v330=""; trust=""; again=""
 for a in "$@"; do
   case "$prev" in
     --session-id|--resume) sid="$a" ;;
@@ -80,6 +84,7 @@ for a in "$@"; do
     --stub-narrow) narrow=1 ;;
     --stub-330) v330=1 ;;
     --stub-trust) trust=1 ;;
+    --stub-trust-again) again=1 ;;
   esac
   prev="$a"
 done
@@ -191,6 +196,14 @@ run_line() {
       hook PostToolUse "$(ev PostToolUse ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"tool_response":{"stdout":""}')"
       hook Stop "$(ev Stop ',"last_assistant_message":"done: approve"')" ;;
     question) hook PreToolUse "$(ev PreToolUse ',"tool_name":"AskUserQuestion","tool_input":{"questions":[]}')" ;;
+    question-ask)
+      hook PreToolUse "$(ev PreToolUse ',"tool_name":"AskUserQuestion","tool_input":{"questions":[]}')"
+      hook PermissionRequest "$(ev PermissionRequest ',"tool_name":"AskUserQuestion","tool_input":{"questions":[]}')" ;;
+    answer)
+      hook PostToolUse "$(ev PostToolUse ',"tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":{}')"
+      hook PreToolUse "$(ev PreToolUse ',"tool_name":"Read","tool_input":{"file_path":"README.md"}')"
+      hook PostToolUse "$(ev PostToolUse ',"tool_name":"Read","tool_input":{"file_path":"README.md"},"tool_response":{}')" ;;
+    ran) hook PostToolUse "$(ev PostToolUse ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"tool_response":{"stdout":""}')" ;;
     clear)
       hook SessionEnd "$(ev SessionEnd ',"reason":"clear"')"
       sid="$sid-cleared"
@@ -206,10 +219,32 @@ run_line() {
 }
 rule="────────────────────────────────────────"
 if [ -n "$trust" ]; then
-  printf '\033[2J\033[H Accessing workspace:\n\n %s\n\n \342\235\257 No, exit\n   Yes, I trust this folder\n\n Enter to confirm \302\267 Esc to cancel\n' "$PWD"
-  IFS= read -r line
-  printf '%s\n' "$line" >> "$dir/stdin.log"
-  [ "$line" = trust ] || exit 0
+  stty -icanon -echo min 1 time 0
+  yes=""
+  trust_screen() {
+    no="  "; ok="  "
+    if [ -n "$yes" ]; then ok="\342\235\257 "; else no="\342\235\257 "; fi
+    printf "\033[2J\033[H Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n $no""No, exit\n $ok""Yes, I trust this folder\n\n Enter to confirm \302\267 Esc to cancel\n" "$PWD"
+  }
+  trust_screen
+  cr=$(printf '\r'); lf=$(printf '\nx'); lf=${lf%x}
+  while :; do
+    c=$(dd bs=1 count=1 2>/dev/null; printf x); c=${c%x}
+    case "$c" in
+      "") exit 0 ;;
+      "$esc") seq=$(dd bs=1 count=2 2>/dev/null)
+        case "$seq" in "[B") yes=1 ;; "[A") yes="" ;; esac
+        trust_screen ;;
+      "$cr"|"$lf")
+        if [ -n "$yes" ]; then
+          printf 'trust\n' >> "$dir/stdin.log"
+          [ -n "$again" ] || break
+          again=""; yes=""; trust_screen; continue
+        fi
+        printf 'no\n' >> "$dir/stdin.log"; exit 0 ;;
+    esac
+  done
+  stty icanon echo
 fi
 if [ -z "$tui" ]; then
   # One write each, so a screen read never lands between the clear and the paint.
@@ -221,14 +256,27 @@ if [ -z "$tui" ]; then
   stty -icanon min 1 time 0
   box
   hook SessionStart "$(ev SessionStart ',"source":"startup"')"
-  while IFS= read -r line; do
+  open=""; nl=$(printf '\nx'); nl=${nl%x}
+  while :; do
+    if [ -n "$open" ]; then
+      # Byte by byte, so a lone Esc cancels the prompt as claude's does: no hook, just the box.
+      c=$(dd bs=1 count=1 2>/dev/null; printf x); c=${c%x}
+      [ -n "$c" ] || exit 0
+      open=""
+      if [ "$c" = "$esc" ]; then box; continue; fi
+      line=""
+      [ "$c" = "$nl" ] || { IFS= read -r line || exit 0; line="$c$line"; }
+    else
+      IFS= read -r line || exit 0
+    fi
     printf '%s\n' "$line" >> "$dir/stdin.log"
     run_line "$line"
     case "$line" in
-      ask) printf '\033[2J\033[H Bash command\n   rm -rf build\n\n Do you want to proceed?\n \342\235\257 1. Yes\n   2. No\n\n Esc to cancel \302\267 Tab to amend\n' ;;
-      question) printf '\033[2J\033[H Which one?\n \342\235\257 1. This\n   2. That\n\n Enter to select \302\267 Esc to cancel\n' ;;
+      ask) open=1; printf '\033[2J\033[H Bash command\n   rm -rf build\n\n Do you want to proceed?\n \342\235\257 1. Yes\n   2. No\n\n Esc to cancel \302\267 Tab to amend\n' ;;
+      question|question-ask) open=1; printf '\033[2J\033[H Which one?\n \342\235\257 1. This\n   2. That\n\n Enter to select \302\267 Esc to cancel\n' ;;
       picker) printf '\033[2J\033[H   Select model\n   \342\235\257 1.  Default (recommended)   Sonnet 5.5\n\n   Enter to set as default \302\267 s to use this session only \302\267 Esc to cancel\n' ;;
       tools) ;;
+      ran) open=1 ;;
       *) box ;;
     esac
   done
@@ -643,6 +691,12 @@ url() {
   printf 'see https://example.com/%s end\r\n' "$(printf '%0150d' 0 | tr 0 a)"
   paint
 }
+# A row higher, so a URL wider than the screen keeps the row it wraps onto.
+wide_url() {
+  printf '\033[%s;1H\033[J' $((rows - 7))
+  printf 'see https://example.com/%s end\r\n' "$(printf '%0150d' 0 | tr 0 a)"
+  paint
+}
 # On the main screen, where scrolled lines go into history; the fixture left the alternate one.
 lines() {
   printf '\033[?1049l\033[%s;1H\033[J' $((rows - 6))
@@ -650,6 +704,9 @@ lines() {
   i=1; while [ $i -le 300 ]; do printf 'history line %03d \033[3%sm%s\033[0m\r\n' $i $((i % 7 + 1)) "$(printf "%$((i % 90))s" '' | tr ' ' =)"; i=$((i + 1)); done
   paint
 }
+# Kitty flags are the active screen's own; modifyOtherKeys is the terminal's.
+keys() { printf '\033[>1u\033[>4;2m'; paint; }
+rekey() { printf '\033[=3;1u\033[>4m'; paint; }
 copy() { printf '\033]52;c;%s\a' "$(printf 'copied by the program' | base64)"; paint; }
 # A resize redraws everything, as claude does: scrollback cleared, the transcript printed again.
 redraw() {
@@ -672,8 +729,11 @@ while :; do
     R) repaints ;;
     E) emoji ;;
     U) url ;;
+    u) wide_url ;;
     L) lines ;;
     C) copy ;;
+    K) keys ;;
+    k) rekey ;;
     W) full=1; redraw ;;
     w) full=""; paint ;;
   esac
@@ -798,7 +858,7 @@ pub fn lines(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// An agent's launch `HYPRLAYER_*` env, by terminal or composer session id (`GOAL_CLAUDE`'s too).
+/// An agent's launch `HYPRLAYER_*` env, by terminal or composer session id (`goal_claude`'s too).
 pub fn agent_env(sandbox: &Sandbox, id: &str) -> Vec<(String, String)> {
     let stub = launch_log(sandbox, id).join("env");
     let path = if stub.exists() {

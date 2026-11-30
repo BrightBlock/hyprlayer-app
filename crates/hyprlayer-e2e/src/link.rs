@@ -49,10 +49,10 @@ pub async fn far_phone_announcing(
     deep_up: bool,
     features: Option<Features>,
 ) -> (Arc<RpcClient>, Arc<Link>) {
-    let unix = tokio::net::UnixStream::connect(socket)
+    let server = hyprlayer_server::socket::connect(socket)
         .await
         .expect("connect to the sandbox socket");
-    let (mut srv_rd, mut srv_wr) = unix.into_split();
+    let (mut srv_rd, mut srv_wr) = tokio::io::split(server);
     let (client_end, proxy_end) = tokio::io::duplex(64 * 1024);
     let (mut cli_rd, mut cli_wr) = tokio::io::split(proxy_end);
     let link = Arc::new(Link::default());
@@ -99,6 +99,8 @@ pub async fn far_phone_announcing(
                 tokio::time::sleep_until(free_at.into()).await;
             }
         }
+        // Split halves don't half-close on drop.
+        let _ = srv_wr.shutdown().await;
     });
     let (tx, mut rx) = mpsc::unbounded_channel::<(Instant, Vec<u8>)>();
     let filler = link.clone();

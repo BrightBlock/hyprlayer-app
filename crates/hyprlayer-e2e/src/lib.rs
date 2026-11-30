@@ -2,13 +2,18 @@
 //! profile, driven over its socket with the desktop's own `RpcClient`.
 
 pub mod agent_stub;
+pub mod claude_stubs;
 mod cli_assets;
 pub mod containers;
+#[cfg(feature = "gpui")]
+pub mod desktop;
 pub mod fake_gh;
 pub mod flows;
 pub mod goal_stub;
 mod journey;
 pub mod link;
+pub mod plans;
+pub mod proxy;
 mod sandbox;
 mod server;
 mod terminal;

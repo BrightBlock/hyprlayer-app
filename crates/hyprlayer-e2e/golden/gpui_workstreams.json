@@ -1,0 +1,509 @@
+{
+  "scenario": "gpui_workstreams",
+  "steps": [
+    {
+      "step": "the sidebar lists the project and opens its board",
+      "guards": [
+        {
+          "guard": "its row is painted in the sidebar",
+          "ok": true,
+          "evidence": {
+            "row": "projects:$SANDBOX/home/code/demo"
+          }
+        },
+        {
+          "guard": "a click opens the project's board",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$SANDBOX/home/code/demo",
+              "workstream": null
+            }
+          }
+        },
+        {
+          "guard": "the board has no workstreams yet",
+          "ok": true,
+          "evidence": {
+            "columns": {
+              "planning": [],
+              "implementing": [],
+              "waiting": [],
+              "review": [],
+              "merged": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "ws.new opens the create dialog, and Create opens the new workstream",
+      "guards": [
+        {
+          "guard": "the chord opens the dialog",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the workstream opens with one Agent tab",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              {
+                "id": 1,
+                "active": 1,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "guard": "its sidebar row is painted",
+          "ok": true,
+          "evidence": {
+            "row": "workstreams:$WS"
+          }
+        },
+        {
+          "guard": "the header names it",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "every tab chord acts on the focused pane",
+      "guards": [
+        {
+          "guard": "tab.new adds Agent 2 and Agent 3, focused",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              {
+                "id": 1,
+                "active": 3,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 2,
+                    "title": "Agent 2",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 3,
+                    "title": "Agent 3",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "guard": "tab.select1 picks the first",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "tab.selectLast picks the last",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "tab.next wraps to the first",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "tab.prev wraps back to the last",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "tab.prev's alternate chord works too",
+          "ok": true,
+          "evidence": {
+            "chord": "mod+shift+bracketleft"
+          }
+        },
+        {
+          "guard": "tab.select2 picks Agent 2",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "tab.select3 picks Agent 3",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "tab.archive keeps the agent tab to reopen",
+          "ok": true,
+          "evidence": {
+            "archived": [
+              3
+            ]
+          }
+        },
+        {
+          "guard": "tab.reopen brings it back",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "tab.toggleSplit splits right with a new tab",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              {
+                "id": 1,
+                "active": 3,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 2,
+                    "title": "Agent 2",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 3,
+                    "title": "Agent 3",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              },
+              {
+                "id": 2,
+                "active": 4,
+                "tabs": [
+                  {
+                    "id": 4,
+                    "title": "Agent 4",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "guard": "pane.splitDown splits the focused pane down",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "pane.focusUp moves to the pane above",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "pane.focusLeft moves to the first pane",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "pane.focusRight moves back right",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "pane.focusDown moves to the pane below",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "tab.close drops the pane's only tab and its pane",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              {
+                "id": 1,
+                "active": 3,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 2,
+                    "title": "Agent 2",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 3,
+                    "title": "Agent 3",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              },
+              {
+                "id": 2,
+                "active": 4,
+                "tabs": [
+                  {
+                    "id": 4,
+                    "title": "Agent 4",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "guard": "pane.close (no default chord) merges the pane's tabs into its sibling",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              {
+                "id": 1,
+                "active": 3,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 2,
+                    "title": "Agent 2",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 3,
+                    "title": "Agent 3",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 4,
+                    "title": "Agent 4",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "guard": "view.toggleProjectSidebar hides and shows the project panel",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "search.open opens the palette and Escape closes it",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "nav.dashboard goes home and nav.back returns to the workstream",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workstream",
+              "project": "$SANDBOX/home/code/demo",
+              "workstream": "$WS"
+            }
+          }
+        },
+        {
+          "guard": "the tab tree survived the round trip",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              {
+                "id": 1,
+                "active": 3,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 2,
+                    "title": "Agent 2",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 3,
+                    "title": "Agent 3",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 4,
+                    "title": "Agent 4",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a registered tab kind builds, updates and closes its tabs",
+      "guards": [
+        {
+          "guard": "the kind built the tabs it was shown, and its write-back renames the tab",
+          "ok": true,
+          "evidence": {
+            "active": "Planning"
+          }
+        },
+        {
+          "guard": "selecting that session focuses the same tab, not a second one",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              4
+            ]
+          }
+        },
+        {
+          "guard": "tab.archive closes it as archived, tab.close as ended",
+          "ok": true,
+          "evidence": {
+            "closed": [
+              [
+                "Planning",
+                true
+              ],
+              [
+                "Agent 4",
+                false
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "search finds the workstream and Enter opens it",
+      "guards": [
+        {
+          "guard": "the workstream ranks first, and Enter opens it and closes the palette",
+          "ok": true,
+          "evidence": {
+            "first": "search:workstream:$WS"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the server popover shows the versions and closes on Escape",
+      "guards": [
+        {
+          "guard": "the bar reads connected, and Escape closes its popover",
+          "ok": true,
+          "evidence": {
+            "status": {
+              "label": "connected",
+              "tone": "ok",
+              "popover": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "shift-tab cycles a fresh agent tab's stage",
+      "guards": [
+        {
+          "guard": "general steps through research and plan to implement on the server",
+          "ok": true,
+          "evidence": {
+            "stage": "implement"
+          }
+        }
+      ]
+    },
+    {
+      "step": "rename it",
+      "guards": [
+        {
+          "guard": "the sidebar shows the new title",
+          "ok": true,
+          "evidence": {
+            "label": "GPUI renamed"
+          }
+        }
+      ]
+    },
+    {
+      "step": "archive it from the header",
+      "guards": [
+        {
+          "guard": "the confirm archives it, back to the board, and it leaves the sidebar",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$SANDBOX/home/code/demo",
+              "workstream": null
+            },
+            "archived": [
+              "$WS"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

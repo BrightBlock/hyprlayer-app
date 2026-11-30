@@ -3,7 +3,7 @@
 //! skill root); nothing at `off`, and nothing when the plugin can't be written.
 //!
 //! The harnesses are `goal_stub`'s claude and `agent_stub`'s PTY claude and codex.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::settings::LeadRuleScope;
@@ -13,7 +13,7 @@ use hyprlayer_e2e::agent_stub::{
     update_settings, PTY_CLAUDE, PTY_CODEX,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{
     eventually, json, text, wait_for_exit, Journey, Request, Sandbox, Server, Value,
 };
@@ -25,7 +25,7 @@ const IO: std::time::Duration = std::time::Duration::from_secs(30);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_skill_plugin() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     sandbox.stage_tool("codex", PTY_CODEX);
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);

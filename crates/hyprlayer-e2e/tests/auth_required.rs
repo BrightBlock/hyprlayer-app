@@ -1,61 +1,22 @@
 //! A harness whose credentials were rejected: its error text carries an auth flag
 //! live and in the stored log, and once signed in a restart resumes the session,
 //! unannounced since the server outlived the harness, and the resent message lands.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{claude_stubs, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::EventStream;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(20);
 
-/// Rejects every turn until `<sandbox>/signed-in` exists, with the lines claude
-/// 2.1.322 sends for an expired login. A `SUBAGENT` turn fails inside a subagent
-/// instead. Each spawn is logged to `<sandbox>/spawns.log` as `new|resume <id>`.
-const FAKE_CLAUDE: &str = r#"#!/bin/sh
-sid=""
-how="new"
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --session-id) sid="$2"; shift 2 ;;
-    --resume) sid="$2"; how="resume"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-root="$(dirname "$0")/.."
-[ -n "$sid" ] && printf '%s %s\n' "$how" "$sid" >> "$root/spawns.log"
-turn=0
-while IFS= read -r line; do
-  case "$line" in
-    *control_response*) continue ;;
-  esac
-  turn=$((turn + 1))
-  printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
-  case "$line" in
-    *SUBAGENT*)
-      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Please run /login"}]},"parent_tool_use_id":"toolu_sub","error":"authentication_failed","session_id":"%s"}\n' "$sid"
-      ;;
-    *)
-      if [ ! -e "$root/signed-in" ]; then
-        printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Invalid API key \302\267 Please run /login"}]},"parent_tool_use_id":null,"error":"authentication_failed","session_id":"%s"}\n' "$sid"
-        printf '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key \302\267 Please run /login","session_id":"%s","num_turns":1,"total_cost_usd":0}\n' "$sid"
-        continue
-      fi
-      ;;
-  esac
-  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_REPLY_%s"}]},"session_id":"%s"}\n' "$turn" "$sid"
-  printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_REPLY_%s","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":11,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":7}}\n' "$turn" "$sid" "$turn"
-done
-"#;
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auth_required() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", FAKE_CLAUDE);
+    sandbox.stage_tool("claude", claude_stubs::AUTH_REQUIRED);
     let spawns_log = sandbox.root.join("spawns.log");
     let spawns = || -> Vec<String> {
         std::fs::read_to_string(&spawns_log)

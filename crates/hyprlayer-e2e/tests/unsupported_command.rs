@@ -1,7 +1,7 @@
 //! A client and server built apart: a command the server lacks, a frame it can't
 //! read, or an answer the client can't read fails at most that one call; the
 //! connection, and every session it carries, keeps serving.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: speaks raw frames over a Unix socket
 
 use std::time::Duration;
 

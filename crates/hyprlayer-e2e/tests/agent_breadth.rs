@@ -4,7 +4,7 @@
 //!
 //! The caller is `goal_stub`'s claude stand-in driven through `hyprlayer-server mcp`; its PTY
 //! children are `agent_stub`'s PTY claude. Nothing here covers the real binaries.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,7 +19,7 @@ use hyprlayer_e2e::agent_stub::{
     update_settings, McpDriver, PTY_CLAUDE,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{
     events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
 };
@@ -50,7 +50,7 @@ const PLAN: &str = "---\ntitle: Breadth plan\ntype: plan\nstatus: draft\nauthor:
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_breadth() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     install(&sandbox, "pty-claude", PTY_CLAUDE);
     let pty_claude = install(&sandbox, "ansi-claude", ANSI_CLAUDE);
     let user_settings = sandbox.root.join("user-settings.json");
@@ -1147,7 +1147,7 @@ async fn agent_breadth() {
         json!({ "spawns": grandchildren }),
     );
 
-    j.step("a Lead's messages to its own child are not agent hops; a non-Lead's still are");
+    j.step("a Lead's messages to its own child and the child's reports back are not agent hops; a non-Lead's still are");
     update_settings(&mut j, &c, |s| s.agent_control.max_agent_hops = 2).await;
     let mut from_lead = Vec::new();
     for n in 1..=3 {
@@ -1169,6 +1169,16 @@ async fn agent_breadth() {
             .await;
         from_child.push(refusal(&sent));
     }
+    let mut to_lead = Vec::new();
+    for n in 1..=3 {
+        let sent = child_mcp
+            .call(
+                "message_agent",
+                json!({ "session_id": project_lead, "text": format!("E2E_REPORT_{n}") }),
+            )
+            .await;
+        to_lead.push(refusal(&sent));
+    }
     update_settings(&mut j, &c, |s| s.agent_control.max_agent_hops = 6).await;
     j.guard(
         "with Max agent hops at 2, all three of the Lead's messages reach its child, and the child's third to its own child is agent_limit_reached",
@@ -1176,6 +1186,11 @@ async fn agent_breadth() {
             && from_child[..2].iter().all(|r| r == "ok")
             && from_child[2].starts_with("agent_limit_reached: "),
         json!({ "fromLead": from_lead, "fromChild": from_child }),
+    );
+    j.guard(
+        "with Max agent hops at 2, all three of the child's reports reach the Lead that spawned it",
+        to_lead.iter().all(|r| r == "ok"),
+        json!({ "toLead": to_lead }),
     );
     drop(child_mcp);
 

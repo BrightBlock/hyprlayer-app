@@ -1,0 +1,55 @@
+//! Buttons recede into their surface (bordered, panel-2 on hover); only a committing action is
+//! filled, and a destructive one is red (ADR-0006 "Icon buttons", the subtle-chrome rule).
+
+use gpui::{
+    div, px, App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful, Styled,
+};
+
+use crate::theme::tokens;
+use crate::type_scale::{Type, Typed};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    Subtle,
+    Primary,
+    Danger,
+}
+
+/// A positioned 28px button; the caller adds `on_click`.
+pub fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    variant: Variant,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let base = div()
+        .id(id)
+        .relative()
+        .h(px(28.0))
+        .px(px(12.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .rounded(px(3.0))
+        .typed(Type::Ui)
+        .cursor_pointer()
+        .child(label.into());
+    match variant {
+        Variant::Subtle => base
+            .border_1()
+            .border_color(t.edge)
+            .text_color(t.ink)
+            .hover(move |s| s.bg(t.panel_2)),
+        Variant::Primary => base
+            .bg(t.accent)
+            .text_color(t.accent_ink)
+            .hover(move |s| s.bg(t.accent_hover)),
+        Variant::Danger => base
+            .bg(t.bad)
+            .text_color(gpui::white())
+            .hover(move |s| s.opacity(0.9)),
+    }
+}

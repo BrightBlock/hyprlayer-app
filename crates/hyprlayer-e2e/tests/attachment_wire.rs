@@ -1,6 +1,5 @@
 //! What an attachment costs on the wire, counted at the server socket: a remote
 //! client on a metered link pays for every byte of its encoding.
-#![cfg(unix)]
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -26,11 +25,11 @@ struct Wire {
 
 /// A client whose bytes to and from the server socket are counted.
 async fn counted_client(socket: &Path) -> (Arc<RpcClient>, Arc<Wire>) {
-    let server = tokio::net::UnixStream::connect(socket)
+    let server = hyprlayer_server::socket::connect(socket)
         .await
         .expect("connect to the sandbox socket");
     let (client_end, proxy_end) = tokio::io::duplex(64 * 1024);
-    let (server_rd, server_wr) = server.into_split();
+    let (server_rd, server_wr) = tokio::io::split(server);
     let (client_rd, client_wr) = tokio::io::split(proxy_end);
     let wire = Arc::new(Wire::default());
     tokio::spawn(relay(server_rd, client_wr, wire.clone(), true));

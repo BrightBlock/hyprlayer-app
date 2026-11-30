@@ -5,94 +5,23 @@
 //! The harness is a stub speaking claude's queue protocol (`uuid` in, then
 //! `command_lifecycle` queued/started/completed out), not the real binary;
 //! `claude_driver_smoke` covers that against the real one.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{claude_stubs, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(20);
 const QUIET: Duration = Duration::from_millis(800);
 
-/// Every line it reads is appended to `<sandbox>/harness.log`. A turn whose
-/// text carries `E2E_STEER` or `E2E_WITHDRAW` starts a tool and reads the next
-/// line while it "runs", the way claude queues input that arrives mid-turn.
-/// `E2E_STOP` ends on that line as 2.1.330 ends a turn stopped mid-tool. A Ship session's
-/// first turn stopped that way must not be followed by its describe turn.
-const FAKE_CLAUDE: &str = r#"#!/bin/sh
-sid=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --session-id) sid="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-log="$(dirname "$0")/../harness.log"
-field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
-lifecycle() { printf '{"type":"command_lifecycle","command_uuid":"%s","state":"%s","uuid":"lc-%s","session_id":"%s"}\n' "$1" "$2" "$2" "$sid"; }
-init() { printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"; }
-reply() { printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]},"session_id":"%s"}\n' "$1" "$sid"; }
-result() { printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid"; }
-tool_use() { printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"%s","name":"Bash","input":{"command":"sleep 8"}}]},"session_id":"%s"}\n' "$1" "$sid"; }
-tool_result() { printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s","content":"slept","is_error":false}]},"session_id":"%s"}\n' "$1" "$sid"; }
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
-  uuid=$(field "$line" uuid)
-  lifecycle "$uuid" queued
-  lifecycle "$uuid" started
-  init
-  case "$line" in
-    *E2E_STEER*)
-      tool_use toolu_steer
-      IFS= read -r steer || break
-      printf '%s\n' "$steer" >> "$log"
-      next=$(field "$steer" uuid)
-      lifecycle "$next" queued
-      tool_result toolu_steer
-      lifecycle "$next" started
-      reply "E2E_HEARD_STEER"
-      result
-      lifecycle "$next" completed
-      ;;
-    *E2E_WITHDRAW*)
-      tool_use toolu_hold
-      IFS= read -r steer || break
-      printf '%s\n' "$steer" >> "$log"
-      next=$(field "$steer" uuid)
-      lifecycle "$next" queued
-      IFS= read -r cancel || break
-      printf '%s\n' "$cancel" >> "$log"
-      lifecycle "$next" cancelled
-      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"cancelled":true}}}\n' "$(field "$cancel" request_id)"
-      tool_result toolu_hold
-      reply "E2E_HEARD_NOTHING"
-      result
-      ;;
-    *E2E_STOP*)
-      tool_use toolu_stop
-      IFS= read -r stop || break
-      printf '%s\n' "$stop" >> "$log"
-      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_stop","content":"[Request interrupted by user for tool use]","is_error":true}]},"session_id":"%s"}\n' "$sid"
-      printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]},"session_id":"%s"}\n' "$sid"
-      printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","num_turns":1,"total_cost_usd":0.01,"terminal_reason":"aborted_tools","usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid"
-      ;;
-    *)
-      reply "E2E_REPLY"
-      result
-      ;;
-  esac
-  lifecycle "$uuid" completed
-done
-"#;
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mid_turn_messages() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", FAKE_CLAUDE);
+    sandbox.stage_tool("claude", claude_stubs::MID_TURN);
     let harness_log = sandbox.root.join("harness.log");
     let harness_saw = |needle: &str| {
         std::fs::read_to_string(&harness_log)

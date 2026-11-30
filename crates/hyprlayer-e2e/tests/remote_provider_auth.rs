@@ -7,7 +7,7 @@
 //! bypassed these commands entirely; no harness that speaks RPC directly can
 //! reproduce it. What is locked here is that the commands exist and resolve
 //! their paths on the server.
-#![cfg(unix)]
+#![cfg(unix)] // windows: needs ssh and a Docker Linux host
 
 use std::time::Duration;
 

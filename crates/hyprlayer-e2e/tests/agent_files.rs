@@ -6,7 +6,7 @@
 //! GitHub and rewrite the bundle. The sandbox seeds that bundle, so nothing here
 //! reaches GitHub; `agent_bundle_status` stays because on a 1.6.0+ CLI it is a
 //! local version comparison (ADR-0002).
-#![cfg(unix)]
+#![cfg(unix)] // windows: the hyprlayer CLI links no agent bundle into the sandbox's home
 
 use hyprlayer_core::agents::{AgentFile, AgentOverlay};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};

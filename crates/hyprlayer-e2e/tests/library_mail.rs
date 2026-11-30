@@ -2,7 +2,7 @@
 //! paging, project spread, ticket search, the facet counts that label each
 //! mailbox, server-side read state, agent attribution from tool calls and PTY hooks, and the docs
 //! a workstream lists.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};

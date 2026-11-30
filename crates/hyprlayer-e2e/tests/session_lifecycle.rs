@@ -5,11 +5,12 @@
 //! The harness is a stub speaking claude's stream-json, not the real binary, so
 //! nothing here covers the provider's own behaviour — only the contract the
 //! driver holds it to.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
+use hyprlayer_e2e::claude_stubs;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{
     events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
@@ -19,51 +20,10 @@ use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(20);
 
-/// Replies to each user turn with a numbered marker, and asks for permission
-/// once the turn text carries `ASK_PERMISSION`. Every line it is handed is
-/// appended to `<sandbox>/harness.log` — reached from `$0` because the server's
-/// environment is the profile's, with nothing this scenario can add to it — so
-/// a scenario can assert what the provider actually received rather than what
-/// the client believes it sent.
-const FAKE_CLAUDE: &str = r#"#!/bin/sh
-sid=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --session-id) sid="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-log="$(dirname "$0")/../harness.log"
-printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
-turn=0
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
-  case "$line" in
-    *control_response*) continue ;;
-  esac
-  turn=$((turn + 1))
-  case "$line" in
-    *ASK_QUESTION*)
-      printf '{"type":"control_request","request_id":"q-%s","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Ship it?","header":"Ship","multiSelect":false,"options":[{"label":"Yes","description":"ship now"},{"label":"No","description":"hold"}]}]}}}\n' "$turn"
-      IFS= read -r response || break
-      printf '%s\n' "$response" >> "$log"
-      ;;
-    *ASK_PERMISSION*)
-      printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo hi"}}}\n' "$turn"
-      IFS= read -r response || break
-      printf '%s\n' "$response" >> "$log"
-      ;;
-  esac
-  printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"E2E_PARTIAL_%s"}},"session_id":"%s","parent_tool_use_id":null}\n' "$turn" "$sid"
-  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_REPLY_%s"}]},"session_id":"%s"}\n' "$turn" "$sid"
-  printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_REPLY_%s","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":11,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":7},"modelUsage":{"claude-e2e":{"contextWindow":200000}}}\n' "$turn" "$sid" "$turn"
-done
-"#;
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_lifecycle() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", FAKE_CLAUDE);
+    sandbox.stage_tool("claude", claude_stubs::SESSION_LIFECYCLE);
     let harness_log = sandbox.root.join("harness.log");
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("session_lifecycle", &sandbox);

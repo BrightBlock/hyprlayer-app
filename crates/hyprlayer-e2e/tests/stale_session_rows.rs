@@ -4,7 +4,7 @@
 //! cleanly idle or ended session asleep. A session that never answers its wake
 //! is woken at most three times in a row. A restart before the wakes run keeps
 //! them for the next start, which runs at most two at once.
-#![cfg(unix)]
+#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
 
 use std::collections::BTreeMap;
 use std::path::Path;

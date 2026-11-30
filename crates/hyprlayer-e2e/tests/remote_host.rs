@@ -1,7 +1,7 @@
 //! The remote-host path over real SSH against a Linux container: the relay
 //! starts the server, work happens on the host, and neither a dropped link nor
 //! a killed server loses what the host should keep.
-#![cfg(unix)]
+#![cfg(unix)] // windows: needs ssh and a Docker Linux host
 
 use std::time::Duration;
 
