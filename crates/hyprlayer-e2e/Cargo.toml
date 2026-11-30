@@ -60,3 +60,15 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_lead_ask"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_terminal"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_plan"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_goal_start"
+required-features = ["gpui"]

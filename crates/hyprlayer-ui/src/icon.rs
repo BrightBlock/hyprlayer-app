@@ -24,7 +24,9 @@ pub enum Key {
     Delete,
     Device,
     Doc,
+    Edit,
     Folder,
+    Goal,
     Home,
     Info,
     Lead,
@@ -95,7 +97,11 @@ impl Key {
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
             Self::Doc => IconName::FileText,
+            // The bundled subset has no pen; `edit` opens a check's settings.
+            Self::Edit => IconName::Settings2,
             Self::Folder => IconName::Folder,
+            // No target glyph either; a goal loops until its checks pass.
+            Self::Goal => IconName::RefreshCw,
             Self::Home => IconName::LayoutDashboard,
             Self::Info => IconName::Info,
             Self::Lead => IconName::CircleUser,

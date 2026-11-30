@@ -16,7 +16,7 @@ use gpui::{
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{LeadQueueItem, LeadView};
+use hyprlayer_models::{LeadQueueItem, LeadView, WorkstreamDoc};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
@@ -32,7 +32,7 @@ use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
 use crate::state::{ClientState, HostState};
-use crate::tabs::kinds::{self, TabPlace};
+use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +101,7 @@ pub struct Toast {
 }
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
+pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
 pub struct Navigation {
     pub connection: Entity<Connection>,
@@ -112,12 +113,16 @@ pub struct Navigation {
     pub leads: Entity<Query<(), Vec<LeadView>>>,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    /// The shown workstream's docs, for its header's plan chips.
+    pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
     store: ClientState,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
+    /// The focused pane's shown tab, which holds keyboard focus.
+    shown: Option<(String, u32)>,
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     pub sessions_open: bool,
@@ -127,8 +132,6 @@ pub struct Navigation {
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
     focus: FocusHandle,
-    /// The focused pane's active tab as last rendered, so `TabKind::shown` fires once per change.
-    shown: Option<(String, u32)>,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -202,6 +205,7 @@ impl Navigation {
             leads,
             lead_queue: None,
             lead_ask: None,
+            docs: None,
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -339,6 +343,22 @@ impl Navigation {
         self.lead_queue = Some((path, queue));
     }
 
+    /// Read-only: a doc counts as a plan by its role or its directory, never by attaching it.
+    pub fn follow_docs(&mut self, workstream: &str, cx: &mut Context<Self>) -> WorkstreamDocs {
+        if let Some((_, docs, _)) = self.docs.as_ref().filter(|(id, _, _)| id == workstream) {
+            return docs.clone();
+        }
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let read =
+            fetch(|c: Arc<RpcClient>, id: String| async move { c.list_workstream_docs(id).await });
+        let topics = &[Topic::Docs, Topic::Workstreams];
+        let docs =
+            cx.new(|cx| Query::new(workstream.to_string(), topics, read, connection, io, cx));
+        let observed = cx.observe(&docs, |_, _, cx| cx.notify());
+        self.docs = Some((workstream.to_string(), docs.clone(), observed));
+        docs
+    }
+
     // Tabs
 
     /// The shown workstream's tabs, seeded on first sight as `seedWorkstreamTabs` does.
@@ -359,14 +379,6 @@ impl Navigation {
                 .tabs
                 .get(workstream)
                 .is_some_and(|t| t.active.values().any(|id| *id == tab))
-    }
-
-    /// The focused pane's active tab and its view, once built.
-    pub fn active_view(&self) -> Option<(&TabSpec, &AnyView)> {
-        let (ws, tabs) = self.current_tabs()?;
-        let tab = tabs.active_tab()?;
-        let view = self.views.get(&(ws.to_string(), tab.id))?;
-        Some((&tab.spec, view))
     }
 
     fn with_tabs(
@@ -433,42 +445,89 @@ impl Navigation {
         cx.notify();
     }
 
-    fn apply_tab_updates(&mut self, cx: &mut Context<Self>) {
-        let updates = kinds::take_updates(cx);
-        if updates.is_empty() {
-            return;
-        }
-        for (place, update) in updates {
-            let tab = self
-                .state
-                .tabs
-                .get_mut(&place.workstream)
-                .and_then(|t| t.tabs.iter_mut().find(|t| t.id == place.tab));
-            if let Some(tab) = tab {
-                tab.spec.key = update.key.or(tab.spec.key.take());
-                if let Some(title) = update.title {
-                    tab.spec.title = title;
-                }
-            }
-        }
+    /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.
+    pub fn open_tab(
+        &mut self,
+        workstream: &str,
+        spec: TabSpec,
+        cx: &mut Context<Self>,
+    ) -> Option<u32> {
+        let project = self.workstream(workstream, cx)?.item.project_path;
+        let tab = self.tabs(workstream).append(spec);
+        self.go(Route::workstream(&project, workstream), cx);
         self.save();
+        cx.notify();
+        Some(tab)
     }
 
-    /// Tells the focused pane's active tab it is shown again, after the frame that built it.
-    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown =
-            (self.current_tabs()).and_then(|(ws, t)| Some((ws.to_string(), t.active_tab()?.id)));
+    /// The shown workstream's focused tab's view, once it has rendered.
+    pub fn active_view(&self) -> Option<AnyView> {
+        let (workstream, tabs) = self.current_tabs()?;
+        let tab = tabs.active_tab()?;
+        self.views.get(&(workstream.to_string(), tab.id)).cloned()
+    }
+
+    /// Moves keyboard focus to the focused pane's shown tab when it changes, or to the shell, since
+    /// a hidden view keeps focus otherwise.
+    pub fn follow_focus(
+        &mut self,
+        workstream: &str,
+        tab: Option<&crate::tabs::tree::Tab>,
+        view: Option<&AnyView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = tab.map(|tab| (workstream.to_string(), tab.id));
         if shown == self.shown {
             return;
         }
         self.shown = shown;
-        let Some((spec, view)) = self.active_view() else {
-            return;
-        };
-        let (kind, view) = (kinds::get(&spec.kind, cx), view.clone());
-        if let Some(kind) = kind {
-            window.defer(cx, move |window, cx| kind.shown(&view, window, cx));
+        let took = tab.zip(view).is_some_and(|(tab, view)| {
+            kinds::get(&tab.spec.kind, cx).is_some_and(|kind| kind.focus(view, window, cx))
+        });
+        if !took {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
+    }
+
+    fn apply_tab_changes(&mut self, cx: &mut Context<Self>) {
+        let changes = kinds::take_changes(cx);
+        if changes.is_empty() {
+            return;
+        }
+        for (place, change) in changes {
+            let Some(tabs) = self.state.tabs.get_mut(&place.workstream) else {
+                continue;
+            };
+            let closed = match change {
+                Change::Update(update) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.key = update.key.or(tab.spec.key.take());
+                        if let Some(title) = update.title {
+                            tab.spec.title = title;
+                        }
+                    }
+                    None
+                }
+                Change::Open(spec) => {
+                    tabs.open(spec);
+                    None
+                }
+                Change::Close => {
+                    // `close` keeps the last tab, so a view closing itself leaves a fresh one.
+                    if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {
+                        let title = tabs.new_agent_title();
+                        tabs.append(TabSpec::agent(title));
+                    }
+                    tabs.close(place.tab)
+                }
+            };
+            if let Some(tab) = closed {
+                self.drop_view(&place.workstream, tab, cx);
+            }
+        }
+        self.save();
     }
 
     pub fn tab_view(
@@ -511,25 +570,14 @@ impl Navigation {
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
         let Some(client) = self.connection.read(cx).client() else {
-            let error = UiError {
-                code: "server_disconnected".into(),
-                message: "Not connected to the Hyprlayer server.".into(),
-                remedy: None,
-            };
-            done(self, Err(error), window, cx);
+            done(self, Err(UiError::disconnected()), window, cx);
             return;
         };
         let landed = self
             .io
             .spawn(async move { call(client).await.map_err(UiError::from) });
         cx.spawn_in(window, async move |this, cx| {
-            let result = landed.await.unwrap_or_else(|_| {
-                Err(UiError {
-                    code: "cancelled".into(),
-                    message: "The call was cancelled.".into(),
-                    remedy: None,
-                })
-            });
+            let result = landed.await.unwrap_or_else(|_| Err(UiError::cancelled()));
             let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
         })
         .detach();
@@ -615,8 +663,8 @@ impl Navigation {
         else {
             return;
         };
-        let working = self.active_view().is_some_and(|(spec, view)| {
-            kinds::get(&spec.kind, cx).is_some_and(|kind| kind.working(view, cx))
+        let working = self.active_view().is_some_and(|view| {
+            kinds::get(&tab.spec.kind, cx).is_some_and(|kind| kind.working(&view, cx))
         });
         if working {
             self.stop_agent_dialog(tab.id, tab.spec.title, window, cx);
@@ -800,14 +848,18 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.apply_tab_updates(cx);
+        self.apply_tab_changes(cx);
+        // Leaving the tabs' page hides the focused tab, whose focus no chord would reach.
+        if self.route.item().is_none() && self.shown.take().is_some() {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
         if window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
         let t = tokens(cx);
         let page = self.render_page(window, cx).into_any_element();
-        self.show_active(window, cx);
         let overlay = match &self.overlay {
             Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::Archive(p)) => Some(p.clone().into_any_element()),
@@ -900,6 +952,17 @@ impl Render for Navigation {
                         this.tab_command(cx, |t| t.select_last())
                     }))
                     .on_action(cx.listener(Self::on_cycle_stage))
+                    .on_action(cx.listener(Self::on_terminal_open))
+                    .on_action(cx.listener(Self::on_scripts_run))
+                    .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
+                        this.on_terminal_zoom(Some(1.0), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomOut, _, cx| {
+                        this.on_terminal_zoom(Some(-1.0), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomReset, _, cx| {
+                        this.on_terminal_zoom(None, cx)
+                    }))
             })
             .child(
                 div()

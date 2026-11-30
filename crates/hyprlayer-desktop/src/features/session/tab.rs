@@ -107,12 +107,17 @@ impl TabKind for SessionTabs {
         })
     }
 
-    fn shown(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
-        let composer = SessionTab::of(view)
-            .and_then(|tab| Some(tab.read(cx).view.as_ref()?.read(cx).composer.clone()));
-        if let Some(composer) = composer {
-            composer.update(cx, |c, cx| c.focus(window, cx));
-        }
+    /// Before the model is built the shell keeps focus; `build` focuses the composer after.
+    fn focus(&self, view: &AnyView, window: &mut Window, cx: &mut App) -> bool {
+        let Some(composer) = SessionTab::of(view)
+            .and_then(|tab| Some(tab.read(cx).view.as_ref()?.read(cx).composer.clone()))
+        else {
+            return false;
+        };
+        window.defer(cx, move |window, cx| {
+            composer.update(cx, |c, cx| c.focus(window, cx))
+        });
+        true
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {

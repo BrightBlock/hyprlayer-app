@@ -166,6 +166,15 @@ impl Shell {
         self.cx.run_until_parked();
     }
 
+    /// Closes every tab but the first of `kind`, each by selecting it and pressing `tab.close`;
+    /// whether every press was handled.
+    pub fn close_tabs_but(&mut self, kind: &str) -> bool {
+        let others = tabs_but(&self.dump(), kind);
+        others
+            .iter()
+            .all(|tab| self.click(tab) && self.chord("tab.close").1)
+    }
+
     pub fn nav<R>(
         &mut self,
         f: impl FnOnce(&mut Navigation, &mut Window, &mut Context<Navigation>) -> R,
@@ -220,6 +229,26 @@ pub fn panes(dump: &Value) -> Vec<(u64, Vec<String>, Option<u64>)> {
             )
         })
         .collect()
+}
+
+/// The shown workstream's `tab:<pane>:<id>` controls, but the first tab of `kind`.
+fn tabs_but(dump: &Value, kind: &str) -> Vec<String> {
+    let mut kept = false;
+    let mut others = Vec::new();
+    for pane in dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        for tab in pane["tabs"].as_array().into_iter().flatten() {
+            if !kept && tab["kind"] == kind {
+                kept = true;
+            } else {
+                others.push(format!("tab:{}:{}", pane["id"], tab["id"]));
+            }
+        }
+    }
+    others
 }
 
 pub fn active_title(dump: &Value) -> Option<String> {

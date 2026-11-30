@@ -2,8 +2,8 @@
 //! while the first connect fails, and the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
-    div, App, AppContext as _, Context, Entity, Focusable as _, Hsla, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
@@ -22,6 +22,7 @@ use crate::events::Topic;
 use crate::features::session::drafts::Drafts;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
+use crate::features::terminal;
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::omarchy;
@@ -109,6 +110,14 @@ impl Desktop {
             &io,
             cx,
         );
+        let services = crate::services::Services {
+            connection: connection.clone(),
+            io: io.clone(),
+            workstreams: workstreams.clone(),
+            sessions: sessions.clone(),
+        };
+        crate::features::plan::register(services.clone(), cx);
+        crate::features::goals::register(services, cx);
         let navigation = cx.new(|cx| {
             let (c, p, w, s) = (
                 connection.clone(),
@@ -128,6 +137,7 @@ impl Desktop {
             navigation.downgrade(),
         );
         kinds::register(SESSION, tabs, cx);
+        terminal::register(connection.clone(), io.clone(), cx);
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -139,11 +149,6 @@ impl Desktop {
                     this.appearance = appearance;
                     this.restyle(cx);
                 }
-            }),
-            // A hidden tab keeps its focused element alive but unrendered, which no chord reaches.
-            cx.on_focus_lost(window, |this, window, cx| {
-                let shell = this.navigation.read(cx).focus_handle(cx);
-                shell.focus(window, cx);
             }),
             // The user coming back is the strongest signal a retry is worth making (`reconnect.ts`).
             cx.observe_window_activation(window, |this, window, cx| {
@@ -236,8 +241,7 @@ impl Desktop {
     /// The session tab shown in the focused pane.
     pub fn session_tab(&self, cx: &App) -> Option<Entity<SessionTab>> {
         let nav = self.navigation.read(cx);
-        let (_, view) = nav.active_view().filter(|(spec, _)| spec.kind == SESSION)?;
-        SessionTab::of(view)
+        SessionTab::of(&nav.active_view()?)
     }
 
     /// What the drive bridge's `state` op returns. A list is `null` unless it was read on the

@@ -1,7 +1,9 @@
 //! Buttons recede into their surface (bordered, panel-2 on hover); only a committing action is
 //! filled, and a destructive one is red (ADR-0006 "Icon buttons", the subtle-chrome rule).
 
-use gpui::{div, px, App, Div, ElementId, InteractiveElement, ParentElement, Stateful, Styled};
+use gpui::{
+    div, px, App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful, Styled,
+};
 
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
@@ -16,7 +18,7 @@ pub enum Variant {
 /// A positioned 28px button; the caller adds `on_click`.
 pub fn button(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     variant: Variant,
     cx: &App,
 ) -> Stateful<Div> {
@@ -34,7 +36,7 @@ pub fn button(
         .rounded(px(3.0))
         .typed(Type::Ui)
         .cursor_pointer()
-        .child(label);
+        .child(label.into());
     match variant {
         Variant::Subtle => base
             .border_1()
