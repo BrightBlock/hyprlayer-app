@@ -192,9 +192,9 @@ drive '{"op":"state"}' '{"op":"ids"}'
 
 ### Windows (`nexus-win`)
 
-The scripts are in `windows/`, taken from the G5 and G10 runs that passed. These are rules, not tips. A run that can't keep one stops.
+The scripts are in `windows/`, from the G5 and G10 runs that passed. `drive.ps1`, `rf.ps1`, `af.ps1` and `procs.ps1` are as they ran. The others are parameterised, and `hlwin.cs` adds the env guard. These are rules, not tips. A run that can't keep one stops.
 
-1. **Never start claude, codex or a server on the user's real profile.** Every process you start gets `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, the three `HYPRLAYER_APP_*_DIR` and `CLAUDE_CONFIG_DIR` inside the run dir. `hlwin.exe start` sets them and refuses a start whose env leaves it. Moving only `HOME`, `USERPROFILE` and `CLAUDE_CONFIG_DIR` left claude's MCP log cache in the real `%LOCALAPPDATA%\claude-cli-nodejs`.
+1. **Never start claude, codex or a server on the user's real profile.** Every process you start in the session gets `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, the three `HYPRLAYER_APP_*_DIR` and `CLAUDE_CONFIG_DIR` inside the run dir. `hlwin.exe start` sets them and refuses a start whose env leaves it. `e2e.ps1` moves the home and temp variables, and the harness sandboxes the servers it starts. Moving only `HOME`, `USERPROFILE` and `CLAUDE_CONFIG_DIR` left claude's MCP log cache in the real `%LOCALAPPDATA%\claude-cli-nodejs`.
 2. **Never open a console window in the user's session.** Start in-session processes only through `hlwin.exe`, a winexe that starts children with `CreateNoWindow`. A task whose action is `powershell` or `cmd` flashes Windows Terminal, even with `-WindowStyle Hidden`; one flashed over a game. The client's own window is the only window a run opens.
 3. **Over SSH, run a binary directly or `powershell -NoProfile -ExecutionPolicy Bypass -File`; never `-Command`.** A nested `pwsh -Command` expanded the paths in the outer shell and started claude on the real profile. Read and append files with `rf.ps1` and `af.ps1`.
 4. **Run only while the user is idle, measured in their session.** `idle_ok` takes six `GetLastInputInfo` samples through the task and stops unless each is at least 2 min, with explorer in the foreground. An SSH-side check reads uptime, not input, and passed while the user was playing. Gate before anything starts, and before keep-awake, whose mouse nudges reset input idle.
@@ -225,13 +225,13 @@ docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v "$PWD/target/win-liv
   -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server --bin hyprlayer-native --bin hyprlayer-server \
   && cp /target/x86_64-pc-windows-msvc/release/hyprlayer-native.exe /target/x86_64-pc-windows-msvc/release/hyprlayer-server.exe /out/'
 ```
-Then start the server and the client in the session. Each `wrun start` prints a `pid` line to keep for cleanup:
+Then start the server and the client in the session. Each `wrun start` writes a `pid` line to keep for cleanup:
 ```bash
 scp -q target/win-live/hyprlayer-*.exe nexus-win:$N/
 printf '{"worktreeRoot":"C:/Users/jon/%s/run/wt","reposRoot":"C:/Users/jon/%s/run/repos"}' $N $N > $W/settings.json
 scp -q $W/settings.json nexus-win:$N/run/srv/config/
-wrun start "$B\\hyprlayer-server.exe" serve | tee $EV/server-start.txt
-wrun start "$B\\hyprlayer-native.exe" "--identifier ai.brightblock.hyprlayer.verify-<ts> --profile-dir $R\\client --attach $R\\srv\\data" | tee $EV/client-start.txt
+wrun start "$B\\hyprlayer-server.exe" serve > $EV/server-start.txt || exit 1
+wrun start "$B\\hyprlayer-native.exe" "--identifier ai.brightblock.hyprlayer.verify-<ts> --profile-dir $R\\client --attach $R\\srv\\data" > $EV/client-start.txt || exit 1
 ```
 - Extra env goes in `KEY=VALUE` arguments after the args. A shell command runs as `wrun start 'C:\Windows\System32\cmd.exe' '/c "… > out.txt"'`, still windowless (G10's `live_fixture`).
 - The server writes no `.server-socket` on Windows. Its pipe is `\\.\pipe\hyprlayer-<hash>`, named by the `listening on` line in `run\srv\logs\hyprlayer-server.<date>.log`. The hash is the first 12 hex digits of 64-bit FNV-1a over `\\?\` plus the data dir's full path. `--attach` derives it on its own. Check that the same log's `config …` line points inside `run`.
@@ -252,6 +252,7 @@ ps1 .claude/skills/verify-hyprlayer/windows/procs.ps1 > $EV/processes-after.txt
 ps1 .claude/skills/verify-hyprlayer/windows/scan.ps1 -Since $(cat $EV/since.txt) -Out "$B\\scan.txt"
 ssh nexus-win "powershell -NoProfile -ExecutionPolicy Bypass -File $B\\rf.ps1 -Path $B\\scan.txt" > $EV/scan.txt
 ssh nexus-win "schtasks /Delete /TN $N /F & rmdir /s /q $B"
+ssh nexus-win "schtasks /Query /TN $N" || ssh nexus-win "dir $B" || echo clean   # both must fail
 ```
 - `processes-after.txt` must list the same user pids as before, and no `hlwin` or `hyprlayer` process of yours. It must show no `hl-native-*` pipe, and no `hyprlayer-*` pipe except the user's.
 - `scan.txt` covers `.claude`, `.claude.json`, `.codex`, `thoughts`, `%APPDATA%\hyprlayer`, `%LOCALAPPDATA%\claude-cli-nodejs` and new `%TEMP%` entries. Account for every hit: codex's `models_cache.json` and the user's own server fetching its repos are known.
