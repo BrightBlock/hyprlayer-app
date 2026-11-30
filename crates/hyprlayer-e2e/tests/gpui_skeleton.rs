@@ -15,6 +15,7 @@ use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::drive;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::shell;
+use hyprlayer_e2e::desktop::settle;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 use hyprlayer_server::socket;
@@ -160,12 +161,13 @@ fn gpui_skeleton() {
         data: desktop_dir.join("data"),
         log: desktop_dir.join("logs"),
     };
-    let config = Config::new(
+    let mut config = Config::new(
         "ai.brightblock.hyprlayer.e2e".into(),
         paths,
         Some(Target::LocalProfile(proxy_dir)),
     )
     .expect("prepare the desktop's profile");
+    settle(&mut config);
 
     let mut cx = TestAppContext::single();
     // The io thread wakes foreground tasks, which the test scheduler allows only once parking is.

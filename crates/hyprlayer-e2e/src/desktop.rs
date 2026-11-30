@@ -24,6 +24,9 @@ use serde_json::Value;
 
 use crate::Sandbox;
 
+/// The desktop's tour store, in its config dir.
+pub const TOUR_FILE: &str = "native-tour.json";
+
 /// Forwards each desktop connection to the server's socket, so the desktop resolves the
 /// sandbox's server from a profile dir of its own on every platform.
 fn proxy(io: &Io, profile: &Path, upstream: PathBuf) {
@@ -47,35 +50,85 @@ pub struct Shell {
     pub cx: TestAppContext,
     pub window: WindowHandle<Root>,
     pub desktop: Entity<Desktop>,
+    pub config_dir: PathBuf,
+    io: Io,
+    proxy_dir: PathBuf,
+    gate: bool,
 }
 
 pub fn mac() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Every tour seen through a version far ahead, so no scenario but the tour's own meets it.
+const SETTLED_TOUR: &str = r#"{"lastSeenVersion":"999.0.0","seen":[],"firstRun":{"status":"done","stepIds":[],"index":0},"whatsNew":{"status":"done","stepIds":[],"index":0},"projectPath":null}"#;
+
+/// A profile for a scenario about something else: its tour settled and setup's gate off.
+pub fn settle(config: &mut Config) {
+    config.setup_gate = false;
+    std::fs::write(config.paths.config.join(TOUR_FILE), SETTLED_TOUR).expect("settle the tour");
+}
+
 impl Shell {
+    /// A profile whose tour is settled, with setup's gate off.
     pub fn open(io: &Io, sandbox: &Sandbox) -> Self {
+        Self::launch(io, sandbox, false, true)
+    }
+
+    /// A first launch: no tour file, and setup opens on a missing CLI config.
+    pub fn open_fresh(io: &Io, sandbox: &Sandbox) -> Self {
+        Self::launch(io, sandbox, true, false)
+    }
+
+    fn launch(io: &Io, sandbox: &Sandbox, gate: bool, tour: bool) -> Self {
         let proxy_dir = sandbox.root.join("proxy");
         proxy(io, &proxy_dir, sandbox.socket());
-        let dir = sandbox.root.join("desktop");
+        Self::start(io, sandbox.root.join("desktop"), proxy_dir, gate, tour)
+    }
+
+    /// Quits and launches again on the same profile, as a relaunch would.
+    pub fn reopen(self) -> Self {
+        self.reopen_after(|_| {})
+    }
+
+    /// `reopen`, with `between` run on the config dir while no client is up.
+    pub fn reopen_after(self, between: impl FnOnce(&Path)) -> Self {
+        let (io, proxy_dir, gate) = (self.io.clone(), self.proxy_dir.clone(), self.gate);
+        let dir = self
+            .config_dir
+            .parent()
+            .expect("the desktop dir")
+            .to_path_buf();
+        self.quit();
+        between(&dir.join("config"));
+        Self::start(&io, dir, proxy_dir, gate, false)
+    }
+
+    /// `tour` writes the settled tour file first.
+    fn start(io: &Io, dir: PathBuf, proxy_dir: PathBuf, gate: bool, tour: bool) -> Self {
         let paths = AppPaths {
             config: dir.join("config"),
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let config = Config::new(
+        let mut config = Config::new(
             "ai.brightblock.hyprlayer.e2e".into(),
             paths,
-            Some(Target::LocalProfile(proxy_dir)),
+            Some(Target::LocalProfile(proxy_dir.clone())),
         )
         .expect("prepare the desktop's profile");
+        if tour {
+            settle(&mut config);
+        }
+        config.setup_gate = gate;
+        let config_dir = config.paths.config.clone();
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);
         let mut desktop = None;
-        let io = io.clone();
+        let shared = io.clone();
         let window = cx.add_window(|window, cx| {
-            let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+            let view = cx.new(|cx| Desktop::new(config, shared, window, cx));
             desktop = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -84,7 +137,15 @@ impl Shell {
             cx,
             window,
             desktop,
+            config_dir,
+            io: io.clone(),
+            proxy_dir,
+            gate,
         }
+    }
+
+    pub fn tour_file(&self) -> PathBuf {
+        self.config_dir.join(TOUR_FILE)
     }
 
     pub fn dump(&mut self) -> Value {
