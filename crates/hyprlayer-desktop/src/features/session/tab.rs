@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window,
+    div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use serde_json::Value;
@@ -85,6 +85,8 @@ pub struct SessionTab {
     shared: Rc<Shared>,
     key: Option<String>,
     fallback: AnyView,
+    /// A click inside the tab lands here, so it stays in the `Session` key context.
+    focus: FocusHandle,
     model: Option<Entity<SessionModel>>,
     pub view: Option<Entity<SessionView>>,
     _sessions: Subscription,
@@ -106,6 +108,7 @@ impl SessionTab {
             shared,
             key,
             fallback,
+            focus: cx.focus_handle(),
             model: None,
             view: None,
             _sessions: sessions,
@@ -231,6 +234,7 @@ impl Render for SessionTab {
         };
         div()
             .key_context(When::Session.context())
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .when(busy, |el| el.on_action(cx.listener(Self::stop)))

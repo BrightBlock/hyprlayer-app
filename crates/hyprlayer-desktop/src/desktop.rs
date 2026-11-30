@@ -2,8 +2,8 @@
 //! while the first connect fails, and the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
-    div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Task, Window,
+    div, App, AppContext as _, Context, Entity, Focusable as _, Hsla, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
@@ -138,6 +138,11 @@ impl Desktop {
                     this.appearance = appearance;
                     this.restyle(cx);
                 }
+            }),
+            // A hidden tab keeps its focused element alive but unrendered, which no chord reaches.
+            cx.on_focus_lost(window, |this, window, cx| {
+                let shell = this.navigation.read(cx).focus_handle(cx);
+                shell.focus(window, cx);
             }),
             // The user coming back is the strongest signal a retry is worth making (`reconnect.ts`).
             cx.observe_window_activation(window, |this, window, cx| {
