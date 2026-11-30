@@ -929,23 +929,32 @@ impl Composer {
 
     fn popup(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let t = tokens(cx);
-        let row = |id: String, key: Key, label: &'static str, tone: Hsla| {
+        // `OptionMenuList`: the current option is ink with a check, not a highlight.
+        let row = |id: String, key: Key, label: &'static str, tone: Hsla, current: bool| {
             tracked(
                 id.clone(),
                 div()
                     .id(SharedString::from(id))
                     .relative()
+                    .h(px(30.))
+                    .rounded(px(4.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(4.))
                     .cursor_pointer()
-                    .text_color(t.ink_dim)
+                    .text_color(if current { t.ink } else { t.ink_dim })
                     .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
                     .child(div().text_color(tone).child(icon(key, Size::Sm)))
-                    .child(label),
+                    .child(label)
+                    .when(current, |el| {
+                        el.child(
+                            div()
+                                .ml_auto()
+                                .text_color(t.ink)
+                                .child(icon(Key::Check, Size::Sm)),
+                        )
+                    }),
             )
         };
         let rows: Vec<gpui::AnyElement> = match self.open {
@@ -958,8 +967,8 @@ impl Composer {
                         mode_icon(stage),
                         stage_label(stage),
                         mode_tone(stage, &t).1,
+                        stage == self.stage,
                     )
-                    .when(stage == self.stage, |el| el.bg(t.edge.opacity(0.4)))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.pick_mode(stage, window, cx)),
                     )
@@ -976,7 +985,7 @@ impl Composer {
                     "composer:attach:{}",
                     if images { "screenshots" } else { "files" }
                 );
-                row(id, key, label, t.ink_dim)
+                row(id, key, label, t.ink_dim, false)
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_files(images, cx)))
                     .into_any_element()
             })
@@ -997,7 +1006,7 @@ impl Composer {
             .children(rows);
         Some(
             match self.open {
-                Popup::Mode => panel.left_0(),
+                Popup::Mode => panel.left(px(4.)),
                 _ => panel.right_0(),
             }
             .into_any_element(),
