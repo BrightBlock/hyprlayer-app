@@ -1,5 +1,6 @@
 //! An idle GPUI window on a project page draws no frames and keeps its bounds, and a drive
-//! bridge read of a covered window repaints it without resizing it: a one-pixel `resize` to force
+//! bridge read of a window that draws no frames on its own (covered, or visible behind a Wayland
+//! lock screen) repaints it once without resizing it: a one-pixel `resize` to force
 //! a frame made the user's window oscillate. Needs `--features gpui`.
 
 use std::time::Duration;
@@ -75,10 +76,28 @@ fn gpui_idle() {
     );
     let drawn = renders(&second) - renders(&first);
     j.guard(
-        "reads draw nothing",
-        drawn == 0,
+        "a read draws one frame",
+        drawn == 1,
         json!({ "renders": drawn }),
     );
+
+    j.step("the compositor stops presenting a visible window and the user moves to the Library");
+    // As behind the Hyprland locker: visible, yet no frame comes to draw the dirty window.
+    let (stale, read) = shell.ask_after_chord("nav.library", json!({ "op": "state" }));
+    let drawn = renders(&read) - renders(&stale);
+    j.guard(
+        "a read paints it once and sees the Library",
+        read["visible"] == json!(true) && drawn == 1 && !painted(&read, &card),
+        json!({ "visible": read["visible"], "renders": drawn, "stale": painted(&read, &card) }),
+    );
+    j.guard(
+        "the window does not resize",
+        shell.bounds() == start,
+        json!({ "moved": shell.bounds() != start }),
+    );
+    shell.chord("nav.back");
+    let (back, _) = shell.wait(SETTLE, |d| painted(d, &card));
+    assert!(back, "the project page paints again");
 
     j.step("the window is covered and the user moves to the Library");
     shell.set_visible(false);

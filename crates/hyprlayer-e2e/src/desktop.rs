@@ -113,15 +113,7 @@ impl Shell {
 
     /// A keystroke in GPUI's syntax; whether a binding handled it.
     pub fn key(&mut self, keystroke: &str) -> bool {
-        let key = Keystroke::parse_with_os(
-            keystroke,
-            if mac() {
-                gpui::OperatingSystem::Mac
-            } else {
-                gpui::OperatingSystem::Linux
-            },
-        )
-        .expect("a keystroke");
+        let key = parse(keystroke);
         let handled = self
             .cx
             .update_window(self.window.into(), |_, window, cx| {
@@ -134,12 +126,7 @@ impl Shell {
 
     /// A `commands.ts` command's default chord on this platform.
     pub fn chord(&mut self, id: &str) -> (String, bool) {
-        let cmd = keymap::command(id).expect("a command id");
-        let chord = keymap::chords(cmd, mac())
-            .first()
-            .copied()
-            .expect("a default chord");
-        let keystroke = keymap::keystroke(chord, mac());
+        let keystroke = default_chord(id);
         let handled = self.key(&keystroke);
         (keystroke, handled)
     }
@@ -201,6 +188,23 @@ impl Shell {
         let (window, desktop) = (self.window.into(), self.desktop.clone());
         self.cx
             .update(|cx| drive::ask(&request, window, &desktop, cx))
+    }
+
+    /// A chord and a bridge op in one update, since test mode draws dirty windows only when the
+    /// outermost update returns; the dump just before the op, and its answer.
+    pub fn ask_after_chord(&mut self, id: &str, request: Value) -> (Value, Value) {
+        let key = parse(&default_chord(id));
+        let (window, desktop): (gpui::AnyWindowHandle, _) =
+            (self.window.into(), self.desktop.clone());
+        let read = self.cx.update(|cx| {
+            window
+                .update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))
+                .expect("the window is open");
+            let before = desktop.read(cx).dump(cx);
+            (before, drive::ask(&request, window, &desktop, cx))
+        });
+        self.cx.run_until_parked();
+        read
     }
 
     pub fn set_visible(&mut self, visible: bool) {
@@ -287,4 +291,23 @@ pub fn active_title(dump: &Value) -> Option<String> {
         .find(|t| t["id"].as_u64() == Some(active))?["title"]
         .as_str()
         .map(str::to_string)
+}
+
+fn parse(keystroke: &str) -> Keystroke {
+    let os = if mac() {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    Keystroke::parse_with_os(keystroke, os).expect("a keystroke")
+}
+
+/// A `commands.ts` command's default chord on this platform, as a GPUI keystroke.
+fn default_chord(id: &str) -> String {
+    let cmd = keymap::command(id).expect("a command id");
+    let chord = keymap::chords(cmd, mac())
+        .first()
+        .copied()
+        .expect("a default chord");
+    keymap::keystroke(chord, mac())
 }
