@@ -44,7 +44,8 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// `--stub-trust-again` shows it once more after the first "Yes", back on "No", as a live run did.
 /// Without `--stub-tui` it paints claude's empty input box at launch and after each line, a
 /// permission or question prompt after `ask` or `question` (a lone Esc cancels it with no hook, as
-/// claude 2.1.332 does), the `/model` picker after `picker`, and
+/// claude 2.1.332 does; ↑/↓ move its highlight, and Enter logs `yes` and runs `approve`, logs `no`,
+/// or logs `pick <n>` and runs `answer`), the `/model` picker after `picker`, and
 /// nothing after `tools`. The statusLine
 /// `--settings` names runs on `status` (its stdout to `statusline.out`, its exit to
 /// `statusline.log`), on shift+tab (`ESC [ Z`: the next mode of the manual → accept edits → plan →
@@ -256,27 +257,55 @@ if [ -z "$tui" ]; then
   stty -icanon min 1 time 0
   box
   hook SessionStart "$(ev SessionStart ',"source":"startup"')"
-  open=""; nl=$(printf '\nx'); nl=${nl%x}
+  open=""; sel=1; nl=$(printf '\nx'); nl=${nl%x}
+  # The open prompt with `sel` highlighted.
+  prompt() {
+    a="  "; b="  "
+    if [ "$sel" = 1 ]; then a="\342\235\257 "; else b="\342\235\257 "; fi
+    case "$open" in
+      ask) printf "\033[2J\033[H Bash command\n   rm -rf build\n\n Do you want to proceed?\n $a""1. Yes\n $b""2. No\n\n Esc to cancel \302\267 Tab to amend\n" ;;
+      question) printf "\033[2J\033[H Which one?\n $a""1. This\n $b""2. That\n\n Enter to select \302\267 Esc to cancel\n" ;;
+    esac
+  }
   while :; do
     if [ -n "$open" ]; then
       # Byte by byte, so a lone Esc cancels the prompt as claude's does: no hook, just the box.
       c=$(dd bs=1 count=1 2>/dev/null; printf x); c=${c%x}
       [ -n "$c" ] || exit 0
-      open=""
-      if [ "$c" = "$esc" ]; then box; continue; fi
-      line=""
-      [ "$c" = "$nl" ] || { IFS= read -r line || exit 0; line="$c$line"; }
+      if [ "$c" = "$esc" ]; then
+        # An arrow's bytes follow at once; a lone Esc has none within 0.1 s.
+        stty min 0 time 1; seq=$(dd bs=1 count=2 2>/dev/null); stty min 1 time 0
+        case "$seq" in
+          "") open=""; box ;;
+          "[A") sel=1; prompt ;;
+          "[B") sel=2; prompt ;;
+        esac
+        continue
+      fi
+      if [ "$c" = "$nl" ]; then
+        # Enter answers the highlighted option: yes runs the tool, no leaves it unrun with no hook.
+        case "$open:$sel" in
+          ask:1) printf 'yes\n' >> "$dir/stdin.log"; run_line approve ;;
+          ask:2) printf 'no\n' >> "$dir/stdin.log" ;;
+          question:*) printf 'pick %s\n' "$sel" >> "$dir/stdin.log"; run_line answer ;;
+        esac
+        open=""; box; continue
+      fi
+      was="$open"; open=""
+      IFS= read -r line || exit 0
+      line="$c$line"
     else
+      was=""
       IFS= read -r line || exit 0
     fi
     printf '%s\n' "$line" >> "$dir/stdin.log"
     run_line "$line"
     case "$line" in
-      ask) open=1; printf '\033[2J\033[H Bash command\n   rm -rf build\n\n Do you want to proceed?\n \342\235\257 1. Yes\n   2. No\n\n Esc to cancel \302\267 Tab to amend\n' ;;
-      question|question-ask) open=1; printf '\033[2J\033[H Which one?\n \342\235\257 1. This\n   2. That\n\n Enter to select \302\267 Esc to cancel\n' ;;
+      ask) open=ask; sel=1; prompt ;;
+      question|question-ask) open=question; sel=1; prompt ;;
       picker) printf '\033[2J\033[H   Select model\n   \342\235\257 1.  Default (recommended)   Sonnet 5.5\n\n   Enter to set as default \302\267 s to use this session only \302\267 Esc to cancel\n' ;;
       tools) ;;
-      ran) open=1 ;;
+      ran) open="${was:-ask}" ;;
       *) box ;;
     esac
   done
