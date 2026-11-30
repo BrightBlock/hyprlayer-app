@@ -134,6 +134,10 @@ impl Connection {
         self.client.as_ref().map(|_| self.generation)
     }
 
+    pub fn terminal_theme(&self) -> TerminalTheme {
+        self.terminal
+    }
+
     pub fn target(&self) -> &Target {
         &self.config.target
     }

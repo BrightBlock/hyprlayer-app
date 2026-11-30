@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::terminal;
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::omarchy;
@@ -119,6 +120,7 @@ impl Desktop {
             );
             Navigation::new(c, io.clone(), p, w, s, &config_dir, cx)
         });
+        terminal::register(connection.clone(), io.clone(), cx);
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),

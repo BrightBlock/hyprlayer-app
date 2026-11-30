@@ -121,6 +121,8 @@ pub struct Navigation {
     store: ClientState,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
+    /// The focused pane's shown tab, which holds keyboard focus.
+    shown: Option<(String, u32)>,
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     pub sessions_open: bool,
@@ -217,6 +219,7 @@ impl Navigation {
             pending_stage: None,
             stage_write: None,
             focus: cx.focus_handle(),
+            shown: None,
             _tick: None,
             _subscriptions: subscriptions,
         }
@@ -430,6 +433,52 @@ impl Navigation {
         });
         self.save();
         cx.notify();
+    }
+
+    /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.
+    pub fn open_tab(
+        &mut self,
+        workstream: &str,
+        spec: TabSpec,
+        cx: &mut Context<Self>,
+    ) -> Option<u32> {
+        let project = self.workstream(workstream, cx)?.item.project_path;
+        let tab = self.tabs(workstream).append(spec);
+        self.go(Route::workstream(&project, workstream), cx);
+        self.save();
+        cx.notify();
+        Some(tab)
+    }
+
+    /// The shown workstream's focused tab's view, once it has rendered.
+    pub fn active_view(&self) -> Option<AnyView> {
+        let (workstream, tabs) = self.current_tabs()?;
+        let tab = tabs.active_tab()?;
+        self.views.get(&(workstream.to_string(), tab.id)).cloned()
+    }
+
+    /// Moves keyboard focus to the focused pane's shown tab when it changes, or to the shell, since
+    /// a hidden view keeps focus otherwise.
+    pub fn follow_focus(
+        &mut self,
+        workstream: &str,
+        tab: Option<&crate::tabs::tree::Tab>,
+        view: Option<&AnyView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = tab.map(|tab| (workstream.to_string(), tab.id));
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        let took = tab.zip(view).is_some_and(|(tab, view)| {
+            kinds::get(&tab.spec.kind, cx).is_some_and(|kind| kind.focus(view, window, cx))
+        });
+        if !took {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
     }
 
     fn apply_tab_changes(&mut self, cx: &mut Context<Self>) {
@@ -774,6 +823,9 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_tab_changes(cx);
+        if self.route.item().is_none() {
+            self.shown = None;
+        }
         if window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
@@ -872,6 +924,17 @@ impl Render for Navigation {
                         this.tab_command(cx, |t| t.select_last())
                     }))
                     .on_action(cx.listener(Self::on_cycle_stage))
+                    .on_action(cx.listener(Self::on_terminal_open))
+                    .on_action(cx.listener(Self::on_scripts_run))
+                    .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
+                        this.on_terminal_zoom(Some(1.0), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomOut, _, cx| {
+                        this.on_terminal_zoom(Some(-1.0), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomReset, _, cx| {
+                        this.on_terminal_zoom(None, cx)
+                    }))
             })
             .child(
                 div()

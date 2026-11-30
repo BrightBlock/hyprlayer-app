@@ -1271,6 +1271,27 @@ impl Terminal {
         self.max_scrollback
     }
 
+    /// Keeps at least `lines` rows of history at any width, in place of the byte cap.
+    pub fn set_scrollback_lines(&mut self, lines: usize) -> Result<(), Error> {
+        // SAFETY: valid handle and value pointer; a null value removes the byte limit.
+        unsafe {
+            ffi::ghostty_terminal_set(
+                self.raw,
+                ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
+                (&lines as *const usize).cast(),
+            )
+            .into_result()?;
+            ffi::ghostty_terminal_set(
+                self.raw,
+                ffi::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
+                ptr::null(),
+            )
+            .into_result()?;
+        }
+        self.max_scrollback = usize::MAX;
+        Ok(())
+    }
+
     pub fn scrollbar(&self) -> Result<TerminalScrollbar, Error> {
         let mut out = ffi::GhosttyTerminalScrollbar::default();
         unsafe {

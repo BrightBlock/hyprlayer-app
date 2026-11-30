@@ -35,6 +35,12 @@ pub trait TabKind: 'static {
     /// ends the session and marks it archived. `tab.close` ends it outright.
     fn close(&self, _place: &TabPlace, _view: &AnyView, _archived: bool, _cx: &mut App) {}
 
+    /// It became the focused pane's shown tab; whether its view took keyboard focus, which the
+    /// shell keeps otherwise. Runs while `Navigation` renders.
+    fn focus(&self, _view: &AnyView, _window: &mut Window, _cx: &mut App) -> bool {
+        false
+    }
+
     /// The tab's slice of the drive bridge's `state`.
     fn dump(&self, _view: &AnyView, _cx: &App) -> Value {
         Value::Null
