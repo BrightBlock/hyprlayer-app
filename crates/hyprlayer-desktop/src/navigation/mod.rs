@@ -127,6 +127,8 @@ pub struct Navigation {
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
     focus: FocusHandle,
+    /// The focused pane's active tab as last rendered, so `TabKind::shown` fires once per change.
+    shown: Option<(String, u32)>,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -213,6 +215,7 @@ impl Navigation {
             pending_stage: None,
             stage_write: None,
             focus: cx.focus_handle(),
+            shown: None,
             _tick: None,
             _subscriptions: subscriptions,
         }
@@ -451,6 +454,23 @@ impl Navigation {
         self.save();
     }
 
+    /// Tells the focused pane's active tab it is shown again, after the frame that built it.
+    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown =
+            (self.current_tabs()).and_then(|(ws, t)| Some((ws.to_string(), t.active_tab()?.id)));
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        let Some((spec, view)) = self.active_view() else {
+            return;
+        };
+        let (kind, view) = (kinds::get(&spec.kind, cx), view.clone());
+        if let Some(kind) = kind {
+            window.defer(cx, move |window, cx| kind.shown(&view, window, cx));
+        }
+    }
+
     pub fn tab_view(
         &mut self,
         workstream: &str,
@@ -587,15 +607,31 @@ impl Navigation {
         });
     }
 
-    fn on_archive_tab(&mut self, _: &TabArchive, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_archive_tab(&mut self, _: &TabArchive, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .current_tabs()
+            .and_then(|(_, t)| t.active_tab())
+            .cloned()
+        else {
+            return;
+        };
+        let working = self.active_view().is_some_and(|(spec, view)| {
+            kinds::get(&spec.kind, cx).is_some_and(|kind| kind.working(view, cx))
+        });
+        if working {
+            self.stop_agent_dialog(tab.id, tab.spec.title, window, cx);
+        } else {
+            self.archive_tab(tab.id, cx);
+        }
+    }
+
+    pub fn archive_tab(&mut self, id: u32, cx: &mut Context<Self>) {
         self.with_tabs(cx, |t, closed| {
-            let Some(id) = t.active_tab().map(|tab| tab.id) else {
+            let Some(tab) = t.tabs.iter().find(|tab| tab.id == id) else {
                 return false;
             };
             // Viewer and terminal tabs close; only agent tabs are kept to reopen.
-            let agent = t
-                .active_tab()
-                .is_some_and(|tab| tab.spec.kind == crate::tabs::tree::SESSION);
+            let agent = tab.spec.kind == crate::tabs::tree::SESSION;
             let taken = if agent { t.archive(id) } else { t.close(id) };
             closed.extend(taken.clone());
             taken.is_some()
@@ -771,6 +807,7 @@ impl Render for Navigation {
         }
         let t = tokens(cx);
         let page = self.render_page(window, cx).into_any_element();
+        self.show_active(window, cx);
         let overlay = match &self.overlay {
             Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::Archive(p)) => Some(p.clone().into_any_element()),

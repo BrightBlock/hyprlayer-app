@@ -35,6 +35,14 @@ pub trait TabKind: 'static {
     /// ends the session and marks it archived. `tab.close` ends it outright.
     fn close(&self, _place: &TabPlace, _view: &AnyView, _archived: bool, _cx: &mut App) {}
 
+    /// Still mid-turn, so `tab.archive` asks before it stops it (`StopAgentDialog`).
+    fn working(&self, _view: &AnyView, _cx: &App) -> bool {
+        false
+    }
+
+    /// The tab became the focused pane's active tab.
+    fn shown(&self, _view: &AnyView, _window: &mut Window, _cx: &mut App) {}
+
     /// The tab's slice of the drive bridge's `state`.
     fn dump(&self, _view: &AnyView, _cx: &App) -> Value {
         Value::Null
