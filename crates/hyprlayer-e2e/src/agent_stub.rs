@@ -858,7 +858,7 @@ pub fn lines(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// An agent's launch `HYPRLAYER_*` env, by terminal or composer session id (`GOAL_CLAUDE`'s too).
+/// An agent's launch `HYPRLAYER_*` env, by terminal or composer session id (`goal_claude`'s too).
 pub fn agent_env(sandbox: &Sandbox, id: &str) -> Vec<(String, String)> {
     let stub = launch_log(sandbox, id).join("env");
     let path = if stub.exists() {

@@ -18,6 +18,7 @@ dotnet build "$T/hlwin.csproj" -nologo -v q -o "$T/out" > "$T/build.log" 2>&1 &&
 
 step "ps1: ASCII, parse, PSScriptAnalyzer (5.1 syntax)"
 perl -ne 'if (/[^\x00-\x7F]/) { print "NON-ASCII $ARGV:$.\n"; $bad = 1 } close ARGV if eof; END { exit $bad }' "$D"/*.ps1 || fail=1
+mkdir -p "$T/psmod"
 pwsh -NoProfile -File /dev/stdin "$D" "$T" <<'PS' || fail=1
 param($D, $T)
 if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { if (-not (Test-Path "$T/psmod/PSScriptAnalyzer")) { Save-Module PSScriptAnalyzer -Path "$T/psmod" -Repository PSGallery }; $env:PSModulePath = "$T/psmod" + [IO.Path]::PathSeparator + $env:PSModulePath }

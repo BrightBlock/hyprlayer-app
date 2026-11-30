@@ -213,7 +213,7 @@ idle_ok > $EV/idle-check.txt || exit 1   # the user is active: stop
 bps1 procs.ps1 > $EV/processes-before.txt; bps1 mtimes.ps1 > $EV/mtimes-before.txt; date -u +%FT%TZ > $EV/since.txt
 ```
 
-**E2E tier.** Built on the box from a bundle of the branch. `e2e.ps1` filters PATH, because zig aborts on dirs SSH can't read (WinGet's links, Codex's `bin`). It redirects every home and temp variable into `%USERPROFILE%\<N>` and runs the cross-platform `gpui` scenarios. The checkout converts goldens to CRLF, so it compares each report with line endings normalised. It audits the user's dirs before and after.
+**E2E tier.** Built on the box from a bundle of the branch. `e2e.ps1` filters PATH, because zig aborts on dirs SSH can't read (WinGet's links, Codex's `bin`). It redirects every home and temp variable into `%USERPROFILE%\<N>` and runs the cross-platform scenarios: `-Tests` with `--features gpui`, `-CoreTests` without it. The checkout converts goldens to CRLF, so it compares each report with line endings normalised. It audits the user's dirs before and after.
 ```bash
 git bundle create $W/src.bundle <branch> && scp -q $W/src.bundle nexus-win:$N/
 ps1 .claude/skills/verify-hyprlayer/windows/e2e.ps1 -Branch <branch> | tee $EV/e2e.log   # "<t> matches golden", no "AUDIT CHANGED"
@@ -226,17 +226,19 @@ docker run --rm --platform linux/arm64 -v "$PWD":/src:ro -v "$PWD/target/win-liv
   -v hl-verify-target:/target -v hl-verify-cargo:/usr/local/cargo/registry \
   --entrypoint bash hyprlayer-builder/windows -c 'cd /src && export CARGO_TARGET_DIR=/target \
   && eval "$(cargo xwin env --target x86_64-pc-windows-msvc)" && cargo build --locked --release --target x86_64-pc-windows-msvc \
-  -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server --bin hyprlayer-native --bin hyprlayer-server \
-  && cp /target/x86_64-pc-windows-msvc/release/hyprlayer-native.exe /target/x86_64-pc-windows-msvc/release/hyprlayer-server.exe /out/'
+  -p hyprlayer-desktop --features hyprlayer-desktop/drive-bridge -p hyprlayer-server -p hyprlayer-e2e --bin hyprlayer-native --bin hyprlayer-server --bin goal_claude \
+  && cp /target/x86_64-pc-windows-msvc/release/{hyprlayer-native,hyprlayer-server,goal_claude}.exe /out/'
 ```
 Then start the server and the client in the session. Each `wrun start` writes its `env` lines and a `pid` line to keep for cleanup:
 ```bash
 scp -q target/win-live/hyprlayer-*.exe nexus-win:$N/
-printf '{"worktreeRoot":"%s/wt","reposRoot":"%s/repos"}' "${R//\\//}" "${R//\\//}" > $W/settings.json
+ssh nexus-win "mkdir $N\\bin" && scp -q target/win-live/goal_claude.exe nexus-win:$N/bin/claude.exe
+printf '{"worktreeRoot":"%s/wt","reposRoot":"%s/repos","binaryOverrides":{"claude":"%s/bin/claude.exe"}}' "${R//\\//}" "${R//\\//}" "${B//\\//}" > $W/settings.json
 scp -q $W/settings.json nexus-win:$N/run/srv/config/
 wrun start "$B\\hyprlayer-server.exe" serve > $EV/server-start.txt || exit 1
 wrun start "$B\\hyprlayer-native.exe" "--identifier ai.brightblock.hyprlayer.verify-<ts> --profile-dir $R\\client --attach $R\\srv\\data" > $EV/client-start.txt || exit 1
 ```
+- The stub claude reads its controls from, and logs to, `$B\goal-control`, the folder beside its `bin` (`crates/hyprlayer-e2e/src/goal_stub.rs` lists them). With no controls each turn bumps `counter.txt` in the session's cwd and replies `counter is <n>`.
 - Extra env goes in `KEY=VALUE` arguments after the args, and the guard checks it too. A shell command runs as `wrun start 'C:\Windows\System32\cmd.exe' '/c "… > out.txt"'`, still windowless (G10's `live_fixture`).
 - The server writes no `.server-socket` on Windows. Its pipe is `\\.\pipe\hyprlayer-<hash>`, named by the `listening on` line in `run\srv\logs\hyprlayer-server.<date>.log`. The hash is the first 12 hex digits of 64-bit FNV-1a over `\\?\` plus the data dir's full path. `--attach` derives it on its own. Check that the same log's `config …` line points inside `run`. `bps1 rf.ps1 -Path <log>` reads the log while the server holds it open.
 - `rpc <command> '<json args>'` sends one raw RPC to the run's server: `rpc.ps1` takes the pipe from that log and runs `rpc.cjs` under node. `rpc start '{"ws":"<id>","input":"…"}'` starts a claude session in the `general` stage and launches it.
