@@ -10,10 +10,10 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ghostty_vt::{ActiveScreen, FocusEvent};
 use gpui::{
     div, App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollDelta,
-    ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UTF16Selection,
-    Window,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UTF16Selection, Window,
 };
 use hyprlayer_client::terminal::FrameScreen;
 use hyprlayer_core::models::TerminalEvent;
@@ -1308,6 +1308,7 @@ impl Render for TerminalView {
                     .border_color(t.edge)
                     .bg(t.panel)
                     .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .on_click(move |_, _, cx| view.read(cx).take_size(cx))
                     .child("Use this window's size"),

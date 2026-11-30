@@ -16,6 +16,7 @@ use gpui::{
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{LeadQueueItem, LeadView, WorkstreamDoc};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
@@ -36,6 +37,7 @@ use crate::keymap::*;
 use crate::query::{fetch, Query};
 use crate::state::{ClientState, HostState};
 use crate::tabs::kinds::{self, Change, TabPlace};
+use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +116,9 @@ pub struct Navigation {
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
+    /// For a new tab's engine; no event marks a change, so each seed re-reads it.
+    pub settings: Entity<Query<(), AppSettings>>,
+    pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     /// The shown workstream's docs, for its header's plan chips.
@@ -125,7 +130,7 @@ pub struct Navigation {
     pub appearance: Appearance,
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
-    pub settings: Option<Entity<SettingsPage>>,
+    pub settings_view: Option<Entity<SettingsPage>>,
     /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
     pub settings_store: Entity<Settings>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
@@ -196,6 +201,13 @@ impl Navigation {
             &io,
             cx,
         );
+        let settings = list(
+            &[Topic::Bootstrap],
+            fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
+            &connection,
+            &io,
+            cx,
+        );
         let subscriptions = vec![
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -224,6 +236,8 @@ impl Navigation {
             sessions,
             archived,
             leads,
+            settings,
+            seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
             docs: None,
@@ -233,7 +247,7 @@ impl Navigation {
             store,
             appearance,
             omarchy: None,
-            settings: None,
+            settings_view: None,
             settings_store,
             views: HashMap::new(),
             overlay: None,
@@ -305,7 +319,7 @@ impl Navigation {
 
     fn settings_page(&mut self, cx: &mut Context<Self>) -> Entity<SettingsPage> {
         let store = &self.settings_store;
-        self.settings
+        self.settings_view
             .get_or_insert_with(|| {
                 let (nav, store) = (cx.weak_entity(), store.clone());
                 cx.new(|cx| SettingsPage::new(nav, store, cx))
@@ -473,6 +487,9 @@ impl Navigation {
     }
 
     fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
+        if let Some(running) = seed::running(&tab.spec) {
+            self.tabs(workstream).dismissed.push(running.to_string());
+        }
         let archived = self
             .state
             .tabs
@@ -508,6 +525,7 @@ impl Navigation {
             kind: crate::tabs::tree::SESSION.into(),
             key: Some(session.to_string()),
             title: title.to_string(),
+            adopted: false,
         });
         self.save();
         cx.notify();
@@ -564,6 +582,7 @@ impl Navigation {
         if changes.is_empty() {
             return;
         }
+        let engine = self.new_tab_engine(cx);
         for (place, change) in changes {
             let Some(tabs) = self.state.tabs.get_mut(&place.workstream) else {
                 continue;
@@ -582,11 +601,18 @@ impl Navigation {
                     tabs.open(spec);
                     None
                 }
+                Change::Unbind => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.key = None;
+                        tab.spec.adopted = false;
+                    }
+                    None
+                }
                 Change::Close => {
                     // `close` keeps the last tab, so a view closing itself leaves a fresh one.
                     if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {
                         let title = tabs.new_agent_title();
-                        tabs.append(TabSpec::agent(title));
+                        tabs.append(seed::agent(engine.as_deref(), title));
                     }
                     tabs.close(place.tab)
                 }
@@ -716,9 +742,10 @@ impl Navigation {
     }
 
     fn on_new_tab(&mut self, _: &TabNew, _: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
-            t.append(TabSpec::agent(title));
+            t.append(seed::agent(engine.as_deref(), title));
             true
         });
     }
@@ -766,9 +793,10 @@ impl Navigation {
     }
 
     fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
+        let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
-            t.split(dir, TabSpec::agent(title));
+            t.split(dir, seed::agent(engine.as_deref(), title));
             true
         });
     }
@@ -882,7 +910,7 @@ impl Navigation {
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
-            "settings": self.settings.as_ref().map(|p| p.read(cx).dump(cx)),
+            "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),

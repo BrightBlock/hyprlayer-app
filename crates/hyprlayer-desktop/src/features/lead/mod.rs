@@ -1,9 +1,9 @@
 //! The Lead on the board: `LeadChip`, the queue (`LeadPanel`/`LeadQueue`) and the dock's ask bar.
 
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
@@ -62,7 +62,9 @@ impl LeadAsk {
 
 impl gpui::Render for LeadAsk {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().flex_1().child(Input::new(&self.input))
+        div()
+            .flex_1()
+            .child(Input::new(&self.input).typed(Type::Body))
     }
 }
 
@@ -143,7 +145,7 @@ impl Navigation {
         if items.is_empty() {
             list = list.child(
                 div()
-                    .typed(Type::Ui)
+                    .typed(Type::Meta)
                     .text_color(t.ink_4)
                     .child("Nothing queued"),
             );
@@ -195,13 +197,13 @@ impl Navigation {
                             .flex_col()
                             .child(
                                 div()
-                                    .typed(Type::Ui)
+                                    .typed(Type::Body)
                                     .text_color(t.ink)
                                     .child(item.title.clone()),
                             )
                             .child(
                                 div()
-                                    .typed(Type::UiSm)
+                                    .typed(Type::Meta)
                                     .text_color(t.ink_dim)
                                     .line_clamp(2)
                                     .child(item.summary.clone()),
@@ -281,12 +283,18 @@ impl Navigation {
                             .gap(zpx(6.0))
                             .typed(Type::Ui)
                             .child(icon(Key::Lead, Size::Sm))
-                            .child(div().text_color(t.ink).child("Lead Engineer"))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.ink)
+                                    .child("Lead Engineer"),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .typed(Type::Meta)
                                     .text_color(t.ink_dim)
                                     .child(lead.summary.unwrap_or_else(|| "No replies yet".into())),
                             ),

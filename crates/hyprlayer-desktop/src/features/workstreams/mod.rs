@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use gpui::Focusable as _;
 use gpui::{
-    div, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::WindowExt as _;
@@ -21,7 +22,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::plan;
-use crate::features::projects::git_chip;
+use crate::features::projects::git_chip_typed;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::WsTabs;
 
@@ -37,10 +38,10 @@ const STAGES: [Stage; 5] = [
 ];
 
 fn field(input: &Entity<InputState>) -> impl IntoElement {
-    div().w_full().child(Input::new(input))
+    div().w_full().child(Input::new(input).typed(Type::Body))
 }
 
-fn footer(
+pub(crate) fn footer(
     cancel: impl Fn(&mut Window, &mut gpui::App) + 'static,
     confirm_id: &'static str,
     confirm: &'static str,
@@ -55,11 +56,16 @@ fn footer(
         .gap(zpx(8.0))
         .child(
             button("dialog-cancel", "Cancel", Variant::Subtle, cx)
+                .typed(Type::Body)
+                .font_weight(FontWeight::MEDIUM)
                 .on_click(move |_, w, cx| cancel(w, cx)),
         )
         .child(tracked(
             confirm_id,
-            button(confirm_id, confirm, variant, cx).on_click(move |_, w, cx| on_confirm(w, cx)),
+            button(confirm_id, confirm, variant, cx)
+                .typed(Type::Body)
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(move |_, w, cx| on_confirm(w, cx)),
         ))
 }
 
@@ -91,7 +97,7 @@ impl Navigation {
                 }
             };
             sized(dialog, Size::Md, window)
-                .title("New workstream")
+                .title(hyprlayer_ui::dialog::title("New workstream"))
                 .child(tracked(
                     "create-title",
                     div().relative().child(field(&input)),
@@ -168,7 +174,7 @@ impl Navigation {
                 }
             };
             sized(dialog, Size::Md, window)
-                .title("Rename workstream")
+                .title(hyprlayer_ui::dialog::title("Rename workstream"))
                 .child(field(&input))
                 .footer(footer(
                     |w, cx| w.close_dialog(cx),
@@ -215,7 +221,7 @@ impl Navigation {
                 }
             };
             sized(dialog, Size::Md, window)
-                .title(format!("Archive {title}?"))
+                .title(hyprlayer_ui::dialog::title(format!("Archive {title}?")))
                 .child(
                     div()
                         .typed(Type::Body)
@@ -319,7 +325,7 @@ impl Navigation {
                 }
             };
             sized(dialog, Size::Md, window)
-                .title("The archive script failed")
+                .title(hyprlayer_ui::dialog::title("The archive script failed"))
                 .child(div().typed(Type::Body).child(message.clone()))
                 .footer(footer(
                     |w, cx| w.close_dialog(cx),
@@ -499,9 +505,13 @@ impl Navigation {
                             .to_uppercase(),
                     ),
             )
-            .children(
-                git_chip(&view).map(|c| div().typed(Type::Meta).text_color(t.ink_dim).child(c)),
-            )
+            .children(git_chip_typed(&view).map(|(c, token)| {
+                div()
+                    .typed(token)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink_dim)
+                    .child(c)
+            }))
             .children(chips)
             .child(div().flex_1())
             .child(tracked(

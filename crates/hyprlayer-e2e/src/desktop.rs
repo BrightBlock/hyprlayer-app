@@ -66,8 +66,18 @@ impl Shell {
         proxy_name: &str,
         omarchy: Option<PathBuf>,
     ) -> Self {
+        proxy(io, &sandbox.root.join(proxy_name), sandbox.socket());
+        Self::launch(io, sandbox, proxy_name, omarchy)
+    }
+
+    /// Quits and starts the desktop again on the same profile, as a relaunch does.
+    pub fn reopen(self, io: &Io, sandbox: &Sandbox) -> Self {
+        self.quit();
+        Self::launch(io, sandbox, "proxy", None)
+    }
+
+    fn launch(io: &Io, sandbox: &Sandbox, proxy_name: &str, omarchy: Option<PathBuf>) -> Self {
         let proxy_dir = sandbox.root.join(proxy_name);
-        proxy(io, &proxy_dir, sandbox.socket());
         let dir = sandbox.root.join("desktop");
         let paths = AppPaths {
             config: dir.join("config"),

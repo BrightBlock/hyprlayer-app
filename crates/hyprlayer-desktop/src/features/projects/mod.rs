@@ -2,8 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use hyprlayer_core::repos::RepoPathStatus;
@@ -22,20 +23,24 @@ use crate::navigation::{Navigation, Route};
 const RAIL_W: f32 = 48.0;
 const PANEL_W: f32 = 268.0;
 
-/// `WorkstreamGitChip`: unreadable, then the diff, then dirty, then unpushed.
-pub fn git_chip(view: &WorkstreamView) -> Option<String> {
+/// `WorkstreamGitChip`: unreadable, then the diff, then dirty, then unpushed; only the diff is meta.
+pub fn git_chip_typed(view: &WorkstreamView) -> Option<(String, Type)> {
     let git = &view.git;
     if git.unreadable.is_some() {
-        Some("?".into())
+        Some(("?".into(), Type::Ui))
     } else if git.additions + git.deletions > 0 {
-        Some(format!("+{} -{}", git.additions, git.deletions))
+        Some((format!("+{} -{}", git.additions, git.deletions), Type::Meta))
     } else if git.dirty > 0 {
-        Some(format!("●{}", git.dirty))
+        Some((format!("●{}", git.dirty), Type::Ui))
     } else if git.unpushed > 0 {
-        Some(format!("↑{}", git.unpushed))
+        Some((format!("↑{}", git.unpushed), Type::Ui))
     } else {
         None
     }
+}
+
+pub fn git_chip(view: &WorkstreamView) -> Option<String> {
+    git_chip_typed(view).map(|(text, _)| text)
 }
 
 /// The project's views in `listAllWorkstreams` order, children under their parent, depth-first.
@@ -116,10 +121,11 @@ fn count(t: Tokens, n: usize) -> impl IntoElement {
         .child(n.to_string())
 }
 
-fn chip(t: Tokens, text: String, color: Hsla) -> impl IntoElement {
+fn chip(t: Tokens, (text, token): (String, Type), color: Hsla) -> impl IntoElement {
     div()
         .flex_none()
-        .typed(Type::Meta)
+        .typed(token)
+        .font_weight(FontWeight::MEDIUM)
         .text_color(color)
         .px(zpx(4.0))
         .rounded(zpx(3.0))
@@ -206,9 +212,9 @@ impl Navigation {
             .justify_between()
             .child(
                 div()
-                    .typed(Type::Label)
+                    .typed(Type::Title)
                     .text_color(t.ink_dim)
-                    .child("PROJECTS"),
+                    .child("Projects"),
             )
             .child(tracked(
                 "projects-add",
@@ -236,8 +242,10 @@ impl Navigation {
             .flex()
             .flex_col();
         match projects {
-            None => body = body.child(self.empty(t, "Loading…")),
-            Some(p) if p.is_empty() => body = body.child(self.empty(t, "No projects mapped yet.")),
+            None => body = body.child(self.empty(t, "Loading…", Type::Ui)),
+            Some(p) if p.is_empty() => {
+                body = body.child(self.empty(t, "No projects mapped yet.", Type::Body))
+            }
             Some(projects) => {
                 body = body.children(self.render_pins(&all, &projects, cx));
                 for project in &projects {
@@ -263,11 +271,11 @@ impl Navigation {
         .into_any_element()
     }
 
-    fn empty(&self, t: Tokens, text: &'static str) -> AnyElement {
+    fn empty(&self, t: Tokens, text: &'static str, token: Type) -> AnyElement {
         div()
             .px(zpx(8.0))
             .py(zpx(6.0))
-            .typed(Type::Ui)
+            .typed(token)
             .text_color(t.ink_4)
             .child(text)
             .into_any_element()
@@ -340,7 +348,7 @@ impl Navigation {
                         .items_center()
                         .gap(zpx(6.0))
                         .cursor_pointer()
-                        .typed(Type::Ui)
+                        .typed(Type::Body)
                         .when(active, |el| el.bg(t.accent.opacity(0.15)))
                         .hover(move |s| s.bg(t.edge.opacity(0.5)))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_workstream(&id, cx)))
@@ -391,19 +399,17 @@ impl Navigation {
         let menu_path = path.clone();
         let head = row(SharedString::from(key.clone()), Tier::Standard, cx)
             .gap(zpx(6.0))
-            .typed(Type::Ui)
+            .typed(Type::Body)
             .when(current, |el| {
-                el.bg(t.accent.opacity(0.15))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(zpx(3.0))
-                            .bg(t.accent),
-                    )
+                el.bg(t.accent.opacity(0.15)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(zpx(3.0))
+                        .bg(t.accent),
+                )
             })
             .on_click(cx.listener({
                 let path = path.clone();
@@ -430,12 +436,23 @@ impl Navigation {
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .font_weight(if current {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .child(project.mapped_name.clone()),
             )
             .when(!project.exists_on_disk, |el| {
                 el.child(div().size(zpx(6.0)).rounded_full().bg(t.warn))
             })
-            .child(count(t, rows.len()))
+            .child(
+                div()
+                    .typed(Type::Ui)
+                    .tabular()
+                    .text_color(t.ink_4)
+                    .child(rows.len().to_string()),
+            )
             .context_menu(move |menu, _, _| {
                 let (open, new) = (menu_nav.clone(), menu_nav.clone());
                 let (p1, p2) = (menu_path.clone(), menu_path.clone());
@@ -504,7 +521,7 @@ impl Navigation {
         let el = row(SharedString::from(key.clone()), Tier::Standard, cx)
             .pl(zpx(40.0 + 16.0 * depth as f32))
             .gap(zpx(6.0))
-            .typed(Type::Ui)
+            .typed(Type::Body)
             .when(active, |el| {
                 el.bg(t.accent.opacity(0.15)).child(
                     div()
@@ -565,7 +582,7 @@ impl Navigation {
                     })
                     .child(icon(mode_icon(w.item.worktree_mode), Size::Xs)),
             )
-            .children(git_chip(w).map(|c| chip(t, c, t.ink_dim)))
+            .children(git_chip_typed(w).map(|c| chip(t, c, t.ink_dim)))
             .context_menu({
                 let id = id.clone();
                 let title = w.item.title.clone();

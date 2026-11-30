@@ -4,11 +4,21 @@ The maintained source for verifying Hyprlayer's user-facing behavior in the desk
 
 ## Baseline preconditions
 
-- An instance launched by `verify.sh launch isolated` (or `shared`, when the feature says so) whose `verify.sh doctor <run-dir>` passed.
+- An instance launched by `verify.sh launch isolated` whose `verify.sh doctor <run-dir>` passed. Its server runs in a container that `launch` started and seeded with `verify-demo`, and `cleanup` stops it. `shared` only attaches to the user's running `.dev`, for the features that need real data.
 - `driver_session start` on the bridge port doctor printed.
 - The window is resized to ≤1800 logical px wide.
-- Isolated runs are seeded with the non-git folder project `verify-demo` from SKILL.md's Launch section.
+- Isolated runs import `verify-demo` from `SEED` in `<run-dir>/run.env` (SKILL.md, Launch).
 - Never drive an instance this run didn't launch or doctor, except the user's own `.dev` instance when a feature needs shared data and the user is fine with it.
+
+## The container
+
+- `C=.claude/skills/verify-hyprlayer/container.sh`, and `BOX` is in `<run-dir>/run.env`. `$C sh <BOX> '<script>'` runs a script in the container as the server's user, from its home (`HHOME` in `<BOX>/run.env`). Use it for every read or write of `SEED` and the server's files, on both OSes: on macOS only the container sees them. `$C sh <BOX> 'ls -A verify-demo'` lists the seed.
+- `CONF` in `<BOX>/run.env` is the server's config dir. It holds `settings.json` and `account.json`. <!-- src: crates/hyprlayer-core/src/runtime/mod.rs:185 --> <!-- src: crates/hyprlayer-core/src/account/store.rs:45 --> The container has no `jq`, so read with `$C sh <BOX> 'cat <CONF>/settings.json' | jq …`.
+- The server's CLI config, thoughts tree, `~/.claude`, `~/.codex` and `~/.config/opencode` are the container's. `container.sh start` onboards it as user `verify` with an empty thoughts repo at `<HHOME>/thoughts` that has no remote. The client's files stay on the machine: the identifier's `hosts.json`, webview storage, and any browser or file manager it opens.
+- The image has `git` and the released `hyprlayer` CLI at the host's version (`container.sh build` fetches it), and no `opencode`, `codex`, `gh`, `python3` or `jq`. A git import (`thoughts init`) and an isolated worktree create work there: a run imported a fresh repo and created `hyprlayer/git-mode-*` under `~/hyprlayer/worktrees`. Make the repo with `$C sh <BOX>`, after setting a git `user.name` and `user.email` there. <!-- src: crates/hyprlayer-core/src/runtime/projects.rs:588 -->
+- claude is the stub `goal_claude`: `/home/e2e/bin/claude` on macOS, `<BOX>/srv/bin/claude` on Linux. Each turn bumps `counter.txt` in the session's folder and replies `counter is <n>`. Its `init` always reports model `claude-e2e`. It answers no model probe, so model menus show the fallback labels. With tab titles on, it titles every tab `Goal E2E`. <!-- src: crates/hyprlayer-e2e/src/bin/goal_claude.rs:391 -->
+- `G` is the stub's control dir, `goal-control` beside its `bin`: `/home/e2e/goal-control` on macOS, `<BOX>/srv/goal-control` on Linux. `$C sh <BOX> 'mkdir -p <G> && touch <G>/ask'` turns a control on for every turn of every session; a number in the file limits it to that turn. Remove it after the step. `crates/hyprlayer-e2e/src/goal_stub.rs` lists the controls. Each session logs its launch args to `<G>/<session id>/argv.log` and everything it read to `stdin.log` there.
+- macOS reaches the container over the ssh relay, so the client treats it as a remote host: local-only actions on a server path (reveal, open in an editor, choose a binary) are refused or disabled. <!-- src: src-tauri/src/state.rs:209 --> Linux attaches through `localProfile`, which the client treats as local; there only paths under `<BOX>/srv` exist on both sides.
 
 ## Driving conventions
 
@@ -29,7 +39,7 @@ Each file has an H1, one paragraph of user-visible behavior, then exactly these 
 
 ## Features
 
-Mode is the cheapest one each feature works in. **Cost** marks anything that spends model turns, touches GitHub, or writes data you share.
+Mode is the cheapest one each feature works in. **Cost** marks anything that spends model turns, touches GitHub, or writes data you share. Isolated turns run on the stub and cost nothing.
 
 **App shell and settings**
 - [Server status](./server-status.md) covers the status bar's connection label and the Servers popover. Isolated, free.
@@ -44,36 +54,36 @@ Mode is the cheapest one each feature works in. **Cost** marks anything that spe
 **Projects and workstreams**
 - [Add, configure and remove a project](./projects-add-settings.md) covers Add project by typed path, Project settings and health, and Remove project. Isolated, free.
 - [Create a workstream](./workstream-create.md) covers the folder-mode New workstream dialog and its stored row. Isolated, free.
-- [Workstream lifecycle](./workstreams-lifecycle.md) covers rename, pin, archive, the Archived worktrees popover and git-mode creation. Isolated, free; git mode writes the shared CLI config.
+- [Workstream lifecycle](./workstreams-lifecycle.md) covers rename, pin, archive, the Archived worktrees popover and git-mode creation. Isolated, free; git mode imports a repo made in the container.
 - [Project pipeline board](./board-pipeline.md) covers the blank state, board columns, the Triage/Table views, the project picker, and the Lead chip and dock (λ mark, day summary, Remote Control button) on git projects. Isolated, free.
 - [Workshop](./workshop-agents-skills.md) covers sections, scope, creating and deleting a project agent, and the skills list and detail. Isolated, free.
-- [Goal sheet](./goals-sheet.md) covers opening and validating a goal and its checks. Free up to submit; one run to met costs about $0.01 on Haiku.
+- [Goal sheet](./goals-sheet.md) covers opening and validating a goal and its checks. Isolated, free; the stub runs a goal to met.
 
 **Agent sessions**
-- [Send and run a turn](./session-send.md) covers starting from the Agent tab, follow-ups, queueing, Stop, a session ending and Clear context. Costs model turns (free on an OpenCode `-free` model once titles and recaps are off).
-- [Session pickers](./session-pickers.md) covers the agent-mode tile and the status bar's model, effort and permission menus (`Stage default` through `Bypass permissions`). Costs model turns for the live switch.
-- [Permissions and questions](./session-permissions.md) covers the permission card and the question card. Costs Claude Haiku turns.
-- [Session tabs](./session-tabs.md) covers New agent, per-tab drafts, rename, archive and the Stop agent confirm. Costs model turns once a tab starts.
-- [Attach context](./session-attach.md) covers `@` file autocomplete, chips and sending with attachments. Costs model turns.
-- [Failed start and Resume](./session-failed-start.md) covers the `Failed to start session` view, a refused Resume and a Resume that replays the first turn. Isolated; the retry costs one Haiku turn.
-- [Sync notices across clients](./session-sync.md) covers the `N new turns` strip, `Load`, and the draft guard's `Pull N turns`. Needs a second debug app on the same server; costs Haiku turns.
+- [Send and run a turn](./session-send.md) covers starting from the Agent tab, follow-ups, queueing, Stop, a session ending and Clear context. Isolated, free.
+- [Session pickers](./session-pickers.md) covers the agent-mode tile and the status bar's model, effort and permission menus (`Stage default` through `Bypass permissions`). Isolated, free; the model a session reports needs a real model (shared).
+- [Permissions and questions](./session-permissions.md) covers the permission card and the question card. Isolated, free.
+- [Session tabs](./session-tabs.md) covers New agent, per-tab drafts, rename, archive and the Stop agent confirm. Isolated, free.
+- [Attach context](./session-attach.md) covers `@` file autocomplete, chips and sending with attachments. Isolated, free.
+- [Failed start and Resume](./session-failed-start.md) covers the `Failed to start session` view, a refused Resume and a Resume that replays the first turn. Isolated, free.
+- [Sync notices across clients](./session-sync.md) covers the `N new turns` strip, `Load`, and the draft guard's `Pull N turns`. Needs a second debug app on the same container (`launch container`); free, on the stub.
 
 **Terminals and PTY agents**
 - [Dock terminals](./terminal-shell-tab.md) covers the dock's login shells: open, close, reattach with replay, and dock position. Isolated, free.
 - [Setup and Run scripts](./terminal-scripts.md) covers editing scripts, Start Run with `$HL_PORT`, Stop, Clear and Setup on create. Isolated, free.
-- [Engine tabs](./terminal-engine-tab.md) covers Multiplexer mode and engine tabs with a stub engine, plus the optional Claude Code pills. Isolated, free; the Claude step costs.
+- [Engine tabs](./terminal-engine-tab.md) covers Multiplexer mode and engine tabs with a stub engine, plus the optional Claude Code pills. Isolated, free; the Claude step needs a real claude (shared).
 - [App actions in the default engine](./terminal-action-engine.md) covers the first Agent tab and ⌘K prompts opening in the default engine. Isolated, free with the stub.
 
 **Library and prompts**
-- [Library: browse](./library-browse.md) covers the nav filters, project scope, list search/filter/sort, read state and the thoughts sync button. Isolated for reads; sync needs shared.
-- [Library: doc](./library-doc.md) covers opening a doc, the Contents/Properties rail, editing, saving, the unsaved-changes guard and conflict reload. It writes your real `~/thoughts`, so get the user's OK and use a scratch doc.
-- [Library: create](./library-create.md) covers the New thought dialog and the file it writes. It writes your real `~/thoughts`, so get the user's OK.
-- [Prompt library](./prompts-library.md) covers Workshop → Prompts and the run palette. Isolated, free; running a prompt costs on Claude, $0 on a free OpenCode model.
+- [Library: browse](./library-browse.md) covers the blank shelf, the nav filters, project scope, list search/filter/sort, read state and the thoughts sync button. Isolated, free; sync needs shared.
+- [Library: doc](./library-doc.md) covers opening a doc, the Contents/Properties rail, editing, saving, the unsaved-changes guard and conflict reload. Isolated, free: it writes the container's thoughts tree.
+- [Library: create](./library-create.md) covers the New thought dialog and the file it writes. Isolated, free; a project-scoped thought needs shared.
+- [Prompt library](./prompts-library.md) covers Workshop → Prompts and the run palette. Isolated, free.
 
 **Plan, review and ship**
 - [Plan tab](./plan-tab.md) covers the right sidebar plan preview, its counts, the open manual checks roll-up, ticking a check and the Ship warning. Shared; edits real plans, so copy and revert.
 - [Changes tab](./review-changes-tab.md) covers the changes, commits and files tabs, stage/unstage, discard and the diff viewer tab. Uses the `review_lifecycle` sandbox, free.
-- [Review workspace](./review-workspace.md) covers opening the review, its file tree, diff pane and viewed state, and how to seed the `review_lifecycle` sandbox. Sandbox, free.
+- [Review workspace](./review-workspace.md) covers opening the review, its file tree, diff pane and viewed state, and how to serve the kept `review_lifecycle` sandbox from a container. Sandbox, free.
 - [Review notes, threads and verdicts](./review-threads.md) covers notes, comments, replies, resolve, Submit review and delivery to the agent. Sandbox, free.
 - [Review lifecycle steps](./review-lifecycle.md) covers the Plan tab's Implement/Validate/Review/Ship stages and the chat's validate and Ready for review cards. Shared; anything that starts an agent runs only in `jtsiros/hyprlayer-live-tests`.
 - [Ship and pull requests](./ship-pr.md) covers the Ship check, PR bar, merge, archive, attach PR, CI checks, target branch and update from base. Sandbox for the offline tier; the live tier is gated by ADR-0012.
@@ -82,7 +92,7 @@ Mode is the cheapest one each feature works in. **Cost** marks anything that spe
 
 User-facing surfaces with no recipe yet. Each names its entry point in source.
 
-- Terminal resume after a dropped connection (#410): `src/features/session/TerminalTab.tsx:112`. A local server kill only reaches the `[process exited]` branch, because the PTY dies with the server; resuming needs a relay drop with the server still up (a remote host, or the `crates/hyprlayer-e2e` container tier).
+- Terminal resume after a dropped connection (#410): `src/features/session/TerminalTab.tsx:112`. A server kill only reaches the `[process exited]` branch, because the PTY dies with the server; resuming needs a relay drop with the server still up (a remote host, such as a macOS isolated launch's container, or the `crates/hyprlayer-e2e` container tier).
 - Archive Keep, Purge merged and expiry: `src/features/archive/ArchivedWorktreesPopover.tsx:272`, `src/features/archive/archiveStatus.ts:32`
 - Workstream docs panel: `src/features/workstreams/WorkstreamDocsPanel.tsx:23`
 - File viewer tab and ⌘S save: `src/features/workstreams/FileViewerTab.tsx:29`, `src/lib/fileSave.ts:14`

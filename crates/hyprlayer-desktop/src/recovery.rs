@@ -1,7 +1,7 @@
 //! The screen shown while there is no server: what is wrong, what to do, and a retry.
 
 use gpui::{
-    div, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    div, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -69,7 +69,7 @@ impl Recovery {
             .child(text("recovery-title", Type::H3, self.title))
             .child(text("recovery-message", Type::Body, self.message).text_color(t.ink_dim));
         if let Some(remedy) = self.remedy {
-            body = body.child(text("recovery-remedy", Type::Ui, remedy));
+            body = body.child(text("recovery-remedy", Type::Body, remedy));
         }
         let label = if attempting {
             "Reconnecting…"
@@ -79,7 +79,8 @@ impl Recovery {
         let button = div()
             .id("recovery-retry")
             .relative()
-            .typed(Type::Ui)
+            .typed(Type::Body)
+            .font_weight(FontWeight::MEDIUM)
             .px(zpx(12.0))
             .h(zpx(28.0))
             .flex()

@@ -58,6 +58,7 @@ impl SessionView {
         connection: Entity<Connection>,
         io: Io,
         drafts: Entity<Drafts>,
+        composer: Option<Entity<Composer>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -72,17 +73,28 @@ impl SessionView {
             )
         });
         let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, cwd, cx));
-        let composer = cx.new(|cx| {
-            Composer::new(
-                model.clone(),
-                row.workstream.clone(),
-                connection.clone(),
-                io.clone(),
-                drafts,
-                window,
-                cx,
-            )
-        });
+        let (stage, id) = (row.session.stage, row.session.id.clone());
+        let composer = match composer {
+            Some(composer) => {
+                composer.update(cx, |c, cx| c.attach(model.clone(), stage, window, cx));
+                composer
+            }
+            None => cx.new(|cx| {
+                let ws = row.workstream.clone();
+                let (c, io) = (connection.clone(), io.clone());
+                Composer::new(
+                    Some(model.clone()),
+                    stage,
+                    &id,
+                    ws,
+                    c,
+                    io,
+                    drafts,
+                    window,
+                    cx,
+                )
+            }),
+        };
         let subscriptions = vec![
             cx.subscribe(
                 &transcript,
@@ -96,6 +108,7 @@ impl SessionView {
                     ComposerEvent::Sent => {
                         this.transcript.update(cx, |t, cx| t.scroll_to_bottom(cx))
                     }
+                    ComposerEvent::Started(_) | ComposerEvent::Goal(_) | ComposerEvent::Clear => {}
                 },
             ),
             cx.observe(&model, |_, _, cx| cx.notify()),

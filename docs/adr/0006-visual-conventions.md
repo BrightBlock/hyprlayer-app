@@ -510,6 +510,9 @@ alternates listed under Appearance scaling. Prose line height is
 `leading-[22px]` gutter, inline code's relative `0.85em`, the harness-tab letter
 avatars' `font-bold`, and the terminal's user-zoomable size.
 
+The GPUI client mirrors the twelve tokens one to one in `hyprlayer-ui`'s `Type`, with the same
+faces embedded (ADR-0013, Consequences). A GPUI element takes the token its Tauri counterpart uses.
+
 ### v4 dark (2026-09-25)
 
 Supersedes "Dark and the named themes keep their palettes" for Dark+. Dark+ now gets an
