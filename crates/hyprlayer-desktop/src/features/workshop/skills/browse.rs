@@ -15,12 +15,13 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_core::skill_sources::skills_sh::{SkillSearchResult, SkillsShView};
 use hyprlayer_core::skill_sources::{SkillInstallPreview, SkillSourceInput};
+use hyprlayer_ui::markdown;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::detail::{detail_frame, rail_row, rail_section, raw_text, repo_link};
+use super::detail::{detail_frame, rail_row, rail_section, repo_link};
 use super::install::{open_pick_dialog, FlowEvent, InstallFlow, Mode};
 use super::widgets::{empty_note, preview_file_row, spinner};
 use super::{
@@ -101,6 +102,7 @@ pub struct SkillSourceBrowse {
     view: SkillsShView,
     boards: HashMap<&'static str, Board>,
     pick: Option<Pick>,
+    instructions: markdown::Store,
     asked: u64,
     adding: Option<(Entity<InstallFlow>, Subscription)>,
     _debounce: Option<Task<()>>,
@@ -139,6 +141,7 @@ impl SkillSourceBrowse {
             view: SkillsShView::AllTime,
             boards: HashMap::new(),
             pick: None,
+            instructions: markdown::Store::default(),
             asked: 0,
             adding: None,
             _debounce: None,
@@ -610,11 +613,17 @@ impl SkillSourceBrowse {
                         })
                 }))
                 .into_any_element(),
-            PickPreview::Ready(p) if !p.instructions.trim().is_empty() => tracked(
-                "skills-sh-instructions",
-                div().relative().child(raw_text(p.instructions.trim(), cx)),
-            )
-            .into_any_element(),
+            PickPreview::Ready(p) if !p.instructions.trim().is_empty() => {
+                let state = self.instructions.sync("body", p.instructions.trim(), cx);
+                tracked(
+                    "skills-sh-instructions",
+                    div()
+                        .relative()
+                        .text_color(t.ink)
+                        .child(markdown::view(&state, cx)),
+                )
+                .into_any_element()
+            }
             PickPreview::Ready(_) => div()
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)

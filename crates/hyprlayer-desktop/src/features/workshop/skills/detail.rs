@@ -1,6 +1,5 @@
 //! An installed or found skill (`SkillDetail.tsx`) in `SkillDetailFrame.tsx`: header, the
-//! Instructions and Files tabs, and the rail. Instructions and files show as raw text: the
-//! rendered markdown and the code view are G7's and G10's.
+//! Instructions and Files tabs, and the rail. Files show as raw text until G10's code view.
 
 use std::sync::Arc;
 
@@ -18,6 +17,7 @@ use hyprlayer_core::skills::{SkillAssetText, SkillFile};
 use hyprlayer_models::SkillScope;
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::markdown;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -216,7 +216,7 @@ pub fn repo_link(repo: &str, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-pub fn raw_text(text: &str, cx: &App) -> AnyElement {
+fn raw_text(text: &str, cx: &App) -> AnyElement {
     let t = tokens(cx);
     div()
         .typed(Type::Meta)
@@ -255,6 +255,7 @@ pub struct SkillDetail {
     attached: Vec<(String, String, AgentTab)>,
     tab: SkillTab,
     text: Text,
+    instructions: markdown::Store,
     picked: String,
     asset: Asset,
     menu_open: bool,
@@ -345,6 +346,7 @@ impl SkillDetail {
             attached: Vec::new(),
             tab,
             text,
+            instructions: markdown::Store::default(),
             picked,
             asset,
             menu_open: false,
@@ -688,29 +690,30 @@ impl SkillDetail {
             .into_any_element()
     }
 
-    fn render_instructions(&self, cx: &App) -> AnyElement {
+    fn render_instructions(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let q = self.text.read(cx);
-        match (q.last(), q.error()) {
-            (_, Some(e)) => error_note("skill-text-error", e, None, cx),
-            (None, None) => spinner(cx).into_any_element(),
-            (Some(text), None) => {
-                let body = skill_body(text).trim();
-                if body.is_empty() {
-                    div()
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child("SKILL.md has no instructions")
-                        .into_any_element()
-                } else {
-                    tracked(
-                        "skill-instructions",
-                        div().relative().child(raw_text(body, cx)),
-                    )
-                    .into_any_element()
-                }
-            }
+        let body = match (q.last(), q.error()) {
+            (_, Some(e)) => return error_note("skill-text-error", e, None, cx),
+            (None, None) => return spinner(cx).into_any_element(),
+            (Some(text), None) => skill_body(text).trim().to_string(),
+        };
+        if body.is_empty() {
+            return div()
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child("SKILL.md has no instructions")
+                .into_any_element();
         }
+        let state = self.instructions.sync("body", &body, cx);
+        tracked(
+            "skill-instructions",
+            div()
+                .relative()
+                .text_color(t.ink)
+                .child(markdown::view(&state, cx)),
+        )
+        .into_any_element()
     }
 
     fn render_files(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
