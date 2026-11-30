@@ -6,6 +6,7 @@ use hyprlayer_models::ScriptKind;
 use serde_json::Value;
 
 use super::view::{Kind, TerminalView};
+use crate::appearance::TERMINAL_FONT_DEFAULT;
 use crate::connection::Connection;
 use crate::io::Io;
 use crate::keymap::{ScriptsRun, TerminalOpen};
@@ -15,22 +16,22 @@ use crate::tabs::tree::TabSpec;
 
 pub const TERMINAL: &str = "terminal";
 
-pub const FONT_DEFAULT: f32 = 13.0;
-const FONT_MIN: f32 = 8.0;
-const FONT_MAX: f32 = 32.0;
-
-/// Every terminal's font size, stepped by `terminal.zoom*` as `terminalFontSize.ts` does.
+/// Every terminal's font size: Appearance's `terminal_font_size`, mirrored for the views to read.
 struct Font(f32);
 
 impl Global for Font {}
 
 pub fn font_size(cx: &App) -> f32 {
-    cx.try_global::<Font>().map_or(FONT_DEFAULT, |f| f.0)
+    cx.try_global::<Font>()
+        .map_or(f32::from(TERMINAL_FONT_DEFAULT), |f| f.0)
 }
 
-fn zoom(size: f32, cx: &mut App) {
-    cx.set_global(Font(size.clamp(FONT_MIN, FONT_MAX)));
-    cx.refresh_windows();
+pub fn set_font_size(size: u8, cx: &mut App) {
+    let size = f32::from(size);
+    if font_size(cx) != size {
+        cx.set_global(Font(size));
+        cx.refresh_windows();
+    }
 }
 
 /// A tab's `TabSpec::key`: what it runs, then `@` and its PTY's id once started, so a relaunch
@@ -178,8 +179,15 @@ impl Navigation {
         );
     }
 
-    pub fn on_terminal_zoom(&mut self, step: Option<f32>, cx: &mut Context<Self>) {
-        let size = step.map_or(FONT_DEFAULT, |step| font_size(cx) + step);
-        zoom(size, cx);
+    /// `terminal.zoom*` step Appearance's size, as `terminalFontSize.ts` does; it persists.
+    pub fn on_terminal_zoom(&mut self, step: Option<i8>, cx: &mut Context<Self>) {
+        self.set_appearance(
+            |a| {
+                a.terminal_font_size = step.map_or(TERMINAL_FONT_DEFAULT, |step| {
+                    a.terminal_font_size.saturating_add_signed(step)
+                })
+            },
+            cx,
+        );
     }
 }

@@ -77,6 +77,7 @@ impl Desktop {
         let look = appearance::look(look_as.theme, os, omarchy.as_ref());
         theme::install(look.mode, look.tokens, cx);
         set_text_scale(look_as.text_size.scale());
+        terminal::set_font_size(look_as.terminal_font_size, cx);
         let config_dir = config.paths.config.clone();
         let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
@@ -191,7 +192,9 @@ impl Desktop {
     fn restyle(&mut self, cx: &mut Context<Self>) {
         let look = self.look(cx);
         theme::install(look.mode, look.tokens, cx);
-        set_text_scale(self.navigation.read(cx).appearance.text_size.scale());
+        let appearance = &self.navigation.read(cx).appearance;
+        set_text_scale(appearance.text_size.scale());
+        terminal::set_font_size(appearance.terminal_font_size, cx);
         self.connection
             .update(cx, |c, cx| c.set_terminal(look.terminal, cx));
         cx.notify();

@@ -2,6 +2,20 @@
   "scenario": "gpui_settings",
   "steps": [
     {
+      "step": "a settings RPC sent before settings load still lands",
+      "guards": [
+        {
+          "guard": "the queued override reaches the server, and the queue drains and loads",
+          "ok": true,
+          "evidence": {
+            "unloaded": true,
+            "landed": true,
+            "drained": true
+          }
+        }
+      ]
+    },
+    {
       "step": "an Omarchy palette takes over the default System mode",
       "guards": [
         {
@@ -355,6 +369,19 @@
           "guard": "Default to plan mode reaches the server",
           "ok": true,
           "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a settings RPC between two patches lands in order",
+      "guards": [
+        {
+          "guard": "both patches and the override reset are on the server; the reset didn't undo the first patch",
+          "ok": true,
+          "evidence": {
+            "settled": true,
+            "landed": true
+          }
         }
       ]
     },

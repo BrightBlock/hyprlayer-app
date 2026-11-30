@@ -44,7 +44,7 @@ pub struct Settings {
     sending: bool,
     pub error: Option<UiError>,
     pub writes: u64,
-    _bootstrap: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Settings {
@@ -62,10 +62,14 @@ impl Settings {
                 )
             })
         };
-        let observe = cx.observe(&bootstrap, |this, _, cx| {
-            this.adopt(cx);
-            cx.notify();
-        });
+        let subscriptions = [
+            cx.observe(&bootstrap, |this, _, cx| {
+                this.adopt(cx);
+                cx.notify();
+            }),
+            // A queued RPC waits for the link rather than failing.
+            cx.observe(&connection, |this, _, cx| this.pump(cx)),
+        ];
         let mut this = Self {
             bootstrap,
             connection,
@@ -75,7 +79,7 @@ impl Settings {
             sending: false,
             error: None,
             writes: 0,
-            _bootstrap: observe,
+            _subscriptions: subscriptions,
         };
         this.adopt(cx);
         this
@@ -95,13 +99,14 @@ impl Settings {
 
     /// What the tabs show: the server's copy with every pending change applied.
     pub fn view(&self) -> Option<AppSettings> {
-        let mut settings = self.confirmed.clone()?;
-        for op in &self.queue {
-            if let Op::Patch(patch) = op {
-                patch(&mut settings);
-            }
-        }
-        Some(settings)
+        self.confirmed.clone().map(|settings| {
+            self.queue.iter().fold(settings, |mut settings, op| {
+                if let Op::Patch(patch) = op {
+                    patch(&mut settings);
+                }
+                settings
+            })
+        })
     }
 
     pub fn last(&self, cx: &App) -> Option<BootstrapResult> {
@@ -131,18 +136,18 @@ impl Settings {
         if self.sending {
             return;
         }
-        let Some(base) = self.confirmed.clone() else {
-            return;
-        };
-        let patch = match self.queue.front() {
-            None => return,
-            Some(Op::Patch(patch)) => patch.clone(),
-            Some(Op::Rpc(_)) => {
-                let Some(Op::Rpc(job)) = self.queue.pop_front() else {
-                    unreachable!()
-                };
-                return self.run(job, cx);
+        // An RPC needs no base, as Tauri's run before settings load; a patch waits for one.
+        let (patch, base) = match (self.queue.front(), self.confirmed.clone()) {
+            (Some(Op::Rpc(_)), _) => {
+                if let Some(client) = self.connection.read(cx).client() {
+                    if let Some(Op::Rpc(job)) = self.queue.pop_front() {
+                        self.run(job, client, cx);
+                    }
+                }
+                return;
             }
+            (Some(Op::Patch(patch)), Some(base)) => (patch.clone(), base),
+            _ => return,
         };
         let mut next = base.clone();
         patch(&mut next);
@@ -187,11 +192,7 @@ impl Settings {
         .detach();
     }
 
-    fn run(&mut self, job: Job, cx: &mut Context<Self>) {
-        let Some(client) = self.connection.read(cx).client() else {
-            self.error = Some(disconnected());
-            return self.pump(cx);
-        };
+    fn run(&mut self, job: Job, client: Arc<RpcClient>, cx: &mut Context<Self>) {
         self.sending = true;
         let landed = self.io.spawn(async move {
             job(client.clone()).await;

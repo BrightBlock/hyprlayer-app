@@ -2,12 +2,18 @@
 //! and server settings changed by clicks and read back over an independent client
 //! (`settings_persistence`). The CLI's `config.json` is never written. Needs `--features gpui`.
 
+use std::cell::Cell;
 use std::path::Path;
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use gpui::Entity;
 use hyprlayer_core::omarchy;
+use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_desktop::features::settings::store::{self, Settings};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Navigation;
 use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
@@ -85,6 +91,34 @@ fn gpui_settings() {
     let config_before = cli_config(&sandbox);
     let before = io.handle().block_on(server_settings(&mut j, &client));
     let mut shell = Shell::open_with(&io, &sandbox, "proxy", Some(omarchy_dir.clone()));
+
+    j.step("a settings RPC sent before settings load still lands");
+    let stub = sandbox
+        .root
+        .join("ollama-stub")
+        .to_string_lossy()
+        .into_owned();
+    let unloaded = settings_store(&mut shell)
+        .1
+        .read_with(&shell.cx, |s, _| s.view().is_none());
+    let early = override_ollama(&mut shell, Some(stub.clone()));
+    let (landed, _) = shell.wait(SETTLE, |_| early.get().is_some());
+    let stored = io.handle().block_on(client.get_app_settings()).ok();
+    let drained = until(&mut shell, |shell| {
+        settings_store_idle(&settings_store_of(shell), shell)
+    });
+    j.guard(
+        "the queued override reaches the server, and the queue drains and loads",
+        unloaded
+            && landed
+            && early.get() == Some(true)
+            && stored
+                .as_ref()
+                .and_then(|s| s.binary_overrides.get(&BinaryKind::Ollama))
+                == Some(&stub)
+            && drained,
+        json!({ "unloaded": unloaded, "landed": early.get(), "drained": drained }),
+    );
 
     j.step("an Omarchy palette takes over the default System mode");
     let (ready, d) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
@@ -292,6 +326,39 @@ fn gpui_settings() {
 
     server_settings_through_the_ui(&mut j, &io, &client, &mut shell, &before);
 
+    j.step("a settings RPC between two patches lands in order");
+    let base = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    let dev_tools = !base.dev_tools;
+    let store_entity = settings_store_of(&shell);
+    shell
+        .cx
+        .update(|cx| store_entity.update(cx, |s, cx| s.save(move |a| a.dev_tools = dev_tools, cx)));
+    let middle = override_ollama(&mut shell, None);
+    shell.cx.update(|cx| {
+        store_entity.update(cx, |s, cx| {
+            s.save(|a| a.full_disk_access_notice_dismissed = true, cx)
+        })
+    });
+    let settled = until(&mut shell, |shell| {
+        middle.get().is_some() && settings_store_idle(&store_entity, shell)
+    });
+    let after = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    j.guard(
+        "both patches and the override reset are on the server; the reset didn't undo the first patch",
+        settled
+            && middle.get() == Some(true)
+            && after.dev_tools == dev_tools
+            && after.full_disk_access_notice_dismissed
+            && !after.binary_overrides.contains_key(&BinaryKind::Ollama),
+        json!({ "settled": settled, "landed": middle.get() }),
+    );
+
     j.step("the CLI's config is never written");
     j.guard(
         "config.json is byte-identical to before the shell opened",
@@ -465,4 +532,61 @@ fn server_settings_through_the_ui(
             && read.providers.claude.default_plan_mode != before.providers.claude.default_plan_mode,
         json!({}),
     );
+}
+
+fn settings_store_of(shell: &Shell) -> Entity<Settings> {
+    shell.cx.read(|cx| {
+        shell
+            .desktop
+            .read(cx)
+            .navigation
+            .read(cx)
+            .settings_store
+            .clone()
+    })
+}
+
+fn settings_store(shell: &mut Shell) -> (Entity<Navigation>, Entity<Settings>) {
+    shell.cx.read(|cx| {
+        let nav = shell.desktop.read(cx).navigation.clone();
+        let store = nav.read(cx).settings_store.clone();
+        (nav, store)
+    })
+}
+
+fn settings_store_idle(store: &Entity<Settings>, shell: &Shell) -> bool {
+    store.read_with(&shell.cx, |s, _| s.pending() == 0 && s.view().is_some())
+}
+
+/// `store::write` with the Binaries tab's RPC; the cell holds whether it landed once it has.
+fn override_ollama(shell: &mut Shell, path: Option<String>) -> Rc<Cell<Option<bool>>> {
+    let landed = Rc::new(Cell::new(None));
+    let (nav, settings) = settings_store(shell);
+    let done = landed.clone();
+    shell.cx.update(|cx| {
+        nav.update(cx, |_, cx| {
+            store::write(
+                &settings,
+                move |c| async move { c.set_binary_override(BinaryKind::Ollama, path).await },
+                move |_: &mut Navigation, result, _| done.set(Some(result.is_ok())),
+                cx,
+            )
+        })
+    });
+    landed
+}
+
+/// Polls the shell until `done` holds or `SETTLE` passes, for state the dump doesn't carry.
+fn until(shell: &mut Shell, done: impl Fn(&Shell) -> bool) -> bool {
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        shell.dump();
+        if done(shell) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        shell.wait(Duration::from_millis(100), |_| false);
+    }
 }

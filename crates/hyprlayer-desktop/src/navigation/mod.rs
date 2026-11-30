@@ -1027,10 +1027,10 @@ impl Render for Navigation {
                     .on_action(cx.listener(Self::on_terminal_open))
                     .on_action(cx.listener(Self::on_scripts_run))
                     .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
-                        this.on_terminal_zoom(Some(1.0), cx)
+                        this.on_terminal_zoom(Some(1), cx)
                     }))
                     .on_action(cx.listener(|this, _: &TerminalZoomOut, _, cx| {
-                        this.on_terminal_zoom(Some(-1.0), cx)
+                        this.on_terminal_zoom(Some(-1), cx)
                     }))
                     .on_action(cx.listener(|this, _: &TerminalZoomReset, _, cx| {
                         this.on_terminal_zoom(None, cx)
