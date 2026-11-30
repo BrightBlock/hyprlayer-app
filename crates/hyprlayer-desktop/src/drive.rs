@@ -256,6 +256,21 @@ fn answer(
             });
             json!({ "ok": true, "text": item.and_then(|i| i.text()), "images": images })
         }
+        "resize" => {
+            let n = |key: &str| {
+                request
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .map(|v| gpui::px(v as f32))
+            };
+            let (Some(w), Some(h)) = (n("width"), n("height")) else {
+                return Answer::Now(failed("resize needs width and height"));
+            };
+            let done = window
+                .update(cx, |_, window, _| window.resize(gpui::size(w, h)))
+                .is_ok();
+            json!({ "ok": done })
+        }
         // Answers first: quitting now would close the socket before the reply is written.
         "quit" => {
             cx.spawn(async |cx| {
@@ -268,7 +283,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, type, paste, clipboard, state, capture, notify, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, type, paste, clipboard, state, capture, notify, resize, quit"
         )),
     })
 }
@@ -277,8 +292,9 @@ fn composer(
     desktop: &Entity<Desktop>,
     cx: &App,
 ) -> Option<Entity<crate::features::session::composer::Composer>> {
-    let view = desktop.read(cx).view.clone()?;
-    Some(view.read(cx).composer.clone())
+    // Sessions open as tabs once the port lands; until then none is reachable.
+    let _ = (desktop, cx);
+    None
 }
 
 fn bounds(b: gpui::Bounds<gpui::Pixels>) -> Value {

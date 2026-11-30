@@ -248,7 +248,7 @@ impl Render for SessionView {
                             .border_b_1()
                             .border_color(t.edge)
                             .typed(Type::Ui)
-                            .child(icon(Key::DocText, Size::Xs).text_color(t.ink_dim))
+                            .child(icon(Key::Doc, Size::Xs).text_color(t.ink_dim))
                             .child(
                                 div()
                                     .flex_1()

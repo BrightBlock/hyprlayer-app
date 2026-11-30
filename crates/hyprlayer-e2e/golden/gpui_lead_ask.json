@@ -1,0 +1,38 @@
+{
+  "scenario": "gpui_lead_ask",
+  "steps": [
+    {
+      "step": "the board's ask bar sends to the Lead and clears when the send lands",
+      "guards": [
+        {
+          "guard": "the board shows the Lead's dock",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "while the send is in flight the draft stays and the bar reports it",
+          "ok": true,
+          "evidence": {
+            "ask": "E2E_LEAD",
+            "sending": true
+          }
+        },
+        {
+          "guard": "the field clears once the send lands, with no error",
+          "ok": true,
+          "evidence": {
+            "ask": "",
+            "toast": null
+          }
+        },
+        {
+          "guard": "the Lead's session starts",
+          "ok": true,
+          "evidence": {
+            "session": true
+          }
+        }
+      ]
+    }
+  ]
+}

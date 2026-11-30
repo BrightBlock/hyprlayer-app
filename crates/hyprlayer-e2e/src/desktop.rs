@@ -1,0 +1,238 @@
+//! The GPUI desktop in a `TestAppContext`, inside `gpui_component::Root` as the app runs it,
+//! attached to a sandbox's server. Keys and clicks go the way the drive bridge sends them.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AppContext as _, Context, Entity, Keystroke, TestAppContext, VisualTestContext, Window,
+    WindowHandle,
+};
+use gpui_component::Root;
+use hyprlayer_client::hosts::Target;
+use hyprlayer_client::paths::AppPaths;
+use hyprlayer_desktop::config::Config;
+use hyprlayer_desktop::desktop::Desktop;
+use hyprlayer_desktop::drive;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::keymap;
+use hyprlayer_desktop::navigation::Navigation;
+use hyprlayer_desktop::shell;
+use hyprlayer_server::socket;
+use hyprlayer_ui::track::Tracker;
+use serde_json::Value;
+
+use crate::Sandbox;
+
+/// Forwards each desktop connection to the server's socket, so the desktop resolves the
+/// sandbox's server from a profile dir of its own on every platform.
+fn proxy(io: &Io, profile: &Path, upstream: PathBuf) {
+    std::fs::create_dir_all(profile).expect("create the proxy dir");
+    let mut listener = io
+        .handle()
+        .block_on(async { socket::Listener::bind(profile) })
+        .expect("bind the proxy socket");
+    io.handle().spawn(async move {
+        while let Ok(mut down) = listener.accept().await {
+            if let Ok(mut up) = socket::connect(&upstream).await {
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut down, &mut up).await;
+                });
+            }
+        }
+    });
+}
+
+pub struct Shell {
+    pub cx: TestAppContext,
+    pub window: WindowHandle<Root>,
+    pub desktop: Entity<Desktop>,
+}
+
+pub fn mac() -> bool {
+    cfg!(target_os = "macos")
+}
+
+impl Shell {
+    pub fn open(io: &Io, sandbox: &Sandbox) -> Self {
+        let proxy_dir = sandbox.root.join("proxy");
+        proxy(io, &proxy_dir, sandbox.socket());
+        let dir = sandbox.root.join("desktop");
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config::new(
+            "ai.brightblock.hyprlayer.e2e".into(),
+            paths,
+            Some(Target::LocalProfile(proxy_dir)),
+        )
+        .expect("prepare the desktop's profile");
+        let mut cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        cx.update(shell::init);
+        let mut desktop = None;
+        let io = io.clone();
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+            desktop = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let desktop = desktop.expect("the window builds its root view");
+        Self {
+            cx,
+            window,
+            desktop,
+        }
+    }
+
+    pub fn dump(&mut self) -> Value {
+        self.cx.run_until_parked();
+        let desktop = self.desktop.clone();
+        self.cx.read(|cx| desktop.read(cx).dump(cx))
+    }
+
+    /// Runs the foreground until `done` holds or `within` passes; the io thread wakes GPUI tasks
+    /// from outside the test thread, so this polls rather than parks.
+    pub fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> (bool, Value) {
+        let deadline = Instant::now() + within;
+        loop {
+            let dump = self.dump();
+            if done(&dump) {
+                return (true, dump);
+            }
+            if Instant::now() >= deadline {
+                return (false, dump);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            // GPUI timers (debounces, the offline ticker) run on the test's clock, not the wall's.
+            self.cx.executor().advance_clock(Duration::from_millis(50));
+        }
+    }
+
+    /// A keystroke in GPUI's syntax; whether a binding handled it.
+    pub fn key(&mut self, keystroke: &str) -> bool {
+        let key = Keystroke::parse_with_os(
+            keystroke,
+            if mac() {
+                gpui::OperatingSystem::Mac
+            } else {
+                gpui::OperatingSystem::Linux
+            },
+        )
+        .expect("a keystroke");
+        let handled = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_keystroke(key, cx)
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        handled
+    }
+
+    /// A `commands.ts` command's default chord on this platform.
+    pub fn chord(&mut self, id: &str) -> (String, bool) {
+        let cmd = keymap::command(id).expect("a command id");
+        let chord = keymap::chords(cmd, mac())
+            .first()
+            .copied()
+            .expect("a default chord");
+        let keystroke = keymap::keystroke(chord, mac());
+        let handled = self.key(&keystroke);
+        (keystroke, handled)
+    }
+
+    pub fn click(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let clicked = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::click(window, bounds.center(), cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        clicked
+    }
+
+    /// Typed into whatever has focus, as an IME commit would arrive.
+    pub fn type_text(&mut self, text: &str) {
+        let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
+        vcx.simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
+    pub fn nav<R>(
+        &mut self,
+        f: impl FnOnce(&mut Navigation, &mut Window, &mut Context<Navigation>) -> R,
+    ) -> R {
+        let nav = self.cx.read(|cx| self.desktop.read(cx).navigation.clone());
+        let out = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                nav.update(cx, |n, cx| f(n, window, cx))
+            })
+            .expect("the window is open");
+        self.cx.run_until_parked();
+        out
+    }
+
+    pub fn quit(self) {
+        self.cx.update(|cx| cx.quit());
+    }
+}
+
+pub fn painted(dump: &Value, id: &str) -> bool {
+    dump["painted"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|p| p.as_str() == Some(id)))
+}
+
+pub fn shell(dump: &Value) -> &Value {
+    &dump["shell"]
+}
+
+pub fn page(dump: &Value) -> &str {
+    dump["shell"]["route"]["page"].as_str().unwrap_or_default()
+}
+
+/// The shown workstream's tabs as (pane, [titles], active tab id).
+pub fn panes(dump: &Value) -> Vec<(u64, Vec<String>, Option<u64>)> {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let titles = p["tabs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["title"].as_str().map(str::to_string))
+                .collect();
+            (
+                p["id"].as_u64().unwrap_or_default(),
+                titles,
+                p["active"].as_u64(),
+            )
+        })
+        .collect()
+}
+
+pub fn active_title(dump: &Value) -> Option<String> {
+    let focused = dump["shell"]["tabs"]["focused"].as_u64()?;
+    let pane = dump["shell"]["tabs"]["panes"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"].as_u64() == Some(focused))?;
+    let active = pane["active"].as_u64()?;
+    pane["tabs"]
+        .as_array()?
+        .iter()
+        .find(|t| t["id"].as_u64() == Some(active))?["title"]
+        .as_str()
+        .map(str::to_string)
+}

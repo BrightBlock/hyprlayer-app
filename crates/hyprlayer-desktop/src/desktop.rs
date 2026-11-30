@@ -1,14 +1,9 @@
-//! The root view: plain lists of projects, workstreams and sessions, the session a row opens,
-//! the recovery screen while there is no server, and the state dump the drive bridge and the
-//! E2E tier read.
+//! The root view: the navigation shell, the recovery screen while the first connect fails, and
+//! the state dump the drive bridge and the E2E tier read.
 
-use std::collections::HashMap;
-
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, App, AppContext as _, ClickEvent, Context, Entity, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
@@ -16,21 +11,16 @@ use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::TerminalTheme;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::theme::{self, tokens, Mode, Tokens};
-use hyprlayer_ui::track::{tracked, Tracker};
+use hyprlayer_ui::track::Tracker;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
-use crate::features::session::drafts::Drafts;
-use crate::features::session::model::{SessionModel, SessionNotice, Watch};
-use crate::features::session::store::Unsent;
-use crate::features::session::view::SessionView;
 use crate::io::Io;
-use crate::notify;
+use crate::navigation::Navigation;
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::recovery::Recovery;
@@ -41,19 +31,11 @@ pub struct Desktop {
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
-    /// The session a row opened; one at a time until the navigation shell (G9).
-    pub session: Option<Entity<SessionModel>>,
-    pub view: Option<Entity<SessionView>>,
-    pub watch: Entity<Watch>,
-    drafts: Entity<Drafts>,
-    /// Each closed session's sends, which outlive its model.
-    kept: HashMap<String, Unsent>,
-    io: Io,
+    pub navigation: Entity<Navigation>,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
     _subscriptions: Vec<Subscription>,
-    _session: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
 }
 
@@ -97,7 +79,7 @@ impl Desktop {
             .and_then(|dir| omarchy::read(dir).theme);
         let (mode, t, terminal) = look(appearance, omarchy.as_ref());
         theme::install(mode, t, cx);
-        let drafts = cx.new(|_| Drafts::load(&config.paths.config, io.clone()));
+        let config_dir = config.paths.config.clone();
         let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -120,7 +102,15 @@ impl Desktop {
             &io,
             cx,
         );
-        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let navigation = cx.new(|cx| {
+            let (c, p, w, s) = (
+                connection.clone(),
+                projects.clone(),
+                workstreams.clone(),
+                sessions.clone(),
+            );
+            Navigation::new(c, io.clone(), p, w, s, &config_dir, cx)
+        });
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -142,9 +132,6 @@ impl Desktop {
                         c.connect(cx);
                     }
                 });
-                if let Some(session) = this.session.clone().filter(|_| active) {
-                    session.update(cx, |m, cx| m.check_auth(cx));
-                }
             }),
         ];
         let omarchy_watch = omarchy_dir.map(|dir| {
@@ -163,16 +150,10 @@ impl Desktop {
             projects,
             workstreams,
             sessions,
-            session: None,
-            view: None,
-            watch,
-            drafts,
-            kept: HashMap::new(),
-            io,
+            navigation,
             appearance,
             omarchy,
             _subscriptions: subscriptions,
-            _session: Vec::new(),
             _omarchy_watch: omarchy_watch,
         }
     }
@@ -196,76 +177,6 @@ impl Desktop {
         self.restyle(cx);
     }
 
-    /// Opens the session a `sessions:<id>` row names, in place of the one open.
-    pub fn open_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // A model whose open failed is replaced, so a click retries it.
-        let open = self.session.as_ref().map(|s| s.read(cx));
-        if open.is_some_and(|m| m.id() == id && (m.entry().is_some() || m.error().is_none())) {
-            return;
-        }
-        let Some(row) = self
-            .sessions
-            .read(cx)
-            .current(cx)
-            .and_then(|rows| rows.iter().find(|a| a.session.id == id))
-            .cloned()
-        else {
-            return;
-        };
-        self.keep(cx);
-        let unsent = self.kept.remove(id).unwrap_or_default();
-        let (connection, io, watch) =
-            (self.connection.clone(), self.io.clone(), self.watch.clone());
-        let model = cx
-            .new(|cx| SessionModel::open(&row, unsent, connection.clone(), io.clone(), watch, cx));
-        self.watch.update(cx, |w, _| w.track(&model));
-        let drafts = self.drafts.clone();
-        let view =
-            cx.new(|cx| SessionView::new(&row, model.clone(), connection, io, drafts, window, cx));
-        self._session = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&model, window, move |this, _, notice, window, cx| {
-                if *notice == SessionNotice::NeedsYou {
-                    this.needs_you(&row, window, cx);
-                }
-            }),
-        ];
-        self.session = Some(model);
-        self.view = Some(view);
-        cx.notify();
-    }
-
-    pub fn close_session(&mut self, cx: &mut Context<Self>) {
-        self.keep(cx);
-        self.view = None;
-        self._session.clear();
-        // The server stops counting this client a viewer of it.
-        self.watch.update(cx, |w, _| w.schedule());
-        cx.notify();
-    }
-
-    fn keep(&mut self, cx: &mut Context<Self>) {
-        if let Some(model) = self.session.take() {
-            let (id, unsent) = model.update(cx, |m, _| (m.id().to_string(), m.take_unsent()));
-            self.kept.insert(id, unsent);
-        }
-    }
-
-    /// `maybeNotifyTransition`: only for a session out of view.
-    fn needs_you(&self, row: &ActiveSession, window: &Window, cx: &App) {
-        if window.is_window_active() {
-            return;
-        }
-        let identifier = self.connection.read(cx).identifier().to_string();
-        let title = row.workstream.title.clone();
-        let body = format!("{} needs you", row.session.stage.as_str());
-        self.io.handle().spawn_blocking(move || {
-            if let Err(e) = notify::send(&identifier, &title, &body) {
-                log::warn!("could not post a notification: {e}");
-            }
-        });
-    }
-
     fn project_rows(&self, cx: &App) -> Option<Rows> {
         let projects = self.projects.read(cx).current(cx)?;
         Some(
@@ -286,7 +197,7 @@ impl Desktop {
         )
     }
 
-    fn active_rows(&self, cx: &App) -> Option<Rows> {
+    fn session_rows(&self, cx: &App) -> Option<Rows> {
         let sessions = self.sessions.read(cx).current(cx)?;
         Some(
             sessions
@@ -333,20 +244,15 @@ impl Desktop {
             "lists": {
                 "projects": rows(self.project_rows(cx)),
                 "workstreams": rows(self.workstream_rows(cx)),
-                "sessions": rows(self.active_rows(cx)),
+                "sessions": rows(self.session_rows(cx)),
             },
             "fetches": {
                 "projects": self.projects.read(cx).fetches(),
                 "workstreams": self.workstreams.read(cx).fetches(),
                 "sessions": self.sessions.read(cx).fetches(),
             },
-            "session": match (&self.view, &self.session) {
-                (Some(view), _) => Some(view.read(cx).dump(cx)),
-                (None, Some(model)) => Some(model.read(cx).dump()),
-                (None, None) => None,
-            },
-            "watches": self.watch.read(cx).sends(),
             "painted": painted,
+            "shell": self.navigation.read(cx).dump(cx),
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.omarchy.as_ref().map(|t| &t.name),
@@ -354,62 +260,6 @@ impl Desktop {
                 "titleBar": hex(gpui_component::Theme::global(cx).colors.title_bar),
             },
         })
-    }
-
-    fn section(
-        &self,
-        id: &'static str,
-        title: &str,
-        rows: Option<Rows>,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let t = tokens(cx);
-        let heading = match &rows {
-            Some(rows) => format!("{} · {}", title.to_uppercase(), rows.len()),
-            None => format!("{} · …", title.to_uppercase()),
-        };
-        let list = rows.unwrap_or_default().into_iter().map(|(key, label)| {
-            let tracker = format!("{id}:{key}");
-            let mut el = row(SharedString::from(tracker.clone()), Tier::Standard, cx)
-                .typed(Type::Ui)
-                .child(label);
-            if id == "sessions" {
-                el = el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_session(&key, window, cx)
-                }));
-            }
-            tracked(tracker, el)
-        });
-        tracked(
-            id,
-            div()
-                .id(id)
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .border_r_1()
-                .border_color(t.edge)
-                .child(
-                    div()
-                        .h(px(28.0))
-                        .px(px(10.0))
-                        .flex()
-                        .items_center()
-                        .typed(Type::Label)
-                        .text_color(t.ink_dim)
-                        .child(heading),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{id}-rows")))
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .px(px(4.0))
-                        .children(list),
-                ),
-        )
     }
 }
 
@@ -421,7 +271,9 @@ impl Render for Desktop {
             let c = self.connection.read(cx);
             (c.status().clone(), c.target().name(), c.attempting())
         };
-        let body = match Recovery::for_status(&status, &target) {
+        // Only a launch that never connected blocks; a dropped link keeps the shell.
+        let blocked = matches!(status, Status::Blocked { .. });
+        let body = match Recovery::for_status(&status, &target).filter(|_| blocked) {
             Some(recovery) => {
                 let connection = self.connection.clone();
                 let retry = move |_: &mut Window, cx: &mut App| {
@@ -429,29 +281,7 @@ impl Render for Desktop {
                 };
                 recovery.render(attempting, retry, cx).into_any_element()
             }
-            None => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(self.section("projects", "Projects", self.project_rows(cx), cx))
-                .child(self.section("workstreams", "Workstreams", self.workstream_rows(cx), cx))
-                .child(self.section("sessions", "Sessions", self.active_rows(cx), cx))
-                .when_some(self.view.clone(), |el, view| {
-                    el.child(
-                        div()
-                            .flex_grow(3.)
-                            .flex_basis(relative(0.6))
-                            .min_w_0()
-                            .min_h_0()
-                            .child(view),
-                    )
-                })
-                .into_any_element(),
-        };
-        let label = match status {
-            Status::Connected { .. } => format!("Connected to {target}"),
-            Status::Connecting => format!("Connecting to {target}"),
-            Status::Lost { .. } | Status::Blocked { .. } => format!("Not connected to {target}"),
+            None => self.navigation.clone().into_any_element(),
         };
         div()
             .size_full()
@@ -469,19 +299,5 @@ impl Render for Desktop {
                 ),
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .child(tracked(
-                "status",
-                div()
-                    .relative()
-                    .h(px(22.0))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(t.edge)
-                    .typed(Type::Meta)
-                    .text_color(t.ink_dim)
-                    .child(label),
-            ))
     }
 }

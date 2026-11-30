@@ -854,7 +854,7 @@ impl Transcript {
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(TranscriptEvent::Preview(clicked.clone()))
                 }))
-                .child(icon(Key::DocText, Size::Md).text_color(t.ink_dim))
+                .child(icon(Key::Doc, Size::Md).text_color(t.ink_dim))
                 .child(
                     div()
                         .flex_1()

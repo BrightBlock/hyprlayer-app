@@ -53,6 +53,7 @@ pub fn app_id(identifier: &str) -> &'static str {
 /// What a window needs before it opens; the E2E tier calls it too.
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
+    crate::keymap::bind(cx);
 }
 
 pub fn run(config: Config, io: Io, instance: Guard) {
