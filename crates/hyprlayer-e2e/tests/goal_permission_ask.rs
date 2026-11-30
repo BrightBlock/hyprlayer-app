@@ -3,7 +3,7 @@
 //! hears what it waits on, and the answer from any device lets the iteration end.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use hyprlayer_core::models::session::QuestionAnswers;
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, SessionEvent, SessionLogEntry, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{control_for, GOAL_CLAUDE};
+use hyprlayer_e2e::goal_stub::{self, control_for};
 use hyprlayer_e2e::{events_until, json, text, Journey, Request, RuntimeEvent, Sandbox, Server};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::events::TARGETED_EVENTS;
@@ -30,7 +30,7 @@ const HOLD: Duration = Duration::from_secs(4);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_permission_ask() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("goal_permission_ask", &sandbox);
     let server = Server::start(&sandbox).await;

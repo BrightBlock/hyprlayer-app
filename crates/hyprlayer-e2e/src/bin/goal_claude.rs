@@ -1,0 +1,540 @@
+//! The stream-json claude stand-in for goal and composer scenarios, steered by control files in
+//! `<its dir>/../goal-control`; `goal_stub` stages it and documents the controls. Every JSON line is
+//! formatted by hand, byte for byte as the goldens recorded it.
+
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const TRIP: &str = r#","terminal_reason":"budget_exhausted","errors":["Reached maximum budget"]"#;
+const SPIN: Duration = Duration::from_millis(100);
+
+fn main() {
+    #[cfg(unix)]
+    unsafe {
+        // Rust ignores SIGPIPE; a stub writing to a server that went away dies of it, as sh does.
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let exe = std::env::current_exe().expect("the stub's own path");
+    let base = exe
+        .parent()
+        .and_then(Path::parent)
+        .expect("the sandbox root")
+        .join("goal-control");
+    let mut launch = Launch::default();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = || rest.next().cloned().unwrap_or_default();
+        match arg.as_str() {
+            "--session-id" | "--resume" => launch.sid = value(),
+            "--max-budget-usd" => launch.budget = value(),
+            "--system-prompt" => launch.system = value(),
+            "--output-format" => launch.oneshot = value() == "json",
+            _ => {}
+        }
+    }
+    let mut stdin = std::io::stdin().lock();
+    if launch.oneshot {
+        oneshot(&base, &launch.system, &mut stdin);
+    }
+    Session::open(base, launch, &args.join(" ")).run(&mut stdin);
+}
+
+#[derive(Default)]
+struct Launch {
+    sid: String,
+    budget: String,
+    system: String,
+    oneshot: bool,
+}
+
+fn oneshot(base: &Path, system: &str, stdin: &mut impl BufRead) -> ! {
+    let answer = |text: &str, cost: &str| {
+        let escaped = escape(text).replace('\n', "");
+        emit(&format!(
+            r#"{{"type":"result","subtype":"success","is_error":false,"result":"{escaped}","total_cost_usd":{cost}}}"#
+        ));
+    };
+    let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
+    if system.starts_with("You name coding requests") {
+        drain(stdin);
+        emit(r#"{"type":"result","subtype":"success","is_error":false,"result":"Goal E2E"}"#);
+    } else if system.starts_with("You judge whether a coding goal is met") {
+        log_prompt(base, "evaluator.log", stdin);
+        let verdict = read_trimmed(&base.join("evaluator"))
+            .unwrap_or_else(|| r#"{"met":true,"reason":"looks done"}"#.into());
+        answer(&verdict, "0.01");
+    } else if system.starts_with("You recap a coding agent's last turn") {
+        log_prompt(base, "recap.log", stdin);
+        answer("You asked for a count, and the counter is now 2.", "0.01");
+    } else if system.starts_with("You condense plan-validation reports") {
+        drain(stdin);
+        if base.join("hold-summary").is_file() {
+            touch(&base.join("summary-held"));
+            await_release(base);
+        }
+        match read_trimmed(&base.join("validation-summary")) {
+            Some(summary) => answer(&summary, "0.01"),
+            None => {
+                emit(failed);
+                std::process::exit(1);
+            }
+        }
+    } else {
+        drain(stdin);
+        emit(failed);
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
+fn log_prompt(base: &Path, name: &str, stdin: &mut impl BufRead) {
+    fs::create_dir_all(base).expect("create the control dir");
+    let mut prompt = Vec::new();
+    let _ = stdin.read_to_end(&mut prompt);
+    prompt.extend_from_slice(b"\n---\n");
+    append(&base.join(name), &prompt);
+}
+
+struct Session {
+    base: PathBuf,
+    /// `base`, or `base/validate` once the first turn opens with `/validate_plan`.
+    cbase: PathBuf,
+    dir: PathBuf,
+    sid: String,
+    cap: Option<i64>,
+    cents: i64,
+    turn: i64,
+    tripped: bool,
+    validate: bool,
+}
+
+impl Session {
+    fn open(base: PathBuf, launch: Launch, argv: &str) -> Self {
+        let dir = base.join(&launch.sid);
+        fs::create_dir_all(&dir).expect("create the session's control dir");
+        fs::write(dir.join("pid"), format!("{}\n", std::process::id())).expect("record the pid");
+        let line = format!("{}\n", argv.replace('\n', " "));
+        append(&base.join("argv.log"), line.as_bytes());
+        append(&dir.join("argv.log"), line.as_bytes());
+        let display = std::env::var_os("DISPLAY").unwrap_or_default();
+        let display = format!("DISPLAY={}\n", display.to_string_lossy());
+        append(&dir.join("env.log"), display.as_bytes());
+        fs::write(dir.join("agent-env"), agent_env()).expect("record the agent env");
+        // awk's printf "%d" truncates, as `as` does.
+        let cap = (!launch.budget.is_empty())
+            .then(|| (launch.budget.parse::<f64>().unwrap_or(0.0) * 100.0 + 0.5) as i64);
+        Self {
+            cbase: base.clone(),
+            base,
+            dir,
+            sid: launch.sid,
+            cap,
+            cents: 0,
+            turn: 0,
+            tripped: false,
+            validate: false,
+        }
+    }
+
+    /// The session's own control first, then the shared one: empty applies to every turn, a
+    /// number to that turn alone.
+    fn ctl(&self, name: &str) -> bool {
+        [self.dir.join(name), self.cbase.join(name)]
+            .iter()
+            .find(|f| f.is_file())
+            .and_then(|f| read_trimmed(f))
+            .is_some_and(|want| want.is_empty() || want == self.turn.to_string())
+    }
+
+    fn setting(&self, name: &str) -> String {
+        [self.dir.join(name), self.cbase.join(name)]
+            .iter()
+            .find(|f| f.is_file())
+            .and_then(|f| fs::read_to_string(f).ok())
+            .unwrap_or_default()
+    }
+
+    fn reply(&self, text: &str) {
+        emit(&format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{text}"}}]}},"session_id":"{}"}}"#,
+            self.sid
+        ));
+    }
+
+    fn tool_use(&self, id: &str, name: &str, input: &str) {
+        emit(&format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{input}}}]}},"session_id":"{}"}}"#,
+            self.sid
+        ));
+    }
+
+    fn result(&self, subtype: &str, is_error: bool, turns: u32, extra: &str) {
+        emit(&format!(
+            r#"{{"type":"result","subtype":"{subtype}","is_error":{is_error},"result":"","session_id":"{}","num_turns":{turns},"total_cost_usd":{}.{:02}{extra}}}"#,
+            self.sid,
+            self.cents / 100,
+            self.cents % 100
+        ));
+    }
+
+    /// The next stdin line, logged as read; `None` at the end of stdin.
+    fn read(&self, stdin: &mut impl BufRead) -> Option<String> {
+        let mut line = Vec::new();
+        match stdin.read_until(b'\n', &mut line) {
+            Ok(_) if line.last() == Some(&b'\n') => {}
+            _ => return None,
+        }
+        append(&self.dir.join("stdin.log"), &line);
+        line.pop();
+        Some(String::from_utf8_lossy(&line).into_owned())
+    }
+
+    fn run(mut self, stdin: &mut impl BufRead) {
+        if self.ctl("slow-exit") {
+            exit_slowly_on_term();
+        }
+        if self.ctl("noinit") {
+            drain(stdin);
+            std::process::exit(0);
+        }
+        emit(&format!(
+            r#"{{"type":"system","subtype":"init","session_id":"{}","model":"claude-e2e","tools":[]}}"#,
+            self.sid
+        ));
+        while let Some(line) = self.read(stdin) {
+            if !line.contains(r#""type":"user""#) {
+                continue;
+            }
+            self.take_turn(&line, stdin);
+        }
+    }
+
+    fn take_turn(&mut self, line: &str, stdin: &mut impl BufRead) {
+        let turns_file = self.dir.join("turns");
+        self.turn = read_number(&turns_file) + 1;
+        fs::write(&turns_file, format!("{}\n", self.turn)).expect("count the turn");
+        if self.turn == 1 && line.contains(r#""content":"/validate_plan"#) {
+            self.validate = true;
+            self.cbase = self.base.join("validate");
+        }
+        // The cap is sticky, as claude's is: a tripped process refuses every later turn at once.
+        if self.tripped {
+            return self.result("error_max_budget_usd", true, 1, TRIP);
+        }
+        if self.ctl("hold") {
+            await_release(&self.base);
+        }
+        let per = self.setting("cost");
+        self.cents += per.trim_end_matches('\n').parse::<i64>().unwrap_or(40);
+        if self.cap.is_some_and(|cap| self.cents > cap) {
+            self.tripped = true;
+            return self.result("error_max_budget_usd", true, 1, TRIP);
+        }
+        if self.ctl("slow") {
+            return self.slow(stdin);
+        }
+        if self.ctl("queue") || self.ctl("queue-crash") || self.ctl("queue-drop") {
+            return self.queue(line, stdin);
+        }
+        if self.ctl("fail-turn") {
+            return self.result("error_during_execution", true, 1, "");
+        }
+        if self.ctl("crash-once") || self.ctl("crash") {
+            emit(&format!(
+                r#"{{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"partial"}}}},"session_id":"{}","parent_tool_use_id":null}}"#,
+                self.sid
+            ));
+            if self.ctl("crash-once") {
+                let _ = fs::remove_file(self.dir.join("crash-once"));
+                let _ = fs::remove_file(self.base.join("crash-once"));
+            }
+            std::process::exit(1);
+        }
+        self.ask(stdin);
+        self.answer();
+        self.tick_plan();
+        let mut turns = 1;
+        if self.ctl("stop-hook") {
+            emit(&format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"Stop hook feedback:\nnot at target yet"}}]}},"isSynthetic":true,"session_id":"{}"}}"#,
+                self.sid
+            ));
+            self.reply("still working");
+            turns = 2;
+        }
+        self.result("success", false, turns, "");
+        if self.ctl("crash-after") {
+            std::process::exit(1);
+        }
+        if self.ctl("bg-result") {
+            std::thread::sleep(Duration::from_millis(500));
+            self.result("success", false, 0, "");
+        }
+    }
+
+    fn slow(&self, stdin: &mut impl BufRead) {
+        self.reply("working");
+        loop {
+            let Some(next) = self.read(stdin) else {
+                if self.ctl("linger") {
+                    std::thread::sleep(Duration::from_secs(120));
+                }
+                std::process::exit(0);
+            };
+            if next.contains(r#""subtype":"interrupt""#) && !self.ctl("deaf") {
+                break;
+            }
+        }
+        emit(&format!(
+            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"[Request interrupted by user]"}}]}},"session_id":"{}"}}"#,
+            self.sid
+        ));
+        self.result(
+            "success",
+            false,
+            1,
+            r#","terminal_reason":"aborted_streaming""#,
+        );
+    }
+
+    fn queue(&self, line: &str, stdin: &mut impl BufRead) {
+        lifecycle(line, "started");
+        self.tool_use("toolu-long", "Bash", r#"{"command":"sleep 600"}"#);
+        let mut next = String::new();
+        while let Some(read) = self.read(stdin) {
+            if read.contains(r#""type":"user""#) {
+                lifecycle(&read, "queued");
+                next = read;
+                break;
+            }
+        }
+        if self.ctl("queue-crash") {
+            std::process::exit(1);
+        }
+        if self.ctl("queue-drop") {
+            lifecycle(&next, "cancelled");
+            return self.result("success", false, 1, "");
+        }
+        drain(stdin);
+        std::process::exit(0);
+    }
+
+    fn ask(&self, stdin: &mut impl BufRead) {
+        let tool = if self.ctl("ask") {
+            self.tool_use("toolu-bash", "Bash", r#"{"command":"echo hi"}"#);
+            emit(&format!(
+                r#"{{"type":"control_request","request_id":"perm-{}","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"echo hi"}}}}}}"#,
+                self.turn
+            ));
+            // A parallel call streams its next tool_use while the ask is still pending, and so does a subagent.
+            self.tool_use("toolu-edit", "Edit", r#"{"file_path":"counter.txt"}"#);
+            self.tool_use("toolu-task", "Task", r#"{"prompt":"look around"}"#);
+            emit(&format!(
+                r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"subagent looking"}}]}},"parent_tool_use_id":"toolu-task","session_id":"{}"}}"#,
+                self.sid
+            ));
+            emit(&format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu-sub","content":"ok"}}]}},"parent_tool_use_id":"toolu-task","session_id":"{}"}}"#,
+                self.sid
+            ));
+            true
+        } else if self.ctl("ask-question") {
+            emit(&format!(
+                r#"{{"type":"control_request","request_id":"q-{}","request":{{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{{"questions":[{{"question":"Ship it?","header":"Ship","multiSelect":false,"options":[{{"label":"Yes","description":"ship now"}},{{"label":"No","description":"hold"}}]}}]}}}}}}"#,
+                self.turn
+            ));
+            false
+        } else {
+            return;
+        };
+        loop {
+            match self.read(stdin) {
+                Some(next) if next.contains("control_response") => break,
+                Some(_) => {}
+                None => std::process::exit(0),
+            }
+        }
+        if tool {
+            emit(&format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu-bash","content":"hi"}}]}},"session_id":"{}"}}"#,
+                self.sid
+            ));
+        }
+    }
+
+    fn answer(&self) {
+        if self.validate {
+            let report = read_trimmed(&self.base.join("validation-report"))
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| "The validation could not finish.".into());
+            self.reply(&escape(&report).replace('\n', r"\n"));
+        } else if self.ctl("needs-human") {
+            self.reply("NEEDS-HUMAN: which database?");
+        } else if self.ctl("idle-turn") {
+            self.reply("nothing to do");
+        } else if self.ctl("commit") {
+            append(
+                Path::new("notes.txt"),
+                format!("turn {}\n", self.turn).as_bytes(),
+            );
+            let message = format!("turn {}", self.turn);
+            let added = git(&["add", "notes.txt"]);
+            if added {
+                git(&["-c", "core.hooksPath=/dev/null", "commit", "-qm", &message]);
+            }
+            self.reply("committed");
+        } else {
+            let n = read_number(Path::new("counter.txt")) + 1;
+            fs::write("counter.txt", format!("{n}\n")).expect("write the counter");
+            self.reply(&format!("counter is {n}"));
+        }
+    }
+
+    /// Ticks every unchecked box in the plan `tick-plan` names, on the turn its second line names.
+    fn tick_plan(&self) {
+        let setting = self.setting("tick-plan");
+        let mut lines = setting.split('\n');
+        let plan = lines.next().unwrap_or_default();
+        let at = lines.next().unwrap_or_default();
+        if plan.is_empty() || !(at.is_empty() || at == self.turn.to_string()) {
+            return;
+        }
+        let Ok(content) = fs::read_to_string(plan) else {
+            return;
+        };
+        let body = content.strip_suffix('\n').unwrap_or(&content);
+        let ticked: String = if content.is_empty() {
+            String::new()
+        } else {
+            body.split('\n')
+                .map(|l| {
+                    if unchecked(l) {
+                        l.replacen("[ ]", "[x]", 1)
+                    } else {
+                        l.to_string()
+                    }
+                })
+                .map(|l| l + "\n")
+                .collect()
+        };
+        let tick = format!("{plan}.tick");
+        fs::write(&tick, ticked).expect("write the ticked plan");
+        fs::rename(&tick, plan).expect("replace the plan");
+    }
+}
+
+/// `^[ \t]*[-*+][ \t]+\[ \]`
+fn unchecked(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let Some(rest) = rest.strip_prefix(['-', '*', '+']) else {
+        return false;
+    };
+    let after = rest.trim_start_matches([' ', '\t']);
+    after.len() < rest.len() && after.starts_with("[ ]")
+}
+
+/// The last `"uuid":"…"` in `line`, as sed's greedy match finds it; empty when none.
+fn lifecycle(line: &str, state: &str) {
+    const KEY: &str = r#""uuid":""#;
+    let uuid = line
+        .rmatch_indices(KEY)
+        .find_map(|(at, _)| {
+            let value = &line[at + KEY.len()..];
+            value.find('"').map(|end| &value[..end])
+        })
+        .unwrap_or_default();
+    emit(&format!(
+        r#"{{"type":"command_lifecycle","command_uuid":"{uuid}","state":"{state}"}}"#
+    ));
+}
+
+/// The launch env's `HYPRLAYER_*` and `CLAUDE*` lines, in environ order, as `env | grep` prints them.
+fn agent_env() -> String {
+    let env: String = std::env::vars_os()
+        .map(|(k, v)| format!("{}={}\n", k.to_string_lossy(), v.to_string_lossy()))
+        .collect();
+    env.lines()
+        .filter(|l| l.starts_with("HYPRLAYER_") || l.starts_with("CLAUDE"))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+#[cfg(unix)]
+fn exit_slowly_on_term() {
+    extern "C" fn on_term(_: libc::c_int) {
+        unsafe {
+            libc::sleep(2);
+            libc::_exit(143);
+        }
+    }
+    unsafe {
+        libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
+    }
+}
+
+/// Windows ends a process with no signal it could delay.
+#[cfg(not(unix))]
+fn exit_slowly_on_term() {}
+
+fn git(args: &[&str]) -> bool {
+    Command::new("git")
+        .args(args)
+        .stdin(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn await_release(base: &Path) {
+    let release = base.join("release");
+    while !release.exists() {
+        std::thread::sleep(SPIN);
+    }
+    let _ = fs::remove_file(release);
+}
+
+/// sed's `s/\\/\\\\/g; s/"/\\"/g`.
+fn escape(text: &str) -> String {
+    text.replace('\\', r"\\").replace('"', r#"\""#)
+}
+
+/// A file as `$(cat …)` reads it: trailing newlines dropped.
+fn read_trimmed(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    Some(text.trim_end_matches('\n').to_string())
+}
+
+fn read_number(path: &Path) -> i64 {
+    read_trimmed(path).map_or(0, |n| n.trim().parse().unwrap_or(0))
+}
+
+fn emit(line: &str) {
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+        std::process::exit(1);
+    }
+}
+
+fn append(path: &Path, bytes: &[u8]) {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(bytes))
+        .unwrap_or_else(|e| panic!("append to {}: {e}", path.display()));
+}
+
+fn touch(path: &Path) {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("touch a control");
+}
+
+fn drain(stdin: &mut impl BufRead) {
+    let _ = std::io::copy(stdin, &mut std::io::sink());
+}

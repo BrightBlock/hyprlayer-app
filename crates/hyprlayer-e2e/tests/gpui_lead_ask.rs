@@ -1,6 +1,5 @@
 //! The Lead's ask bar sending through the GPUI shell: the draft stays while the call is in
 //! flight and clears when it lands. Needs `--features gpui`.
-#![cfg(unix)] // windows: its stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
@@ -8,7 +7,7 @@ use gpui::Focusable as _;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -23,7 +22,7 @@ fn lead(dump: &Value) -> &Value {
 fn gpui_lead_ask() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_lead_ask", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));

@@ -1,6 +1,6 @@
 //! Plan builds that start real work: Approve & build, Approve & build until met and the goal
 //! sheet's submit, against `goal_stub`'s claude. Needs `--features gpui`.
-#![cfg(unix)] // windows: its stub agent is a #!/bin/sh script
+#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{clear, control, control_for, GOAL_CLAUDE};
+use hyprlayer_e2e::goal_stub::{self, clear, control, control_for};
 use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
@@ -180,7 +180,7 @@ fn open_plan(shell: &mut Shell, ws: &str, chip: &str) -> (bool, Value) {
 fn gpui_goal_start() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_goal_start", &sandbox);
     let repo = sandbox.fixture_repo(
         "demo",

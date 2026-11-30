@@ -34,7 +34,7 @@ hyprlayer-client = { path = "../hyprlayer-client" }
 reqwest = { version = "0.12", default-features = false }
 vt100 = "0.16"
 
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [[test]]
