@@ -10,6 +10,24 @@ pub struct UiError {
     pub remedy: Option<String>,
 }
 
+impl UiError {
+    pub fn disconnected() -> Self {
+        Self {
+            code: "server_disconnected".into(),
+            message: "Not connected to the Hyprlayer server.".into(),
+            remedy: None,
+        }
+    }
+
+    pub fn cancelled() -> Self {
+        Self {
+            code: "cancelled".into(),
+            message: "The call was cancelled.".into(),
+            remedy: None,
+        }
+    }
+}
+
 impl From<AppError> for UiError {
     fn from(e: AppError) -> Self {
         Self {

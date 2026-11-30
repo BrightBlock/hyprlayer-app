@@ -32,7 +32,7 @@ use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
 use crate::state::{ClientState, HostState};
-use crate::tabs::kinds::{self, TabPlace};
+use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -412,22 +412,33 @@ impl Navigation {
         cx.notify();
     }
 
-    fn apply_tab_updates(&mut self, cx: &mut Context<Self>) {
-        let updates = kinds::take_updates(cx);
-        if updates.is_empty() {
+    fn apply_tab_changes(&mut self, cx: &mut Context<Self>) {
+        let changes = kinds::take_changes(cx);
+        if changes.is_empty() {
             return;
         }
-        for (place, update) in updates {
-            let tab = self
-                .state
-                .tabs
-                .get_mut(&place.workstream)
-                .and_then(|t| t.tabs.iter_mut().find(|t| t.id == place.tab));
-            if let Some(tab) = tab {
-                tab.spec.key = update.key.or(tab.spec.key.take());
-                if let Some(title) = update.title {
-                    tab.spec.title = title;
+        for (place, change) in changes {
+            let Some(tabs) = self.state.tabs.get_mut(&place.workstream) else {
+                continue;
+            };
+            let closed = match change {
+                Change::Update(update) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.key = update.key.or(tab.spec.key.take());
+                        if let Some(title) = update.title {
+                            tab.spec.title = title;
+                        }
+                    }
+                    None
                 }
+                Change::Open(spec) => {
+                    tabs.open(spec);
+                    None
+                }
+                Change::Close => tabs.close(place.tab),
+            };
+            if let Some(tab) = closed {
+                self.drop_view(&place.workstream, tab, cx);
             }
         }
         self.save();
@@ -473,25 +484,14 @@ impl Navigation {
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
         let Some(client) = self.connection.read(cx).client() else {
-            let error = UiError {
-                code: "server_disconnected".into(),
-                message: "Not connected to the Hyprlayer server.".into(),
-                remedy: None,
-            };
-            done(self, Err(error), window, cx);
+            done(self, Err(UiError::disconnected()), window, cx);
             return;
         };
         let landed = self
             .io
             .spawn(async move { call(client).await.map_err(UiError::from) });
         cx.spawn_in(window, async move |this, cx| {
-            let result = landed.await.unwrap_or_else(|_| {
-                Err(UiError {
-                    code: "cancelled".into(),
-                    message: "The call was cancelled.".into(),
-                    remedy: None,
-                })
-            });
+            let result = landed.await.unwrap_or_else(|_| Err(UiError::cancelled()));
             let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
         })
         .detach();
@@ -746,7 +746,7 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.apply_tab_updates(cx);
+        self.apply_tab_changes(cx);
         if window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
