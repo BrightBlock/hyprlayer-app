@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod board;
+pub mod changes;
 pub mod files;
 pub mod lead;
 pub mod library;

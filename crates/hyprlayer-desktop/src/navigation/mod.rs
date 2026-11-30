@@ -123,6 +123,8 @@ pub struct Navigation {
     pub leads: Entity<Query<(), Vec<LeadView>>>,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    /// The shown workstream's changes sidebar.
+    pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
@@ -220,6 +222,7 @@ impl Navigation {
             leads,
             lead_queue: None,
             lead_ask: None,
+            changes: None,
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -740,6 +743,7 @@ impl Navigation {
             },
             "board": self.board_dump(cx),
             "lead": self.lead_dump(cx),
+            "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
             "archived": self.archived.read(cx).current(cx).map(|list| {
@@ -821,6 +825,15 @@ impl Render for Navigation {
             )
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
+            .on_action(cx.listener(|this, _: &WsCommit, window, cx| {
+                crate::features::changes::commit(this, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleChangesSidebar, _, cx| {
+                crate::features::changes::toggle(this, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, _, cx| {
+                crate::features::files::toggle_preview(this, cx)
+            }))
             .when(self.route.project_path().is_some(), |el| {
                 el.on_action(cx.listener(Self::on_new_tab))
                     .on_action(cx.listener(Self::on_archive_tab))
