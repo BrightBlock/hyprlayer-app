@@ -88,3 +88,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_setup_offline"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_idle"
+required-features = ["gpui"]

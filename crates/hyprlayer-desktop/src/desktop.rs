@@ -55,6 +55,8 @@ pub struct Desktop {
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
+    /// Every window draw renders the root, so an idle window's count stands still.
+    renders: u64,
     _subscriptions: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
 }
@@ -213,6 +215,7 @@ impl Desktop {
             services,
             appearance,
             omarchy,
+            renders: 0,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
@@ -354,6 +357,7 @@ impl Desktop {
                 "sessions": self.sessions.read(cx).fetches(),
             },
             "painted": painted,
+            "renders": self.renders,
             "shell": self.navigation.read(cx).dump(cx),
             "tour": self.tour.read(cx).dump(cx),
             "setup": match &self.setup {
@@ -372,6 +376,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         Tracker::clear(cx);
         let t = tokens(cx);
         let (status, target, attempting) = {

@@ -251,6 +251,29 @@ impl Shell {
         out
     }
 
+    pub fn bounds(&mut self) -> gpui::Bounds<gpui::Pixels> {
+        self.cx
+            .update_window(self.window.into(), |_, window, _| window.bounds())
+            .expect("the window is open")
+    }
+
+    /// One drive bridge op, answered as the bridge answers it.
+    pub fn ask(&mut self, request: Value) -> Value {
+        let (window, desktop) = (self.window.into(), self.desktop.clone());
+        self.cx
+            .update(|cx| drive::ask(&request, window, &desktop, cx))
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        let visibility = if visible {
+            gpui::WindowVisibility::Visible
+        } else {
+            gpui::WindowVisibility::Hidden
+        };
+        self.cx
+            .simulate_window_visibility_change(self.window.into(), visibility);
+    }
+
     pub fn quit(self) {
         self.cx.update(|cx| cx.quit());
     }
