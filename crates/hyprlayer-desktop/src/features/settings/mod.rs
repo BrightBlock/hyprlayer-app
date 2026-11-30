@@ -143,13 +143,12 @@ pub struct SettingsPage {
 impl SettingsPage {
     pub fn new(
         nav: WeakEntity<Navigation>,
-        connection: Entity<Connection>,
-        io: Io,
+        settings: Entity<Settings>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = {
-            let (connection, io) = (connection.clone(), io.clone());
-            cx.new(|cx| Settings::new(connection, io, cx))
+        let (connection, io) = {
+            let s = settings.read(cx);
+            (s.connection.clone(), s.io.clone())
         };
         let menus = cx.new(|_| Menus::default());
         cx.observe(&menus, |_, _, cx| cx.notify()).detach();

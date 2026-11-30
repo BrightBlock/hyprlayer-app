@@ -29,6 +29,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::search::SearchPalette;
+use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::io::Io;
 use crate::keymap::*;
@@ -122,6 +123,8 @@ pub struct Navigation {
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
     pub settings: Option<Entity<SettingsPage>>,
+    /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
+    pub settings_store: Entity<Settings>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     pub overlay: Option<Overlay>,
@@ -170,6 +173,10 @@ impl Navigation {
     ) -> Self {
         let state = store.get();
         let appearance = store.appearance();
+        let settings_store = {
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| Settings::new(connection, io, cx))
+        };
         let archived = list(
             &[Topic::Workstreams],
             fetch(|c: Arc<RpcClient>, ()| async move { c.list_archived_workstreams().await }),
@@ -216,6 +223,7 @@ impl Navigation {
             appearance,
             omarchy: None,
             settings: None,
+            settings_store,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
@@ -287,8 +295,8 @@ impl Navigation {
         if let Some(page) = &self.settings {
             return page.clone();
         }
-        let (nav, connection, io) = (cx.weak_entity(), self.connection.clone(), self.io.clone());
-        let page = cx.new(|cx| SettingsPage::new(nav, connection, io, cx));
+        let (nav, store) = (cx.weak_entity(), self.settings_store.clone());
+        let page = cx.new(|cx| SettingsPage::new(nav, store, cx));
         self.settings = Some(page.clone());
         page
     }
