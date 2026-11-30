@@ -64,6 +64,7 @@ fn first_tabs(running: Running, workstream: &str, child: bool) -> Vec<TabSpec> {
             kind: SESSION.into(),
             key: Some(s.id),
             title: s.title.unwrap_or_else(|| "Agent".into()),
+            adopted: true,
         })
         .chain(running.ptys.into_iter().map(|p| {
             let title = p.title.unwrap_or(p.engine_id);

@@ -83,7 +83,7 @@ impl TabKind for SessionTabs {
             .unwrap_or_default();
         let model = tab.and_then(|t| t.model.clone());
         let unsent = model.map(|m| m.update(cx, |m, _| m.take_unsent()));
-        match Leave::of(origin, archived) {
+        match Leave::of(origin, place.spec.adopted, archived) {
             Leave::Detach => {
                 if let Some(unsent) = unsent {
                     self.0.kept.borrow_mut().insert(id, unsent);
@@ -146,6 +146,7 @@ impl TabKind for SessionTabs {
 }
 
 /// What closing a tab does to its session: `endOrDetach`, and `archiveShellNow` for `tab.archive`.
+/// An adopted tab's session was already running, so only an archive ends it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Leave {
     /// An agent spawned it, so it runs for every desktop; its sends wait for its next tab.
@@ -156,11 +157,12 @@ enum Leave {
 }
 
 impl Leave {
-    fn of(origin: SessionOrigin, archived: bool) -> Self {
-        match (origin, archived) {
-            (SessionOrigin::Agent, _) => Self::Detach,
-            (_, false) => Self::End,
-            (_, true) => Self::Archive,
+    fn of(origin: SessionOrigin, adopted: bool, archived: bool) -> Self {
+        match (origin, adopted, archived) {
+            (SessionOrigin::Agent, _, _) => Self::Detach,
+            (_, _, true) => Self::Archive,
+            (_, true, false) => Self::Detach,
+            (_, false, false) => Self::End,
         }
     }
 }

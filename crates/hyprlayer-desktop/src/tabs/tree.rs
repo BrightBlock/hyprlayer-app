@@ -11,6 +11,9 @@ pub struct TabSpec {
     /// The session, terminal or path the tab shows; `None` for an agent tab not started yet.
     pub key: Option<String>,
     pub title: String,
+    /// Running before this client opened it, so closing it detaches, as `endOrDetach` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
 }
 
 impl TabSpec {
@@ -19,6 +22,7 @@ impl TabSpec {
             kind: SESSION.into(),
             key: None,
             title: title.into(),
+            adopted: false,
         }
     }
 }

@@ -45,6 +45,20 @@
       ]
     },
     {
+      "step": "closing the adopted tab only detaches: the session keeps running on the server",
+      "guards": [
+        {
+          "guard": "tab.close removes the tab, and the server still runs the session",
+          "ok": true,
+          "evidence": {
+            "handled": true,
+            "closed": true,
+            "running": true
+          }
+        }
+      ]
+    },
+    {
       "step": "with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent",
       "guards": [
         {

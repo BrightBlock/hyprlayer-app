@@ -454,6 +454,7 @@ impl Navigation {
             kind: crate::tabs::tree::SESSION.into(),
             key: Some(session.to_string()),
             title: title.to_string(),
+            adopted: false,
         });
         self.save();
         cx.notify();
