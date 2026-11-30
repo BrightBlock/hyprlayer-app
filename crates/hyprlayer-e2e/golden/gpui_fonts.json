@@ -13,18 +13,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 2048,
-              "advance": {
-                "H": 1522,
-                "m": 1794,
-                "o": 1228,
-                "0": 1292
-              },
-              "o_box": [
-                1020,
-                1156
-              ]
+            "advance": {
+              "H": 1522,
+              "m": 1794,
+              "o": 1228,
+              "0": 1292
             }
           }
         },
@@ -37,18 +30,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 2048,
-              "advance": {
-                "H": 1525,
-                "m": 1819,
-                "o": 1237,
-                "0": 1322
-              },
-              "o_box": [
-                1045,
-                1155
-              ]
+            "advance": {
+              "H": 1525,
+              "m": 1819,
+              "o": 1237,
+              "0": 1322
             }
           }
         },
@@ -61,18 +47,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 2048,
-              "advance": {
-                "H": 1527,
-                "m": 1844,
-                "o": 1247,
-                "0": 1351
-              },
-              "o_box": [
-                1069,
-                1155
-              ]
+            "advance": {
+              "H": 1527,
+              "m": 1844,
+              "o": 1247,
+              "0": 1351
             }
           }
         },
@@ -85,18 +64,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 2048,
-              "advance": {
-                "H": 1530,
-                "m": 1869,
-                "o": 1256,
-                "0": 1381
-              },
-              "o_box": [
-                1094,
-                1154
-              ]
+            "advance": {
+              "H": 1530,
+              "m": 1869,
+              "o": 1256,
+              "0": 1381
             }
           }
         },
@@ -109,18 +81,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 2048,
-              "advance": {
-                "H": 1489,
-                "m": 1828,
-                "o": 1215,
-                "0": 1340
-              },
-              "o_box": [
-                1094,
-                1154
-              ]
+            "advance": {
+              "H": 1489,
+              "m": 1828,
+              "o": 1215,
+              "0": 1340
             }
           }
         },
@@ -133,18 +98,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 2048,
-              "advance": {
-                "H": 1510,
-                "m": 1849,
-                "o": 1236,
-                "0": 1361
-              },
-              "o_box": [
-                1094,
-                1154
-              ]
+            "advance": {
+              "H": 1510,
+              "m": 1849,
+              "o": 1236,
+              "0": 1361
             }
           }
         },
@@ -157,18 +115,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 1000,
-              "advance": {
-                "H": 600,
-                "m": 600,
-                "o": 600,
-                "0": 600
-              },
-              "o_box": [
-                430,
-                566
-              ]
+            "advance": {
+              "H": 600,
+              "m": 600,
+              "o": 600,
+              "0": 600
             }
           }
         },
@@ -181,18 +132,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 1000,
-              "advance": {
-                "H": 600,
-                "m": 600,
-                "o": 600,
-                "0": 600
-              },
-              "o_box": [
-                444,
-                568
-              ]
+            "advance": {
+              "H": 600,
+              "m": 600,
+              "o": 600,
+              "0": 600
             }
           }
         },
@@ -205,18 +149,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 1000,
-              "advance": {
-                "H": 600,
-                "m": 600,
-                "o": 600,
-                "0": 600
-              },
-              "o_box": [
-                452,
-                568
-              ]
+            "advance": {
+              "H": 600,
+              "m": 600,
+              "o": 600,
+              "0": 600
             }
           }
         },
@@ -229,18 +166,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 1000,
-              "advance": {
-                "H": 670,
-                "m": 670,
-                "o": 670,
-                "0": 670
-              },
-              "o_box": [
-                452,
-                568
-              ]
+            "advance": {
+              "H": 670,
+              "m": 670,
+              "o": 670,
+              "0": 670
             }
           }
         },
@@ -253,18 +183,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 1000,
-              "advance": {
-                "H": 620,
-                "m": 620,
-                "o": 620,
-                "0": 620
-              },
-              "o_box": [
-                452,
-                568
-              ]
+            "advance": {
+              "H": 620,
+              "m": 620,
+              "o": 620,
+              "0": 620
             }
           }
         },
@@ -277,18 +200,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 1000,
-              "advance": {
-                "H": 546,
-                "m": 704,
-                "o": 408,
-                "0": 460
-              },
-              "o_box": [
-                360,
-                525
-              ]
+            "advance": {
+              "H": 546,
+              "m": 704,
+              "o": 408,
+              "0": 460
             }
           }
         },
@@ -301,18 +217,11 @@
             "italic": true,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 1000,
-              "advance": {
-                "H": 545,
-                "m": 745,
-                "o": 414,
-                "0": 461
-              },
-              "o_box": [
-                373,
-                525
-              ]
+            "advance": {
+              "H": 545,
+              "m": 745,
+              "o": 414,
+              "0": 461
             }
           }
         },
@@ -325,18 +234,11 @@
             "italic": false,
             "listed": true,
             "fallback": false,
-            "measured": {
-              "upm": 1000,
-              "advance": {
-                "H": 531,
-                "m": 689,
-                "o": 393,
-                "0": 445
-              },
-              "o_box": [
-                360,
-                525
-              ]
+            "advance": {
+              "H": 531,
+              "m": 689,
+              "o": 393,
+              "0": 445
             }
           }
         }

@@ -35,8 +35,13 @@ fn fingerprint(ts: &TextSystem, id: FontId) -> Value {
     json!({ "upm": ts.units_per_em(id), "advance": advance, "o_box": o })
 }
 
-fn expected(face: &Value) -> Value {
-    json!({ "upm": face["upm"], "advance": face["advance"], "o_box": face["o_box"] })
+/// Advances everywhere. The outline box too where the backend reports one: cosmic's
+/// `typographic_bounds` is the advance by the line height, which can't tell JetBrains Mono's weights apart.
+fn matches(got: &Value, face: &Value) -> bool {
+    let outline = got["o_box"][0] != got["advance"]["o"];
+    got["upm"] == face["upm"]
+        && got["advance"] == face["advance"]
+        && (!outline || got["o_box"] == face["o_box"])
 }
 
 fn resolve(ts: &TextSystem, family: &str, weight: FontWeight, italic: bool) -> (FontId, Value) {
@@ -82,9 +87,9 @@ fn gpui_fonts() {
         let listed = names.iter().any(|n| n == family);
         journey.guard(
             &format!("{} resolves", face["file"].as_str().expect("file")),
-            listed && id != fallback && got == expected(face),
+            listed && id != fallback && matches(&got, face),
             json!({ "family": family, "weight": weight.0, "italic": italic, "listed": listed,
-                    "fallback": id == fallback, "measured": got }),
+                    "fallback": id == fallback, "advance": got["advance"] }),
         );
     }
 
@@ -97,10 +102,10 @@ fn gpui_fonts() {
                 && f["weight"].as_f64() == Some(spec.weight.0 as f64)
                 && f["italic"] == false
         });
-        let matches = face.is_some_and(|f| got == expected(f));
+        let resolved = face.is_some_and(|f| matches(&got, f));
         journey.guard(
             &format!("{token:?}"),
-            matches && id != fallback,
+            resolved && id != fallback,
             json!({
                 "family": spec.family,
                 "weight": spec.weight.0,
