@@ -217,9 +217,14 @@ fn cell(cx: &TestAppContext, tab: &Value, col: f32, row: f32) -> gpui::Point<gpu
 
 #[test]
 fn gpui_terminal() {
+    // The IME step's shell echoes UTF-8 only under a UTF-8 locale. The desktop forwards its own
+    // LANG and LC_* to PTYs, so the caller's are replaced before any thread starts.
+    for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("LC_")) {
+        std::env::remove_var(key);
+    }
+    std::env::set_var("LANG", "en_US.UTF-8");
     let io = Io::start();
     let mut sandbox = Sandbox::new();
-    // The IME step's shell echoes UTF-8 only under a UTF-8 locale, whatever the caller's.
     sandbox.set_env("LANG", "en_US.UTF-8");
     let mut j = Journey::new("gpui_terminal", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
