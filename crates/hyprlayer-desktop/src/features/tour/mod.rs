@@ -211,26 +211,22 @@ impl Tour {
 
     /// Help › Take the tour: first run, always from step 1.
     pub fn take_the_tour(&mut self, cx: &mut Context<Self>) {
-        self.store
-            .start(TourPath::FirstRun, &path_steps(TourPath::FirstRun), None);
-        cx.notify();
+        self.update_store(cx, |s| {
+            s.start(TourPath::FirstRun, &path_steps(TourPath::FirstRun), None)
+        });
     }
 
     /// Help › What's new: the card, replaying the newest version's steps once nothing is new.
     pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
-        self.store.open_card();
-        cx.notify();
+        self.update_store(cx, |s| s.open_card());
     }
 
     pub fn resume(&mut self, cx: &mut Context<Self>) {
-        self.resume_open = false;
-        self.store.resume();
-        cx.notify();
+        self.update_store(cx, |s| s.resume());
     }
 
     pub fn pause(&mut self, cx: &mut Context<Self>) {
-        self.store.pause();
-        cx.notify();
+        self.update_store(cx, |s| s.pause());
     }
 
     fn update_store(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TourStore)) {

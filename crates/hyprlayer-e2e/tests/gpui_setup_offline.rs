@@ -82,13 +82,14 @@ fn gpui_setup_offline() {
     let pins = std::fs::read(&settings).ok();
     io.handle().block_on(server.kill());
     let (lost, d) = shell.wait(SETTLE, |d| state(d) == "lost");
-    let install = d["painted"]
+    // An in-terminal method would wait for a client and run its install line on reconnect.
+    let install = setup(&d)["state"]["methods"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|p| p.as_str())
-        .find(|p| p.starts_with("setup-install:"))
-        .map(str::to_string);
+        .filter(|m| m["inTerminal"] == json!(false))
+        .map(|m| format!("setup-install:{}", m["id"].as_str().unwrap_or_default()))
+        .find(|id| painted(&d, id));
     let installed = match &install {
         Some(id) => {
             shell.click(id);

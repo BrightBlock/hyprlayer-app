@@ -325,6 +325,7 @@ impl Onboarding {
         if step == self.step {
             return;
         }
+        self.release(cx);
         self.step = step;
         match step {
             Step::Agents => self.read_agents(cx),
@@ -351,7 +352,32 @@ impl Onboarding {
     }
 
     pub fn exit(&mut self, cx: &mut Context<Self>) {
+        self.release(cx);
         cx.emit(Close);
+    }
+
+    /// Leaving a step ends its setup terminal and the step's own state, as an unmount does.
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, view)) = self.cli.terminal.take() {
+            view.update(cx, |v, cx| v.close(cx));
+        }
+        if let Phase::Running(view) = std::mem::replace(&mut self.agents.phase, Phase::Idle) {
+            view.update(cx, |v, cx| v.close(cx));
+        }
+        let (asked, methods) = (self.cli.asked, self.cli.methods.take());
+        self.cli = Cli {
+            asked,
+            methods,
+            ..Cli::default()
+        };
+    }
+
+    /// Back from a finished install closes its terminal.
+    pub fn close_install(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, view)) = self.cli.terminal.take() {
+            view.update(cx, |v, cx| v.close(cx));
+        }
+        cx.notify();
     }
 
     pub fn install(
@@ -655,7 +681,7 @@ impl Onboarding {
                 match result {
                     Ok(_) => {
                         this.bootstrap.update(cx, |q, cx| q.invalidate(cx));
-                        cx.emit(Close);
+                        this.exit(cx);
                     }
                     Err(e) => this.thoughts.error = Some(e),
                 }
@@ -689,7 +715,11 @@ impl Onboarding {
                     "installed": self.cli_ok(cx),
                     "version": hl.and_then(|b| b.version.clone()),
                     "methods": match &self.cli.methods {
-                        Some(Ok(m)) => json!(m.iter().map(|m| &m.label).collect::<Vec<_>>()),
+                        Some(Ok(m)) => json!(m.iter().map(|m| json!({
+                            "id": format!("{:?}", m.id).to_lowercase(),
+                            "available": m.available,
+                            "inTerminal": m.in_terminal,
+                        })).collect::<Vec<_>>()),
                         Some(Err(e)) => json!({ "error": e.message }),
                         None => Value::Null,
                     },

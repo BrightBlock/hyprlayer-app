@@ -228,11 +228,4 @@ impl TourStore {
         self.state.last_seen_version = Some(seen_through(self.version, shown));
         self.save();
     }
-
-    pub fn set_project(&mut self, project: &str) {
-        if self.state.project_path.as_deref() != Some(project) {
-            self.state.project_path = Some(project.to_string());
-            self.save();
-        }
-    }
 }

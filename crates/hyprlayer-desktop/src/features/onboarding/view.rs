@@ -563,10 +563,7 @@ impl Onboarding {
                         div().flex().child(tracked(
                             "setup-terminal-back",
                             button("setup-terminal-back", false, true, t)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cli.terminal = None;
-                                    cx.notify();
-                                }))
+                                .on_click(cx.listener(|this, _, _, cx| this.close_install(cx)))
                                 .child("Back"),
                         )),
                     )
