@@ -85,6 +85,21 @@
       ]
     },
     {
+      "step": "clear context asks, ends the session, and leaves the tab unstarted with its composer focused",
+      "guards": [
+        {
+          "guard": "the confirm ends the session, the tab holds none, and its composer takes typing",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "unbound": true,
+            "ended": true,
+            "typed": true
+          }
+        }
+      ]
+    },
+    {
       "step": "with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent",
       "guards": [
         {

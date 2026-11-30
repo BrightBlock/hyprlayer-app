@@ -17,6 +17,13 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{json, Value};
 
+use gpui_component::WindowExt as _;
+use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_ui::button::Variant;
+use hyprlayer_ui::dialog::{sized, Size as DialogSize};
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
 use super::composer::{Composer, ComposerEvent};
 use super::drafts::{self, Drafts};
 use super::model::{SessionModel, SessionNotice, Watch};
@@ -24,8 +31,9 @@ use super::store::{self, Unsent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
+use crate::features::workstreams::footer;
 use crate::io::Io;
-use crate::keymap::{SessionStop, When};
+use crate::keymap::{SessionClear, SessionStop, When};
 use crate::navigation::Navigation;
 use crate::notify;
 use crate::query::Query;
@@ -288,9 +296,70 @@ impl SessionTab {
                     let spec = GoalRequest::Start(start.clone()).tab();
                     kinds::request(&this.place, Change::Open(spec), cx);
                 }
+                ComposerEvent::Clear => this.clear(window, cx),
                 ComposerEvent::Sent => {}
             }),
         );
+    }
+
+    /// `handleClear`: a live session asks first; the tab then starts over with the same composer.
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let live = (self.model.as_ref())
+            .and_then(|m| m.read(cx).entry())
+            .is_some_and(|e| e.live && !is_terminal(e.view.state));
+        if !live {
+            return self.reset(window, cx);
+        }
+        let tab = cx.entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let confirm = {
+                let tab = tab.clone();
+                move |window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    tab.update(cx, |t, cx| t.reset(window, cx));
+                }
+            };
+            sized(dialog, DialogSize::Md)
+                .title("Clear context?")
+                .child(
+                    div().typed(Type::Body).text_color(tokens(cx).ink_dim).child(
+                        "Clear this conversation and start fresh? The current session ends and its context is discarded.",
+                    ),
+                )
+                .footer(footer(
+                    |w, cx| w.close_dialog(cx),
+                    "clear-context-confirm",
+                    "Clear",
+                    Variant::Danger,
+                    confirm,
+                    cx,
+                ))
+        });
+    }
+
+    fn on_clear(&mut self, _: &SessionClear, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear(window, cx);
+    }
+
+    /// `resetSession`: ends the session and unbinds the tab; its composer stays, unstarted.
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.place.spec.key.take() {
+            self.shared.end(id, false, cx);
+        }
+        self.place.spec.adopted = false;
+        kinds::request(&self.place, Change::Unbind, cx);
+        let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
+        let composer = self.view.take().map(|v| v.read(cx).composer.clone());
+        self.model = None;
+        self._model.clear();
+        self.shared.watch.update(cx, |w, _| w.schedule());
+        if let Some(composer) = composer {
+            composer.update(cx, |c, cx| c.detach(&draft, cx));
+            self.follow(&composer, window, cx);
+            composer.update(cx, |c, cx| c.focus(window, cx));
+            self.pending = Some(composer);
+        }
+        cx.notify();
     }
 
     /// An unstarted tab's composer, once its workstream is listed.
@@ -472,6 +541,9 @@ impl Render for SessionTab {
             .size_full()
             .flex()
             .when(busy, |el| el.on_action(cx.listener(Self::stop)))
+            .when(self.view.is_some(), |el| {
+                el.on_action(cx.listener(Self::on_clear))
+            })
             .child(body)
     }
 }

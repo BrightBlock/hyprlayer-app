@@ -97,6 +97,8 @@ pub enum ComposerEvent {
     Goal(Box<StartRequest>),
     /// The first send started this session; the tab opens it.
     Started(String),
+    /// `handleClear`: end this session and start over in the same tab.
+    Clear,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -212,6 +214,7 @@ pub struct Composer {
     /// The remote rev a dismissed "new turns" strip covered.
     dismissed: Option<u64>,
     _subscriptions: Vec<Subscription>,
+    _session: Vec<Subscription>,
 }
 
 impl Composer {
@@ -267,6 +270,7 @@ impl Composer {
             error: None,
             dismissed: None,
             _subscriptions: subscriptions,
+            _session: Vec::new(),
         };
         this.load_menus(cx);
         if !draft.trim().is_empty() {
@@ -289,16 +293,27 @@ impl Composer {
         let target = self.connection.read(cx).target().name();
         self.draft_key = drafts::key(&target, model.read(cx).id());
         self.stage = stage;
-        self._subscriptions.extend([
+        self._session = vec![
             cx.observe(&model, |this, _, cx| this.follow_model(cx)),
             cx.subscribe_in(&model, window, |this, _, notice, window, cx| {
                 if *notice == SessionNotice::Returned {
                     this.take_returned(window, cx);
                 }
             }),
-        ]);
+        ];
         self.session = Some(model);
         self.follow_model(cx);
+    }
+
+    /// Back to an unstarted tab's composer, keeping the mode it ran in.
+    pub fn detach(&mut self, draft: &str, cx: &mut Context<Self>) {
+        let target = self.connection.read(cx).target().name();
+        self.draft_key = drafts::key(&target, draft);
+        self.session = None;
+        self._session.clear();
+        self.question = None;
+        self.dismissed = None;
+        cx.notify();
     }
 
     fn entry<'a>(&self, cx: &'a App) -> Option<&'a SessionEntry> {
@@ -1357,9 +1372,12 @@ impl Render for Composer {
                 )
         });
         let paste = cx.weak_entity();
+        // Its own text size is 14px; Tauri's composer is the body scale with a 20px line.
         let input = Textarea::new(&self.input)
             .appearance(false)
             .bordered(false)
+            .text_size(px(13.))
+            .line_height(px(20.))
             .disabled(asking)
             .on_paste(move |item, _, cx| {
                 paste
@@ -1423,6 +1441,18 @@ impl Render for Composer {
                 .on_click(cx.listener(|this, _, window, cx| this.goal(window, cx)))
                 .child(icon(Key::Goal, Size::Md)),
         );
+        let clear = started.then(|| {
+            tracked(
+                "composer:clear",
+                ghost("composer:clear")
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Clear context, ending this conversation to start fresh")
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Clear)))
+                    .child(icon(Key::Clear, Size::Md)),
+            )
+        });
         let attach = tracked(
             "composer:attach",
             ghost("composer:attach")
@@ -1485,7 +1515,8 @@ impl Render for Composer {
                 })
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
-                .child(
+                .child(tracked(
+                    "composer:box",
                     div()
                         .id("composer")
                         .relative()
@@ -1554,8 +1585,9 @@ impl Render for Composer {
                                         .relative()
                                         .flex_1()
                                         .min_w_0()
-                                        .px(px(12.))
-                                        .py(px(10.))
+                                        // The textarea pads 10/8 itself; Tauri's is 12/10.
+                                        .px(px(2.))
+                                        .py(px(2.))
                                         .typed(Type::Body)
                                         .child(input),
                                 ))
@@ -1575,12 +1607,13 @@ impl Render for Composer {
                                             )
                                         })
                                         .child(goal)
+                                        .when_some(clear, |el, c| el.child(c))
                                         .child(attach)
                                         .when_some(stop, |el, s| el.child(s))
                                         .child(send),
                                 ),
                         ),
-                ),
+                )),
         )
     }
 }

@@ -80,6 +80,8 @@ pub enum Change {
     Open(TabSpec),
     /// The view's own tab.
     Close,
+    /// The view's own tab holds no session any more (`resetSession`).
+    Unbind,
 }
 
 #[derive(Default)]

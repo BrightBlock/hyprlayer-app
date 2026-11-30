@@ -20,6 +20,7 @@ pub enum Key {
     Check,
     ChevronDown,
     ChevronRight,
+    Clear,
     Close,
     Code,
     Console,
@@ -88,6 +89,7 @@ const LIST_CHECKS: &[u8] = include_bytes!("../assets/icons/list-checks.svg");
 const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
+const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -104,6 +106,7 @@ impl Key {
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
             Self::ChevronRight => IconName::ChevronRight,
+            Self::Clear => return Icon::default().data(ERASER),
             Self::Close => IconName::Close,
             Self::Code => return Icon::default().data(CODE),
             Self::Console => IconName::SquareTerminal,

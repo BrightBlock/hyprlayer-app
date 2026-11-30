@@ -530,6 +530,13 @@ impl Navigation {
                     tabs.open(spec);
                     None
                 }
+                Change::Unbind => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.key = None;
+                        tab.spec.adopted = false;
+                    }
+                    None
+                }
                 Change::Close => {
                     // `close` keeps the last tab, so a view closing itself leaves a fresh one.
                     if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {
