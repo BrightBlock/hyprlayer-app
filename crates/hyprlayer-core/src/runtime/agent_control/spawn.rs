@@ -628,6 +628,8 @@ impl AgentControlService<'_> {
         let SpawnPtyAgentRequest {
             workstream_id,
             engine_id,
+            stage,
+            attached_docs,
             prompt,
             bypass,
             permission_mode,
@@ -644,8 +646,8 @@ impl AgentControlService<'_> {
             PtyChild {
                 workstream_id,
                 engine_id,
-                stage: None,
-                attached_docs: Vec::new(),
+                stage,
+                attached_docs,
                 prompt,
                 permission_mode,
                 model,
@@ -683,6 +685,13 @@ impl AgentControlService<'_> {
         // An unknown id would launch as a bare command, a shell the agent could then type into.
         if !engines::is_known(&configured, &engine_id) {
             return Err(denied(&format!("{engine_id} is not a configured engine")));
+        }
+        // Only claude's launch applies a stage's guardrails.
+        if let Some(stage) = stage.filter(|s| *s != Stage::General && engine_id != "claude-code") {
+            return Err(denied(&format!(
+                "{engine_id} cannot run the {} stage; only claude-code applies its tool lists",
+                stage.as_str()
+            )));
         }
         let prompted = stage.is_some() || prompt.as_ref().is_some_and(|p| !p.trim().is_empty());
         if prompted && !matches!(engine_id.as_str(), "claude-code" | "codex") {

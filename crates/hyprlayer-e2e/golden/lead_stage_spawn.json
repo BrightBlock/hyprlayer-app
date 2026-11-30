@@ -139,6 +139,33 @@
       "guards": [
         {
           "evidence": {
+            "disallowedTools": [
+              "Bash(git push:*)",
+              "EnterPlanMode"
+            ],
+            "opened": true,
+            "permissionMode": [
+              "auto"
+            ],
+            "spawn": "ok"
+          },
+          "guard": "its claude-code opens on /create_plan in auto under plan's deny list",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "refusal": "agent_control_denied: agent control refused this: codex cannot run the plan stage; only claude-code applies its tool lists"
+          },
+          "guard": "a plan stage in codex is refused, not dropped",
+          "ok": true
+        }
+      ],
+      "step": "the Lead spawns a plan agent in an explicit terminal engine"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "refusal": "agent_control_denied: agent control refused this: a child cannot run in bypass mode, above this agent's own auto"
           },
           "guard": "a bypass plan child is agent_control_denied, above the Lead's own auto",
