@@ -153,6 +153,25 @@
       ]
     },
     {
+      "step": "edit a pending comment, then delete it behind a confirm",
+      "guards": [
+        {
+          "guard": "Edit opens on the comment's text, and the chord saves the new body",
+          "ok": true,
+          "evidence": {
+            "body": "Rename the label to sum."
+          }
+        },
+        {
+          "guard": "Delete asks first, keeps the comment until confirmed, then removes it",
+          "ok": true,
+          "evidence": {
+            "comments": 3
+          }
+        }
+      ]
+    },
+    {
       "step": "mark viewed, then next",
       "guards": [
         {
@@ -194,7 +213,7 @@
           "ok": true,
           "evidence": {
             "round": 2,
-            "comments": 4
+            "comments": 3
           }
         },
         {

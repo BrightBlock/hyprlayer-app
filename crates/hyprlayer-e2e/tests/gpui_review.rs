@@ -373,6 +373,50 @@ fn gpui_review() {
         json!({ "copies": comment_by(&after, "Rename the label too.").len() }),
     );
 
+    j.step("edit a pending comment, then delete it behind a confirm");
+    let note = comment_by(&read(&io, &client, &ws), "Rename the label too.")
+        .first()
+        .map(|c| c.id.clone())
+        .unwrap_or_default();
+    j.alias(&note, "$COMMENT_C");
+    let edit = shell.click(&format!("review-edit:{note}"));
+    let key = format!("edit:{note}");
+    let (editing, dump) = shell.wait(SETTLE, |d| composer(&review(d), &key).is_some());
+    let prefilled = composer(&review(&dump), &key).map(|c| c["text"].clone());
+    shell.key(if mac() { "cmd-a" } else { "ctrl-a" });
+    shell.type_text("Rename the label to sum.");
+    shell.key(send_chord());
+    let (saved, _) = shell.wait(SETTLE, |d| composer(&review(d), &key).is_none());
+    let after = read(&io, &client, &ws);
+    let edited = after.comments.iter().find(|c| c.id == note);
+    j.guard(
+        "Edit opens on the comment's text, and the chord saves the new body",
+        edit && editing
+            && prefilled == Some(json!("Rename the label too."))
+            && saved
+            && edited.is_some_and(|c| c.body == "Rename the label to sum."),
+        json!({ "body": edited.map(|c| c.body.clone()) }),
+    );
+    let asked = shell.click(&format!("review-delete:{note}"));
+    let (confirm, _) = shell.wait(SETTLE, |d| painted(d, "review-delete-confirm"));
+    let kept = read(&io, &client, &ws)
+        .comments
+        .iter()
+        .any(|c| c.id == note);
+    let confirmed = shell.click("review-delete-confirm");
+    let (gone, _) = shell.wait(SETTLE, |d| !painted(d, &format!("review-thread:{note}")));
+    let after = read(&io, &client, &ws);
+    j.guard(
+        "Delete asks first, keeps the comment until confirmed, then removes it",
+        asked
+            && confirm
+            && kept
+            && confirmed
+            && gone
+            && after.comments.iter().all(|c| c.id != note),
+        json!({ "comments": after.comments.len() }),
+    );
+
     j.step("mark viewed, then next");
     let next = shell.click("review-next");
     let (moved, dump) = shell.wait(SETTLE, |d| {
@@ -442,7 +486,7 @@ fn gpui_review() {
         open && sent
             && submitted
             && round.as_ref().is_some_and(|r| {
-                r.number == 2 && r.verdict == ReviewVerdict::RequestChanges && r.comment_count == 4
+                r.number == 2 && r.verdict == ReviewVerdict::RequestChanges && r.comment_count == 3
             })
             && message.contains("Why sum here?"),
         json!({ "round": round.as_ref().map(|r| r.number), "comments": round.as_ref().map(|r| r.comment_count) }),
