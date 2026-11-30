@@ -21,8 +21,7 @@
               "folder": null,
               "search": "",
               "editor": null,
-              "menu": null,
-              "toast": null
+              "menu": null
             },
             "scopeShown": true
           }
@@ -77,8 +76,7 @@
                 "folder": null,
                 "search": "",
                 "editor": null,
-                "menu": null,
-                "toast": null
+                "menu": null
               },
               "scope": true
             },
@@ -99,8 +97,7 @@
                 "add": null,
                 "review": null,
                 "restore": null,
-                "browse": null,
-                "toast": null
+                "browse": null
               },
               "scope": true
             },
@@ -140,7 +137,6 @@
                 "pending": false,
                 "saving": 0,
                 "error": null,
-                "notice": null,
                 "importing": false,
                 "exporting": false,
                 "share": {
@@ -160,8 +156,7 @@
                 "folder": null,
                 "search": "",
                 "editor": null,
-                "menu": null,
-                "toast": null
+                "menu": null
               },
               "scope": true
             }
@@ -211,8 +206,7 @@
               "folder": null,
               "search": "",
               "editor": null,
-              "menu": null,
-              "toast": null
+              "menu": null
             },
             "back": true
           }

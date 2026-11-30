@@ -80,7 +80,9 @@
             "linked": true,
             "toast": {
               "title": "Skill added",
-              "detail": "demo"
+              "message": "demo",
+              "bad": false,
+              "shown": 1
             }
           }
         },
@@ -203,7 +205,9 @@
             "cleared": true,
             "toast": {
               "title": "Skill removed",
-              "detail": "demo"
+              "message": "demo",
+              "bad": false,
+              "shown": 5
             },
             "flow": [
               true,

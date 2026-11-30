@@ -144,7 +144,7 @@
               "title": "Agents",
               "message": "Deleted 1 agent",
               "bad": false,
-              "shown": 2
+              "shown": 5
             },
             "copyExists": false
           }
@@ -176,7 +176,7 @@
               "title": "Agents",
               "message": "Deleted 1 agent",
               "bad": false,
-              "shown": 1
+              "shown": 6
             },
             "exists": false
           }
@@ -194,7 +194,7 @@
               "title": "Save failed",
               "message": "Not connected to the Hyprlayer server.",
               "bad": true,
-              "shown": 2
+              "shown": 7
             },
             "editor": {
               "path": "$PROJECT_AGENT",

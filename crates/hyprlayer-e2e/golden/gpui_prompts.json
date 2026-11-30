@@ -127,7 +127,12 @@
           "guard": "a path with no extension gets .hlprompts, and the bytes are the server's rendering",
           "ok": true,
           "evidence": {
-            "notice": "Exported “Review module” → review.hlprompts.",
+            "toast": {
+              "title": "Prompt exported",
+              "message": "Exported “Review module” → review.hlprompts.",
+              "bad": false,
+              "shown": 1
+            },
             "file": true
           }
         },
@@ -141,7 +146,12 @@
                 "checked": true
               }
             ],
-            "notice": "Export failed. Prompt exports must use the .hlprompts extension.",
+            "toast": {
+              "title": "Export failed",
+              "message": "Prompt exports must use the .hlprompts extension.",
+              "bad": true,
+              "shown": 2
+            },
             "open": true
           }
         },
@@ -149,7 +159,12 @@
           "guard": "the ticked prompt is written without its shortcut or override, and the dialog closes",
           "ok": true,
           "evidence": {
-            "notice": "Exported 1 prompt → all.hlprompts."
+            "toast": {
+              "title": "Prompts exported",
+              "message": "Exported 1 prompt → all.hlprompts.",
+              "bad": false,
+              "shown": 3
+            }
           }
         }
       ]
@@ -184,7 +199,12 @@
           "guard": "Summarize lands without the taken shortcut, the clash is skipped, and it is selected",
           "ok": true,
           "evidence": {
-            "notice": "Imported 1 prompt from shared.hlprompts.",
+            "toast": {
+              "title": "Prompts imported",
+              "message": "Imported 1 prompt from shared.hlprompts.",
+              "bad": false,
+              "shown": 4
+            },
             "names": [
               "Review module",
               "Summarize"
@@ -273,6 +293,19 @@
                 "disabled": null
               }
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a field focused in the Workshop lets the shell's chords through once the route hides it",
+      "guards": [
+        {
+          "guard": "with the prompt's text focused, Dashboard leaves the Workshop and mod+k opens the palette",
+          "ok": true,
+          "evidence": {
+            "home": true,
+            "palette": true
           }
         }
       ]

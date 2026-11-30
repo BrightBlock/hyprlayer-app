@@ -48,6 +48,14 @@
           }
         },
         {
+          "guard": "Escape closes the menu, and a right click opens it again",
+          "ok": true,
+          "evidence": {
+            "closed": true,
+            "reopened": true
+          }
+        },
+        {
           "guard": "the copy is a plain file in ~/.claude/agents that lists as yours, and the original is untouched",
           "ok": true,
           "evidence": {
