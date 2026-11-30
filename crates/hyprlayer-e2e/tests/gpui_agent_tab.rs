@@ -217,6 +217,60 @@ fn gpui_agent_tab() {
         json!({ "handled": handled, "closed": closed, "running": running }),
     );
 
+    j.step("an unstarted tab's mode tile picks the stage its first send starts in, and its goal button opens the goal sheet with the draft");
+    let research = created(&mut j, "Research chat", "$WS_RESEARCH");
+    let shown = open(&mut shell, &research);
+    shell.wait(SETTLE, |d| painted(d, "composer:mode"));
+    let picked = shell.click("composer:mode")
+        && shell
+            .wait(SETTLE, |d| painted(d, "composer:mode:research"))
+            .0
+        && shell.click("composer:mode:research");
+    shell.type_text("Map the auth flow");
+    let goal = shell.click("composer:goal");
+    let (sheet, d) = shell.wait(SETTLE, |d| tabs(d).iter().any(|(kind, _)| kind == "goal"));
+    let goal_key = tabs(&d)
+        .into_iter()
+        .find_map(|(kind, key)| key.filter(|_| kind == "goal"))
+        .unwrap_or_default();
+    let request: Value = serde_json::from_str(&goal_key).unwrap_or_default();
+    j.guard(
+        "the goal tab carries the draft and a new research session as its target",
+        shown
+            && goal
+            && sheet
+            && request["source"] == "composer"
+            && request["text"] == "Map the auth flow"
+            && request["target"]["kind"] == "new_session"
+            && request["target"]["stage"] == "research",
+        json!({ "source": request["source"], "text": request["text"], "target": request["target"] }),
+    );
+    let (_, closed) = shell.chord("tab.close");
+    shell.type_text("Map the auth flow");
+    shell.key("enter");
+    let (keyed, d) = shell.wait(START, |d| {
+        tabs(d)
+            .iter()
+            .any(|(kind, key)| kind == "session" && key.is_some())
+    });
+    let started = tabs(&d)
+        .into_iter()
+        .find_map(|(kind, key)| key.filter(|_| kind == "session"))
+        .unwrap_or_default();
+    j.alias(&started, "$RESEARCH_SESSION");
+    let stage = io
+        .handle()
+        .block_on(client.list_active_sessions())
+        .expect("list_active_sessions")
+        .into_iter()
+        .find(|a| a.session.id == started)
+        .map(|a| a.session.stage);
+    j.guard(
+        "Enter starts the session in the picked stage",
+        picked && closed && keyed && stage == Some(Stage::Research),
+        json!({ "picked": picked, "stage": stage.map(|s| s.as_str()) }),
+    );
+
     j.step("with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent");
     let mut settings = io
         .handle()
