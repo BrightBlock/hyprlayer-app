@@ -1,7 +1,8 @@
 //! The plan surface through the GPUI shell with no agent: a draft plan's header chip opens its
 //! tab without writing, Build until met derives per scope, an active plan tracks and checks a
 //! manual box off on disk, a phase's goal sheet validates and cancels, and a check-off with the
-//! server gone writes nothing. Needs `--features gpui`.
+//! server gone writes nothing. A goal sheet closing as the only tab leaves a fresh agent tab.
+//! Needs `--features gpui`.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -393,6 +394,27 @@ fn gpui_plan() {
         goals.is_empty(),
         json!({ "goals": goals.len() }),
     );
+
+    j.step("Cancel on the workstream's only tab, a goal sheet, leaves a fresh agent tab");
+    shell.click("plan-phase-goal:2");
+    let (reopened, _) = shell.wait(SETTLE, |d| view(d, "goal")["ready"] == true);
+    let pressed = shell.close_tabs_but("goal");
+    let (sole, _) = shell.wait(SETTLE, |d| tabs(d).len() == 1);
+    shell.click("goal-cancel");
+    let (fresh, d) = shell.wait(SETTLE, |d| view(d, "goal").is_null());
+    let left: Vec<Value> = tabs(&d)
+        .iter()
+        .map(|t| json!([t["kind"], t["key"], t["title"]]))
+        .collect();
+    j.guard(
+        "the goal tab closes into one unstarted agent tab",
+        reopened && pressed && sole && fresh && left == [json!(["session", null, "Agent 4"])],
+        json!({ "tabs": left }),
+    );
+    shell.click("plan-chip:counter.md");
+    shell.wait(SETTLE, |d| {
+        view(d, "plan")["openManual"] == json!(["P2.3", "P3.4"])
+    });
 
     j.step("with the server gone, a check-off writes nothing and says why");
     let killed = io.handle().block_on(server.kill());

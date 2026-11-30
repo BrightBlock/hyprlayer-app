@@ -1,21 +1,24 @@
-//! Building a plan from the GPUI shell starts real work: Approve & build launches the implement
-//! session with the plan attached and only then marks it active, Approve & build until met starts
-//! a goal from a second plan, and the goal sheet's submit starts one and closes its tab. The
-//! harness is `goal_stub`'s claude stand-in, holding every goal turn. Needs `--features gpui`.
+//! Building a plan from the GPUI shell starts real work: only a plan-stage session mid-turn holds
+//! approval, Approve & build launches the implement session with the plan attached and only then
+//! marks it active, Approve & build until met starts a goal from a second plan, the goal sheet's
+//! submit starts one and closes its tab, and an edit sheet saved as the only tab leaves a fresh
+//! one. The harness is `goal_stub`'s claude stand-in, holding every goal turn. Needs
+//! `--features gpui`.
 #![cfg(unix)] // windows: its stub agent is a #!/bin/sh script
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::goal::{GoalSource, GoalStatus};
-use hyprlayer_core::Stage;
+use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{clear, control, GOAL_CLAUDE};
+use hyprlayer_e2e::goal_stub::{clear, control, control_for, GOAL_CLAUDE};
 use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const START: Duration = Duration::from_secs(60);
@@ -108,6 +111,62 @@ fn attach(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, path: &str) {
         .expect("attach_workstream_doc");
 }
 
+fn select_all() -> &'static str {
+    if mac() {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    }
+}
+
+fn working(io: &Io, client: &RpcClient, session: &str) -> bool {
+    io.handle()
+        .block_on(client.list_active_sessions())
+        .unwrap_or_default()
+        .iter()
+        .any(|a| a.session.id == session && a.session.working)
+}
+
+/// Starts a `stage` session whose first turn stays mid-turn (`slow`) until it is killed; its id,
+/// once the server reports it working.
+fn start_working(
+    io: &Io,
+    j: &mut Journey,
+    client: &RpcClient,
+    sandbox: &Sandbox,
+    ws: &str,
+    stage: Stage,
+    alias: &str,
+) -> Option<String> {
+    let (session, _, stream, events) = io
+        .handle()
+        .block_on(client.start_stage_session_stream(
+            ws.to_string(),
+            stage,
+            "Keep at it".into(),
+            Vec::new(),
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        ))
+        .expect("start_stage_session");
+    j.alias(&session.id, alias);
+    control_for(sandbox, &session.id, "slow", "");
+    io.handle()
+        .block_on(j.call(
+            client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        ))
+        .expect("launch_and_converse");
+    let _ = io.handle().block_on(client.cancel_stream(stream));
+    drop(events);
+    poll(START, || working(io, client, &session.id).then_some(()))?;
+    Some(session.id)
+}
+
 /// Opens a workstream from the sidebar, then its plan from the header chip, ready to approve.
 fn open_plan(shell: &mut Shell, ws: &str, chip: &str) -> (bool, Value) {
     let row = format!("workstreams:{ws}");
@@ -161,8 +220,50 @@ fn gpui_goal_start() {
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
 
-    j.step("Approve & build starts the implement session with the plan, then marks it active");
+    j.step("only a plan-stage session mid-turn holds the plan's approval");
     let (ready, _) = open_plan(&mut shell, &ws_a, "plan-chip:counter-a.md");
+    let chat = start_working(
+        &io,
+        &mut j,
+        &client,
+        &sandbox,
+        &ws_a,
+        Stage::General,
+        "$BUSY_CHAT",
+    );
+    let writer = start_working(
+        &io,
+        &mut j,
+        &client,
+        &sandbox,
+        &ws_a,
+        Stage::Plan,
+        "$PLAN_WRITER",
+    );
+    let (held, d) = shell.wait(SETTLE, |d| {
+        view(d, "plan")["approve"]["blocked"] == "Still writing…"
+    });
+    let blocked = view(&d, "plan")["approve"].clone();
+    let killed = writer.as_ref().is_some_and(|id| {
+        io.handle()
+            .block_on(client.kill_session(id.clone()))
+            .is_ok()
+    });
+    let (freed, d) = shell.wait(SETTLE, |d| {
+        view(d, "plan")["approve"] == json!({ "shown": true, "blocked": null })
+    });
+    let chat_working = chat.as_ref().is_some_and(|id| working(&io, &client, id));
+    j.guard(
+        "the plan writer's turn blocks Approve & build as still writing; a chat's turn does not",
+        ready && held && killed && freed && chat_working,
+        json!({
+            "whileWriting": blocked,
+            "afterWriter": view(&d, "plan")["approve"],
+            "chatWorking": chat_working,
+        }),
+    );
+
+    j.step("Approve & build starts the implement session with the plan, then marks it active");
     shell.click("plan-approve");
     let (opened, d) = shell.wait(START, |d| !session_tabs(d).is_empty());
     let (title, session) = session_tabs(&d).into_iter().next().unwrap_or_default();
@@ -332,6 +433,55 @@ fn gpui_goal_start() {
             "status": goal.map(|g| g.status.as_str()),
             "tabs": session_tabs(&d).iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
         }),
+    );
+
+    j.step("Save on the workstream's only tab, an edit sheet, saves and leaves a fresh agent tab");
+    let row = format!("workstreams:{ws_b}");
+    shell.click(&row);
+    shell.wait(SETTLE, |d| painted(d, "plan-chip:counter-b.md"));
+    shell.click("plan-chip:counter-b.md");
+    shell.wait(SETTLE, |d| {
+        view(d, "plan")["goalAction"]
+            .as_str()
+            .is_some_and(|a| a.starts_with("Goal "))
+    });
+    shell.click("plan-goal-action");
+    let (sheet, _) = shell.wait(SETTLE, |d| {
+        view(d, "goal")["mode"] == "edit" && view(d, "goal")["ready"] == true
+    });
+    let pressed = shell.close_tabs_but("goal");
+    let (sole, _) = shell.wait(SETTLE, |d| tabs(d).len() == 1);
+    shell.click("goal-nav:goal");
+    shell.click("goal-condition");
+    shell.key(select_all());
+    shell.key("backspace");
+    shell.type_text("The counter reaches three");
+    let (typed, _) = shell.wait(SETTLE, |d| {
+        view(d, "goal")["fields"]["condition"] == "The counter reaches three"
+    });
+    shell.click("goal-submit");
+    let (fresh, d) = shell.wait(START, |d| view(d, "goal").is_null());
+    let left: Vec<Value> = tabs(&d)
+        .iter()
+        .map(|t| json!([t["kind"], t["key"], t["title"]]))
+        .collect();
+    let condition = io
+        .handle()
+        .block_on(client.get_goal(until_goal.clone()))
+        .map(|d| d.goal.condition)
+        .unwrap_or_default();
+    j.guard(
+        "the edit sheet saves the condition and closes into one unstarted agent tab",
+        sheet
+            && pressed
+            && sole
+            && typed
+            && fresh
+            && condition == "The counter reaches three"
+            && left.len() == 1
+            && left[0][0] == "session"
+            && left[0][1].is_null(),
+        json!({ "tabs": left, "condition": condition }),
     );
 
     j.step("the goals stop and the sessions end");

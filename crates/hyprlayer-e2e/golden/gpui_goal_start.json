@@ -2,6 +2,26 @@
   "scenario": "gpui_goal_start",
   "steps": [
     {
+      "step": "only a plan-stage session mid-turn holds the plan's approval",
+      "guards": [
+        {
+          "guard": "the plan writer's turn blocks Approve & build as still writing; a chat's turn does not",
+          "ok": true,
+          "evidence": {
+            "whileWriting": {
+              "shown": true,
+              "blocked": "Still writing…"
+            },
+            "afterWriter": {
+              "shown": true,
+              "blocked": null
+            },
+            "chatWorking": true
+          }
+        }
+      ]
+    },
+    {
       "step": "Approve & build starts the implement session with the plan, then marks it active",
       "guards": [
         {
@@ -97,6 +117,25 @@
               "Implement",
               "Implement"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Save on the workstream's only tab, an edit sheet, saves and leaves a fresh agent tab",
+      "guards": [
+        {
+          "guard": "the edit sheet saves the condition and closes into one unstarted agent tab",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              [
+                "session",
+                null,
+                "Agent 5"
+              ]
+            ],
+            "condition": "The counter reaches three"
           }
         }
       ]

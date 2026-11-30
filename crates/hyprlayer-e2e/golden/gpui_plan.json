@@ -454,6 +454,24 @@
       ]
     },
     {
+      "step": "Cancel on the workstream's only tab, a goal sheet, leaves a fresh agent tab",
+      "guards": [
+        {
+          "guard": "the goal tab closes into one unstarted agent tab",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              [
+                "session",
+                null,
+                "Agent 4"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "with the server gone, a check-off writes nothing and says why",
       "guards": [
         {
