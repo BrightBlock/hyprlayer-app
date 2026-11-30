@@ -16,7 +16,7 @@ use gpui_component::WindowExt as _;
 use hyprlayer_models::{SessionState, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{PromptContext as Resolved, WorkstreamView};
-use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
+use hyprlayer_server::streams::{SessionEvents, StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
@@ -37,6 +37,8 @@ use crate::tabs::tree::{TabSpec, SESSION};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Sent,
+    /// Waiting on its session's launch.
+    Queued,
     Started,
     Cancelled,
     /// A start for this workstream was already in flight.
@@ -48,6 +50,7 @@ impl Outcome {
     fn key(self) -> &'static str {
         match self {
             Self::Sent => "sent",
+            Self::Queued => "queued",
             Self::Started => "started",
             Self::Cancelled => "cancelled",
             Self::Skipped => "skipped",
@@ -62,10 +65,20 @@ struct Ask {
     fields: Vec<(PromptInput, Entity<InputState>)>,
 }
 
+/// A resolved run on its way to a session.
+struct Delivery {
+    name: String,
+    text: String,
+    title: String,
+}
+
 /// The runs in flight; one per app, as `promptStartsInFlight` and the args store are.
 #[derive(Default)]
 struct Runs {
     starting: HashSet<String>,
+    /// Sessions this desktop started that aren't live until their launch returns, with the runs
+    /// sent to them meanwhile.
+    launching: HashMap<String, Vec<Delivery>>,
     asking: Option<Ask>,
     asks: u64,
     runs: u64,
@@ -363,13 +376,6 @@ impl Navigation {
         }
     }
 
-    fn live_session(&self, id: &str, cx: &App) -> bool {
-        self.sessions.read(cx).last().is_some_and(|list| {
-            list.iter()
-                .any(|a| a.session.id == id && !terminal(a.session.state))
-        })
-    }
-
     /// `runPromptTextInWorkstream`: into the focused live session, else a new general session in
     /// the empty agent tab or a new tab; one start in flight per workstream.
     fn deliver_prompt(
@@ -385,26 +391,77 @@ impl Navigation {
             return;
         }
         let place = self.focused_tab(&view);
-        let session = (place.spec.kind == SESSION)
+        let run = Delivery { name, text, title };
+        let key = (place.spec.kind == SESSION)
             .then(|| place.spec.key.clone())
-            .flatten()
-            .filter(|key| self.live_session(key, cx));
-        if let Some(session) = session {
-            let named = title.clone();
-            return self.rpc(
-                move |c| async move {
-                    c.send_user_message(session, text, Vec::new(), Some(named), None, None)
-                        .await
-                },
-                move |this, result, _, cx| match result {
+            .flatten();
+        let Some(session) = key else {
+            return self.start_prompt_session(place, run, window, cx);
+        };
+        if let Some(waiting) = runs(cx).launching.get_mut(&session) {
+            let title = run.title.clone();
+            waiting.push(run);
+            runs(cx).last = Some((title, Outcome::Queued));
+            return;
+        }
+        // The desktop's list lags a session it just launched.
+        self.rpc(
+            |c| async move { c.list_active_sessions().await },
+            move |this, result, window, cx| match result {
+                Ok(active)
+                    if active
+                        .iter()
+                        .any(|a| a.session.id == session && !terminal(a.session.state)) =>
+                {
+                    this.send_prompts(session, vec![run], window, cx)
+                }
+                Ok(_) => this.start_prompt_session(place, run, window, cx),
+                Err(e) => this.prompt_failed(&run.name, &e, cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Sends each run in turn, so the runs that waited on a launch land in the order made.
+    fn send_prompts(
+        &mut self,
+        session: String,
+        mut queue: Vec<Delivery>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if queue.is_empty() {
+            return;
+        }
+        let Delivery { name, text, title } = queue.remove(0);
+        let (id, named) = (session.clone(), title.clone());
+        self.rpc(
+            move |c| async move {
+                c.send_user_message(id, text, Vec::new(), Some(named), None, None)
+                    .await
+            },
+            move |this, result, window, cx| {
+                match result {
                     Ok(()) => runs(cx).last = Some((title, Outcome::Sent)),
                     Err(e) => this.prompt_failed(&name, &e, cx),
-                },
-                window,
-                cx,
-            );
-        }
-        let ws = view.item.id.clone();
+                }
+                this.send_prompts(session, queue, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn start_prompt_session(
+        &mut self,
+        place: TabPlace,
+        run: Delivery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Delivery { name, text, title } = run;
+        let ws = place.workstream.clone();
         if !runs(cx).starting.insert(ws.clone()) {
             runs(cx).last = Some((title, Outcome::Skipped));
             return;
@@ -437,21 +494,54 @@ impl Navigation {
                         "start_stage_session was answered with another command's response",
                     ));
                 };
-                // The session lives on in the server; this client never reads its stream.
-                let launched = c.launch_and_converse(session.id.clone()).await;
-                let _ = c.cancel_stream(stream_id).await;
-                drop(events);
-                launched?;
-                Ok(session.id)
+                Ok((session.id, stream_id, events))
             },
-            move |this, result, _, cx| {
+            move |this, result, window, cx| {
                 runs(cx).starting.remove(&ws);
                 match result {
-                    Ok(session) => {
+                    Ok((session, stream_id, events)) => {
                         runs(cx).last = Some((title.clone(), Outcome::Started));
-                        show_prompt_session(&place, session, title, cx);
+                        show_prompt_session(&place, session.clone(), title, cx);
+                        this.launch_prompt_session(name, session, stream_id, events, window, cx);
                     }
                     Err(e) => this.prompt_failed(&name, &e, cx),
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Launches after the tab shows, as Tauri's start command spawns its launch.
+    fn launch_prompt_session(
+        &mut self,
+        name: String,
+        session: String,
+        stream_id: u64,
+        events: SessionEvents,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        runs(cx).launching.insert(session.clone(), Vec::new());
+        let id = session.clone();
+        self.rpc(
+            move |c| async move {
+                // The session lives on in the server; this client never reads its stream.
+                let launched = c.launch_and_converse(id).await;
+                let _ = c.cancel_stream(stream_id).await;
+                drop(events);
+                launched
+            },
+            move |this, result, window, cx| {
+                let waiting = runs(cx).launching.remove(&session).unwrap_or_default();
+                match result {
+                    Ok(()) => this.send_prompts(session, waiting, window, cx),
+                    Err(e) => {
+                        this.prompt_failed(&name, &e, cx);
+                        for run in waiting {
+                            this.prompt_failed(&run.name, &e, cx);
+                        }
+                    }
                 }
             },
             window,
