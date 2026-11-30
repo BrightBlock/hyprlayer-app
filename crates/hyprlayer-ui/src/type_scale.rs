@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use gpui::{px, relative, FontFeatures, FontWeight, Pixels, Styled};
+use gpui::{px, DefiniteLength, FontFeatures, FontWeight, Pixels, Styled};
 
 use crate::fonts;
 
@@ -76,11 +76,21 @@ impl Type {
     }
 }
 
+/// WebKit truncates a line box to whole pixels; GPUI rounds, so 16.875 would lay out at 17, not 16.
+/// WebView2 keeps the fraction, which rounding matches best.
+fn line_height(css: f32) -> DefiniteLength {
+    if cfg!(windows) {
+        px(css.round()).into()
+    } else {
+        px(css.floor()).into()
+    }
+}
+
 pub trait Typed: Styled + Sized {
     fn typed(self, token: Type) -> Self {
         let spec = token.spec();
         self.text_size(px(spec.size))
-            .line_height(relative(spec.line_height))
+            .line_height(line_height(spec.size * spec.line_height))
             .font_weight(spec.weight)
             .font_family(spec.family)
     }

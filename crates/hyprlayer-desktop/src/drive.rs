@@ -11,8 +11,9 @@ use gpui::{
     AnyWindowHandle, App, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Window,
 };
+use hyprlayer_ui::theme::Tokens;
 use hyprlayer_ui::track::Tracker;
-use hyprlayer_ui::type_scale::Type;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -138,6 +139,14 @@ fn answer(
             json!({ "ok": true, "ids": ids })
         }
         "fonts" => fonts(cx),
+        "specimen" => {
+            let on = request.get("on").and_then(Value::as_bool).unwrap_or(true);
+            desktop.update(cx, |d, cx| {
+                d.specimen = on;
+                cx.notify();
+            });
+            json!({ "ok": true, "on": on, "rows": specimen_rows() })
+        }
         "find" => match Tracker::find(cx, id) {
             Some(b) => json!({ "ok": true, "id": id, "bounds": bounds(b) }),
             None => failed(&format!("{id} is not painted")),
@@ -466,6 +475,83 @@ async fn run(program: &str, args: &[String]) -> Value {
         }),
         Err(e) => failed(&format!("{program}: {e}")),
     }
+}
+
+/// Every token, and each weight and feature the sweep pairs with one; a Tauri page renders the same rows.
+const SPECIMEN: [(Type, Option<f32>, bool, &str); 21] = [
+    (Type::Display, None, false, "Your name"),
+    (Type::H1, None, false, "Good afternoon, Jt"),
+    (Type::H2, None, false, "verify-demo"),
+    (Type::H3, None, false, "Ready for review"),
+    (Type::Title, None, false, "Projects"),
+    (
+        Type::BodyLg,
+        None,
+        false,
+        "A plan body sets at body-lg, 0123456789.",
+    ),
+    (
+        Type::Body,
+        None,
+        false,
+        "Fix greeting letter spacing 0123456789",
+    ),
+    (Type::Body, Some(500.0), false, "New session"),
+    (
+        Type::Body,
+        Some(600.0),
+        false,
+        "Embed the Tauri fonts in the GPUI client",
+    ),
+    (Type::Body, Some(700.0), false, "Lost the connection"),
+    (
+        Type::Ui,
+        None,
+        false,
+        "Search 663 documents, workstreams, agents...",
+    ),
+    (Type::Ui, None, true, "1,024 tokens 11:11"),
+    (
+        Type::Ui,
+        Some(500.0),
+        false,
+        "Ready for review: type scale parity",
+    ),
+    (Type::Ui, Some(600.0), false, "Planning"),
+    (Type::UiSm, None, false, "Resume tour 1/9"),
+    (Type::UiSm, Some(600.0), false, "Approve & build"),
+    (Type::Meta, None, false, "folder · verify-demo · 29s"),
+    (Type::Meta, Some(500.0), false, "+12 -3"),
+    (Type::Meta, Some(600.0), false, "General"),
+    (Type::Label, None, false, "LATEST ACTIVITY"),
+    (Type::Tag, None, false, "READY FOR REVIEW"),
+];
+
+fn specimen_rows() -> Value {
+    SPECIMEN
+        .iter()
+        .map(|(token, weight, tabular, text)| {
+            json!({ "token": format!("{token:?}"), "weight": weight, "tabular": tabular, "text": text })
+        })
+        .collect()
+}
+
+pub fn specimen(t: Tokens) -> gpui::AnyElement {
+    use gpui::{IntoElement as _, ParentElement as _, Styled as _};
+    gpui::div()
+        .size_full()
+        .p(gpui::px(24.0))
+        .bg(t.surface)
+        .text_color(t.ink)
+        .children(SPECIMEN.iter().map(|&(token, weight, tabular, text)| {
+            let row = gpui::div().whitespace_nowrap().typed(token);
+            let row = match weight {
+                Some(w) => row.font_weight(gpui::FontWeight(w)),
+                None => row,
+            };
+            if tabular { row.tabular() } else { row }.child(text)
+        }))
+        .into_any_element()
 }
 
 /// Each type token's face as this OS's text system resolved it; a fallback means a missing font.
