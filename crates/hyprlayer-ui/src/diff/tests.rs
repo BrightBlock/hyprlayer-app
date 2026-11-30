@@ -1,4 +1,4 @@
-//! Ways the diff could fail: `\r\n` or a lone `\r` left in a line or not splitting it, a missing
+//! Ways the diff could fail: `\r\n` left in a line or not splitting it, a lone `\r` splitting one, a missing
 //! final newline hidden, an empty side shown as one empty line, identical sides shown as changes,
 //! a whole added or removed line marked as changed words, word marks missing from a replace or
 //! landing inside a UTF-8 character, a segment covering its whole line kept, a run collapsed one
@@ -94,23 +94,24 @@ fn none() -> BTreeSet<u32> {
 }
 
 #[test]
-fn crlf_and_a_lone_cr_split_lines_like_codemirror() {
-    let d = diff("a\r\nb\rc\n", "a\nb\nc\n");
+fn crlf_splits_and_a_lone_cr_stays_in_its_line_like_str_lines() {
+    let d = diff("a\r\nb\rc\n", "a\nb\rc\n");
     assert_eq!(
         d.unified(&none()),
-        vec![
-            ctx(1, 1, "a"),
-            ctx(2, 2, "b"),
-            ctx(3, 3, "c"),
-            ctx(4, 4, "")
-        ]
+        vec![ctx(1, 1, "a"), ctx(2, 2, "b\rc"), ctx(3, 3, "")]
     );
-    assert_eq!(d.text(Side::Original, 2), Some("b"));
-    let d = diff("x\r\r\ny", "x\n\ny");
+    assert_eq!(d.text(Side::Original, 2), Some("b\rc"));
+    assert_eq!(
+        d.text(Side::Original, 2),
+        "a\r\nb\rc\n".lines().nth(1),
+        "line 2 is the server's line 2"
+    );
+    let d = diff("x\r\r\ny", "x\r\ny");
     assert_eq!(
         d.unified(&none()),
-        vec![ctx(1, 1, "x"), ctx(2, 2, ""), ctx(3, 3, "y")]
+        vec![del(1, "x\r", &[1..2]), add(1, "x", &[]), ctx(2, 2, "y")]
     );
+    assert_eq!(diff("\r", "").line_count(Side::Original), 1);
 }
 
 #[test]

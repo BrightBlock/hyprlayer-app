@@ -1,5 +1,5 @@
-//! A two-sided line diff with `@codemirror/merge`'s rules: lines break at `\r\n`, `\r` and `\n`,
-//! unchanged runs collapse (`collapseUnchanged` margin 3, min 6) and a replace marks its changed
+//! A two-sided line diff with `@codemirror/merge`'s rules, except that lines break only at `\n` and
+//! `\r\n` as the server's `str::lines()` does: unchanged runs collapse (`collapseUnchanged` margin 3, min 6) and a replace marks its changed
 //! characters per line (`intraLineRanges`). Line numbers are 1-based per side.
 
 use std::collections::BTreeSet;
@@ -309,32 +309,18 @@ impl Diff {
     }
 }
 
-/// Each line's byte range in `text`, without its break; empty text has no lines.
+/// Each line's byte range in `text`, without its break; empty text has no lines. A lone `\r`
+/// stays in its line, or comment lines would drift from the server's.
 pub(crate) fn line_ranges(text: &str) -> Vec<Range<usize>> {
     if text.is_empty() {
         return Vec::new();
     }
-    let bytes = text.as_bytes();
     let mut lines = Vec::new();
-    let (mut start, mut i) = (0, 0);
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\n' => {
-                lines.push(start..i);
-                i += 1;
-                start = i;
-            }
-            b'\r' => {
-                lines.push(start..i);
-                i += if bytes.get(i + 1) == Some(&b'\n') {
-                    2
-                } else {
-                    1
-                };
-                start = i;
-            }
-            _ => i += 1,
-        }
+    let mut start = 0;
+    for (i, _) in text.match_indices('\n') {
+        let end = if text[..i].ends_with('\r') { i - 1 } else { i };
+        lines.push(start..end);
+        start = i + 1;
     }
     lines.push(start..text.len());
     lines
