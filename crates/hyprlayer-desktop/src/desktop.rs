@@ -44,6 +44,9 @@ pub struct Desktop {
     omarchy: Option<OmarchyTheme>,
     /// Every window draw renders the root, so an idle window's count stands still.
     renders: u64,
+    /// The drive bridge's type specimen, shown in place of the page for parity captures.
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    pub specimen: bool,
     _subscriptions: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
 }
@@ -185,6 +188,8 @@ impl Desktop {
             appearance,
             omarchy,
             renders: 0,
+            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+            specimen: false,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
@@ -324,6 +329,12 @@ impl Render for Desktop {
                 recovery.render(attempting, retry, cx).into_any_element()
             }
             None => self.navigation.clone().into_any_element(),
+        };
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        let body = if self.specimen {
+            crate::drive::specimen(t)
+        } else {
+            body
         };
         div()
             .size_full()

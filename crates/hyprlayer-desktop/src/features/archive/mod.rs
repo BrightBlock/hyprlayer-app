@@ -7,9 +7,9 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    div, px, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::WindowExt as _;
@@ -26,6 +26,7 @@ use crate::navigation::{Navigation, Route};
 
 const DAY_MS: f64 = 86_400_000.0;
 const PURGE_WARN_DAYS: f64 = 7.0;
+const ROW: &str = "archive-row";
 
 /// `archiveStatus`: the purge countdown outranks the PR's outcome.
 pub fn status(a: &ArchivedWorkstreamView) -> Option<String> {
@@ -172,6 +173,7 @@ impl ArchivePanel {
             key.clone(),
             div()
                 .id(SharedString::from(key))
+                .group(ROW)
                 .relative()
                 .px(px(10.0))
                 .py(px(6.0))
@@ -196,7 +198,9 @@ impl ArchivePanel {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .typed(Type::Ui)
+                                        .typed(Type::Meta)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .group_hover(ROW, |s| s.font_weight(FontWeight::SEMIBOLD))
                                         .text_color(t.ink)
                                         .child(label),
                                 )
@@ -228,6 +232,8 @@ impl ArchivePanel {
                             Variant::Subtle,
                             cx,
                         )
+                        .typed(Type::UiSm)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .on_click(move |_, window, cx| {
                             let _ = n3.update(cx, |n, cx| n.keep_archived(&keep_id, window, cx));
                         }),
@@ -241,6 +247,8 @@ impl ArchivePanel {
                         Variant::Subtle,
                         cx,
                     )
+                    .typed(Type::UiSm)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .when(!a.archive_exists, |el| el.opacity(0.4))
                     .when(a.archive_exists, |el| {
                         el.on_click(move |_, window, cx| {
@@ -258,6 +266,8 @@ impl ArchivePanel {
                         Variant::Subtle,
                         cx,
                     )
+                    .typed(Type::UiSm)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .on_click(move |_, window, cx| {
                         let _ =
                             n2.update(cx, |n, cx| n.delete_archived_dialog(&delete_id, window, cx));
@@ -360,9 +370,9 @@ impl Render for ArchivePanel {
                             .justify_between()
                             .child(
                                 div()
-                                    .typed(Type::Title)
+                                    .typed(Type::Label)
                                     .text_color(t.ink)
-                                    .child("Archived worktrees"),
+                                    .child("ARCHIVED WORKTREES"),
                             )
                             .child(div().typed(Type::Meta).text_color(t.ink_dim).child(format!(
                                 "{} · {}",
@@ -376,7 +386,11 @@ impl Render for ArchivePanel {
                             .pb(px(8.0))
                             .flex()
                             .gap(px(6.0))
-                            .child(div().flex_1().child(Input::new(&self.filter)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&self.filter).typed(Type::Ui)),
+                            )
                             .child(tracked(
                                 "archive-merged",
                                 button(
@@ -389,6 +403,8 @@ impl Render for ArchivePanel {
                                     },
                                     cx,
                                 )
+                                .typed(Type::UiSm)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.merged_only = !this.merged_only;
@@ -410,6 +426,8 @@ impl Render for ArchivePanel {
                                 .child(tracked(
                                     "archive-purge",
                                     button("archive-purge", "Purge merged", Variant::Subtle, cx)
+                                        .typed(Type::UiSm)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .on_click(move |_, window, cx| {
                                             let ids = purgeable.clone();
                                             let _ = nav.update(cx, |n, cx| {
@@ -438,7 +456,7 @@ fn confirm(
         let t = tokens(cx);
         let go = on_confirm.clone();
         sized(dialog, Size::Md)
-            .title(title.clone())
+            .title(hyprlayer_ui::dialog::title(title.clone()))
             .children(
                 body.clone()
                     .map(|b| div().typed(Type::Body).text_color(t.ink_dim).child(b)),
@@ -451,14 +469,19 @@ fn confirm(
                     .gap(px(8.0))
                     .child(
                         button("dialog-cancel", "Cancel", Variant::Subtle, cx)
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::MEDIUM)
                             .on_click(|_, w, cx| w.close_dialog(cx)),
                     )
                     .child(tracked(
                         id,
-                        button(id, label, Variant::Danger, cx).on_click(move |_, w, cx| {
-                            w.close_dialog(cx);
-                            go(w, cx);
-                        }),
+                        button(id, label, Variant::Danger, cx)
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::MEDIUM)
+                            .on_click(move |_, w, cx| {
+                                w.close_dialog(cx);
+                                go(w, cx);
+                            }),
                     )),
             )
     });
@@ -539,8 +562,8 @@ impl Navigation {
             }
             let (nav, input, id) = (nav.clone(), input.clone(), id.clone());
             sized(dialog, Size::Lg)
-                .title("Restore to a new path")
-                .child(Input::new(&input))
+                .title(hyprlayer_ui::dialog::title("Restore to a new path"))
+                .child(Input::new(&input).typed(Type::Meta))
                 .footer(
                     div()
                         .w_full()
@@ -549,11 +572,15 @@ impl Navigation {
                         .gap(px(8.0))
                         .child(
                             button("dialog-cancel", "Cancel", Variant::Subtle, cx)
+                                .typed(Type::Body)
+                                .font_weight(FontWeight::MEDIUM)
                                 .on_click(|_, w, cx| w.close_dialog(cx)),
                         )
                         .child(tracked(
                             "restore-target-submit",
                             button("restore-target-submit", "Restore", Variant::Primary, cx)
+                                .typed(Type::Body)
+                                .font_weight(FontWeight::MEDIUM)
                                 .on_click(move |_, w, cx| {
                                     let target = input.read(cx).value().trim().to_string();
                                     w.close_dialog(cx);

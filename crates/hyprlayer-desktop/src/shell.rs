@@ -56,8 +56,37 @@ pub fn app_id(identifier: &str) -> String {
 
 /// What a window needs before it opens; the E2E tier calls it too.
 pub fn init(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    unsmooth_fonts();
+    if let Err(e) = hyprlayer_ui::fonts::register(cx) {
+        log::error!("could not register the embedded fonts: {e}");
+    }
     gpui_component::init(cx);
     crate::keymap::bind(cx);
+}
+
+/// Tauri's `antialiased` turns off font smoothing. A volatile `AppleFontSmoothing = 0` stops GPUI's
+/// glyph dilation without writing to disk; CoreGraphics' own smoothing only honours a persisted one.
+#[cfg(target_os = "macos")]
+fn unsmooth_fonts() {
+    use core_foundation::base::TCFType as _;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    let defaults = CFDictionary::from_CFType_pairs(&[(
+        CFString::new("AppleFontSmoothing").as_CFType(),
+        CFNumber::from(0).as_CFType(),
+    )]);
+    // SAFETY: a CFDictionary is toll-free bridged to the NSDictionary `registerDefaults:` takes.
+    unsafe {
+        let standard: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let _: () = msg_send![
+            standard,
+            registerDefaults: defaults.as_concrete_TypeRef() as *const AnyObject
+        ];
+    }
 }
 
 pub fn run(config: Config, io: Io, instance: Guard) {

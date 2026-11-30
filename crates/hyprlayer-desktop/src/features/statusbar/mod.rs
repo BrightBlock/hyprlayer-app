@@ -4,7 +4,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
+    div, px, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_client::server_version::MIN_SERVER_VERSION;
@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 
 use crate::connection::Status;
 use crate::navigation::Navigation;
+
+const SESSION_ROW: &str = "session-row";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
@@ -249,7 +251,7 @@ impl Navigation {
                         } else {
                             t.warn
                         }))
-                        .child(target)
+                        .child(div().typed(Type::Body).child(target))
                         .child(div().flex_1())
                         .child(div().typed(Type::Meta).text_color(t.ink_dim).child(detail)),
                 )
@@ -301,6 +303,7 @@ impl Navigation {
                     cx,
                 )
                 .gap(px(6.0))
+                .group(SESSION_ROW)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // `go` leaves it open when the row's workstream is already shown.
                     this.sessions_open = false;
@@ -312,6 +315,9 @@ impl Navigation {
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .typed(Type::Meta)
+                        .font_weight(FontWeight::MEDIUM)
+                        .group_hover(SESSION_ROW, |s| s.font_weight(FontWeight::SEMIBOLD))
                         .child(a.workstream.title.clone()),
                 )
                 .child(
@@ -368,7 +374,8 @@ impl Navigation {
                                     "recovery-title",
                                     div()
                                         .relative()
-                                        .typed(Type::Ui)
+                                        .typed(Type::Body)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.ink)
                                         .child("Lost connection to the Hyprlayer server"),
                                 )),
@@ -377,7 +384,7 @@ impl Navigation {
                             "recovery-message",
                             div()
                                 .relative()
-                                .typed(Type::UiSm)
+                                .typed(Type::Ui)
                                 .text_color(t.ink_dim)
                                 .child(body),
                         ))

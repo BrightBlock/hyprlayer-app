@@ -162,6 +162,8 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         cx,
     );
     Theme::update(cx, |theme| {
+        theme.font_family = crate::fonts::SANS.into();
+        theme.mono_font_family = crate::fonts::MONO.into();
         let colors = &mut theme.colors;
         colors.background = t.surface;
         colors.foreground = t.ink;

@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    div, px, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::tokens;
@@ -110,6 +110,7 @@ pub fn chip(label: impl Into<SharedString>, bg: Hsla, ink: Hsla) -> Div {
         .bg(bg)
         .text_color(ink)
         .typed(Type::UiSm)
+        .font_weight(FontWeight::SEMIBOLD)
         .child(label.into())
 }
 
@@ -139,7 +140,7 @@ pub fn error_note(
             .rounded(px(5.0))
             .border_1()
             .border_color(t.bad.opacity(0.4))
-            .typed(Type::Ui)
+            .typed(Type::Body)
             .text_color(t.bad_ink)
             .child(icon(Key::Warning, Size::Xs))
             .child(div().flex_1().min_w_0().child(text))
