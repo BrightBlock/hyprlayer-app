@@ -11,6 +11,9 @@ pub struct TabSpec {
     /// The session, terminal or path the tab shows; `None` for an agent tab not started yet.
     pub key: Option<String>,
     pub title: String,
+    /// Running before this client opened it, so closing it detaches, as `endOrDetach` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
 }
 
 impl TabSpec {
@@ -19,6 +22,7 @@ impl TabSpec {
             kind: SESSION.into(),
             key: None,
             title: title.into(),
+            adopted: false,
         }
     }
 }
@@ -171,6 +175,10 @@ pub struct WsTabs {
     pub focused: u32,
     /// Newest first; `tab.reopen` takes the front.
     pub archived: Vec<Archived>,
+    /// Sessions and PTYs whose tab was closed here, which a later seed leaves closed, as Tauri's
+    /// never-reseeded tab state does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed: Vec<String>,
 }
 
 impl Default for WsTabs {
@@ -186,6 +194,7 @@ impl Default for WsTabs {
             active: BTreeMap::from([(1, 1)]),
             focused: 1,
             archived: Vec::new(),
+            dismissed: Vec::new(),
         }
     }
 }

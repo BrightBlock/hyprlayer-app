@@ -45,6 +45,36 @@ pub struct Tokens {
     pub bad_ink: Hsla,
     pub brand: Hsla,
     pub brand_soft: Hsla,
+    pub stages: Stages,
+}
+
+/// `--color-research` and the rest: the agent modes' tones.
+#[derive(Clone, Copy, Debug)]
+pub struct Stages {
+    pub research: Hsla,
+    pub plan: Hsla,
+    pub implement: Hsla,
+    pub validate: Hsla,
+}
+
+impl Stages {
+    pub fn dark() -> Self {
+        Self {
+            research: c(0x38bdf8),
+            plan: c(0xfbbf24),
+            implement: c(0x34d399),
+            validate: c(0xa78bfa),
+        }
+    }
+
+    pub fn light() -> Self {
+        Self {
+            research: c(0x0284c7),
+            plan: c(0xb45309),
+            implement: c(0x047857),
+            validate: c(0x6d28d9),
+        }
+    }
 }
 
 fn c(hex: u32) -> Hsla {
@@ -76,6 +106,7 @@ impl Tokens {
             bad_ink: c(0xff7389),
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
+            stages: Stages::dark(),
         }
     }
 
@@ -103,6 +134,7 @@ impl Tokens {
             bad_ink: c(0xb80020),
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
+            stages: Stages::light(),
         }
     }
 

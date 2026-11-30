@@ -39,7 +39,7 @@ fn field(input: &Entity<InputState>) -> impl IntoElement {
     div().w_full().child(Input::new(input))
 }
 
-fn footer(
+pub(crate) fn footer(
     cancel: impl Fn(&mut Window, &mut gpui::App) + 'static,
     confirm_id: &'static str,
     confirm: &'static str,

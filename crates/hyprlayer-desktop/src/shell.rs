@@ -40,13 +40,17 @@ actions!(
 /// Not the window-state plugin's `.window-state.json`: the Tauri app owns that one.
 const WINDOW_STATE: &str = "native-window.json";
 
-/// A compositor rule or launcher's `StartupWMClass` tells the builds apart; a throwaway profile
-/// gets the verify skill's `Hyprlayer-Debug`, so its window rule never catches the user's.
-pub fn app_id(identifier: &str) -> &'static str {
+/// A compositor rule or launcher's `StartupWMClass` tells the builds apart. A throwaway profile
+/// gets `Hyprlayer-Debug-<suffix>`, so one verify run's window rule catches neither the user's
+/// windows nor another run's.
+pub fn app_id(identifier: &str) -> String {
     match identifier.strip_prefix(APP_IDENTIFIER) {
-        Some("") => "Hyprlayer",
-        Some(".dev") => "Hyprlayer-Dev",
-        _ => "Hyprlayer-Debug",
+        Some("") => "Hyprlayer".to_string(),
+        Some(".dev") => "Hyprlayer-Dev".to_string(),
+        rest => rest.and_then(|rest| rest.strip_prefix('.')).map_or_else(
+            || "Hyprlayer-Debug".to_string(),
+            |run| format!("Hyprlayer-Debug-{run}"),
+        ),
     }
 }
 
@@ -94,7 +98,7 @@ pub fn open(
         }),
         window_bounds: Some(restore(&state, cx)),
         window_min_size: Some(size(px(MIN_W as f32), px(MIN_H as f32))),
-        app_id: Some(app_id(&config.identifier).to_string()),
+        app_id: Some(app_id(&config.identifier)),
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui::WindowDecorations::Client),
         ..TitleBar::window_options()

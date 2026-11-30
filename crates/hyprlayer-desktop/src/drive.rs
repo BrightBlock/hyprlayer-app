@@ -694,6 +694,5 @@ fn composer(
     desktop: &Entity<Desktop>,
     cx: &App,
 ) -> Option<Entity<crate::features::session::composer::Composer>> {
-    let view = desktop.read(cx).session_tab(cx)?.read(cx).view.clone()?;
-    Some(view.read(cx).composer.clone())
+    desktop.read(cx).session_tab(cx)?.read(cx).composer(cx)
 }
