@@ -543,8 +543,8 @@ impl TerminalService<'_> {
             }
         };
         argv.extend(engine_argv);
-        if let Some(deny) = claude_stage.and_then(Self::pty_disallowed_tools) {
-            argv.extend(["--disallowedTools".to_string(), deny]);
+        if let Some(stage) = claude_stage {
+            argv.extend(Self::pty_tool_args(stage));
         }
 
         let pty = match PtySession::spawn(SpawnTerminal {
@@ -664,14 +664,22 @@ impl TerminalService<'_> {
         ))
     }
 
-    /// A stage's claude deny list, less `Skill`: a PTY ship runs `/describe_pr` itself.
-    fn pty_disallowed_tools(stage: Stage) -> Option<String> {
-        let deny: Vec<String> = pipeline::policy_for(stage)
+    /// A stage's claude tool lists as flags; the deny list drops `Skill`: a PTY ship runs `/describe_pr` itself.
+    fn pty_tool_args(stage: Stage) -> Vec<String> {
+        let policy = pipeline::policy_for(stage);
+        let deny: Vec<String> = policy
             .disallowed_tools
             .into_iter()
             .filter(|t| t != "Skill")
             .collect();
-        (!deny.is_empty()).then(|| deny.join(","))
+        [
+            ("--allowedTools", policy.allowed_tools),
+            ("--disallowedTools", deny),
+        ]
+        .into_iter()
+        .filter(|(_, tools)| !tools.is_empty())
+        .flat_map(|(flag, tools)| [flag.to_string(), tools.join(",")])
+        .collect()
     }
 
     /// Hooks plus the MCP server, ahead of the engine's own args; `None` leaves it on the regex detector.

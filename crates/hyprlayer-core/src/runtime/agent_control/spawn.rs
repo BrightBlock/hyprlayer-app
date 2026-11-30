@@ -38,6 +38,8 @@ const POLL: Duration = Duration::from_millis(250);
 /// old width's copy in scrollback. This is the size before any desktop has fitted one.
 pub(super) const SPAWN_COLS: u16 = 120;
 pub(super) const SPAWN_ROWS: u16 = 32;
+/// Answers to claude's folder-trust prompt before it is left to a person.
+const TRUST_TRIES: u32 = 3;
 /// A first prompt still waiting on its TUI counts as owed this long past each check.
 pub(super) const PROMPT_WAIT: Duration = Duration::from_secs(60);
 /// An unhooked TUI reports no ready state; this much quiet output stands in for one.
@@ -89,6 +91,11 @@ impl Observed {
             WaitUntil::Exited => self == Observed::Exited,
         }
     }
+}
+
+/// Only claude's launch applies a stage's guardrails; codex's sandbox posture is the session's.
+fn carries_stage(engine_id: &str, stage: Stage) -> bool {
+    stage == Stage::General || engine_id == "claude-code"
 }
 
 struct PtyChild {
@@ -159,7 +166,9 @@ impl AgentControlService<'_> {
             )));
         }
         // A stage's pre-approved tools run unasked whatever the mode, so they must not widen the caller's.
-        if own != PermissionMode::BypassPermissions {
+        // A Lead hands out stage work it cannot do itself, so its children get their stage's lists.
+        let lead = identity.lead && limits.lead().enabled;
+        if own != PermissionMode::BypassPermissions && !lead {
             let own_stage = self.caller_stage(identity).await;
             if !pipeline::pre_approves_within(stage, own_stage) {
                 return Err(denied(&format!(
@@ -603,8 +612,7 @@ impl AgentControlService<'_> {
             .await
             .multiplexer
             .action_engine()?;
-        // Only claude's launch applies a stage's guardrails; codex's sandbox posture is the session's.
-        if request.stage.is_some_and(|s| s != Stage::General) && engine_id != "claude-code" {
+        if request.stage.is_some_and(|s| !carries_stage(&engine_id, s)) {
             return None;
         }
         let harness = engines::harness_of(&engine_id);
@@ -626,6 +634,8 @@ impl AgentControlService<'_> {
         let SpawnPtyAgentRequest {
             workstream_id,
             engine_id,
+            stage,
+            attached_docs,
             prompt,
             bypass,
             permission_mode,
@@ -642,8 +652,9 @@ impl AgentControlService<'_> {
             PtyChild {
                 workstream_id,
                 engine_id,
-                stage: None,
-                attached_docs: Vec::new(),
+                // Docs ride in a stage's first prompt.
+                stage: stage.or((!attached_docs.is_empty()).then_some(Stage::General)),
+                attached_docs,
                 prompt,
                 permission_mode,
                 model,
@@ -681,6 +692,12 @@ impl AgentControlService<'_> {
         // An unknown id would launch as a bare command, a shell the agent could then type into.
         if !engines::is_known(&configured, &engine_id) {
             return Err(denied(&format!("{engine_id} is not a configured engine")));
+        }
+        if let Some(stage) = stage.filter(|s| !carries_stage(&engine_id, *s)) {
+            return Err(denied(&format!(
+                "{engine_id} cannot run the {} stage; only claude-code applies its tool lists",
+                stage.as_str()
+            )));
         }
         let prompted = stage.is_some() || prompt.as_ref().is_some_and(|p| !p.trim().is_empty());
         if prompted && !matches!(engine_id.as_str(), "claude-code" | "codex") {
@@ -820,8 +837,11 @@ impl AgentControlService<'_> {
             let runtime = self.runtime.handle.clone();
             let (caller, project) = (identity.caller.clone(), identity.project_path.clone());
             let terminal_id = agent.terminal_id.clone();
+            // A worktree hyprlayer made is one the user already chose to work in.
+            let trust = (agent.engine_id == "claude-code" && check.workstream.app_owns_worktree())
+                .then(|| check.workstream.worktree_path.clone());
             tokio::spawn(async move {
-                if first_prompt(agents, snapshot, text).await {
+                if first_prompt(agents, snapshot, text, trust).await {
                     return;
                 }
                 if let Some(rt) = runtime.upgrade() {
@@ -1390,13 +1410,19 @@ pub(crate) fn send_first_prompt(agents: Arc<PtyAgents>, terminal_id: &str, text:
         return;
     };
     agents.owe_prompt(terminal_id, PROMPT_WAIT);
-    tokio::spawn(first_prompt(agents, snapshot, text));
+    tokio::spawn(first_prompt(agents, snapshot, text, None));
 }
 
 /// Waits for the TUI to be ready, however long a startup prompt holds it, then pastes under the
-/// input lock: hooked, idle with nothing over its input box; unhooked, a quiet spell. `false` when
-/// the agent exited first.
-async fn first_prompt(agents: Arc<PtyAgents>, launch: PtySnapshot, text: String) -> bool {
+/// input lock: hooked, idle with nothing over its input box; unhooked, a quiet spell. claude's
+/// folder-trust prompt for `trust`, the launch's own worktree, gets one "Yes". `false` when the
+/// agent exited first.
+async fn first_prompt(
+    agents: Arc<PtyAgents>,
+    launch: PtySnapshot,
+    text: String,
+    trust: Option<String>,
+) -> bool {
     let terminal_id = launch.agent.terminal_id.clone();
     let send = || async {
         agents.owe_prompt(&terminal_id, PROMPT_ACK);
@@ -1417,6 +1443,7 @@ async fn first_prompt(agents: Arc<PtyAgents>, launch: PtySnapshot, text: String)
         };
         let codex = launch.agent.engine_id == "codex";
         let mut reader = launch.session.subscribe();
+        let mut answers = 0;
         loop {
             let Some(now) = agents.snapshot(&terminal_id) else {
                 break None;
@@ -1440,10 +1467,26 @@ async fn first_prompt(agents: Arc<PtyAgents>, launch: PtySnapshot, text: String)
                 }
                 continue;
             }
-            let prompting = now
-                .screen
-                .and_then(|screen| screen.rows())
-                .is_some_and(|rows| pty_controls::covered(&rows));
+            let rows = now.screen.as_ref().and_then(|screen| screen.rows());
+            // A prompt that comes back after an answer is answered again, up to `TRUST_TRIES`.
+            let folder = trust.as_deref().filter(|_| answers < TRUST_TRIES);
+            if let (Some(folder), Some(screen), Some(rows)) = (folder, &now.screen, &rows) {
+                if pty_controls::folder_trust(rows, folder) {
+                    let _input = launch.input.lock().await;
+                    match pty_controls::accept_folder_trust(screen, &launch.session).await {
+                        Ok(true) => {}
+                        Ok(false) => tracing::warn!(
+                            "terminal {terminal_id}: claude's folder-trust prompt never highlighted yes"
+                        ),
+                        Err(e) => tracing::warn!(
+                            "terminal {terminal_id}: claude's folder-trust prompt wasn't answered: {e}"
+                        ),
+                    }
+                    answers += 1;
+                    continue;
+                }
+            }
+            let prompting = rows.is_some_and(|rows| pty_controls::covered(&rows));
             agents.startup_prompt(&terminal_id, prompting);
             tokio::time::sleep(POLL).await;
         }

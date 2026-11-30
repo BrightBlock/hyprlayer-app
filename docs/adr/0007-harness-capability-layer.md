@@ -7,7 +7,8 @@ and Research gains a posture of its own) · amended 2026-09-19 (codex floor rais
 on, and a skipped phase two leaves plan mode; Claude's Commit never denied `git push`)
 · amended 2026-10-16 (goals: the follow-up send path gains a second, persisted arm; codex
 native goals off) · amended 2026-11-11 (mcp__hyprlayer__ read tools are allowed in every
-stage; mutating agent-control verbs are refused for report-only sessions server-side)
+stage; mutating agent-control verbs are refused for report-only sessions server-side) · amended
+2026-11-30 (a Lead's spawned children get their stage's own tool lists)
 
 ## Decision
 
@@ -227,6 +228,12 @@ Two related, harness-aware seams sit alongside it:
   unchanged. The policy's resolved mode also decides the agent's control level, so a
   stage default of bypass counts as bypass. Mutating agent-control verbs are refused
   server-side for a report-only session, whatever its level.
+- *(Amended 2026-11-30 —)* **A Lead's children get their stage's own lists.** Outside bypass,
+  `check_spawn` refuses a child whose stage pre-approves a tool the caller's own stage doesn't.
+  An enabled Lead is exempt: it is denied file tools and delegates every change, so its
+  children in every stage launch with `policy_for`'s lists in full. The product rule: a Lead is not restricted from spawning an
+  agent with the permissions its job needs. The permission-mode ceiling and the agent-control
+  level still hold for every caller, the Lead included.
 
 ## Rationale
 
