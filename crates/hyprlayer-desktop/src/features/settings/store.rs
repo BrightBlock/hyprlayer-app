@@ -1,0 +1,310 @@
+//! The settings every tab reads (`get_bootstrap`) and the one writer of `set_app_settings`, which
+//! takes the whole struct: each change is a patch, sent one at a time in the order made, over the
+//! server's newest copy (`useSetAppSettings`' `app-settings` scope). RPCs that change settings on
+//! the server's side (`write`) wait in the same queue, so a patch never resends what they replaced.
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{App, AppContext as _, Context, Entity, Subscription};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::error::AppError;
+use hyprlayer_core::branch_prefix;
+use hyprlayer_core::runtime::projects::BootstrapResult;
+use hyprlayer_core::settings::AppSettings;
+use hyprlayer_proto::WireError;
+use serde_json::{json, Value};
+
+use crate::connection::Connection;
+use crate::error::UiError;
+use crate::events::Topic;
+use crate::io::Io;
+use crate::query::{fetch, Query};
+
+type Patch = Rc<dyn Fn(&mut AppSettings)>;
+type Job = Box<dyn FnOnce(Arc<RpcClient>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+enum Op {
+    Patch(Patch),
+    /// Another RPC that changes settings; the store re-reads them after it.
+    Rpc(Job),
+}
+
+pub struct Settings {
+    pub bootstrap: Entity<Query<(), BootstrapResult>>,
+    pub connection: Entity<Connection>,
+    pub io: Io,
+    /// The server's copy: a write's reply, or a settled bootstrap read while nothing is pending.
+    confirmed: Option<AppSettings>,
+    /// The front patch is in flight while `sending`; an RPC leaves the queue when it starts.
+    queue: VecDeque<Op>,
+    sending: bool,
+    pub error: Option<UiError>,
+    pub writes: u64,
+    _bootstrap: Subscription,
+}
+
+impl Settings {
+    pub fn new(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
+        let bootstrap = {
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| {
+                Query::new(
+                    (),
+                    &[Topic::Bootstrap],
+                    fetch(|c: Arc<RpcClient>, ()| async move { c.get_bootstrap().await }),
+                    connection,
+                    io,
+                    cx,
+                )
+            })
+        };
+        let observe = cx.observe(&bootstrap, |this, _, cx| {
+            this.adopt(cx);
+            cx.notify();
+        });
+        let mut this = Self {
+            bootstrap,
+            connection,
+            io,
+            confirmed: None,
+            queue: VecDeque::new(),
+            sending: false,
+            error: None,
+            writes: 0,
+            _bootstrap: observe,
+        };
+        this.adopt(cx);
+        this
+    }
+
+    /// A read that started before a write landed would undo it, so only an idle, settled read counts.
+    fn adopt(&mut self, cx: &App) {
+        let query = self.bootstrap.read(cx);
+        // A failed re-read keeps the value from before the last write.
+        if self.sending || !self.queue.is_empty() || !query.settled() || query.error().is_some() {
+            return;
+        }
+        if let Some(b) = query.last() {
+            self.confirmed = Some(b.settings.clone());
+        }
+    }
+
+    /// What the tabs show: the server's copy with every pending change applied.
+    pub fn view(&self) -> Option<AppSettings> {
+        let mut settings = self.confirmed.clone()?;
+        for op in &self.queue {
+            if let Op::Patch(patch) = op {
+                patch(&mut settings);
+            }
+        }
+        Some(settings)
+    }
+
+    pub fn last(&self, cx: &App) -> Option<BootstrapResult> {
+        self.bootstrap.read(cx).last().cloned()
+    }
+
+    pub fn pending(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn save(&mut self, patch: impl Fn(&mut AppSettings) + 'static, cx: &mut Context<Self>) {
+        if self.confirmed.is_none() {
+            return;
+        }
+        self.error = None;
+        self.queue.push_back(Op::Patch(Rc::new(patch)));
+        self.pump(cx);
+        cx.notify();
+    }
+
+    /// Re-reads after an RPC that changed settings on the server's side.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.bootstrap.update(cx, |q, cx| q.invalidate(cx));
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
+        let Some(base) = self.confirmed.clone() else {
+            return;
+        };
+        let patch = match self.queue.front() {
+            None => return,
+            Some(Op::Patch(patch)) => patch.clone(),
+            Some(Op::Rpc(_)) => {
+                let Some(Op::Rpc(job)) = self.queue.pop_front() else {
+                    unreachable!()
+                };
+                return self.run(job, cx);
+            }
+        };
+        let mut next = base.clone();
+        patch(&mut next);
+        let next = match prepared(next, &base) {
+            Ok(next) => next,
+            Err(error) => {
+                self.queue.pop_front();
+                self.error = Some(error);
+                return self.pump(cx);
+            }
+        };
+        let Some(client) = self.connection.read(cx).client() else {
+            self.queue.clear();
+            self.error = Some(disconnected());
+            return;
+        };
+        self.sending = true;
+        let landed = self
+            .io
+            .spawn(async move { client.set_app_settings(next).await });
+        cx.spawn(async move |this, cx| {
+            let result = landed.await;
+            let _ = this.update(cx, |this, cx| {
+                this.sending = false;
+                this.queue.pop_front();
+                match result {
+                    Ok(Ok(stored)) => {
+                        this.confirmed = Some(stored);
+                        this.writes += 1;
+                    }
+                    Ok(Err(error)) => this.error = Some(error.into()),
+                    Err(_) => this.error = Some(disconnected()),
+                }
+                if this.queue.is_empty() {
+                    // The server emits no event for its own settings write, and other slices may lag.
+                    this.refresh(cx);
+                }
+                this.pump(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run(&mut self, job: Job, cx: &mut Context<Self>) {
+        let Some(client) = self.connection.read(cx).client() else {
+            self.error = Some(disconnected());
+            return self.pump(cx);
+        };
+        self.sending = true;
+        let landed = self.io.spawn(async move {
+            job(client.clone()).await;
+            client.get_app_settings().await
+        });
+        cx.spawn(async move |this, cx| {
+            let reread = landed.await;
+            let _ = this.update(cx, |this, cx| {
+                this.sending = false;
+                match reread {
+                    Ok(Ok(settings)) => this.confirmed = Some(settings),
+                    // The next settled bootstrap read catches up.
+                    _ => this.refresh(cx),
+                }
+                this.pump(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn dump(&self) -> Value {
+        json!({
+            "loaded": self.confirmed.is_some(),
+            "pending": self.queue.len(),
+            "sending": self.sending,
+            "writes": self.writes,
+            "error": self.error.as_ref().map(|e| &e.message),
+        })
+    }
+}
+
+/// The checks Tauri's `set_app_settings` makes before the RPC: trimmed prefixes, validated if changed.
+fn prepared(mut next: AppSettings, current: &AppSettings) -> Result<AppSettings, UiError> {
+    next.git.branch_prefix = next.git.branch_prefix.map(|p| p.trim().to_string());
+    next.git.prefixes = next.git.prefixes.map(branch_prefix::normalize_prefixes);
+    let invalid = |e| UiError::from(AppError::from(e));
+    if next.git.branch_prefix.as_deref().map(str::trim)
+        != current.git.branch_prefix.as_deref().map(str::trim)
+    {
+        if let Some(p) = next.git.branch_prefix.as_deref() {
+            branch_prefix::validate_prefix(p).map_err(invalid)?;
+        }
+    }
+    if next.git.prefixes != current.git.prefixes {
+        branch_prefix::validate_prefixes(next.git.prefixes.as_deref().unwrap_or(&[]))
+            .map_err(invalid)?;
+    }
+    Ok(next)
+}
+
+pub fn disconnected() -> UiError {
+    UiError {
+        code: "server_disconnected".into(),
+        message: "Not connected to the Hyprlayer server.".into(),
+        remedy: None,
+    }
+}
+
+/// `call` for an RPC that changes settings on the server: it runs in the store's queue, after the
+/// writes before it and before the ones after.
+pub fn write<E, T, Fut>(
+    settings: &Entity<Settings>,
+    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+    done: impl FnOnce(&mut E, Result<T, UiError>, &mut Context<E>) + 'static,
+    cx: &mut Context<E>,
+) where
+    E: 'static,
+    T: Send + 'static,
+    Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let job: Job = Box::new(move |client| {
+        Box::pin(async move {
+            let _ = tx.send(call(client).await.map_err(UiError::from));
+        })
+    });
+    settings.update(cx, |s, cx| {
+        s.queue.push_back(Op::Rpc(job));
+        s.pump(cx);
+        cx.notify();
+    });
+    cx.spawn(async move |this, cx| {
+        let result = rx.await.unwrap_or_else(|_| Err(disconnected()));
+        let _ = this.update(cx, |this, cx| done(this, result, cx));
+    })
+    .detach();
+}
+
+/// Runs `call` on the io thread with the live client, then `done` on `E`, for a tab's one-shot RPCs.
+pub fn call<E, T, Fut>(
+    connection: &Entity<Connection>,
+    io: &Io,
+    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+    done: impl FnOnce(&mut E, Result<T, UiError>, &mut Context<E>) + 'static,
+    cx: &mut Context<E>,
+) where
+    E: 'static,
+    T: Send + 'static,
+    Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+{
+    let Some(client) = connection.read(cx).client() else {
+        // Deferred, so `done` never re-enters the entity that called.
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |this, cx| done(this, Err(disconnected()), cx));
+        })
+        .detach();
+        return;
+    };
+    let landed = io.spawn(async move { call(client).await.map_err(UiError::from) });
+    cx.spawn(async move |this, cx| {
+        let result = landed.await.unwrap_or_else(|_| Err(disconnected()));
+        let _ = this.update(cx, |this, cx| done(this, result, cx));
+    })
+    .detach();
+}

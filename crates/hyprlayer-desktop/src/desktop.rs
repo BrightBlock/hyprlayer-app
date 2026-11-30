@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::settings::store::Settings;
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::omarchy;
@@ -102,11 +103,16 @@ impl Desktop {
             &io,
             cx,
         );
+        let settings = {
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| Settings::new(connection, io, cx))
+        };
         let services = crate::services::Services {
             connection: connection.clone(),
             io: io.clone(),
             workstreams: workstreams.clone(),
             sessions: sessions.clone(),
+            settings,
         };
         crate::features::plan::register(services.clone(), cx);
         crate::features::goals::register(services, cx);

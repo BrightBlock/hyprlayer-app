@@ -13,6 +13,7 @@ use hyprlayer_server::rpc::WorkstreamView;
 use crate::connection::Connection;
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::settings::store::Settings;
 use crate::io::Io;
 use crate::query::{Fetch, Query};
 
@@ -22,6 +23,7 @@ pub struct Services {
     pub io: Io,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
+    pub settings: Entity<Settings>,
 }
 
 impl Services {
