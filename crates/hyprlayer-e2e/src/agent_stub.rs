@@ -39,8 +39,9 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// `worktree-remove` (back to the launch dir, then `WorktreeRemove` for the worktree it left) and
 /// `subagent-stop <id> [dirty]` (`SubagentStop` for `agent-<id>`'s worktree, after writing
 /// `changed.txt` there when `dirty`).
-/// `--stub-trust` first shows claude's folder-trust prompt, firing no hook, and reads one line:
-/// `trust` goes on to the launch; anything else exits, as claude's default "No, exit" does.
+/// `--stub-trust` first shows claude 2.1.332's folder-trust prompt, firing no hook: "No, exit" is
+/// highlighted, ↓/↑ move, and Enter confirms, logging `trust` and going on, or `no` and exiting.
+/// `--stub-trust-again` shows it once more after the first "Yes", back on "No", as a live run did.
 /// Without `--stub-tui` it paints claude's empty input box at launch and after each line, a
 /// permission or question prompt after `ask` or `question` (a lone Esc cancels it with no hook, as
 /// claude 2.1.332 does), the `/model` picker after `picker`, and
@@ -68,7 +69,7 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 pub const PTY_CLAUDE: &str = r#"#!/bin/sh
 base="$(dirname "$0")/../agent-control"
 sid=""; settings=""; mcp=""; prev=""
-tui=""; dialog=""; ignore_allow=""; silent=""; narrow=""; v330=""; trust=""
+tui=""; dialog=""; ignore_allow=""; silent=""; narrow=""; v330=""; trust=""; again=""
 for a in "$@"; do
   case "$prev" in
     --session-id|--resume) sid="$a" ;;
@@ -83,6 +84,7 @@ for a in "$@"; do
     --stub-narrow) narrow=1 ;;
     --stub-330) v330=1 ;;
     --stub-trust) trust=1 ;;
+    --stub-trust-again) again=1 ;;
   esac
   prev="$a"
 done
@@ -217,10 +219,32 @@ run_line() {
 }
 rule="────────────────────────────────────────"
 if [ -n "$trust" ]; then
-  printf '\033[2J\033[H Accessing workspace:\n\n %s\n\n \342\235\257 No, exit\n   Yes, I trust this folder\n\n Enter to confirm \302\267 Esc to cancel\n' "$PWD"
-  IFS= read -r line
-  printf '%s\n' "$line" >> "$dir/stdin.log"
-  [ "$line" = trust ] || exit 0
+  stty -icanon -echo min 1 time 0
+  yes=""
+  trust_screen() {
+    no="  "; ok="  "
+    if [ -n "$yes" ]; then ok="\342\235\257 "; else no="\342\235\257 "; fi
+    printf "\033[2J\033[H Accessing workspace:\n\n %s\n\n Quick safety check: Is this a project you created or one you trust?\n\n $no""No, exit\n $ok""Yes, I trust this folder\n\n Enter to confirm \302\267 Esc to cancel\n" "$PWD"
+  }
+  trust_screen
+  cr=$(printf '\r'); lf=$(printf '\nx'); lf=${lf%x}
+  while :; do
+    c=$(dd bs=1 count=1 2>/dev/null; printf x); c=${c%x}
+    case "$c" in
+      "") exit 0 ;;
+      "$esc") seq=$(dd bs=1 count=2 2>/dev/null)
+        case "$seq" in "[B") yes=1 ;; "[A") yes="" ;; esac
+        trust_screen ;;
+      "$cr"|"$lf")
+        if [ -n "$yes" ]; then
+          printf 'trust\n' >> "$dir/stdin.log"
+          [ -n "$again" ] || break
+          again=""; yes=""; trust_screen; continue
+        fi
+        printf 'no\n' >> "$dir/stdin.log"; exit 0 ;;
+    esac
+  done
+  stty icanon echo
 fi
 if [ -z "$tui" ]; then
   # One write each, so a screen read never lands between the clear and the paint.

@@ -38,6 +38,8 @@ const POLL: Duration = Duration::from_millis(250);
 /// old width's copy in scrollback. This is the size before any desktop has fitted one.
 pub(super) const SPAWN_COLS: u16 = 120;
 pub(super) const SPAWN_ROWS: u16 = 32;
+/// Answers to claude's folder-trust prompt before it is left to a person.
+const TRUST_TRIES: u32 = 3;
 /// A first prompt still waiting on its TUI counts as owed this long past each check.
 pub(super) const PROMPT_WAIT: Duration = Duration::from_secs(60);
 /// An unhooked TUI reports no ready state; this much quiet output stands in for one.
@@ -835,8 +837,11 @@ impl AgentControlService<'_> {
             let runtime = self.runtime.handle.clone();
             let (caller, project) = (identity.caller.clone(), identity.project_path.clone());
             let terminal_id = agent.terminal_id.clone();
+            // A worktree hyprlayer made is one the user already chose to work in.
+            let trust = (agent.engine_id == "claude-code" && check.workstream.app_owns_worktree())
+                .then(|| check.workstream.worktree_path.clone());
             tokio::spawn(async move {
-                if first_prompt(agents, snapshot, text).await {
+                if first_prompt(agents, snapshot, text, trust).await {
                     return;
                 }
                 if let Some(rt) = runtime.upgrade() {
@@ -1405,13 +1410,19 @@ pub(crate) fn send_first_prompt(agents: Arc<PtyAgents>, terminal_id: &str, text:
         return;
     };
     agents.owe_prompt(terminal_id, PROMPT_WAIT);
-    tokio::spawn(first_prompt(agents, snapshot, text));
+    tokio::spawn(first_prompt(agents, snapshot, text, None));
 }
 
 /// Waits for the TUI to be ready, however long a startup prompt holds it, then pastes under the
-/// input lock: hooked, idle with nothing over its input box; unhooked, a quiet spell. `false` when
-/// the agent exited first.
-async fn first_prompt(agents: Arc<PtyAgents>, launch: PtySnapshot, text: String) -> bool {
+/// input lock: hooked, idle with nothing over its input box; unhooked, a quiet spell. claude's
+/// folder-trust prompt for `trust`, the launch's own worktree, gets one "Yes". `false` when the
+/// agent exited first.
+async fn first_prompt(
+    agents: Arc<PtyAgents>,
+    launch: PtySnapshot,
+    text: String,
+    trust: Option<String>,
+) -> bool {
     let terminal_id = launch.agent.terminal_id.clone();
     let send = || async {
         agents.owe_prompt(&terminal_id, PROMPT_ACK);
@@ -1432,6 +1443,7 @@ async fn first_prompt(agents: Arc<PtyAgents>, launch: PtySnapshot, text: String)
         };
         let codex = launch.agent.engine_id == "codex";
         let mut reader = launch.session.subscribe();
+        let mut answers = 0;
         loop {
             let Some(now) = agents.snapshot(&terminal_id) else {
                 break None;
@@ -1455,10 +1467,26 @@ async fn first_prompt(agents: Arc<PtyAgents>, launch: PtySnapshot, text: String)
                 }
                 continue;
             }
-            let prompting = now
-                .screen
-                .and_then(|screen| screen.rows())
-                .is_some_and(|rows| pty_controls::covered(&rows));
+            let rows = now.screen.as_ref().and_then(|screen| screen.rows());
+            // A prompt that comes back after an answer is answered again, up to `TRUST_TRIES`.
+            let folder = trust.as_deref().filter(|_| answers < TRUST_TRIES);
+            if let (Some(folder), Some(screen), Some(rows)) = (folder, &now.screen, &rows) {
+                if pty_controls::folder_trust(rows, folder) {
+                    let _input = launch.input.lock().await;
+                    match pty_controls::accept_folder_trust(screen, &launch.session).await {
+                        Ok(true) => {}
+                        Ok(false) => tracing::warn!(
+                            "terminal {terminal_id}: claude's folder-trust prompt never highlighted yes"
+                        ),
+                        Err(e) => tracing::warn!(
+                            "terminal {terminal_id}: claude's folder-trust prompt wasn't answered: {e}"
+                        ),
+                    }
+                    answers += 1;
+                    continue;
+                }
+            }
+            let prompting = rows.is_some_and(|rows| pty_controls::covered(&rows));
             agents.startup_prompt(&terminal_id, prompting);
             tokio::time::sleep(POLL).await;
         }
