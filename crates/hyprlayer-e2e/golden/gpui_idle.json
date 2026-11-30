@@ -1,0 +1,55 @@
+{
+  "scenario": "gpui_idle",
+  "steps": [
+    {
+      "step": "the project page settles",
+      "guards": [
+        {
+          "guard": "its workstream is painted",
+          "ok": true,
+          "evidence": {
+            "card": "workstreams:$WS"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the window sits idle",
+      "guards": [
+        {
+          "guard": "it draws no frames",
+          "ok": true,
+          "evidence": {
+            "renders": 0
+          }
+        },
+        {
+          "guard": "its bounds hold",
+          "ok": true,
+          "evidence": {
+            "moved": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "the bridge forces a frame",
+      "guards": [
+        {
+          "guard": "it draws exactly one",
+          "ok": true,
+          "evidence": {
+            "renders": 1
+          }
+        },
+        {
+          "guard": "the window does not resize",
+          "ok": true,
+          "evidence": {
+            "moved": false
+          }
+        }
+      ]
+    }
+  ]
+}

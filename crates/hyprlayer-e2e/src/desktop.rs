@@ -190,6 +190,19 @@ impl Shell {
         out
     }
 
+    pub fn bounds(&mut self) -> gpui::Bounds<gpui::Pixels> {
+        self.cx
+            .update_window(self.window.into(), |_, window, _| window.bounds())
+            .expect("the window is open")
+    }
+
+    /// The drive bridge's `frame` op.
+    pub fn frame(&mut self) {
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| drive::frame(window, cx))
+            .expect("the window is open");
+    }
+
     pub fn quit(self) {
         self.cx.update(|cx| cx.quit());
     }

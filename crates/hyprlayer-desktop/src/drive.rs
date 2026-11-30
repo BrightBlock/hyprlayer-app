@@ -172,8 +172,15 @@ fn answer(
             let mut state = desktop.read(cx).dump(cx);
             // A hidden window draws no frames, so `painted` is the last visible frame's.
             state["visible"] = json!(window.update(cx, |_, w, _| w.is_visible()).unwrap_or(false));
+            if let Ok(b) = window.update(cx, |_, w, _| w.bounds()) {
+                state["bounds"] = bounds(b);
+            }
             state["ok"] = json!(true);
             state
+        }
+        "frame" => {
+            let drawn = window.update(cx, |_, window, cx| frame(window, cx)).is_ok();
+            json!({ "ok": drawn })
         }
         "capture" => {
             let Some(path) = text(request, "path").map(str::to_string) else {
@@ -301,7 +308,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, state, frame, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
         )),
     })
 }
@@ -313,6 +320,13 @@ fn bounds(b: gpui::Bounds<gpui::Pixels>) -> Value {
         "w": f32::from(b.size.width),
         "h": f32::from(b.size.height),
     })
+}
+
+/// The `frame` op: renders and lays out a window that draws nothing on its own, such as a covered
+/// macOS one, so `painted` is current. Unlike a `resize`, the user sees nothing move.
+pub fn frame(window: &mut Window, cx: &mut App) {
+    window.refresh();
+    window.draw(cx).clear(cx);
 }
 
 /// The `click` op's events, public so the E2E tier clicks the same way.
