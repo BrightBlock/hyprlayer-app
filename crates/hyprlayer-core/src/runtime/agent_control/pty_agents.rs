@@ -127,6 +127,8 @@ pub(crate) struct PtySnapshot {
     /// Bumps on every hook signal, so a wait can tell a quiet agent from one still reporting.
     pub signals: u64,
     pub prompt_owed: bool,
+    /// The tools whose asks are open, oldest first.
+    pub asks: Vec<String>,
     pub session: Arc<PtySession>,
     pub screen: Option<Arc<Screen>>,
     pub input: Arc<tokio::sync::Mutex<()>>,
@@ -327,6 +329,7 @@ impl PtyAgents {
             prompt_owed: e
                 .prompt_owed_until
                 .is_some_and(|until| Instant::now() < until),
+            asks: e.asks.iter().map(|(tool, _)| tool.clone()).collect(),
             session: e.session.clone(),
             screen: e.screen.clone(),
             input: e.input.clone(),

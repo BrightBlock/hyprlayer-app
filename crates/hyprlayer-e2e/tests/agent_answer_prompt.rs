@@ -14,6 +14,7 @@ use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, control_for};
 use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::events::TARGETED_EVENTS;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(30);
@@ -26,6 +27,17 @@ async fn agent_answer_prompt() {
     let mut j = Journey::new("agent_answer_prompt", &sandbox);
     let server = Server::start(&sandbox).await;
     let c = server.client();
+    // Resolution rows reach only a client that announced it decodes them.
+    j.call(
+        &c,
+        Request::AnnounceClient {
+            client_id: "e2e-desktop".into(),
+            device: "e2e".into(),
+            capabilities: TARGETED_EVENTS.iter().map(|k| k.to_string()).collect(),
+        },
+    )
+    .await
+    .expect("announce_client");
     let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
     let view = create_workstream(&mut j, &c, &project, "Answers").await;
     let ws = text(&view, "/item/id");
