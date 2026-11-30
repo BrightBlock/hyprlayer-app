@@ -1,7 +1,6 @@
 //! The GPUI desktop in a `TestAppContext`, inside `gpui_component::Root` as the app runs it,
 //! attached to a sandbox's server. Keys and clicks go the way the drive bridge sends them.
 
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -18,35 +17,18 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Navigation;
 use hyprlayer_desktop::shell;
-use hyprlayer_server::socket;
 use hyprlayer_ui::track::Tracker;
 use serde_json::Value;
 
+use crate::proxy::Proxy;
 use crate::Sandbox;
-
-/// Forwards each desktop connection to the server's socket, so the desktop resolves the
-/// sandbox's server from a profile dir of its own on every platform.
-fn proxy(io: &Io, profile: &Path, upstream: PathBuf) {
-    std::fs::create_dir_all(profile).expect("create the proxy dir");
-    let mut listener = io
-        .handle()
-        .block_on(async { socket::Listener::bind(profile) })
-        .expect("bind the proxy socket");
-    io.handle().spawn(async move {
-        while let Ok(mut down) = listener.accept().await {
-            if let Ok(mut up) = socket::connect(&upstream).await {
-                tokio::spawn(async move {
-                    let _ = tokio::io::copy_bidirectional(&mut down, &mut up).await;
-                });
-            }
-        }
-    });
-}
 
 pub struct Shell {
     pub cx: TestAppContext,
     pub window: WindowHandle<Root>,
     pub desktop: Entity<Desktop>,
+    /// The desktop's link to the server, which a scenario can cut.
+    pub proxy: Proxy,
 }
 
 pub fn mac() -> bool {
@@ -55,8 +37,9 @@ pub fn mac() -> bool {
 
 impl Shell {
     pub fn open(io: &Io, sandbox: &Sandbox) -> Self {
+        // The desktop resolves the sandbox's server from a profile dir of its own on every platform.
         let proxy_dir = sandbox.root.join("proxy");
-        proxy(io, &proxy_dir, sandbox.socket());
+        let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
         let dir = sandbox.root.join("desktop");
         let paths = AppPaths {
             config: dir.join("config"),
@@ -84,6 +67,7 @@ impl Shell {
             cx,
             window,
             desktop,
+            proxy,
         }
     }
 
