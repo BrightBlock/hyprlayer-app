@@ -1,7 +1,8 @@
 //! Semantic icon keys and size tiers (ADR-0006 "Icons"); keys and glyphs follow `Icon.tsx`.
 //! Only gpui-component's bundled Lucide subset is embedded, so a new key must name one of those.
 
-use gpui::{px, Pixels, Styled};
+use crate::scale::zpx;
+use gpui::{Rems, Styled};
 use gpui_component::{Icon, IconName};
 
 pub use gpui_kit_assets::Assets;
@@ -39,6 +40,17 @@ pub enum Key {
     Sidebar,
     Stop,
     Warning,
+    Appearance,
+    Decrease,
+    External,
+    Goal,
+    Increase,
+    Keyboard,
+    Notifications,
+    Plugin,
+    Sliders,
+    Hidden,
+    Visible,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +63,8 @@ pub enum Size {
 }
 
 impl Size {
-    pub fn px(self) -> Pixels {
-        px(match self {
+    pub fn px(self) -> Rems {
+        zpx(match self {
             Self::Xs => 12.0,
             Self::Sm => 14.0,
             Self::Md => 16.0,
@@ -96,6 +108,17 @@ impl Key {
             Self::Sidebar => IconName::PanelLeft,
             Self::Stop => IconName::Square,
             Self::Warning => IconName::TriangleAlert,
+            Self::Appearance => IconName::Palette,
+            Self::Decrease => IconName::Minus,
+            Self::External => IconName::ExternalLink,
+            Self::Goal => IconName::CircleCheck,
+            Self::Increase => IconName::Plus,
+            Self::Keyboard => IconName::CaseSensitive,
+            Self::Notifications => IconName::Bell,
+            Self::Plugin => IconName::Cpu,
+            Self::Sliders => IconName::Settings2,
+            Self::Hidden => IconName::EyeOff,
+            Self::Visible => IconName::Eye,
         }
     }
 }

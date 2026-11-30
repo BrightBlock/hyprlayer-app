@@ -2,29 +2,29 @@
 //! the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
-    div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
+    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
-use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
+use hyprlayer_core::omarchy::OmarchyStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::TerminalTheme;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::theme::{self, tokens, Mode, Tokens};
+use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
 use hyprlayer_ui::track::Tracker;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{set_text_scale, Type, Typed as _};
 use serde_json::{json, Value};
 
+use crate::appearance::{self, Look};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
 use crate::io::Io;
-use crate::navigation::Navigation;
+use crate::navigation::{AppearanceChanged, Navigation};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::recovery::Recovery;
-use crate::terminal_theme;
+use crate::state::ClientState;
 
 pub struct Desktop {
     pub connection: Entity<Connection>,
@@ -32,28 +32,10 @@ pub struct Desktop {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub navigation: Entity<Navigation>,
-    appearance: Mode,
-    /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
-    omarchy: Option<OmarchyTheme>,
+    /// The OS appearance, which `system` follows.
+    os: Mode,
     _subscriptions: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
-}
-
-fn look(appearance: Mode, omarchy: Option<&OmarchyTheme>) -> (Mode, Tokens, TerminalTheme) {
-    match omarchy {
-        Some(t) => (omarchy::mode(t), omarchy::tokens(t), omarchy::terminal(t)),
-        None => (
-            appearance,
-            Tokens::for_mode(appearance),
-            terminal_theme::for_mode(appearance),
-        ),
-    }
-}
-
-fn hex(c: Hsla) -> String {
-    let c = c.to_rgb();
-    let byte = |v: f32| (v * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
 }
 
 /// One list's rows as (tracker key, label).
@@ -72,15 +54,21 @@ fn list<T: Send + 'static>(
 
 impl Desktop {
     pub fn new(config: Config, io: Io, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let appearance = Mode::from_appearance(window.appearance());
+        let os = Mode::from_appearance(window.appearance());
         let omarchy_dir = config.omarchy.clone();
-        let omarchy = omarchy_dir
-            .as_deref()
-            .and_then(|dir| omarchy::read(dir).theme);
-        let (mode, t, terminal) = look(appearance, omarchy.as_ref());
-        theme::install(mode, t, cx);
-        let config_dir = config.paths.config.clone();
-        let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
+        let host = config.target.profile_id();
+        let mut store = ClientState::load(&config.paths.config, &host, io.clone());
+        let mut look_as = store.appearance();
+        let status = omarchy_dir.as_deref().map(omarchy::read);
+        if let Some(status) = &status {
+            look_as.follow_omarchy(status);
+            store.save_appearance(&look_as);
+        }
+        let omarchy = status.and_then(|s| s.theme);
+        let look = appearance::look(look_as.theme, os, omarchy.as_ref());
+        theme::install(look.mode, look.tokens, cx);
+        set_text_scale(look_as.text_size.scale());
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
             fetch(|c, ()| async move { c.get_bootstrap().await.map(|b| b.projects) }),
@@ -109,17 +97,22 @@ impl Desktop {
                 workstreams.clone(),
                 sessions.clone(),
             );
-            Navigation::new(c, io.clone(), p, w, s, &config_dir, cx)
+            let mut nav = Navigation::new(c, io.clone(), p, w, s, store, cx);
+            nav.omarchy = omarchy;
+            nav
         });
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |_, _, cx| cx.notify()),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.subscribe(&navigation, |this, _, _: &AppearanceChanged, cx| {
+                this.restyle(cx)
+            }),
             cx.observe_window_appearance(window, |this, window, cx| {
-                let appearance = Mode::from_appearance(window.appearance());
-                if appearance != this.appearance {
-                    this.appearance = appearance;
+                let os = Mode::from_appearance(window.appearance());
+                if os != this.os {
+                    this.os = os;
                     this.restyle(cx);
                 }
             }),
@@ -151,29 +144,38 @@ impl Desktop {
             workstreams,
             sessions,
             navigation,
-            appearance,
-            omarchy,
+            os,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
     }
 
+    fn look(&self, cx: &App) -> Look {
+        let nav = self.navigation.read(cx);
+        appearance::look(nav.appearance.theme, self.os, nav.omarchy.as_ref())
+    }
+
+    /// The only applier: the window's tokens, the text size and the server's terminal colours.
     fn restyle(&mut self, cx: &mut Context<Self>) {
-        let (mode, t, terminal) = look(self.appearance, self.omarchy.as_ref());
-        theme::install(mode, t, cx);
+        let look = self.look(cx);
+        theme::install(look.mode, look.tokens, cx);
+        set_text_scale(self.navigation.read(cx).appearance.text_size.scale());
         self.connection
-            .update(cx, |c, cx| c.set_terminal(terminal, cx));
+            .update(cx, |c, cx| c.set_terminal(look.terminal, cx));
         cx.notify();
     }
 
-    /// `refreshOmarchyTheme` for a user who never picked a theme, the only mode this client has.
+    /// `refreshOmarchyTheme`.
     fn follow(&mut self, status: OmarchyStatus, cx: &mut Context<Self>) {
-        self.omarchy = match (status.installed, status.theme) {
-            (false, _) => None,
-            // A palette that fails to parse, often mid-write, keeps the last one.
-            (true, None) => return,
-            (true, Some(theme)) => Some(theme),
-        };
+        self.navigation.update(cx, |n, cx| {
+            n.set_appearance(|a| a.follow_omarchy(&status), cx);
+            match (status.installed, status.theme) {
+                (false, _) => n.omarchy = None,
+                // A palette that fails to parse, often mid-write, keeps the last one.
+                (true, None) => {}
+                (true, Some(theme)) => n.omarchy = Some(theme),
+            }
+        });
         self.restyle(cx);
     }
 
@@ -234,6 +236,8 @@ impl Desktop {
             })
         };
         let painted: Vec<SharedString> = Tracker::ids(cx).into_iter().map(|(id, _)| id).collect();
+        let look_as = &self.navigation.read(cx).appearance;
+        let t = tokens(cx);
         json!({
             "target": conn.target().name(),
             "connection": connection,
@@ -255,17 +259,31 @@ impl Desktop {
             "shell": self.navigation.read(cx).dump(cx),
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
-                "omarchy": self.omarchy.as_ref().map(|t| &t.name),
-                "surface": hex(tokens(cx).surface),
-                "titleBar": hex(gpui_component::Theme::global(cx).colors.title_bar),
+                "omarchy": self.navigation.read(cx).omarchy.as_ref().map(|t| &t.name),
+                "choice": look_as.theme.id(),
+                "explicit": look_as.explicit,
+                "resolved": self.look(cx).resolved,
+                "surface": rgb_hex(t.surface),
+                "panel": rgb_hex(t.panel),
+                "ink": rgb_hex(t.ink),
+                "accent": rgb_hex(t.accent),
+                "titleBar": rgb_hex(gpui_component::Theme::global(cx).colors.title_bar),
+            },
+            "zoom": {
+                "level": look_as.zoom,
+                "factor": look_as.zoom_factor(),
+                "remSize": f32::from(look_as.rem_size()),
+                "textSize": look_as.text_size,
+                "terminalFontSize": look_as.terminal_font_size,
             },
         })
     }
 }
 
 impl Render for Desktop {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         Tracker::clear(cx);
+        window.set_rem_size(self.navigation.read(cx).appearance.rem_size());
         let t = tokens(cx);
         let (status, target, attempting) = {
             let c = self.connection.read(cx);

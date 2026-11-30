@@ -23,11 +23,13 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use serde_json::{json, Value};
 
+use crate::appearance::{self, Appearance};
 use crate::connection::{Connection, Notice, Status};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::search::SearchPalette;
+use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
@@ -116,6 +118,10 @@ pub struct Navigation {
     back: Vec<Route>,
     pub state: HostState,
     store: ClientState,
+    pub appearance: Appearance,
+    /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
+    pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
+    pub settings: Option<Entity<SettingsPage>>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     pub overlay: Option<Overlay>,
@@ -130,6 +136,10 @@ pub struct Navigation {
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
+
+pub struct AppearanceChanged;
+
+impl gpui::EventEmitter<AppearanceChanged> for Navigation {}
 
 impl Focusable for Navigation {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -155,12 +165,11 @@ impl Navigation {
         projects: Entity<Query<(), Vec<ProjectView>>>,
         workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
-        config_dir: &std::path::Path,
+        store: ClientState,
         cx: &mut Context<Self>,
     ) -> Self {
-        let host = connection.read(cx).target().profile_id();
-        let store = ClientState::load(config_dir, &host, io.clone());
         let state = store.get();
+        let appearance = store.appearance();
         let archived = list(
             &[Topic::Workstreams],
             fetch(|c: Arc<RpcClient>, ()| async move { c.list_archived_workstreams().await }),
@@ -204,6 +213,9 @@ impl Navigation {
             back: Vec::new(),
             state,
             store,
+            appearance,
+            omarchy: None,
+            settings: None,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
@@ -255,6 +267,49 @@ impl Navigation {
 
     pub fn save(&mut self) {
         self.store.save(&self.state);
+    }
+
+    /// The one way the look changes, as `setMode` is in the webview: saved, then `Desktop` restyles.
+    pub fn set_appearance(&mut self, change: impl FnOnce(&mut Appearance), cx: &mut Context<Self>) {
+        let mut next = self.appearance.clone();
+        change(&mut next);
+        let next = next.normalized();
+        if next == self.appearance {
+            return;
+        }
+        self.appearance = next;
+        self.store.save_appearance(&self.appearance);
+        cx.emit(AppearanceChanged);
+        cx.notify();
+    }
+
+    fn settings_page(&mut self, cx: &mut Context<Self>) -> Entity<SettingsPage> {
+        if let Some(page) = &self.settings {
+            return page.clone();
+        }
+        let (nav, connection, io) = (cx.weak_entity(), self.connection.clone(), self.io.clone());
+        let page = cx.new(|cx| SettingsPage::new(nav, connection, io, cx));
+        self.settings = Some(page.clone());
+        page
+    }
+
+    /// Settings at `section`, and `harness`'s tab: what G7's sign-in card opens.
+    pub fn open_settings(
+        &mut self,
+        section: Section,
+        harness: Option<HarnessTab>,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.settings_page(cx);
+        page.update(cx, |p, cx| p.show(section, harness, cx));
+        self.go(Route::Settings, cx);
+    }
+
+    fn zoom(&mut self, step: Option<bool>, cx: &mut Context<Self>) {
+        self.set_appearance(
+            |a| a.zoom = step.map_or(0, |up| appearance::zoom_step(a.zoom, up)),
+            cx,
+        );
     }
 
     pub fn workstream(&self, id: &str, cx: &App) -> Option<WorkstreamView> {
@@ -712,6 +767,7 @@ impl Navigation {
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
+            "settings": self.settings.as_ref().map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
@@ -727,14 +783,14 @@ impl Navigation {
         match self.route.clone() {
             Route::Home => self.render_home(cx),
             Route::Library => placeholder("Library", cx),
-            Route::Settings => placeholder("Settings", cx),
+            Route::Settings => self.settings_page(cx).into_any_element(),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
             Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),
         }
     }
 }
 
-/// Library and Settings are G11's pages.
+/// Library is G11a's page.
 fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
     let t = tokens(cx);
     div()
@@ -778,14 +834,16 @@ impl Render for Navigation {
                 this.go(to, cx)
             }))
             .on_action(cx.listener(|this, _: &NavSettings, _, cx| {
-                let to = if this.route == Route::Settings {
-                    Route::Home
+                if this.route == Route::Settings {
+                    this.go(Route::Home, cx)
                 } else {
-                    Route::Settings
-                };
-                this.go(to, cx)
+                    this.go(Route::Settings, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_lead_panel))
             .on_action(cx.listener(Self::on_lead_open))

@@ -1,7 +1,10 @@
 //! The twelve v4 type tokens (ADR-0006 "v4 type scale"). Callers name a token, never a size.
 //! GPUI has no letter spacing or text transform, so `label`/`tag` callers uppercase their text.
 
-use gpui::{px, relative, FontWeight, Pixels, Styled};
+use crate::scale::zpx;
+use gpui::{relative, FontWeight, Rems, Styled};
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::fonts;
 
@@ -53,15 +56,26 @@ impl Type {
         }
     }
 
-    pub fn size(self) -> Pixels {
-        px(self.spec().size)
+    pub fn size(self) -> Rems {
+        zpx(self.spec().size * text_scale())
     }
+}
+
+static TEXT_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// The Text size setting: text only, spacing keeps its size. Process-wide, as `typed` has no `App`.
+pub fn set_text_scale(scale: f32) {
+    TEXT_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+}
+
+fn text_scale() -> f32 {
+    f32::from_bits(TEXT_SCALE.load(Ordering::Relaxed))
 }
 
 pub trait Typed: Styled + Sized {
     fn typed(self, token: Type) -> Self {
         let spec = token.spec();
-        self.text_size(px(spec.size))
+        self.text_size(zpx(spec.size * text_scale()))
             .line_height(relative(spec.line_height))
             .font_weight(spec.weight)
             .font_family(spec.family)

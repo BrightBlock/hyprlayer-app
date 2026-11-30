@@ -2,10 +2,11 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -39,7 +40,7 @@ impl Navigation {
                 let b = self.render_layout(workstream, b, window, cx);
                 let side = |el: AnyElement, share: f32| {
                     div()
-                        .flex_basis(px(0.0))
+                        .flex_basis(zpx(0.0))
                         .flex_grow(share)
                         .min_w_0()
                         .min_h_0()
@@ -51,12 +52,12 @@ impl Navigation {
                     Dir::Row => split
                         .flex_row()
                         .child(side(a, *ratio))
-                        .child(div().w(px(1.0)).bg(edge))
+                        .child(div().w(zpx(1.0)).bg(edge))
                         .child(side(b, 1.0 - ratio)),
                     Dir::Col => split
                         .flex_col()
                         .child(side(a, *ratio))
-                        .child(div().h(px(1.0)).bg(edge))
+                        .child(div().h(zpx(1.0)).bg(edge))
                         .child(side(b, 1.0 - ratio)),
                 }
                 .into_any_element()
@@ -93,11 +94,11 @@ impl Navigation {
                     div()
                         .id(SharedString::from(key))
                         .relative()
-                        .h(px(30.0))
-                        .px(px(10.0))
+                        .h(zpx(30.0))
+                        .px(zpx(10.0))
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(zpx(6.0))
                         .cursor_pointer()
                         .typed(Type::Ui)
                         .text_color(if selected { t.ink } else { t.ink_dim })
@@ -108,7 +109,7 @@ impl Navigation {
                                     .left_0()
                                     .right_0()
                                     .bottom_0()
-                                    .h(px(2.0))
+                                    .h(zpx(2.0))
                                     .bg(t.accent),
                             )
                         })
@@ -120,7 +121,7 @@ impl Navigation {
                         }))
                         .child(
                             div()
-                                .max_w(px(180.0))
+                                .max_w(zpx(180.0))
                                 .truncate()
                                 .child(tab.spec.title.clone()),
                         ),
@@ -133,8 +134,8 @@ impl Navigation {
             div()
                 .id(SharedString::from(format!("tab-new:{pane}")))
                 .relative()
-                .size(px(24.0))
-                .rounded(px(3.0))
+                .size(zpx(24.0))
+                .rounded(zpx(3.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -163,12 +164,12 @@ impl Navigation {
                 .min_w_0()
                 .child(
                     div()
-                        .h(px(32.0))
+                        .h(zpx(32.0))
                         .flex_none()
                         .flex()
                         .items_center()
-                        .px(px(4.0))
-                        .gap(px(2.0))
+                        .px(zpx(4.0))
+                        .gap(zpx(2.0))
                         .bg(t.panel)
                         .border_b_1()
                         .border_color(if focused {

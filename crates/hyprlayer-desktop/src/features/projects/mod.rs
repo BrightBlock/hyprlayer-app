@@ -2,9 +2,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    div, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use hyprlayer_core::repos::RepoPathStatus;
@@ -13,6 +12,7 @@ use hyprlayer_models::WorktreeMode;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -84,8 +84,8 @@ fn rail_button(
         div()
             .id(id)
             .relative()
-            .size(px(32.0))
-            .rounded(px(10.0))
+            .size(zpx(32.0))
+            .rounded(zpx(10.0))
             .flex()
             .items_center()
             .justify_center()
@@ -96,11 +96,11 @@ fn rail_button(
                 el.child(
                     div()
                         .absolute()
-                        .left(px(-8.0))
-                        .top(px(8.0))
-                        .w(px(3.0))
-                        .h(px(16.0))
-                        .rounded(px(2.0))
+                        .left(zpx(-8.0))
+                        .top(zpx(8.0))
+                        .w(zpx(3.0))
+                        .h(zpx(16.0))
+                        .rounded(zpx(2.0))
                         .bg(t.ink),
                 )
             })
@@ -121,8 +121,8 @@ fn chip(t: Tokens, text: String, color: Hsla) -> impl IntoElement {
         .flex_none()
         .typed(Type::Meta)
         .text_color(color)
-        .px(px(4.0))
-        .rounded(px(3.0))
+        .px(zpx(4.0))
+        .rounded(zpx(3.0))
         .bg(t.panel_2)
         .child(text)
 }
@@ -137,13 +137,13 @@ impl Navigation {
             self.route.project_path().is_some(),
         );
         let rail = div()
-            .w(px(RAIL_W))
+            .w(zpx(RAIL_W))
             .flex_none()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(6.0))
-            .pt(px(8.0))
+            .gap(zpx(6.0))
+            .pt(zpx(8.0))
             .border_r_1()
             .border_color(t.edge)
             .bg(t.panel)
@@ -199,8 +199,8 @@ impl Navigation {
             .cloned()
             .unwrap_or_default();
         let header = div()
-            .h(px(36.0))
-            .px(px(12.0))
+            .h(zpx(36.0))
+            .px(zpx(12.0))
             .flex()
             .items_center()
             .justify_between()
@@ -215,8 +215,8 @@ impl Navigation {
                 div()
                     .id("projects-add")
                     .relative()
-                    .size(px(24.0))
-                    .rounded(px(3.0))
+                    .size(zpx(24.0))
+                    .rounded(zpx(3.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -231,8 +231,8 @@ impl Navigation {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(6.0))
-            .pb(px(8.0))
+            .px(zpx(6.0))
+            .pb(zpx(8.0))
             .flex()
             .flex_col();
         match projects {
@@ -250,7 +250,7 @@ impl Navigation {
             div()
                 .id("projects")
                 .relative()
-                .w(px(PANEL_W))
+                .w(zpx(PANEL_W))
                 .flex_none()
                 .flex()
                 .flex_col()
@@ -265,8 +265,8 @@ impl Navigation {
 
     fn empty(&self, t: Tokens, text: &'static str) -> AnyElement {
         div()
-            .px(px(8.0))
-            .py(px(6.0))
+            .px(zpx(8.0))
+            .py(zpx(6.0))
             .typed(Type::Ui)
             .text_color(t.ink_4)
             .child(text)
@@ -292,11 +292,11 @@ impl Navigation {
         let collapsed = self.state.pins_collapsed;
         let mut out = vec![div()
             .id("pins-header")
-            .h(px(28.0))
-            .px(px(6.0))
+            .h(zpx(28.0))
+            .px(zpx(6.0))
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(zpx(4.0))
             .cursor_pointer()
             .typed(Type::Label)
             .text_color(t.ink_dim)
@@ -333,12 +333,12 @@ impl Navigation {
                     div()
                         .id(SharedString::from(key))
                         .relative()
-                        .h(px(32.0))
-                        .px(px(10.0))
-                        .rounded(px(6.0))
+                        .h(zpx(32.0))
+                        .px(zpx(10.0))
+                        .rounded(zpx(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(zpx(6.0))
                         .cursor_pointer()
                         .typed(Type::Ui)
                         .when(active, |el| el.bg(t.accent.opacity(0.15)))
@@ -390,7 +390,7 @@ impl Navigation {
         let menu_nav = nav.clone();
         let menu_path = path.clone();
         let head = row(SharedString::from(key.clone()), Tier::Standard, cx)
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .typed(Type::Ui)
             .when(current, |el| {
                 el.bg(t.accent.opacity(0.15))
@@ -401,7 +401,7 @@ impl Navigation {
                             .left_0()
                             .top_0()
                             .bottom_0()
-                            .w(px(3.0))
+                            .w(zpx(3.0))
                             .bg(t.accent),
                     )
             })
@@ -412,7 +412,7 @@ impl Navigation {
             .child(
                 div()
                     .id(SharedString::from(format!("projects-toggle:{path}")))
-                    .w(px(14.0))
+                    .w(zpx(14.0))
                     .text_color(t.ink_4)
                     .when(!rows.is_empty(), |el| {
                         el.on_click(toggle).child(icon(
@@ -433,7 +433,7 @@ impl Navigation {
                     .child(project.mapped_name.clone()),
             )
             .when(!project.exists_on_disk, |el| {
-                el.child(div().size(px(6.0)).rounded_full().bg(t.warn))
+                el.child(div().size(zpx(6.0)).rounded_full().bg(t.warn))
             })
             .child(count(t, rows.len()))
             .context_menu(move |menu, _, _| {
@@ -502,8 +502,8 @@ impl Navigation {
         let pinned = self.state.pins.contains(&id);
         let needs_you = self.needs_you(&id, cx);
         let el = row(SharedString::from(key.clone()), Tier::Standard, cx)
-            .pl(px(40.0 + 16.0 * depth as f32))
-            .gap(px(6.0))
+            .pl(zpx(40.0 + 16.0 * depth as f32))
+            .gap(zpx(6.0))
             .typed(Type::Ui)
             .when(active, |el| {
                 el.bg(t.accent.opacity(0.15)).child(
@@ -512,7 +512,7 @@ impl Navigation {
                         .left_0()
                         .top_0()
                         .bottom_0()
-                        .w(px(3.0))
+                        .w(zpx(3.0))
                         .bg(t.accent),
                 )
             })
@@ -520,7 +520,7 @@ impl Navigation {
                 let id = id.clone();
                 move |this, _, _, cx| this.open_workstream(&id, cx)
             }))
-            .child(div().size(px(6.0)).rounded_full().bg(if needs_you {
+            .child(div().size(zpx(6.0)).rounded_full().bg(if needs_you {
                 t.warn
             } else {
                 t.ink_4.opacity(0.5)
@@ -673,9 +673,9 @@ impl Navigation {
                 div()
                     .id(SharedString::from(key))
                     .relative()
-                    .w(px(220.0))
-                    .p(px(12.0))
-                    .rounded(px(5.0))
+                    .w(zpx(220.0))
+                    .p(zpx(12.0))
+                    .rounded(zpx(5.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel)
@@ -687,12 +687,12 @@ impl Navigation {
         });
         div()
             .size_full()
-            .p(px(24.0))
+            .p(zpx(24.0))
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(zpx(16.0))
             .child(div().typed(Type::H2).text_color(t.ink).child("Projects"))
-            .child(div().flex().flex_wrap().gap(px(12.0)).children(cards))
+            .child(div().flex().flex_wrap().gap(zpx(12.0)).children(cards))
             .into_any_element()
     }
 }
