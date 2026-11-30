@@ -1,5 +1,8 @@
 //! Prompts (`src/features/prompts/`): the Workshop's library and the `prompts.palette` overlay.
 
+pub mod chord;
+pub mod model;
+
 use gpui::{
     div, px, AnyElement, App, Context, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window,
