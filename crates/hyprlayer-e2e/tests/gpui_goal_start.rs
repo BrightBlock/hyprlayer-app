@@ -1,9 +1,5 @@
-//! Building a plan from the GPUI shell starts real work: only a plan-stage session mid-turn holds
-//! approval, Approve & build launches the implement session with the plan attached and only then
-//! marks it active, Approve & build until met starts a goal from a second plan, the goal sheet's
-//! submit starts one and closes its tab, and an edit sheet saved as the only tab leaves a fresh
-//! one. The harness is `goal_stub`'s claude stand-in, holding every goal turn. Needs
-//! `--features gpui`.
+//! Plan builds that start real work: Approve & build, Approve & build until met and the goal
+//! sheet's submit, against `goal_stub`'s claude. Needs `--features gpui`.
 #![cfg(unix)] // windows: its stub agent is a #!/bin/sh script
 
 use std::path::Path;

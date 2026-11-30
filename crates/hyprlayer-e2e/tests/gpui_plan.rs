@@ -1,9 +1,5 @@
-//! The plan surface through the GPUI shell with no agent: a draft plan's header chip opens its
-//! tab without writing, Build until met derives per scope, an active plan tracks and checks a
-//! manual box off on disk, a phase's goal sheet validates and cancels, and a goal start, a build
-//! or a check-off with the server gone writes nothing. A goal sheet closing as the only tab leaves
-//! a fresh agent tab.
-//! Needs `--features gpui`.
+//! The plan and goal tabs with no agent: draft, Build until met, tracking, check-offs and the
+//! goal sheet, and that a failed action writes nothing. Needs `--features gpui`.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
