@@ -25,6 +25,7 @@ use hyprlayer_client::session::replay::{canon, fold_log, snapshot};
 use hyprlayer_client::session::transcript::{
     ItemKind, PermissionDecision, SessionView, TranscriptItem,
 };
+use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::models::{LogCursor, SessionLogEntry};
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, Stage};
 use hyprlayer_desktop::config::Config;
@@ -40,9 +41,13 @@ use hyprlayer_desktop::features::session::transcript::harness_label;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::shell;
+use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
 use hyprlayer_e2e::proxy::Proxy;
-use hyprlayer_e2e::{claude_stubs, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{
+    claude_stubs, eventually, json, text, Journey, Request, Sandbox, Server, Value,
+};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;
 use hyprlayer_server::rpc::WatchedSession;
@@ -261,6 +266,19 @@ impl Run {
         self.cx.run_until_parked();
     }
 
+    /// A keystroke to whatever has focus; whether a handler took it.
+    fn key(&mut self, keystroke: &'static str) -> bool {
+        let key = Keystroke::parse(keystroke).expect("a keystroke");
+        let handled = self
+            .window
+            .update(&mut self.cx, |_, window, cx| {
+                window.dispatch_keystroke(key, cx)
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        handled
+    }
+
     /// Clicks a tracked element once a frame has painted it.
     fn press(&mut self, id: &str) -> bool {
         self.draw();
@@ -466,6 +484,57 @@ impl Run {
             .expect("launch_and_converse");
             drop(events);
             session.id
+        })
+    }
+
+    /// The ids the server runs now.
+    fn live(&self) -> Vec<String> {
+        let oracle = self.oracle.clone();
+        self.io.handle().block_on(async move {
+            let rows = oracle
+                .list_active_sessions()
+                .await
+                .expect("list_active_sessions");
+            rows.into_iter().map(|a| a.session.id).collect()
+        })
+    }
+
+    /// Waits for the server to stop running `id`; whether its row is archived after.
+    fn ended(&mut self, ws: &str, id: &str, archived: bool) -> bool {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            self.cx.run_until_parked();
+            let (oracle, ws) = (self.oracle.clone(), ws.to_string());
+            let rows = self
+                .io
+                .handle()
+                .block_on(async move { oracle.list_sessions(ws).await.expect("list_sessions") });
+            let row_archived = rows
+                .iter()
+                .find(|s| s.id == id)
+                .is_some_and(|s| s.archived_at.is_some());
+            if !self.live().iter().any(|l| l == id) && row_archived == archived {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// A child `parent` spawns through `spawn_agent`, under the parent's launch env.
+    fn spawn_child(&self, sandbox: &Sandbox, parent: &str) -> String {
+        self.io.handle().block_on(async {
+            let token =
+                || !env_var(&agent_env(sandbox, parent), "HYPRLAYER_AGENT_TOKEN").is_empty();
+            eventually(SETTLE, token).await;
+            let mut mcp = McpDriver::start(&agent_env(sandbox, parent), false);
+            mcp.initialize("2025-06-18").await;
+            let args = json!({ "prompt": "E2E_CHILD", "title": "Child" });
+            let spawned = mcp.call("spawn_agent", args).await;
+            let spawned: Value = serde_json::from_str(&tool_text(&spawned)).unwrap_or_default();
+            text(&spawned, "/sessionId")
         })
     }
 
@@ -1054,22 +1123,35 @@ fn gpui_session() {
         json!({}),
     );
 
-    j.step("a reopened session folds to the same items, hash for hash");
-    let archived = run.chord("tab.archive");
+    j.step("an agent-spawned session's closed tab only detaches, and its reopen folds to the same items, hash for hash");
+    restage(&claude, GOAL_CLAUDE);
+    let client = run.client.clone();
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
+    let (ws, worktree) = run.workstream(&mut j, &project, "Spawns");
+    let parent = run.start(&mut j, &ws, Stage::General, "E2E_PARENT", None);
+    j.alias(&parent, "$PARENT");
+    let child = run.spawn_child(&sandbox, &parent);
+    j.alias(&child, "$CHILD");
+    run.worktrees.insert(child.clone(), worktree);
+    let (opened, _) = run.open(&child);
+    let closed = run.chord("tab.close") && run.dump()["session"].is_null();
+    let live = run.live().contains(&child);
     j.guard(
-        "tab.archive's chord closes the session's tab",
-        archived && run.dump()["session"].is_null(),
-        json!({}),
+        "tab.close's chord closes the spawned session's tab, and the server still runs it",
+        opened && closed && live,
+        json!({ "opened": opened, "closed": closed, "live": live }),
     );
-    let (reopened, _) = run.open(&s1);
-    let again = run.settle(&s1, at_rest);
+    let (reopened, _) = run.open(&child);
+    let again = run.settle(&child, at_rest);
     let hashes = again.hashes();
-    j.note("lifecycle.reopened", hashes.clone());
+    j.note("spawned.reopened", hashes.clone());
     j.guard(
         "the reopen attaches, and its snapshot items equal the oracle's",
         reopened && hashes["live"] == hashes["folded"],
         json!({ "items": again.live.len() }),
     );
+    compare(&mut j, "spawned.reopened", &again);
 
     j.step("a kill through the model ends the stream");
     run.act(|m, cx| m.kill(cx));
@@ -1420,13 +1502,18 @@ fn gpui_session() {
     );
     compare(&mut j, "reconnect.resync", &resynced);
 
-    j.step("session.stop's chord ends a running turn, in a reopened tab that focused its composer");
-    let archived = run.chord("tab.archive");
-    let (opened, _) = run.open(&s5);
-    run.settle(&s5, at_rest);
+    j.step("after a switch to another tab and back, with no click, the composer takes typing and session.stop's chord ends a running turn");
+    let away = run.chord("tab.new") && run.dump()["session"].is_null();
+    let mut back = false;
+    for _ in 0..4 {
+        if run.chord("tab.next") && run.dump()["session"]["id"] == s5.as_str() {
+            back = true;
+            break;
+        }
+    }
     run.input("E2E_STOP hold the tool");
     let typed = run.dump()["session"]["composer"]["text"] == "E2E_STOP hold the tool";
-    let sent = run.press("composer:send");
+    let sent = run.key("enter");
     let (running, _) = run.wait(SETTLE, |d| {
         d["session"]["streaming"] == true
             && d["session"]["kinds"]
@@ -1436,19 +1523,19 @@ fn gpui_session() {
     let handled = run.chord("session.stop");
     let stopped = run.settle(&s5, at_rest);
     j.guard(
-        "the reopened tab takes typing, and the chord stops the turn without a kill",
-        archived
-            && opened
+        "the shown tab's composer takes typing and Enter, and the chord stops the turn without a kill",
+        away && back
             && typed
             && sent
             && running
             && handled
             && turn_ended(&run.log(&s5), "E2E_STOP hold the tool")
             && stopped.dump["session"]["live"] == true,
-        json!({ "typed": typed, "handled": handled, "state": stopped.dump["session"]["state"] }),
+        json!({ "back": back, "typed": typed, "handled": handled, "state": stopped.dump["session"]["state"] }),
     );
     compare(&mut j, "tab.stop", &stopped);
-    j.step("chords still land after the route leaves the tab, and after a click in its transcript");
+
+    j.step("after the route leaves the tab and nav.back returns, with no click, session.stop's chord lands");
     let left = run.chord("nav.dashboard") && run.dump()["shell"]["route"]["page"] == "home";
     let back = run.chord("nav.back");
     let shown = run.dump()["session"]["id"] == s5.as_str();
@@ -1458,28 +1545,54 @@ fn gpui_session() {
             .map_or(0, |k| k.iter().filter(|k| *k == "tool").count())
     };
     let before = tools(&run.dump());
-    let sent = run.compose("E2E_STOP again");
-    let (running, dump) = run.wait(SETTLE, |d| {
+    run.input("E2E_STOP again");
+    let sent = run.key("enter");
+    let (running, _) = run.wait(SETTLE, |d| {
         d["session"]["streaming"] == true && tools(d) == before + 1
     });
-    let row = dump["session"]["rows"][0]["id"]
-        .as_str()
-        .unwrap_or_default();
-    let clicked = run.press(&format!("row:{row}"));
     let handled = run.chord("session.stop");
     let refocused = run.settle(&s5, at_rest);
     j.guard(
-        "nav.back's chord is handled after the tab was hidden, and session.stop's after the click",
+        "nav.back's chord is handled after the tab was hidden, and the shown tab's composer takes Enter and session.stop",
         left && back
             && shown
             && sent
             && running
-            && clicked
             && handled
             && turn_ended(&run.log(&s5), "E2E_STOP again"),
         json!({ "back": back, "handled": handled }),
     );
     compare(&mut j, "tab.refocus", &refocused);
+
+    j.step("tab.close's chord ends a composer session on the server");
+    let closed = run.chord("tab.close") && run.dump()["session"].is_null();
+    let ended = run.ended(&ws, &s5, false);
+    j.guard(
+        "the server no longer runs it, and its row is not archived",
+        closed && ended,
+        json!({ "closed": closed, "ended": ended }),
+    );
+    compare(&mut j, "tab.closed", &refocused);
+
+    j.step("tab.archive's chord on a working session asks first, then ends and archives it");
+    let s7 = run.start(&mut j, &ws, Stage::General, "E2E_HELLO", None);
+    j.alias(&s7, "$SESSION_7");
+    let worktree = run.worktrees[&s5].clone();
+    run.worktrees.insert(s7.clone(), worktree);
+    let (opened, _) = run.open(&s7);
+    let rested = run.settle(&s7, at_rest);
+    run.input("E2E_STOP hold the tool");
+    let sent = run.key("enter");
+    let (running, _) = run.wait(SETTLE, |d| d["session"]["streaming"] == true);
+    let asked = run.chord("tab.archive") && run.dump()["session"]["id"] == s7.as_str();
+    let confirmed = run.press("stop-archive-confirm") && run.dump()["session"].is_null();
+    let ended = run.ended(&ws, &s7, true);
+    j.guard(
+        "the confirm keeps the tab until Stop and archive, and the server ends and archives the session",
+        opened && sent && running && asked && confirmed && ended,
+        json!({ "asked": asked, "confirmed": confirmed, "ended": ended }),
+    );
+    compare(&mut j, "tab.archived", &rested);
 
     // auth_required
     restage(&claude, claude_stubs::AUTH_REQUIRED);
