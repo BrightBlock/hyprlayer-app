@@ -178,7 +178,7 @@ async fn lead_stage_spawn() {
     j.alias(&term, "$PTY_PLAN");
     let launch = pty_plan_launch(&sandbox, &term, refusal(&spawned)).await;
     j.guard(
-        "its claude opens on /create_plan in auto under plan's deny list",
+        "its claude opens on /create_plan in auto under plan's allow and deny lists",
         launched_as_plan(&launch),
         launch,
     );
@@ -199,7 +199,7 @@ async fn lead_stage_spawn() {
     j.alias(&term, "$ENGINE_PLAN");
     let launch = pty_plan_launch(&sandbox, &term, refusal(&spawned)).await;
     j.guard(
-        "its claude-code opens on /create_plan in auto under plan's deny list",
+        "its claude-code opens on /create_plan in auto under plan's allow and deny lists",
         launched_as_plan(&launch),
         launch,
     );
@@ -327,7 +327,7 @@ async fn lead_stage_spawn() {
     j.finish();
 }
 
-/// A spawned PTY's launch: its first typed line, mode, and plan's deny list in its argv.
+/// A spawned PTY's launch: its first typed line, mode, and plan's tool lists in its argv.
 async fn pty_plan_launch(sandbox: &Sandbox, term: &str, spawn: String) -> Value {
     let log = launch_log(sandbox, term);
     let opened = eventually(IO, || {
@@ -343,12 +343,12 @@ async fn pty_plan_launch(sandbox: &Sandbox, term: &str, spawn: String) -> Value 
             .flat_map(|w| w[1].split(',').map(str::to_string).collect::<Vec<_>>())
             .collect()
     };
-    let denied = values("--disallowedTools");
     json!({
         "spawn": spawn,
         "opened": opened,
         "permissionMode": values("--permission-mode"),
-        "disallowedTools": denied,
+        "allowedTools": values("--allowedTools"),
+        "disallowedTools": values("--disallowedTools"),
     })
 }
 
@@ -356,11 +356,24 @@ fn launched_as_plan(launch: &Value) -> bool {
     launch["spawn"] == json!("ok")
         && launch["opened"] == json!(true)
         && launch["permissionMode"] == json!(["auto"])
-        && policy_for(Stage::Plan).disallowed_tools.iter().all(|t| {
-            launch["disallowedTools"]
-                .as_array()
-                .is_some_and(|d| d.contains(&json!(t)))
-        })
+        && lists(
+            launch,
+            "allowedTools",
+            &policy_for(Stage::Plan).allowed_tools,
+        )
+        && lists(
+            launch,
+            "disallowedTools",
+            &policy_for(Stage::Plan).disallowed_tools,
+        )
+}
+
+fn lists(launch: &Value, key: &str, tools: &[String]) -> bool {
+    tools.iter().all(|t| {
+        launch[key]
+            .as_array()
+            .is_some_and(|given| given.contains(&json!(t)))
+    })
 }
 
 async fn set_lead_enabled(j: &mut Journey, c: &RpcClient, enabled: bool) {
