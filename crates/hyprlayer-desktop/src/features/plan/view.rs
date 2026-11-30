@@ -111,6 +111,8 @@ type Derive = (
     Subscription,
 );
 
+type LimitInputs = Vec<(Limit, Entity<InputState>, Subscription)>;
+
 /// The draft footer's "Build until met": a derived goal, approved and started in one click.
 struct Until {
     scope: Scope,
@@ -118,7 +120,8 @@ struct Until {
     to: String,
     one: String,
     edits: HashMap<Limit, String>,
-    inputs: Option<Vec<(Limit, Entity<InputState>, Subscription)>>,
+    /// Built for the derived spec's budget unit.
+    inputs: Option<(Unit, LimitInputs)>,
     derive: Option<Derive>,
 }
 
@@ -736,8 +739,14 @@ impl PlanView {
         let Some(until) = &mut self.until else {
             return;
         };
-        if until.inputs.is_some() {
-            return;
+        let unit = Unit::of_limits(&spec.limits);
+        match &until.inputs {
+            Some((built, _)) if *built == unit => return,
+            // A re-derive for another harness changed the unit, so a budget edit no longer applies.
+            Some(_) => {
+                until.edits.remove(&Limit::Budget);
+            }
+            None => {}
         }
         let inputs = Limit::ALL
             .into_iter()
@@ -765,7 +774,7 @@ impl PlanView {
                 (limit, input, sub)
             })
             .collect();
-        until.inputs = Some(inputs);
+        until.inputs = Some((unit, inputs));
     }
 
     fn phase_collapsed(&self, index: usize, phase: &TrackedPhase, tracked: &Tracked) -> bool {
@@ -1504,7 +1513,7 @@ impl PlanView {
         }
 
         let mut limits = div().flex().flex_wrap().items_center().gap(px(16.0));
-        if let Some(inputs) = &until.inputs {
+        if let Some((_, inputs)) = &until.inputs {
             for (limit, input, _) in inputs {
                 let label = match limit {
                     Limit::Iterations => "Iterations",
