@@ -25,6 +25,7 @@ use super::model::{
 };
 use super::parts::{chord_hint, icon_button, mac};
 use super::preview::Preview;
+use crate::connection::Notice;
 use crate::features::workshop::chrome::{badge, Tone};
 use crate::features::workshop::chrome::{
     frame, list_card_row, list_header, nav_filter_row, nav_group_label, Card,
@@ -140,6 +141,10 @@ pub struct PromptLibrary {
     /// The store's `(name, body)` for `loaded` when last settled; a change is another writer's.
     seen: Option<(String, String)>,
     pending: Option<Task<()>>,
+    /// The fields hold an edit the store dropped with the server gone.
+    lost: bool,
+    /// The link came back with an edit lost; it saves once the store has the server's copy again.
+    reconnected: bool,
     pub(super) recording: Option<Recording>,
     pub(super) menu: Option<Menu>,
     pub(super) preview: Preview,
@@ -193,6 +198,9 @@ impl PromptLibrary {
                 this.sync(window, cx)
             }),
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
+            cx.subscribe(&services.connection, |this, _, notice: &Notice, _| {
+                this.reconnected |= this.lost && matches!(notice, Notice::Connected);
+            }),
             // Leaving the section drops this view; a waiting edit still saves.
             cx.on_release(|this, cx| this.flush(cx)),
         ];
@@ -207,6 +215,8 @@ impl PromptLibrary {
             loaded: None,
             seen: None,
             pending: None,
+            lost: false,
+            reconnected: false,
             recording: None,
             menu: None,
             preview: Preview::default(),
@@ -228,7 +238,7 @@ impl PromptLibrary {
     /// The store's copy with the waiting edit applied, as the webview's local copy reads.
     pub(super) fn drafted(&self, cx: &App) -> Option<AppSettings> {
         let mut settings = self.settings(cx)?;
-        if let (Some(target), Some(_)) = (&self.loaded, &self.pending) {
+        if let (Some(target), true) = (&self.loaded, self.pending.is_some() || self.lost) {
             let (name, body) = self.inputs(cx);
             target.apply(&mut settings, &name, &body);
         }
@@ -294,7 +304,7 @@ impl PromptLibrary {
     }
 
     /// Loads the fields when the target moved; otherwise takes another writer's change, unless an
-    /// edit of ours is waiting or a failed save just reverted the store.
+    /// edit of ours is waiting or was lost with the server.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = self.settings(cx) else {
             return;
@@ -306,17 +316,34 @@ impl PromptLibrary {
             self.set_inputs(&stored, window, cx);
             self.loaded = Some(target);
             self.seen = Some(stored);
+            self.lost = false;
             cx.notify();
             return;
         }
-        if self.services.settings.read(cx).pending() > 0 || self.seen.as_ref() == Some(&stored) {
+        let store = self.services.settings.read(cx);
+        if store.pending() > 0 {
             cx.notify();
             return;
         }
-        self.seen = Some(stored.clone());
         let (name, body) = self.inputs(cx);
-        if self.pending.is_none() && target.stored(&name, &body) != stored {
-            self.set_inputs(&stored, window, cx);
+        let edited = target.stored(&name, &body) != stored;
+        let unchanged = self.seen.as_ref() == Some(&stored);
+        if !edited {
+            self.lost = false;
+        } else if unchanged && self.pending.is_none() && store.error.is_some() {
+            self.lost = true;
+        }
+        if !unchanged {
+            self.seen = Some(stored.clone());
+            if self.pending.is_none() && !self.lost && edited {
+                self.set_inputs(&stored, window, cx);
+            }
+        }
+        let bootstrap = self.services.settings.read(cx).bootstrap.read(cx);
+        let reread = bootstrap.settled() && bootstrap.error().is_none();
+        if self.lost && self.reconnected && reread {
+            self.reconnected = false;
+            self.flush(cx);
         }
         cx.notify();
     }
@@ -348,9 +375,10 @@ impl PromptLibrary {
         cx.notify();
     }
 
-    /// Saves the waiting edit now, if there is one.
+    /// Saves the waiting or lost edit now, if there is one.
     pub(super) fn flush(&mut self, cx: &mut App) {
-        if self.pending.take().is_none() {
+        let lost = std::mem::take(&mut self.lost);
+        if self.pending.take().is_none() && !lost {
             return;
         }
         let Some(target) = self.loaded.clone() else {
@@ -727,7 +755,7 @@ impl PromptLibrary {
             "scope": self.scope,
             "editor": self.editor_dump(&settings, cx),
             "preview": self.preview.dump(),
-            "pending": self.pending.is_some(),
+            "pending": self.pending.is_some() || self.lost,
             "saving": store.pending(),
             "error": store.error.as_ref().map(|e| &e.message),
             "importing": self.importing,
