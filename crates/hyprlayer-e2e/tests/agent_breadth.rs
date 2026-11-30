@@ -1147,7 +1147,7 @@ async fn agent_breadth() {
         json!({ "spawns": grandchildren }),
     );
 
-    j.step("a Lead's messages to its own child are not agent hops; a non-Lead's still are");
+    j.step("a Lead's messages to its own child and the child's reports back are not agent hops; a non-Lead's still are");
     update_settings(&mut j, &c, |s| s.agent_control.max_agent_hops = 2).await;
     let mut from_lead = Vec::new();
     for n in 1..=3 {
@@ -1169,6 +1169,16 @@ async fn agent_breadth() {
             .await;
         from_child.push(refusal(&sent));
     }
+    let mut to_lead = Vec::new();
+    for n in 1..=3 {
+        let sent = child_mcp
+            .call(
+                "message_agent",
+                json!({ "session_id": project_lead, "text": format!("E2E_REPORT_{n}") }),
+            )
+            .await;
+        to_lead.push(refusal(&sent));
+    }
     update_settings(&mut j, &c, |s| s.agent_control.max_agent_hops = 6).await;
     j.guard(
         "with Max agent hops at 2, all three of the Lead's messages reach its child, and the child's third to its own child is agent_limit_reached",
@@ -1176,6 +1186,11 @@ async fn agent_breadth() {
             && from_child[..2].iter().all(|r| r == "ok")
             && from_child[2].starts_with("agent_limit_reached: "),
         json!({ "fromLead": from_lead, "fromChild": from_child }),
+    );
+    j.guard(
+        "with Max agent hops at 2, all three of the child's reports reach the Lead that spawned it",
+        to_lead.iter().all(|r| r == "ok"),
+        json!({ "toLead": to_lead }),
     );
     drop(child_mcp);
 

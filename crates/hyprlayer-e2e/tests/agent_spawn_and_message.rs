@@ -253,16 +253,16 @@ async fn agent_spawn_and_message() {
         json!({ "volleys": volleys }),
     );
     j.guard(
-        "the third message into each target is agent_limit_reached, naming that target",
+        "the third message into the partner is agent_limit_reached; its third report to its spawner passes",
         to_partner.starts_with("agent_limit_reached: ")
             && to_partner.contains("Partner got 2 agent messages with no human turn")
-            && to_lead.contains("Lead got 2 agent messages with no human turn")
+            && to_lead == "idle"
             && again.starts_with("agent_limit_reached"),
         json!({ "toPartner": to_partner, "toLead": to_lead, "again": again }),
     );
     j.guard(
-        "each crossing raises one session-less Notify; a further refusal raises none",
-        notes.len() == 2
+        "the crossing raises one session-less Notify; a further refusal raises none",
+        notes.len() == 1
             && notes
                 .iter()
                 .all(|n| n["title"] == json!("An agent needs you") && n["sessionId"].is_null())
@@ -286,11 +286,40 @@ async fn agent_spawn_and_message() {
     .expect("send_user_message");
     wait_idle(&mut lead_mcp, &partner).await;
     let after_human = ping(&mut lead_mcp, &partner, "E2E_PING").await;
-    let still_capped = ping(&mut partner_mcp, &lead, "E2E_PONG").await;
+    let still_reports = ping(&mut partner_mcp, &lead, "E2E_PONG").await;
     j.guard(
-        "the desktop's turn into the partner lets agents message it again; the lead stays capped",
-        after_human == "idle" && still_capped.starts_with("agent_limit_reached"),
-        json!({ "toPartner": after_human, "toLead": still_capped }),
+        "the desktop's turn into the partner lets agents message it again; reports to its spawner still pass",
+        after_human == "idle" && still_reports == "idle",
+        json!({ "toPartner": after_human, "toLead": still_reports }),
+    );
+
+    j.step("a message to a sibling still counts");
+    j.call(
+        &c,
+        Request::SendUserMessage {
+            session_id: child.clone(),
+            text: "E2E_HUMAN".into(),
+            attached_docs: vec![],
+            prompt_name: None,
+            client_message_id: None,
+            base_rev: None,
+        },
+    )
+    .await
+    .expect("send_user_message");
+    wait_idle(&mut lead_mcp, &child).await;
+    let mut to_sibling = Vec::new();
+    for _ in 0..3 {
+        to_sibling.push(ping(&mut partner_mcp, &child, "E2E_PING").await);
+    }
+    let sibling_notes = notifies(&mut rx, Duration::from_secs(2)).await;
+    j.guard(
+        "with Max agent hops at 2, the partner's third message to the Reviewer it did not spawn is agent_limit_reached",
+        to_sibling[..2].iter().all(|r| r == "idle")
+            && to_sibling[2].starts_with("agent_limit_reached: ")
+            && to_sibling[2].contains("Reviewer got 2 agent messages with no human turn")
+            && sibling_notes.len() == 1,
+        json!({ "toSibling": to_sibling, "notifies": sibling_notes.len() }),
     );
     update_settings(&mut j, &c, |s| s.agent_control.max_agent_hops = 6).await;
 
@@ -415,7 +444,7 @@ async fn agent_spawn_and_message() {
     j.guard(
         "prompt_and_wait into the partner the lead killed resumes its harness, delivers the message and returns the reply",
         revived["state"] == json!("idle")
-            && revived["lastReply"] == json!("counter is 13")
+            && revived["lastReply"] == json!("counter is 18")
             && resumed
             && delivered
             && revived_live,

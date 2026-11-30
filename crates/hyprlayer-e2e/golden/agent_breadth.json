@@ -604,9 +604,20 @@
           },
           "guard": "with Max agent hops at 2, all three of the Lead's messages reach its child, and the child's third to its own child is agent_limit_reached",
           "ok": true
+        },
+        {
+          "evidence": {
+            "toLead": [
+              "ok",
+              "ok",
+              "ok"
+            ]
+          },
+          "guard": "with Max agent hops at 2, all three of the child's reports reach the Lead that spawned it",
+          "ok": true
         }
       ],
-      "step": "a Lead's messages to its own child are not agent hops; a non-Lead's still are"
+      "step": "a Lead's messages to its own child and the child's reports back are not agent hops; a non-Lead's still are"
     },
     {
       "guards": [

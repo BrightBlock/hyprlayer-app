@@ -409,7 +409,7 @@ impl AgentControlService<'_> {
     }
 
     /// An attributed, headed turn into a session in the caller's project; hop-counted once delivered,
-    /// unless a Lead sends it to an agent it spawned: that relays the user's own work.
+    /// unless a Lead sends it to an agent it spawned, or an agent reports to the session that spawned it.
     pub async fn send_message(
         &self,
         identity: &AgentIdentity,
@@ -428,11 +428,13 @@ impl AgentControlService<'_> {
         self.check_workstream(identity, &target.workstream_id)
             .await?;
         self.check_message_rank(identity, &target).await?;
-        let counted = !(identity.lead
-            && self
-                .check_descendant(identity, session_id, false)
-                .await
-                .is_ok());
+        let to_spawner = matches!(&identity.parent, Some(AgentCaller::Session { session_id: p }) if p == session_id);
+        let counted = !(to_spawner
+            || identity.lead
+                && self
+                    .check_descendant(identity, session_id, false)
+                    .await
+                    .is_ok());
         if counted {
             self.admit_hop(session_id, &target.workstream_id, &session_label(&target))
                 .await?;
