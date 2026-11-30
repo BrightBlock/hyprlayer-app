@@ -1,0 +1,1497 @@
+//! `AgentEditor.tsx`: the header with Save, the tab strip, and the Setup, Prompt, Capabilities
+//! and Permissions tabs. A managed agent renders every control inert, as its `fieldset` does.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, AnyElement, AppContext as _, Context, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window,
+};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use hyprlayer_core::agents::AgentFile;
+use hyprlayer_core::settings::AgentLibrarySettings;
+use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use super::model::{
+    extra_skills, extra_tools, has_unknown_memory_scope, insert_var, is_all_projects, is_managed,
+    is_system, is_unsaved, mcp_enabled, mcp_tools, model_label, new_rule, prompt_stats,
+    read_only_tools, set_mcp, set_skill, set_tool, short_description, skill_enabled, skill_summary,
+    skill_tokens_k, skills_restricted, sync_skill_rules, tool_enabled, tool_summary, EditorTab,
+    Working, AGENT_TOOLS, BYPASS, EFFORTS, HARNESSES, INHERIT_MODEL, MEMORY_SCOPES,
+    PERMISSION_MODES, PROMPT_VARS, RULE_ACTIONS,
+};
+use super::parts::{
+    badge, callout, chip, editor_section, form_row, radio_row, strip_tab, FolderCombo, Tone,
+};
+use super::{follow_combo, AgentLibrary, Field, FieldState, Menu};
+use crate::features::plan::widgets::{segment, segmented, toggle};
+
+/// `max-w-6xl`, the editor's centred column.
+const COLUMN: f32 = 1152.0;
+
+fn column() -> Div {
+    div().mx_auto().w_full().max_w(px(COLUMN)).px(px(28.0))
+}
+
+impl AgentLibrary {
+    fn apply(&mut self, field: &Field, value: String, cx: &mut Context<Self>) {
+        match field {
+            Field::Name => self.patch(cx, |w| w.agent.name = value),
+            Field::Description => self.patch(cx, |w| w.agent.description = value),
+            Field::Prompt => self.patch(cx, |w| w.agent.prompt = value),
+            Field::Rule(id) => {
+                let id = id.clone();
+                self.patch(cx, move |w| {
+                    if let Some(rule) = w.overlay.rules.iter_mut().find(|r| r.id == id) {
+                        rule.pattern = value;
+                    }
+                })
+            }
+        }
+    }
+
+    fn field_id(field: &Field) -> String {
+        match field {
+            Field::Name => "agent-field:name".into(),
+            Field::Description => "agent-field:description".into(),
+            Field::Prompt => "agent-field:prompt".into(),
+            Field::Rule(id) => format!("agent-rule:{id}:pattern"),
+        }
+    }
+
+    /// The field's input, made on first sight from the draft's value; typing writes it back.
+    fn field(
+        &mut self,
+        field: Field,
+        value: &str,
+        placeholder: &str,
+        ro: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.fields.contains_key(&field) {
+            let (value, placeholder, key) =
+                (value.to_string(), placeholder.to_string(), field.clone());
+            let state = match field {
+                Field::Description | Field::Prompt => {
+                    let rows = if field == Field::Prompt {
+                        (15, 40)
+                    } else {
+                        (3, 10)
+                    };
+                    let state = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .auto_grow(rows.0, rows.1)
+                            .placeholder(placeholder)
+                            .default_value(value)
+                    });
+                    let sub = cx.subscribe(&state, move |this, state, e: &InputEvent, cx| {
+                        if matches!(e, InputEvent::Change) {
+                            let value = state.read(cx).value().to_string();
+                            this.apply(&key, value, cx);
+                        }
+                    });
+                    (FieldState::Area(state), sub)
+                }
+                Field::Name | Field::Rule(_) => {
+                    let state = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(placeholder)
+                            .default_value(value)
+                    });
+                    let sub = cx.subscribe(&state, move |this, state, e: &InputEvent, cx| {
+                        if matches!(e, InputEvent::Change) {
+                            let value = state.read(cx).value().to_string();
+                            this.apply(&key, value, cx);
+                        }
+                    });
+                    (FieldState::Line(state), sub)
+                }
+            };
+            self.fields.insert(field.clone(), state);
+        }
+        let el = match &self.fields[&field].0 {
+            FieldState::Line(s) => Input::new(s).disabled(ro).into_any_element(),
+            FieldState::Area(s) => Textarea::new(s).disabled(ro).into_any_element(),
+        };
+        tracked(Self::field_id(&field), div().relative().w_full().child(el)).into_any_element()
+    }
+
+    /// A switch that does nothing while the agent is read-only or the switch is off-limits.
+    fn switch(
+        &self,
+        id: impl Into<SharedString>,
+        on: bool,
+        enabled: bool,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        toggle(id, on, enabled, cx).when(enabled, |el| {
+            el.on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
+        })
+    }
+
+    fn pick(
+        &self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        on: bool,
+        ro: bool,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Working) + Clone + 'static,
+    ) -> Stateful<Div> {
+        segment(id, label, on, cx).when(!ro, |el| {
+            el.on_click(cx.listener(move |this, _, _, cx| this.patch(cx, f.clone())))
+        })
+    }
+
+    pub(super) fn render_editor(
+        &mut self,
+        now: Working,
+        base: Working,
+        library: &AgentLibrarySettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let agent = &now.agent;
+        let managed = is_managed(agent);
+        let system = is_system(agent);
+        let is_new = is_unsaved(agent);
+        let is_default = self.is_default(agent, library);
+        let dirty = self.is_dirty(&now, &base, library);
+        let draft_status = now.overlay.status == "draft";
+        let catalog = self.catalog(cx);
+        let where_ = if is_all_projects(agent) {
+            "all projects".to_string()
+        } else {
+            self.project_name().unwrap_or_else(|| "this project".into())
+        };
+        let mut badges = Vec::new();
+        if is_default {
+            badges.push(badge("Default", Tone::Accent, cx));
+        }
+        if system {
+            badges.push(badge("System", Tone::Dim, cx));
+        }
+        if managed {
+            badges.push(badge("Read-only", Tone::Dim, cx));
+        }
+        if draft_status {
+            badges.push(badge("Draft", Tone::Warn, cx));
+        }
+        let can_save = dirty && !agent.name.trim().is_empty() && !self.saving;
+        let more = (!managed).then(|| {
+            tracked(
+                "agent-more",
+                div()
+                    .id("agent-more")
+                    .relative()
+                    .size(px(28.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .text_color(t.ink_dim)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
+                        let at = e.position();
+                        this.menu = Some(Menu::Editor {
+                            at: gpui::point(at.x - px(150.0), at.y + px(14.0)),
+                        });
+                        cx.notify();
+                    }))
+                    .child(icon(Key::More, IconSize::Md)),
+            )
+        });
+        let cancel = (dirty || is_new).then(|| {
+            tracked(
+                "agent-cancel",
+                button("agent-cancel", "Cancel", Variant::Subtle, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+            )
+        });
+        let save = (!managed).then(|| {
+            tracked(
+                "agent-save",
+                button("agent-save", "Save", Variant::Primary, cx)
+                    .when(self.saving, |b| {
+                        b.flex_row_reverse().child(icon(Key::Loading, IconSize::Sm))
+                    })
+                    .map(|b| {
+                        if can_save {
+                            b.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                        } else {
+                            b.opacity(0.5).cursor_default()
+                        }
+                    }),
+            )
+        });
+        let header = column()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .pb(px(20.0))
+            .pt(px(24.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(tracked(
+                                "agent-editor-name",
+                                div()
+                                    .relative()
+                                    .min_w_0()
+                                    .truncate()
+                                    .typed(Type::H3)
+                                    .text_color(t.ink)
+                                    .child(if agent.name.is_empty() {
+                                        "Untitled agent".to_string()
+                                    } else {
+                                        agent.name.clone()
+                                    }),
+                            ))
+                            .children(badges),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.0))
+                            .flex()
+                            .min_w_0()
+                            .typed(Type::Meta)
+                            .text_color(t.ink_dim)
+                            .child(div().truncate().child(format!(
+                                "{} · {where_}",
+                                model_label(agent.model.as_deref(), &catalog)
+                            )))
+                            .when(dirty, |el| el.child(div().flex_none().child(" · Unsaved"))),
+                    ),
+            )
+            .child(div().flex_1())
+            .children(more)
+            .children(cancel)
+            .children(save);
+        let tabs = EditorTab::ALL.map(|tab| {
+            strip_tab(
+                format!("agent-editor-tab:{}", tab.key()),
+                tab.label(),
+                tab == self.editor_tab,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.set_editor_tab(tab, cx)))
+        });
+        let strip = div().flex_none().border_b_1().border_color(t.edge).child(
+            column()
+                .h(px(36.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .children(tabs),
+        );
+        let body = match self.editor_tab {
+            EditorTab::Setup => self.setup_tab(&now, library, managed, window, cx),
+            EditorTab::Prompt => self.prompt_tab(&now, managed, window, cx),
+            EditorTab::Capabilities => self.capabilities_tab(&now, managed, cx),
+            EditorTab::Permissions => self.permissions_tab(&now, managed, window, cx),
+        };
+        tracked(
+            "agent-editor",
+            div()
+                .relative()
+                .size_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(header)
+                .child(strip)
+                .child(
+                    div()
+                        .id("agent-editor-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .pb(px(32.0))
+                        .pt(px(20.0))
+                        .child(
+                            column()
+                                .min_h_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(20.0))
+                                .children(body),
+                        ),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn setup_tab(
+        &mut self,
+        now: &Working,
+        library: &AgentLibrarySettings,
+        ro: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = tokens(cx);
+        let agent = &now.agent;
+        let system = is_system(agent);
+        let mut out = Vec::new();
+        if agent.managed {
+            out.push(callout(
+                Tone::Warn,
+                Key::Permissions,
+                "Hyprlayer manages this linked agent as part of the Claude and Codex bundle. It is read-only here so edits cannot change the shared bundle store. Duplicate it from the agent menu to create a personal copy.",
+                cx,
+            ).into_any_element());
+        } else if system {
+            out.push(
+                callout(
+                    Tone::Warn,
+                    Key::Permissions,
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .child("This agent ships with the ")
+                        .child(
+                            div()
+                                .font_family(hyprlayer_ui::fonts::MONO)
+                                .child(agent.plugin.clone().unwrap_or_default()),
+                        )
+                        .child(" plugin. Edits are saved as a copy in your own library and take precedence over the shipped file. ")
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.ink)
+                                .child("Reset to default"),
+                        )
+                        .child(" removes the copy at any time."),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+
+        let name = self.field(
+            Field::Name,
+            &agent.name,
+            "e.g. Plan Reviewer",
+            ro,
+            window,
+            cx,
+        );
+        let description = self.field(
+            Field::Description,
+            &agent.description,
+            "When should this agent be used?",
+            ro,
+            window,
+            cx,
+        );
+        let first = out.is_empty();
+        out.push(
+            editor_section(first, Some("Identity"), None, None, cx)
+                .child(form_row("Name", name, None, cx))
+                .child(form_row(
+                    "Description",
+                    description,
+                    Some("Claude reads this to decide when to use the agent.".into_any_element()),
+                    cx,
+                ))
+                .into_any_element(),
+        );
+
+        let catalog = self.catalog(cx);
+        let inherit = agent
+            .model
+            .as_deref()
+            .is_none_or(|m| m.is_empty() || m == INHERIT_MODEL);
+        let mut models = vec![radio_row(
+            "agent-model:inherit",
+            inherit,
+            false,
+            div().text_color(t.ink).child("Inherit from session"),
+            None,
+            None,
+            cx,
+        )
+        .when(!ro, |el| {
+            el.on_click(cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.model = None)))
+        })
+        .into_any_element()];
+        for m in &catalog {
+            let key = m.key.clone();
+            let hint = if m.disabled {
+                Some(
+                    m.description
+                        .clone()
+                        .unwrap_or_else(|| "unavailable".into()),
+                )
+            } else {
+                m.hint.clone()
+            };
+            models.push(
+                radio_row(
+                    format!("agent-model:{key}"),
+                    agent.model.as_deref() == Some(key.as_str()),
+                    m.disabled,
+                    div().text_color(t.ink).child(m.label.clone()),
+                    hint,
+                    None,
+                    cx,
+                )
+                .when(!ro && !m.disabled, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        let key = key.clone();
+                        this.patch(cx, move |w| w.agent.model = Some(key))
+                    }))
+                })
+                .into_any_element(),
+            );
+        }
+        let efforts = EFFORTS.map(|(key, label)| {
+            self.pick(
+                format!("agent-effort:{key}"),
+                label,
+                now.overlay.effort == key,
+                ro,
+                cx,
+                move |w| w.overlay.effort = key.into(),
+            )
+        });
+        let harnesses = HARNESSES.map(|(key, label)| {
+            self.pick(
+                format!("agent-harness:{key}"),
+                label,
+                now.overlay.harness == key,
+                ro,
+                cx,
+                move |w| w.overlay.harness = key.into(),
+            )
+        });
+        let memory = agent.memory.clone();
+        let mut scopes =
+            vec![
+                self.pick("agent-memory:off", "Off", memory.is_none(), ro, cx, |w| {
+                    w.agent.memory = None
+                }),
+            ];
+        for s in &MEMORY_SCOPES {
+            let key = s.key;
+            scopes.push(self.pick(
+                format!("agent-memory:{key}"),
+                s.label,
+                memory.as_deref() == Some(key),
+                ro,
+                cx,
+                move |w| w.agent.memory = Some(key.into()),
+            ));
+        }
+        let memory_hint = if has_unknown_memory_scope(memory.as_deref()) {
+            div()
+                .text_color(t.warn_ink)
+                .child(format!(
+                    "This file sets memory: {}, a scope this editor doesn't know. It is left untouched unless you pick one above.",
+                    memory.clone().unwrap_or_default()
+                ))
+                .into_any_element()
+        } else {
+            MEMORY_SCOPES
+                .iter()
+                .find(|s| Some(s.key) == memory.as_deref())
+                .map_or("Starts fresh every invocation", |s| s.hint)
+                .into_any_element()
+        };
+        out.push(
+            editor_section(false, Some("Runtime"), None, None, cx)
+                .child(form_row(
+                    "Model",
+                    div()
+                        .grid()
+                        .grid_cols(2)
+                        .gap_x(px(16.0))
+                        .gap_y(px(2.0))
+                        .children(models),
+                    Some("Fixed when a session spawns.".into_any_element()),
+                    cx,
+                ))
+                .child(form_row(
+                    "Reasoning effort",
+                    div().flex().child(segmented(efforts, cx)),
+                    None,
+                    cx,
+                ))
+                .child(form_row(
+                    "Harness",
+                    div().flex().child(segmented(harnesses, cx)),
+                    None,
+                    cx,
+                ))
+                .child(form_row(
+                    "Persistent memory",
+                    div().flex().child(segmented(scopes, cx)),
+                    Some(memory_hint),
+                    cx,
+                ))
+                .into_any_element(),
+        );
+
+        let project = self.project_name();
+        let all_projects = is_all_projects(agent);
+        let scope_hint = match &project {
+            Some(name) => div()
+                .flex()
+                .flex_wrap()
+                .child("Off moves the file into ")
+                .child(
+                    div()
+                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .child(name.clone()),
+                )
+                .child(", scoping it to that repo.")
+                .into_any_element(),
+            None => "Open a project to scope an agent to one repo.".into_any_element(),
+        };
+        let all_switch = self.switch(
+            "agent-all-projects",
+            all_projects,
+            !ro && project.is_some(),
+            cx,
+            move |this, cx| {
+                this.patch(cx, move |w| {
+                    w.agent.source = if all_projects { "project" } else { "user" }.into()
+                })
+            },
+        );
+        let default_switch =
+            self.switch("agent-default", self.is_default(agent, library), !ro, cx, {
+                let on = self.is_default(agent, library);
+                move |this, cx| {
+                    this.default_intent = Some(!on);
+                    cx.notify();
+                }
+            });
+        let folder_value = if system {
+            now.overlay.folder.clone()
+        } else {
+            agent
+                .category
+                .clone()
+                .unwrap_or_else(|| now.overlay.folder.clone())
+        };
+        let all = self.agents(cx).to_vec();
+        let folders = self.listing(&all, cx).folders;
+        let combo = match &self.folder_combo {
+            Some((combo, _)) => combo.clone(),
+            None => {
+                let combo = cx.new(|cx| {
+                    FolderCombo::new(
+                        "agent-field:folder",
+                        &folder_value,
+                        folders.clone(),
+                        px(220.0),
+                        window,
+                        cx,
+                    )
+                });
+                let sub = follow_combo(&combo, cx);
+                self.folder_combo = Some((combo.clone(), sub));
+                combo
+            }
+        };
+        combo.update(cx, |c, _| {
+            c.set_folders(folders);
+            c.set_disabled(ro);
+        });
+        out.push(
+            editor_section(false, Some("Where it appears"), None, None, cx)
+                .child(form_row(
+                    "All projects",
+                    all_switch,
+                    Some(scope_hint),
+                    cx,
+                ))
+                .child(form_row(
+                    "Default agent",
+                    default_switch,
+                    Some(
+                        "The composer opens on this agent unless a stage picks another."
+                            .into_any_element(),
+                    ),
+                    cx,
+                ))
+                .child(form_row(
+                    "Folder",
+                    div().w(px(220.0)).child(combo),
+                    Some(
+                        if system {
+                            "Groups this agent in the list only. The shipped file is untouched."
+                        } else {
+                            "Groups this agent in the list, and travels with the file wherever it goes."
+                        }
+                        .into_any_element(),
+                    ),
+                    cx,
+                ))
+                .into_any_element(),
+        );
+        out
+    }
+
+    fn prompt_tab(
+        &mut self,
+        now: &Working,
+        ro: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = tokens(cx);
+        let prompt = self.field(Field::Prompt, &now.agent.prompt, "", ro, window, cx);
+        let vars: Vec<AnyElement> = PROMPT_VARS
+            .iter()
+            .map(|(token, _)| {
+                let token = *token;
+                tracked(
+                    format!("agent-var:{token}"),
+                    chip(token, t.panel_2, t.ink_dim, cx)
+                        .id(SharedString::from(format!("agent-var:{token}")))
+                        .relative()
+                        .when(!ro, |el| {
+                            el.cursor_pointer()
+                                .hover(move |s| s.border_color(t.ink_dim).text_color(t.ink))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.patch(cx, |w| {
+                                        w.agent.prompt = insert_var(&w.agent.prompt, token)
+                                    });
+                                    this.fields.remove(&Field::Prompt);
+                                }))
+                        }),
+                )
+                .into_any_element()
+            })
+            .collect();
+        let context_files = self
+            .reads
+            .context
+            .read(cx)
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let context = if context_files.is_empty() {
+            div()
+                .flex()
+                .flex_wrap()
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child("No CLAUDE.md, ")
+                .child(
+                    div()
+                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .child(".claude/rules"),
+                )
+                .child(" or ADRs found in this project.")
+                .into_any_element()
+        } else {
+            let rows: Vec<AnyElement> = context_files
+                .iter()
+                .map(|c| {
+                    let on = now.overlay.context.contains(&c.path);
+                    let path = c.path.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel_2)
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .child(
+                            div()
+                                .text_color(t.ink_dim)
+                                .child(icon(Key::Doc, IconSize::Sm)),
+                        )
+                        .child(
+                            div()
+                                .typed(Type::Meta)
+                                .text_color(t.ink)
+                                .child(c.path.clone()),
+                        )
+                        .child(
+                            div()
+                                .typed(Type::UiSm)
+                                .text_color(t.ink_dim)
+                                .child(c.note.clone()),
+                        )
+                        .child(div().flex_1())
+                        .child(self.switch(
+                            format!("agent-context:{}", c.path),
+                            on,
+                            !ro,
+                            cx,
+                            move |this, cx| {
+                                let path = path.clone();
+                                this.patch(cx, move |w| {
+                                    if on {
+                                        w.overlay.context.retain(|p| *p != path);
+                                    } else {
+                                        w.overlay.context.push(path);
+                                    }
+                                })
+                            },
+                        ))
+                        .into_any_element()
+                })
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .children(rows)
+                .into_any_element()
+        };
+        vec![
+            editor_section(
+                true,
+                Some("System prompt"),
+                Some(
+                    "Prepended to every session this agent starts, after the harness's own system prompt."
+                        .into_any_element(),
+                ),
+                Some(
+                    div()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child(prompt_stats(&now.agent.prompt))
+                        .into_any_element(),
+                ),
+                cx,
+            )
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(prompt)
+            .child(
+                div()
+                    .mt(px(12.0))
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().typed(Type::UiSm).text_color(t.ink_dim).child("Insert variable"))
+                    .children(vars),
+            )
+            .into_any_element(),
+            editor_section(
+                false,
+                Some("Appended context"),
+                Some("Docs and rules stitched onto the prompt at launch, in this order.".into_any_element()),
+                None,
+                cx,
+            )
+            .child(context)
+            .into_any_element(),
+        ]
+    }
+
+    fn capabilities_tab(
+        &mut self,
+        now: &Working,
+        ro: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = tokens(cx);
+        let agent = now.agent.clone();
+        let rule_line = t.edge.opacity(0.45);
+        let tools: Vec<AnyElement> = AGENT_TOOLS
+            .iter()
+            .map(|(key, desc)| {
+                let on = tool_enabled(&agent, key);
+                let key = *key;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .border_b_1()
+                    .border_color(rule_line)
+                    .py(px(10.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(if on {
+                                t.accent
+                            } else {
+                                t.ink_dim.opacity(0.55)
+                            })
+                            .child(icon(Key::Tool, IconSize::Sm)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().typed(Type::Meta).text_color(t.ink).child(key))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .typed(Type::UiSm)
+                                    .text_color(t.ink_dim)
+                                    .child(*desc),
+                            ),
+                    )
+                    .child(self.switch(
+                        format!("agent-tool:{key}"),
+                        on,
+                        !ro,
+                        cx,
+                        move |this, cx| {
+                            this.patch(cx, move |w| w.agent.tools = set_tool(&w.agent, key, !on))
+                        },
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        let extras = extra_tools(&agent.tools);
+        let tool_actions = div()
+            .flex()
+            .gap(px(6.0))
+            .child(tracked(
+                "agent-tools:all",
+                button("agent-tools:all", "Enable all", Variant::Subtle, cx)
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .when(!ro, |b| {
+                        b.on_click(
+                            cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.tools.clear())),
+                        )
+                    }),
+            ))
+            .child(tracked(
+                "agent-tools:read-only",
+                button(
+                    "agent-tools:read-only",
+                    "Read-only preset",
+                    Variant::Subtle,
+                    cx,
+                )
+                .h(px(24.0))
+                .px(px(8.0))
+                .when(!ro, |b| {
+                    b.on_click(cx.listener(|this, _, _, cx| {
+                        this.patch(cx, |w| w.agent.tools = read_only_tools(&w.agent))
+                    }))
+                }),
+            ))
+            .into_any_element();
+        let also = |names: Vec<String>, cx: &mut Context<Self>| {
+            (!names.is_empty()).then(|| {
+                div()
+                    .mt(px(12.0))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .typed(Type::UiSm)
+                            .text_color(t.ink_dim)
+                            .child("Also in the file"),
+                    )
+                    .children(names.into_iter().map(|n| chip(n, t.panel_2, t.ink_dim, cx)))
+            })
+        };
+        let mut out = vec![editor_section(
+            true,
+            Some("Built-in tools"),
+            Some(tool_summary(&agent).into_any_element()),
+            Some(tool_actions),
+            cx,
+        )
+        .child(div().grid().grid_cols(2).gap_x(px(20.0)).children(tools))
+        .children(also(extras, cx))
+        .into_any_element()];
+
+        let servers = self.reads.mcp.read(cx).last().cloned().unwrap_or_default();
+        let mcp = if servers.is_empty() {
+            div()
+                .flex()
+                .flex_wrap()
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child("No MCP servers in ")
+                .child(
+                    div()
+                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .child("~/.claude.json"),
+                )
+                .child(" or this project's ")
+                .child(
+                    div()
+                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .child(".mcp.json"),
+                )
+                .child(".")
+                .into_any_element()
+        } else {
+            let cards: Vec<AnyElement> = servers
+                .iter()
+                .map(|s| {
+                    let on = mcp_enabled(&agent, &s.name);
+                    let chips = mcp_tools(&agent, &s.name);
+                    let name = s.name.clone();
+                    div()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel_2)
+                        .p(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().size(px(7.0)).rounded_full().bg(if on {
+                                    t.ok
+                                } else {
+                                    t.ink_dim.opacity(0.55)
+                                }))
+                                .child(
+                                    div()
+                                        .typed(Type::Meta)
+                                        .text_color(t.ink)
+                                        .child(s.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .typed(Type::UiSm)
+                                        .text_color(t.ink_dim)
+                                        .child(format!("{} · {}", s.transport, s.scope)),
+                                )
+                                .child(div().flex_1())
+                                .child(self.switch(
+                                    format!("agent-mcp:{}", s.name),
+                                    on,
+                                    !ro,
+                                    cx,
+                                    move |this, cx| {
+                                        let name = name.clone();
+                                        this.patch(cx, move |w| {
+                                            w.agent.tools = set_mcp(&w.agent, &name, !on)
+                                        })
+                                    },
+                                )),
+                        )
+                        .when(!chips.is_empty(), |el| {
+                            el.child(
+                                div().mt(px(10.0)).flex().flex_wrap().gap(px(6.0)).children(
+                                    chips
+                                        .into_iter()
+                                        .map(|c| chip(c, t.panel, t.ink, cx).px(px(6.0))),
+                                ),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .children(cards)
+                .into_any_element()
+        };
+        out.push(
+            editor_section(false, Some("MCP servers"), None, None, cx)
+                .child(mcp)
+                .into_any_element(),
+        );
+
+        let skills = self
+            .reads
+            .skills
+            .read(cx)
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let restricted = skills_restricted(&now.overlay.rules);
+        let skill_list = if skills.is_empty() {
+            div()
+                .flex()
+                .flex_wrap()
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child("No skills found in ")
+                .child(
+                    div()
+                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .child(".claude/skills"),
+                )
+                .child(" or ")
+                .child(
+                    div()
+                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .child("~/.claude/skills"),
+                )
+                .child(".")
+                .into_any_element()
+        } else {
+            let last = skills.len() - 1;
+            let rows: Vec<AnyElement> = skills
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let on = skill_enabled(&agent, &s.name);
+                    let name = s.name.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .py(px(10.0))
+                        .when(i != last, |el| el.border_b_1().border_color(rule_line))
+                        .child(div().size(px(6.0)).flex_none().rounded_full().bg(if on {
+                            t.accent
+                        } else {
+                            t.ink_dim.opacity(0.55)
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .typed(Type::Ui)
+                                                .text_color(t.ink)
+                                                .child(s.name.clone()),
+                                        )
+                                        .when(s.user_only, |el| {
+                                            el.child(badge("user-only", Tone::Dim, cx))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .typed(Type::UiSm)
+                                        .text_color(t.ink_dim)
+                                        .child(short_description(&s.description)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_right()
+                                .typed(Type::UiSm)
+                                .text_color(t.ink_dim)
+                                .child(div().child(s.source.clone()))
+                                .child(
+                                    div()
+                                        .font_family(hyprlayer_ui::fonts::MONO)
+                                        .child(format!("~{}k tokens", skill_tokens_k(s.chars))),
+                                ),
+                        )
+                        .child(self.switch(
+                            format!("agent-skill:{}", s.name),
+                            on,
+                            !ro,
+                            cx,
+                            move |this, cx| {
+                                let name = name.clone();
+                                this.patch(cx, move |w| {
+                                    let (skills, tools) = set_skill(&w.agent, &name, !on);
+                                    let restrict = skills_restricted(&w.overlay.rules);
+                                    w.overlay.rules =
+                                        sync_skill_rules(&w.overlay.rules, &skills, restrict);
+                                    w.agent.skills = skills;
+                                    w.agent.tools = tools;
+                                })
+                            },
+                        ))
+                        .into_any_element()
+                })
+                .collect();
+            div().flex().flex_col().children(rows).into_any_element()
+        };
+        let extra_skill_names = extra_skills(&agent.skills, &skills);
+        out.push(
+            editor_section(
+                false,
+                Some("Skills"),
+                Some(
+                    format!(
+                        "Preloaded into this agent when it runs · {}",
+                        skill_summary(&agent, &skills)
+                    )
+                    .into_any_element(),
+                ),
+                None,
+                cx,
+            )
+            .child(skill_list)
+            .children(also(extra_skill_names, cx))
+            .child(
+                div()
+                    .mt(px(12.0))
+                    .border_t_1()
+                    .border_color(t.edge.opacity(0.6))
+                    .pt(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("Only allow these skills")
+                    .child(self.switch(
+                        "agent-skills:only",
+                        restricted,
+                        !ro,
+                        cx,
+                        move |this, cx| {
+                            this.patch(cx, move |w| {
+                                w.overlay.rules =
+                                    sync_skill_rules(&w.overlay.rules, &w.agent.skills, !restricted)
+                            })
+                        },
+                    )),
+            )
+            .into_any_element(),
+        );
+
+        let peers: Vec<AgentFile> = self
+            .agents(cx)
+            .iter()
+            .filter(|a| a.path != agent.path)
+            .cloned()
+            .collect();
+        let delegates = if peers.is_empty() {
+            div()
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child("No other agents to delegate to yet.")
+                .into_any_element()
+        } else {
+            let last = peers.len() - 1;
+            let rows: Vec<AnyElement> = peers
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let on = now.overlay.delegates.contains(&p.path);
+                    let path = p.path.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .py(px(10.0))
+                        .when(i != last, |el| el.border_b_1().border_color(rule_line))
+                        .child(div().size(px(6.0)).flex_none().rounded_full().bg(if on {
+                            t.accent
+                        } else {
+                            t.ink_dim.opacity(0.55)
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .typed(Type::Ui)
+                                        .text_color(t.ink)
+                                        .child(p.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .typed(Type::UiSm)
+                                        .text_color(t.ink_dim)
+                                        .child(short_description(&p.description)),
+                                ),
+                        )
+                        .child(self.switch(
+                            format!("agent-delegate:{}", p.path),
+                            on,
+                            !ro,
+                            cx,
+                            move |this, cx| {
+                                let path = path.clone();
+                                this.patch(cx, move |w| {
+                                    if on {
+                                        w.overlay.delegates.retain(|d| *d != path);
+                                    } else {
+                                        w.overlay.delegates.push(path);
+                                    }
+                                })
+                            },
+                        ))
+                        .into_any_element()
+                })
+                .collect();
+            div().flex().flex_col().children(rows).into_any_element()
+        };
+        out.push(
+            editor_section(
+                false,
+                Some("Can delegate to"),
+                Some(
+                    div()
+                        .flex()
+                        .child("Agents this one may spawn with the ")
+                        .child(div().font_family(hyprlayer_ui::fonts::MONO).child("Task"))
+                        .child(" tool.")
+                        .into_any_element(),
+                ),
+                None,
+                cx,
+            )
+            .child(delegates)
+            .into_any_element(),
+        );
+        vec![div()
+            .flex()
+            .flex_col()
+            .gap(px(24.0))
+            .children(out)
+            .into_any_element()]
+    }
+
+    fn permissions_tab(
+        &mut self,
+        now: &Working,
+        ro: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = tokens(cx);
+        let overlay = &now.overlay;
+        let modes: Vec<AnyElement> = PERMISSION_MODES
+            .iter()
+            .map(|(key, label, description)| {
+                let key = *key;
+                radio_row(
+                    format!("agent-permission:{key}"),
+                    overlay.permission_mode == key,
+                    false,
+                    div()
+                        .text_color(if key == BYPASS { t.bad } else { t.ink })
+                        .child(*label),
+                    None,
+                    Some(description),
+                    cx,
+                )
+                .when(!ro, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        this.patch(cx, move |w| w.overlay.permission_mode = key.into())
+                    }))
+                })
+                .into_any_element()
+            })
+            .collect();
+        let bypass = (overlay.permission_mode == BYPASS).then(|| {
+            div().mt(px(12.0)).child(callout(
+                Tone::Bad,
+                Key::Warning,
+                "This agent will run every command without asking. Hyprlayer will only launch it inside a worktree, never on your main checkout.",
+                cx,
+            ))
+        });
+        let mut out = vec![editor_section(
+            true,
+            Some("Permission mode"),
+            Some("Rules below take precedence.".into_any_element()),
+            None,
+            cx,
+        )
+        .child(
+            div()
+                .grid()
+                .grid_cols(2)
+                .gap_x(px(10.0))
+                .gap_y(px(2.0))
+                .children(modes),
+        )
+        .children(bypass)
+        .into_any_element()];
+
+        let rules = overlay.rules.clone();
+        let rows: Vec<AnyElement> = rules
+            .iter()
+            .map(|r| {
+                let actions = RULE_ACTIONS.map(|action| {
+                    let tone = match action {
+                        "allow" => t.ok,
+                        "ask" => t.warn,
+                        _ => t.bad,
+                    };
+                    let on = r.action == action;
+                    let id = r.id.clone();
+                    let key = format!("agent-rule:{}:{action}", r.id);
+                    tracked(
+                        key.clone(),
+                        div()
+                            .id(SharedString::from(key))
+                            .relative()
+                            .rounded(px(4.0))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .typed(Type::Label)
+                            .map(|el| {
+                                if on {
+                                    el.bg(tone.opacity(0.18)).text_color(tone)
+                                } else {
+                                    el.text_color(t.ink_dim.opacity(0.75))
+                                }
+                            })
+                            .when(!ro, |el| {
+                                el.cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let id = id.clone();
+                                        this.patch(cx, move |w| {
+                                            if let Some(r) =
+                                                w.overlay.rules.iter_mut().find(|r| r.id == id)
+                                            {
+                                                r.action = action.into();
+                                            }
+                                        })
+                                    }))
+                            })
+                            .child(action),
+                    )
+                });
+                let pattern = self.field(Field::Rule(r.id.clone()), &r.pattern, "", ro, window, cx);
+                let id = r.id.clone();
+                let remove = format!("agent-rule:{}:remove", r.id);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(t.edge)
+                    .bg(t.panel_2)
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(t.panel)
+                            .p(px(2.0))
+                            .children(actions),
+                    )
+                    .child(div().flex_1().min_w_0().child(pattern))
+                    .child(tracked(
+                        remove.clone(),
+                        div()
+                            .id(SharedString::from(remove))
+                            .relative()
+                            .size(px(24.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .text_color(t.ink_dim)
+                            .when(!ro, |el| {
+                                el.cursor_pointer()
+                                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.bad_ink))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let id = id.clone();
+                                        this.fields.remove(&Field::Rule(id.clone()));
+                                        this.patch(cx, move |w| {
+                                            w.overlay.rules.retain(|r| r.id != id)
+                                        })
+                                    }))
+                            })
+                            .child(icon(Key::Close, IconSize::Xs)),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        let add = tracked(
+            "agent-rule-add",
+            button("agent-rule-add", "Add rule", Variant::Subtle, cx).when(!ro, |b| {
+                b.on_click(cx.listener(|this, _, _, cx| {
+                    this.patch(cx, |w| {
+                        let rule = new_rule(&w.overlay.rules);
+                        w.overlay.rules.push(rule)
+                    })
+                }))
+            }),
+        )
+        .into_any_element();
+        out.push(
+            editor_section(
+                false,
+                Some("Rules"),
+                Some(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .child("Matched top to bottom; the first hit wins. Patterns use the harness's ")
+                        .child(div().font_family(hyprlayer_ui::fonts::MONO).child("Tool(arg:*)"))
+                        .child(" syntax.")
+                        .into_any_element(),
+                ),
+                Some(add),
+                cx,
+            )
+            .child(if rows.is_empty() {
+                div()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("No rules yet. Every tool call follows the mode above.")
+                    .into_any_element()
+            } else {
+                div().flex().flex_col().gap(px(6.0)).children(rows).into_any_element()
+            })
+            .into_any_element(),
+        );
+
+        let network = overlay.network;
+        let outside = overlay.outside_worktree;
+        out.push(
+            editor_section(false, Some("Reach"), None, None, cx)
+                .child(form_row(
+                    "Network access",
+                    self.switch("agent-network", network, !ro, cx, move |this, cx| {
+                        this.patch(cx, move |w| w.overlay.network = !network)
+                    }),
+                    Some("Allow WebFetch and MCP calls to leave the machine.".into_any_element()),
+                    cx,
+                ))
+                .child(form_row(
+                    "Outside the worktree",
+                    self.switch("agent-outside", outside, !ro, cx, move |this, cx| {
+                        this.patch(cx, move |w| w.overlay.outside_worktree = !outside)
+                    }),
+                    Some(
+                        "Off confines every read and write to this workstream's worktree."
+                            .into_any_element(),
+                    ),
+                    cx,
+                ))
+                .into_any_element(),
+        );
+        out
+    }
+}
