@@ -191,6 +191,32 @@ fn gpui_agent_tab() {
         json!({ "tabs": tabs(&d).len() }),
     );
 
+    j.step("closing the adopted tab only detaches: the session keeps running on the server");
+    // `tab.close` keeps a workstream's last tab, so another opens first.
+    let (_, added) = shell.chord("tab.new");
+    let (_, back) = shell.chord("tab.next");
+    let shown = shell.dump()["session"]["id"] == live.as_str();
+    let (_, closing) = shell.chord("tab.close");
+    let handled = added && back && shown && closing;
+    let (closed, _) = shell.wait(SETTLE, |d| {
+        !tabs(d)
+            .iter()
+            .any(|(_, key)| key.as_deref() == Some(live.as_str()))
+    });
+    // A detach sends nothing, so give a wrong kill time to land before reading.
+    std::thread::sleep(Duration::from_secs(2));
+    let running = io
+        .handle()
+        .block_on(client.list_active_sessions())
+        .expect("list_active_sessions")
+        .iter()
+        .any(|a| a.session.id == live && a.session.ended_at.is_none());
+    j.guard(
+        "tab.close removes the tab, and the server still runs the session",
+        handled && closed && running,
+        json!({ "handled": handled, "closed": closed, "running": running }),
+    );
+
     j.step("with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent");
     let mut settings = io
         .handle()
