@@ -82,7 +82,7 @@ fn gpui_idle() {
     );
 
     j.step("the compositor stops presenting a visible window and the user moves to the Library");
-    // The Hyprland locker: visible, yet no frame callback comes to draw the dirty window.
+    // As behind the Hyprland locker: visible, yet no frame comes to draw the dirty window.
     let (stale, read) = shell.ask_after_chord("nav.library", json!({ "op": "state" }));
     let drawn = renders(&read) - renders(&stale);
     j.guard(

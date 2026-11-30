@@ -122,8 +122,8 @@ fn answer(
 ) -> Answer {
     let op = text(request, "op").unwrap_or_default();
     let id = text(request, "id").unwrap_or_default();
-    // A read paints first: a covered macOS window, or a Wayland one the compositor stopped
-    // presenting while it still reports visible, draws no frame on its own.
+    // A read paints first: a covered macOS window, or a Hyprland one behind a lock screen that
+    // still reports visible, draws no frame on its own.
     if matches!(op, "ids" | "find" | "click" | "state") {
         let _ = window.update(cx, |_, window, cx| frame(window, cx));
     }

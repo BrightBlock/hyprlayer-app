@@ -172,10 +172,9 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 - `@fontsource` ships only woff and woff2, which neither Core Text nor fontdb loads. The client
   registers no fonts yet, and an uninstalled Inter or JetBrains Mono falls back to the system's.
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
-  display link and draws nothing on its own, and on Wayland a compositor that stops sending frame
-  callbacks (a lock screen) does the same while `visible` stays true. So every read (`ids`,
-  `find`, `click`, `state`) draws one frame in place first, and `painted` is current; the screen
-  shows it only once the window does.
+  display link and draws nothing on its own, and on Hyprland a locked session holds the window's
+  frames while `visible` stays true. So every read (`ids`, `find`, `click`, `state`) draws one
+  frame in place first, and `painted` is current; the screen shows it only once the window does.
 - The client follows Omarchy as the Tauri app's default `system` mode does. It has no theme
   picker, so a parsed palette always wins over the OS appearance, a palette that fails to parse
   keeps the last one, and removing `theme.name` falls back to the OS. It polls `theme.name` and
