@@ -18,6 +18,7 @@ use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::gitops::{CommitEntry, DirEntry, GitFileEntry, WorktreeGitStatus};
 use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{FileChangeKind, WorkstreamDoc, WorktreeMode};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{button, Variant};
@@ -62,6 +63,16 @@ impl Pane {
 
 type Read<K, T> = Entity<Query<K, T>>;
 
+/// `ws.commit`'s guard. It holds until the active sessions are read after the launch, so a
+/// second press reuses the new session rather than starting another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Committing {
+    Idle,
+    Starting,
+    /// Released by a settled read of the sessions started after this many.
+    Rereading(u64),
+}
+
 pub struct ChangesPanel {
     services: Services,
     pub workstream: String,
@@ -77,7 +88,8 @@ pub struct ChangesPanel {
     open_dirs: BTreeSet<String>,
     discarding: bool,
     discard_error: Option<UiError>,
-    committing: bool,
+    sessions: Read<(), Vec<ActiveSession>>,
+    committing: Committing,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -96,8 +108,8 @@ pub fn aside(
     {
         let services = cx.global::<Services>().clone();
         let folder = view.item.worktree_mode == WorktreeMode::Folder;
-        let ws = workstream.to_string();
-        nav.changes = Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, cx)));
+        let (ws, sessions) = (workstream.to_string(), nav.sessions.clone());
+        nav.changes = Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, cx)));
     }
     if nav.state.changes_hidden {
         return None;
@@ -229,8 +241,25 @@ fn indent(depth: usize, base: f32) -> gpui::Pixels {
 }
 
 impl ChangesPanel {
-    fn new(services: Services, workstream: String, folder: bool, cx: &mut Context<Self>) -> Self {
-        let mut subscriptions = vec![cx.subscribe(&services.connection, Self::on_notice)];
+    fn new(
+        services: Services,
+        workstream: String,
+        folder: bool,
+        sessions: Read<(), Vec<ActiveSession>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut subscriptions = vec![
+            cx.subscribe(&services.connection, Self::on_notice),
+            cx.observe(&sessions, |this, q, cx| {
+                let q = q.read(cx);
+                if let Committing::Rereading(at) = this.committing {
+                    if q.settled() && q.fetches() > at {
+                        this.committing = Committing::Idle;
+                        cx.notify();
+                    }
+                }
+            }),
+        ];
         let (status, docs) =
             if folder {
                 (None, None)
@@ -272,7 +301,8 @@ impl ChangesPanel {
             open_dirs: BTreeSet::new(),
             discarding: false,
             discard_error: None,
-            committing: false,
+            sessions,
+            committing: Committing::Idle,
             _subscriptions: subscriptions,
         };
         this.watch(cx);
@@ -461,9 +491,7 @@ impl ChangesPanel {
 
     fn settled(&mut self, result: Result<(), UiError>, cx: &mut Context<Self>) {
         if let Err(e) = result {
-            if let Some(nav) = self.services.nav.upgrade() {
-                nav.update(cx, |n, cx| n.fail(&e, cx));
-            }
+            self.toast(&e, cx);
         }
         self.refresh(cx);
     }
@@ -556,10 +584,10 @@ impl ChangesPanel {
 
     /// Inert with nothing to commit or a start in flight.
     fn commit(&mut self, reuse: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.folder || self.committing || self.changed(cx) == 0 {
+        if self.folder || self.committing != Committing::Idle || self.changed(cx) == 0 {
             return;
         }
-        self.committing = true;
+        self.committing = Committing::Starting;
         cx.notify();
         let ws = self.workstream.clone();
         let (call_ws, done_ws) = (ws.clone(), ws);
@@ -568,22 +596,51 @@ impl ChangesPanel {
             &self.services.clone(),
             move |c| commit::start(c, call_ws, reuse),
             move |this, result, _, cx| {
-                this.committing = false;
-                cx.notify();
-                let Some(nav) = this.services.nav.upgrade() else {
-                    return;
-                };
-                nav.update(cx, |n, cx| match result {
-                    Ok(session) => {
-                        n.sessions.update(cx, |q, cx| q.invalidate(cx));
-                        n.select_agent_tab(&done_ws, &session, "Commit", cx);
+                let started = match result {
+                    Ok(started) => started,
+                    Err(e) => {
+                        this.committing = Committing::Idle;
+                        this.toast(&e, cx);
+                        return;
                     }
-                    Err(e) => n.fail(&e, cx),
-                });
+                };
+                if let Some(nav) = this.services.nav.upgrade() {
+                    nav.update(cx, |n, cx| {
+                        n.select_agent_tab(&done_ws, &started.session, "Commit", cx)
+                    });
+                }
+                cx.spawn(async move |this, cx| {
+                    let launched = started.launched.await;
+                    let _ = this.update(cx, |this, cx| this.launched(launched, cx));
+                })
+                .detach();
             },
             window,
             cx,
         );
+    }
+
+    fn launched(
+        &mut self,
+        outcome: Result<
+            Result<(), hyprlayer_proto::WireError>,
+            tokio::sync::oneshot::error::RecvError,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(Err(e)) = outcome {
+            self.toast(&e.into(), cx);
+        }
+        let at = self.sessions.read(cx).fetches();
+        self.committing = Committing::Rereading(at);
+        self.sessions.update(cx, |q, cx| q.invalidate(cx));
+        cx.notify();
+    }
+
+    fn toast(&self, error: &UiError, cx: &mut Context<Self>) {
+        if let Some(nav) = self.services.nav.upgrade() {
+            nav.update(cx, |n, cx| n.fail(error, cx));
+        }
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -631,7 +688,7 @@ impl ChangesPanel {
             }),
             "commits": commits,
             "dirs": dirs,
-            "committing": self.committing,
+            "committing": self.committing != Committing::Idle,
             "discarding": self.discarding,
         })
     }
@@ -690,7 +747,7 @@ impl ChangesPanel {
             .child(div().text_color(t.ink_dim).child("→"))
             .child(div().text_color(t.ink).child(base.clone()));
         let commit = (changed > 0).then(|| {
-            let busy = self.committing;
+            let busy = self.committing != Committing::Idle;
             tracked(
                 "changes-commit",
                 button(

@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::pipeline::{substitute_vars, PromptVars};
+use hyprlayer_core::pipeline::{substitute_vars, PromptVars, COMMIT_PROMPT_DEFAULT};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::StreamStartOpts;
+use tokio::sync::oneshot;
 
 use crate::navigation::Navigation;
 
@@ -82,7 +83,7 @@ fn launch_opts(settings: &AppSettings) -> StreamStartOpts {
     }
 }
 
-/// `effectiveCommitText`: the built-in body if it was edited, else `/commit`.
+/// `effectiveCommitText`: the built-in body if it was edited, else the default.
 async fn commit_text(
     client: &RpcClient,
     workstream: &str,
@@ -94,7 +95,7 @@ async fn commit_text(
         .get("commit")
         .filter(|b| !b.trim().is_empty())
         .cloned()
-        .unwrap_or_else(|| "/commit".into());
+        .unwrap_or_else(|| COMMIT_PROMPT_DEFAULT.into());
     if !body.contains("{{") {
         return Ok(body);
     }
@@ -109,20 +110,28 @@ async fn commit_text(
     Ok(substitute_vars(&body, &vars))
 }
 
+/// A commit's session, and its launch's outcome once the harness call returns.
+pub struct Started {
+    pub session: String,
+    pub launched: oneshot::Receiver<Result<(), WireError>>,
+}
+
 /// The session the commit runs in. A new one launches on the io thread; the server composes its
 /// first turn from the stage, so it starts with no input.
 pub async fn start(
     client: Arc<RpcClient>,
     workstream: String,
     reuse: Option<String>,
-) -> Result<String, WireError> {
+) -> Result<Started, WireError> {
     let settings = client.get_bootstrap().await?.settings;
+    let (tx, launched) = oneshot::channel();
     if let Some(session) = reuse {
         let text = commit_text(&client, &workstream, &settings).await?;
         client
             .send_user_message(session.clone(), text, vec![], None, None, None)
             .await?;
-        return Ok(session);
+        let _ = tx.send(Ok(()));
+        return Ok(Started { session, launched });
     }
     let (session, _prompt, _stream, events) = client
         .start_stage_session_stream(
@@ -136,14 +145,11 @@ pub async fn start(
     let id = session.id.clone();
     // The server fails a start whose connection closes before its launch call, not its stream.
     tokio::spawn(async move {
-        if let Err(e) = client.launch_and_converse(id.clone()).await {
-            log::warn!(
-                "commit session {id} failed to launch: {}: {}",
-                e.code,
-                e.message
-            );
-        }
+        let _ = tx.send(client.launch_and_converse(id).await);
         drop(events);
     });
-    Ok(session.id)
+    Ok(Started {
+        session: session.id,
+        launched,
+    })
 }
