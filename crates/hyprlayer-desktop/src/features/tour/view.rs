@@ -276,7 +276,7 @@ impl Tour {
             .zip(project)
             .filter(|_| !done)
             .map(|(prompt, project)| {
-                div().px(px(12.0)).pt(px(10.0)).child(tracked(
+                div().flex().px(px(12.0)).pt(px(10.0)).child(tracked(
                     "tour-use-prompt",
                     sm_button("tour-use-prompt", false, true, t)
                         .on_click(cx.listener(move |this, _, window, cx| {
