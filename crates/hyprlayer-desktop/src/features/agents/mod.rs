@@ -20,7 +20,6 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::{AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay};
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::settings::{AgentLibrarySettings, AppSettings};
-use hyprlayer_core::skills::AgentSkill;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
@@ -52,7 +51,6 @@ type ScopeRead<T> = Entity<Query<Option<String>, Vec<T>>>;
 struct Reads {
     context: ScopeRead<AgentContextFile>,
     mcp: ScopeRead<AgentMcpServer>,
-    skills: ScopeRead<AgentSkill>,
 }
 
 impl Reads {
@@ -67,19 +65,11 @@ impl Reads {
                 cx,
             ),
             mcp: services.query(
-                project.clone(),
+                project,
                 &[],
                 fetch(|c: Arc<RpcClient>, p: Option<String>| async move {
                     c.agent_mcp_servers(p).await
                 }),
-                cx,
-            ),
-            skills: services.query(
-                project,
-                &[],
-                fetch(
-                    |c: Arc<RpcClient>, p: Option<String>| async move { c.agent_skills(p).await },
-                ),
                 cx,
             ),
         }
@@ -223,7 +213,7 @@ impl AgentLibrary {
         self._subscriptions.extend([
             cx.observe(&self.reads.context, |_, _, cx| cx.notify()),
             cx.observe(&self.reads.mcp, |_, _, cx| cx.notify()),
-            cx.observe(&self.reads.skills, |_, _, cx| cx.notify()),
+            cx.observe(&self.scope.agent_skills, |_, _, cx| cx.notify()),
         ]);
     }
 
@@ -231,8 +221,8 @@ impl AgentLibrary {
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self._agents = cx.observe(&scope.agents, |_, _, cx| cx.notify());
         self.reads = Reads::new(&self.services, scope.project.clone(), cx);
-        self.observe_reads(cx);
         self.scope = scope;
+        self.observe_reads(cx);
         self.select(None, cx);
     }
 

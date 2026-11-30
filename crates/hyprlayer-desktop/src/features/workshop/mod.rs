@@ -17,7 +17,7 @@ use gpui::{
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::runtime::projects::ProjectView;
-use hyprlayer_core::skills::SkillFile;
+use hyprlayer_core::skills::{AgentSkill, SkillFile};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -77,6 +77,7 @@ impl Section {
 
 pub type AgentFiles = Entity<Query<Option<String>, Vec<AgentFile>>>;
 pub type SkillFiles = Entity<Query<Option<String>, Vec<SkillFile>>>;
+pub type AgentSkills = Entity<Query<Option<String>, Vec<AgentSkill>>>;
 
 /// One scope's file lists, shared by the rail's counts and the sections that list them. No
 /// runtime event names a change to them, so whatever writes one invalidates it.
@@ -86,6 +87,8 @@ pub struct Scope {
     pub project: Option<String>,
     pub agents: AgentFiles,
     pub skills: SkillFiles,
+    /// The agent editor's skill picker, which a skill write makes stale as it does `skills`.
+    pub agent_skills: AgentSkills,
     /// The page's toast; it outlives a scope change.
     pub toast: Entity<Toast>,
 }
@@ -113,10 +116,17 @@ impl Scope {
             ),
             cx,
         );
+        let agent_skills = services.query(
+            project.clone(),
+            &[],
+            fetch(|c: Arc<RpcClient>, p: Option<String>| async move { c.agent_skills(p).await }),
+            cx,
+        );
         Self {
             project,
             agents,
             skills,
+            agent_skills,
             toast,
         }
     }

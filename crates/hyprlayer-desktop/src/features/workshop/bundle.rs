@@ -180,6 +180,7 @@ impl BundleFooter {
         self.status.update(cx, |q, cx| q.invalidate(cx));
         self.scope.agents.update(cx, |q, cx| q.invalidate(cx));
         self.scope.skills.update(cx, |q, cx| q.invalidate(cx));
+        self.scope.agent_skills.update(cx, |q, cx| q.invalidate(cx));
     }
 
     /// `startUpdate`: latched while one runs, whichever section is showing.

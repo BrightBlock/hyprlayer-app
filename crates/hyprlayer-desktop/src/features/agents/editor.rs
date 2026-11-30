@@ -1032,8 +1032,8 @@ impl AgentLibrary {
         );
 
         let skills = self
-            .reads
-            .skills
+            .scope
+            .agent_skills
             .read(cx)
             .last()
             .cloned()

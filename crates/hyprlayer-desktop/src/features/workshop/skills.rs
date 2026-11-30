@@ -43,7 +43,7 @@ use super::chrome::{
     nav_group_label, Btn, Card, Tone,
 };
 use super::toast::Toast;
-use super::{Scope, SkillFiles, WorkshopRequest};
+use super::{AgentSkills, Scope, SkillFiles, WorkshopRequest};
 use crate::error::UiError;
 use crate::features::agents::{is_system, AgentTab};
 use crate::query::{fetch, Query};
@@ -486,6 +486,7 @@ pub struct Written;
 #[derive(Clone)]
 pub struct Refresh {
     pub skills: SkillFiles,
+    pub agent_skills: AgentSkills,
     pub locks: Locks,
     pub written: Entity<Written>,
     pub toast: Entity<Toast>,
@@ -494,6 +495,7 @@ pub struct Refresh {
 impl Refresh {
     pub fn after_write(&self, cx: &mut App) {
         self.skills.update(cx, |q, cx| q.invalidate(cx));
+        self.agent_skills.update(cx, |q, cx| q.invalidate(cx));
         self.locks.update(cx, |q, cx| q.invalidate(cx));
         self.written.update(cx, |_, cx| cx.notify());
     }
@@ -615,6 +617,7 @@ impl SkillLibrary {
         let written = cx.new(|_| Written);
         let refresh = Refresh {
             skills: scope.skills.clone(),
+            agent_skills: scope.agent_skills.clone(),
             locks: locks.clone(),
             written: written.clone(),
             toast: scope.toast.clone(),
@@ -664,6 +667,7 @@ impl SkillLibrary {
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.locks = read_locks(&self.services, scope.project.clone(), cx);
         self.refresh.skills = scope.skills.clone();
+        self.refresh.agent_skills = scope.agent_skills.clone();
         self.refresh.locks = self.locks.clone();
         self.place = place(&self.services, scope.project.clone(), cx);
         self._subscriptions.truncate(2);
