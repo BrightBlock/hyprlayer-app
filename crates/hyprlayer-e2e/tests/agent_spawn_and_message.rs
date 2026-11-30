@@ -4,7 +4,7 @@
 //!
 //! Every agent is `goal_stub`'s claude stand-in, driven through `hyprlayer-server mcp` under its
 //! own launch env; nothing here covers the real binary.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use hyprlayer_e2e::agent_stub::{
     agent_env, env_var, set_level, tool_failed, tool_text, update_settings, McpDriver,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{clear, control, control_for, GOAL_CLAUDE};
+use hyprlayer_e2e::goal_stub::{self, clear, control, control_for};
 use hyprlayer_e2e::{
     events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
 };
@@ -37,7 +37,7 @@ const WATCH_ARMS: Duration = Duration::from_secs(1);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_spawn_and_message() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let other_repo = sandbox.fixture_repo("other", &[("README.md", "# other\n")]);
     let mut j = Journey::new("agent_spawn_and_message", &sandbox);
