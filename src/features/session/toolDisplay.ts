@@ -2,6 +2,7 @@
 import type { Harness } from "@/lib/bindings";
 import type { DocType } from "@/lib/domain/docs";
 import { diffStrings, type PatchLine } from "@/lib/diff";
+import { basename, toForwardSlashes } from "@/lib/path";
 
 import type { TranscriptItem } from "./transcript";
 import type { WrittenDocs } from "./writtenDocs";
@@ -436,7 +437,8 @@ export function prettyToolInput(input: string): string {
   }
 }
 
-export function docKindForPath(path: string): DocType | null {
+export function docKindForPath(osPath: string): DocType | null {
+  const path = toForwardSlashes(osPath);
   if (!path.endsWith(".md")) return null;
   if (path.includes("/research/")) return "research";
   if (path.includes("/plans/") || path.includes("/plan/")) return "plan";
@@ -623,7 +625,7 @@ export function detectHandoffDoc(
 }
 
 export function docTitle(path: string): string {
-  const file = path.split("/").pop() ?? path;
+  const file = basename(path);
   return (
     file
       .replace(/\.md$/i, "")

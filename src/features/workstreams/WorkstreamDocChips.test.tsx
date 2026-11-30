@@ -29,6 +29,7 @@ describe("chipLabel", () => {
     expect(chipLabel("/x/2026-06-12-auth-research.md")).toBe("auth-research");
     expect(chipLabel("/x/AUTH-12-notes.md")).toBe("AUTH-12-notes");
     expect(chipLabel("/x/2026-06-12.md")).toBe("2026-06-12");
+    expect(chipLabel("C:\\x\\2026-06-12-auth-research.md")).toBe("auth-research");
   });
 });
 
