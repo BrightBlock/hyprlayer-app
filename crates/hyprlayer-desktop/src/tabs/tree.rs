@@ -175,6 +175,10 @@ pub struct WsTabs {
     pub focused: u32,
     /// Newest first; `tab.reopen` takes the front.
     pub archived: Vec<Archived>,
+    /// Sessions and PTYs whose tab was closed here, which a later seed leaves closed, as Tauri's
+    /// never-reseeded tab state does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed: Vec<String>,
 }
 
 impl Default for WsTabs {
@@ -190,6 +194,7 @@ impl Default for WsTabs {
             active: BTreeMap::from([(1, 1)]),
             focused: 1,
             archived: Vec::new(),
+            dismissed: Vec::new(),
         }
     }
 }

@@ -140,6 +140,20 @@
           }
         }
       ]
+    },
+    {
+      "step": "a closed adopted tab stays closed after a relaunch",
+      "guards": [
+        {
+          "guard": "the workstream opens without the session its closed tab held, which still runs",
+          "ok": true,
+          "evidence": {
+            "seeded": true,
+            "readopted": false,
+            "running": true
+          }
+        }
+      ]
     }
   ]
 }

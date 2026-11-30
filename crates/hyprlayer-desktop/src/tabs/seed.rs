@@ -9,7 +9,7 @@ use hyprlayer_core::settings::{AppSettings, MultiplexerSettings};
 use hyprlayer_models::PtyAgent;
 use hyprlayer_proto::WireError;
 
-use crate::features::terminal::{agent_tab, attached_tab};
+use crate::features::terminal::{agent_tab, attached_tab, TERMINAL};
 use crate::navigation::Navigation;
 use crate::tabs::tree::{TabSpec, WsTabs, SESSION};
 
@@ -23,6 +23,16 @@ struct Running {
     settings: AppSettings,
     sessions: Vec<ActiveSession>,
     ptys: Vec<PtyAgent>,
+}
+
+/// The session or PTY a tab shows.
+pub fn running(spec: &TabSpec) -> Option<&str> {
+    let key = spec.key.as_deref()?;
+    match spec.kind.as_str() {
+        SESSION => Some(key),
+        TERMINAL => key.split_once('@').map(|(_, terminal)| terminal),
+        _ => None,
+    }
 }
 
 /// Nothing but the default tab, never opened on anything.
@@ -52,9 +62,16 @@ pub fn agent(engine: Option<&str>, title: String) -> TabSpec {
 
 /// Live sessions newest first, then PTY agents; with none, the multiplexer's action engine, except
 /// in a workstream an agent created, whose creator starts its first agent (`blankTabState`).
-fn first_tabs(running: Running, workstream: &str, child: bool) -> Vec<TabSpec> {
+fn first_tabs(
+    running: Running,
+    workstream: &str,
+    child: bool,
+    dismissed: &[String],
+) -> Vec<TabSpec> {
+    let open = |id: &String| !dismissed.contains(id);
     let mut sessions: Vec<_> = (running.sessions.into_iter())
         .filter(|a| a.workstream.id == workstream && a.session.archived_at.is_none())
+        .filter(|a| open(&a.session.id))
         .map(|a| a.session)
         .collect();
     sessions.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
@@ -66,10 +83,16 @@ fn first_tabs(running: Running, workstream: &str, child: bool) -> Vec<TabSpec> {
             title: s.title.unwrap_or_else(|| "Agent".into()),
             adopted: true,
         })
-        .chain(running.ptys.into_iter().map(|p| {
-            let title = p.title.unwrap_or(p.engine_id);
-            attached_tab(&p.terminal_id, title)
-        }))
+        .chain(
+            running
+                .ptys
+                .into_iter()
+                .filter(|p| open(&p.terminal_id))
+                .map(|p| {
+                    let title = p.title.unwrap_or(p.engine_id);
+                    attached_tab(&p.terminal_id, title)
+                }),
+        )
         .collect();
     if !adopted.is_empty() || child {
         return adopted;
@@ -141,11 +164,21 @@ impl Navigation {
         let child = self
             .workstream(workstream, cx)
             .is_some_and(|w| w.item.parent_workstream_id.is_some());
-        let specs = first_tabs(running, workstream, child);
-        let Some((first, rest)) = specs.split_first() else {
-            return;
-        };
+        let live: Vec<&str> = (running.sessions.iter())
+            .map(|a| a.session.id.as_str())
+            .chain(running.ptys.iter().map(|p| p.terminal_id.as_str()))
+            .collect();
+        // Only what still runs can be adopted again, so the rest is forgotten.
+        let dismissed: Vec<String> = (self.tabs(workstream).dismissed.iter())
+            .filter(|id| live.contains(&id.as_str()))
+            .cloned()
+            .collect();
+        let specs = first_tabs(running, workstream, child, &dismissed);
         let tabs = self.tabs(workstream);
+        tabs.dismissed = dismissed;
+        let Some((first, rest)) = specs.split_first() else {
+            return self.save();
+        };
         let id = tabs.tabs[0].id;
         tabs.tabs[0].spec = first.clone();
         rest.iter().for_each(|spec| {

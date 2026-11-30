@@ -419,6 +419,9 @@ impl Navigation {
     }
 
     fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
+        if let Some(running) = seed::running(&tab.spec) {
+            self.tabs(workstream).dismissed.push(running.to_string());
+        }
         let archived = self
             .state
             .tabs
