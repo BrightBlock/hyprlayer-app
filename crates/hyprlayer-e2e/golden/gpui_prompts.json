@@ -31,11 +31,12 @@
       "step": "typing a name and text saves them after the pause, and pin saves at once",
       "guards": [
         {
-          "guard": "the server has the name and the text the fields hold",
+          "guard": "the server has the name and the text the fields hold, and the preview fills the branch",
           "ok": true,
           "evidence": {
             "name": "Review module",
-            "body": "Review {{input:which module}} on {{branch}}"
+            "body": "Review {{input:which module}} on {{branch}}",
+            "preview": "Review ‹which module› on $BRANCH"
           }
         },
         {
@@ -221,13 +222,13 @@
                 "key": "builtin:commit",
                 "name": "Commit",
                 "chord": "mod+shift+enter",
-                "disabled": "Nothing to commit right now"
+                "disabled": "Commit isn't available yet"
               },
               {
                 "key": "builtin:ship",
                 "name": "Ship",
                 "chord": "mod+shift+p",
-                "disabled": "Nothing to ship right now"
+                "disabled": "Ship isn't available yet"
               },
               {
                 "key": "custom:$PROMPT",
@@ -242,6 +243,14 @@
                 "disabled": null
               }
             ]
+          }
+        },
+        {
+          "guard": "a route change that drops the open palette leaves the shell's chords working",
+          "ok": true,
+          "evidence": {
+            "left": true,
+            "reopened": true
           }
         },
         {
@@ -264,6 +273,19 @@
                 "disabled": null
               }
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "leaving the section mid-pause still saves the text",
+      "guards": [
+        {
+          "guard": "the name typed just before leaving reaches the server",
+          "ok": true,
+          "evidence": {
+            "typing": true,
+            "kept": true
           }
         }
       ]

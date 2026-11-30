@@ -115,7 +115,8 @@ fn gpui_prompts() {
         .handle()
         .block_on(create_workstream(&mut j, &client, &project, "Prompts"));
     let ws = text(&created, "/item/id");
-    j.alias(text(&created, "/item/branch"), "$BRANCH");
+    let branch = text(&created, "/item/branch");
+    j.alias(&branch, "$BRANCH");
     let out = sandbox.root.join("prompt-files");
     std::fs::create_dir_all(&out).expect("create the export dir");
     let mut shell = Shell::open(&io, &sandbox);
@@ -170,12 +171,19 @@ fn gpui_prompts() {
     shell.click("prompt-editor:body");
     shell.type_text(BODY);
     let (typed, _) = shell.wait(SETTLE, |d| library(d)["editor"]["body"] == BODY);
-    let (settled, _) = shell.wait(SETTLE, saved_all);
+    let preview = format!("Review ‹which module› on {branch}");
+    let (settled, d) = shell.wait(SETTLE, |d| {
+        saved_all(d) && library(d)["preview"]["text"] == preview.as_str()
+    });
     let s = custom(&settings(&io, &mut j, &client));
     j.guard(
-        "the server has the name and the text the fields hold",
+        "the server has the name and the text the fields hold, and the preview fills the branch",
         typed && settled && s.len() == 1 && s[0].name == "Review module" && s[0].body == BODY,
-        json!({ "name": s.first().map(|p| &p.name), "body": s.first().map(|p| &p.body) }),
+        json!({
+            "name": s.first().map(|p| &p.name),
+            "body": s.first().map(|p| &p.body),
+            "preview": library(&d)["preview"]["text"],
+        }),
     );
     let pinned = shell.click("prompt-editor:pin");
     let (shown, d) = shell.wait(SETTLE, |d| {
@@ -361,7 +369,7 @@ fn gpui_prompts() {
     shell.click("prompt-library:import");
     let (previewed, d) = shell.wait(SETTLE, |d| library(d)["share"]["import"].is_object());
     let preview = library(&d)["share"]["import"].clone();
-    shell.click("prompt-import:skip:Review module");
+    shell.click("prompt-import:skip:0");
     let (skipped, _) = shell.wait(SETTLE, |d| library(d)["share"]["import"]["willImport"] == 1);
     j.guard(
         "the preview names the file's source, flags the clash, and counts what Skip leaves",
@@ -453,6 +461,21 @@ fn gpui_prompts() {
     let managed = d["shell"]["overlay"]["rows"].clone();
     shell.key("escape");
     let (closed, _) = shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+    shell.chord("prompts.palette");
+    shell.wait(SETTLE, |d| painted(d, "prompts-palette:input"));
+    shell.chord("nav.dashboard");
+    let (left, _) = shell.wait(SETTLE, |d| {
+        page(d) == "home" && d["shell"]["overlay"].is_null()
+    });
+    shell.chord("prompts.palette");
+    let (reopened, _) = shell.wait(SETTLE, |d| d["shell"]["overlay"]["kind"] == "prompts");
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+    j.guard(
+        "a route change that drops the open palette leaves the shell's chords working",
+        left && reopened,
+        json!({ "left": left, "reopened": reopened }),
+    );
     j.guard(
         "text matches the workstream's project override, a name matches Manage, and Escape closes it",
         by_text
@@ -463,6 +486,33 @@ fn gpui_prompts() {
             && managed[0]["key"] == "manage"
             && closed,
         json!({ "carefully": by_override, "manage": managed }),
+    );
+
+    j.step("leaving the section mid-pause still saves the text");
+    shell.nav(|n, _, cx| n.open_workshop(Section::Prompts, None, cx));
+    shell.wait(SETTLE, |d| painted(d, &format!("prompt-row:{mine}")));
+    shell.click(&format!("prompt-row:{mine}"));
+    shell.wait(SETTLE, |d| library(d)["selected"] == json!(mine));
+    shell.click("prompt-editor:name");
+    shell.key(select_all());
+    shell.type_text("Review module v2");
+    let typing = library(&shell.dump())["pending"] == true;
+    shell.click("workshop-section:skills");
+    let (left, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["section"] == "skills");
+    let mut kept = false;
+    for _ in 0..100 {
+        kept = custom(&settings(&io, &mut j, &client))
+            .first()
+            .is_some_and(|p| p.name == "Review module v2");
+        if kept {
+            break;
+        }
+        shell.wait(Duration::from_millis(100), |_| false);
+    }
+    j.guard(
+        "the name typed just before leaving reaches the server",
+        typing && left && kept,
+        json!({ "typing": typing, "kept": kept }),
     );
 
     j.step(

@@ -207,6 +207,12 @@ fn gpui_prompt_run() {
 
     j.step("the prompt's own shortcut sends into the focused live session");
     let runs = prompts(&d)["runs"].clone();
+    // The run reads the desktop's session list, so the chord waits for it, not the server's.
+    let (live, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["sessions"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r["key"] == session.as_str()))
+    });
     shell.key(&keymap::keystroke("mod+alt+j", mac()));
     let (sent, d) = shell.wait(START, |d| {
         prompts(d)["last"]["outcome"] == "sent" && prompts(d)["last"]["title"] == "Status"
@@ -219,8 +225,9 @@ fn gpui_prompt_run() {
     let after = sessions_in(&io, &client, &ws);
     j.guard(
         "the session's next user message is the resolved text, and no second session starts",
-        sent && lines.get(1).map(String::as_str)
-            == Some(format!("Summarize the state of {branch}.").as_str())
+        live && sent
+            && lines.get(1).map(String::as_str)
+                == Some(format!("Summarize the state of {branch}.").as_str())
             && after.len() == 1
             && session_tabs(&d).len() == 1,
         json!({
