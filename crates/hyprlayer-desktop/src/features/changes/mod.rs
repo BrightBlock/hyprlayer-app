@@ -5,7 +5,7 @@
 mod commit;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -89,6 +89,28 @@ fn set_committing(ws: &str, state: Option<Committing>, cx: &mut App) {
         Some(state) => commits.insert(ws.to_string(), state),
         None => commits.remove(ws),
     };
+}
+
+/// The latest `watch_worktree` ask. One call runs at a time, so the last ask is the server's
+/// watch: overlapping calls can land in either order.
+#[derive(Clone, Default)]
+struct Watch(Arc<Mutex<Asked>>);
+
+#[derive(Default)]
+struct Asked {
+    next: Option<(Arc<RpcClient>, String)>,
+    running: bool,
+}
+
+impl Global for Watch {}
+
+impl Watch {
+    fn take(&self) -> Option<(Arc<RpcClient>, String)> {
+        let mut asked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = asked.next.take();
+        asked.running = next.is_some();
+        next
+    }
 }
 
 /// Any workstream's guard the sessions have been read past.
@@ -339,14 +361,23 @@ impl ChangesPanel {
     }
 
     /// The server keeps one watch per connection, and a new connection starts with none.
-    fn watch(&self, cx: &App) {
+    fn watch(&self, cx: &mut App) {
         let Some(client) = self.services.connection.read(cx).client() else {
             return;
         };
-        let ws = self.workstream.clone();
+        let watch = cx.default_global::<Watch>().clone();
+        {
+            let mut asked = watch.0.lock().unwrap_or_else(PoisonError::into_inner);
+            asked.next = Some((client, self.workstream.clone()));
+            if std::mem::replace(&mut asked.running, true) {
+                return;
+            }
+        }
         self.services.io.handle().spawn(async move {
-            if let Err(e) = client.watch_worktree(Some(ws)).await {
-                log::warn!("watch_worktree: {}: {}", e.code, e.message);
+            while let Some((client, ws)) = watch.take() {
+                if let Err(e) = client.watch_worktree(Some(ws)).await {
+                    log::warn!("watch_worktree: {}: {}", e.code, e.message);
+                }
             }
         });
     }
