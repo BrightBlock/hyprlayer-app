@@ -4,8 +4,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    font, px, App, Font, FontId, FontStyle, FontWeight, PlatformTextSystem, TestAppContext,
-    TestDispatcher, TextSystem,
+    font, px, App, Font, FontId, FontStyle, FontWeight, TestAppContext, TestDispatcher, TextSystem,
 };
 use gpui_component::Theme;
 use hyprlayer_desktop::shell;
@@ -64,7 +63,7 @@ fn gpui_fonts() {
     let mut journey = Journey::new("gpui_fonts", &sandbox);
     let manifest: Vec<Value> = serde_json::from_str(MANIFEST).expect("parse the font manifest");
     #[cfg(target_os = "macos")]
-    let platform: Arc<dyn PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
+    let platform: Arc<dyn gpui::PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
     #[cfg(not(target_os = "macos"))]
     let platform = gpui_platform::current_platform(true).text_system();
     let cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform);
