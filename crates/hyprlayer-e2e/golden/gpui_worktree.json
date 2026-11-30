@@ -90,6 +90,19 @@
       ]
     },
     {
+      "step": "a side past 2 MiB or with a NUL opens a diff tab that says so and builds no diff",
+      "guards": [
+        {
+          "guard": "\"File too large to diff\" past 2 MiB and \"Binary file\" for a NUL in the first 8000 bytes, with no diff view",
+          "ok": true,
+          "evidence": {
+            "large": true,
+            "binary": true
+          }
+        }
+      ]
+    },
+    {
       "step": "a file tab saves with the chord, and an outside write meets a conflict",
       "guards": [
         {
@@ -162,17 +175,26 @@
       ]
     },
     {
-      "step": "ws.commit starts a commit-stage session with the commit prompt, then reuses it",
+      "step": "ws.commit starts one commit-stage session, through a press during the start and a sidebar rebuilt for another workstream",
       "guards": [
         {
           "guard": "the chord opens a Commit tab on a commit-stage session the server started",
           "ok": true,
           "evidence": {
-            "stage": "commit"
+            "commit_sessions": 1
           }
         },
         {
-          "guard": "with a stub agent (unix), a press during the start starts nothing more, its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
+          "guard": "the guard holds at a second press during the start and across the rebuilt sidebar, and the server made one commit-stage session",
+          "ok": true,
+          "evidence": {
+            "at_press": "starting",
+            "rebuilt": "starting",
+            "commit_sessions": 1
+          }
+        },
+        {
+          "guard": "with a stub agent (unix), its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
           "ok": true,
           "evidence": {}
         }

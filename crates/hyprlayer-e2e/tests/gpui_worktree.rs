@@ -1,10 +1,12 @@
 //! `worktree_files` through the GPUI changes sidebar: an outside edit listed, stage and unstage
 //! by clicks, discard behind its confirm, a diff tab painting what an independent diff of the
-//! server's sides gives in both modes, a file tab's save and conflict, a commit's file diff, the
-//! sidebar chord, and `ws.commit` starting a commit session. Needs `--features gpui`.
+//! server's sides gives in both modes and refusing a large or binary file, a file tab's save and
+//! conflict, a commit's file diff, the sidebar chord, and `ws.commit` starting one commit session
+//! however often it is pressed. Needs `--features gpui`.
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use gpui::{
@@ -333,6 +335,35 @@ fn gpui_worktree() {
         json!({ "rows": view_of(&d, "diff")["view"]["rows"] }),
     );
 
+    j.step("a side past 2 MiB or with a NUL opens a diff tab that says so and builds no diff");
+    let big = worktree.join("src").join("big.txt");
+    let blob = worktree.join("src").join("blob.bin");
+    std::fs::write(&big, "x".repeat(2 * 1024 * 1024 + 1)).expect("write a large file");
+    std::fs::write(&blob, b"GPUI\0BLOB\n").expect("write a binary file");
+    let mut refused = |path: &str, shown: &str| {
+        let row = format!("change:u:{path}");
+        shell.wait(SETTLE, |d| painted(d, &row));
+        shell.click(&row);
+        let key = format!("working:{path}");
+        let (opened, d) = shell.wait(SETTLE, |d| {
+            let tab = view_of(d, "diff");
+            tab["key"] == json!(key) && tab["shown"] == json!(shown)
+        });
+        opened && view_of(&d, "diff")["view"].is_null()
+    };
+    let large = refused("src/big.txt", "tooLarge");
+    let binary = refused("src/blob.bin", "binary");
+    j.guard(
+        "\"File too large to diff\" past 2 MiB and \"Binary file\" for a NUL in the first 8000 bytes, with no diff view",
+        large && binary,
+        json!({ "large": large, "binary": binary }),
+    );
+    std::fs::remove_file(&big).expect("remove the large file");
+    std::fs::remove_file(&blob).expect("remove the binary file");
+    shell.wait(SETTLE, |d| {
+        listed(d, "unstaged") == ["modified:src/edit.rs"]
+    });
+
     j.step("a file tab saves with the chord, and an outside write meets a conflict");
     shell.click("changes-pane:files");
     shell.wait(SETTLE, |d| painted(d, "files-dir:src"));
@@ -447,7 +478,14 @@ fn gpui_worktree() {
         json!({}),
     );
 
-    commit_step(&mut j, &io, &mut shell, &client, &sandbox, &ws, &worktree);
+    let other = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Other work"));
+    let other = text(&other, "/item/id");
+    shell.wait(SETTLE, |d| painted(d, &format!("workstreams:{other}")));
+    commit_step(
+        &mut j, &io, &mut shell, &client, &sandbox, &ws, &other, &worktree,
+    );
     folder_step(&mut j, &io, &mut shell, &client, &sandbox);
 
     shell.quit();
@@ -455,6 +493,7 @@ fn gpui_worktree() {
     j.finish();
 }
 
+#[allow(clippy::too_many_arguments)] // the scenario's handles, as the other steps take them
 fn commit_step(
     j: &mut Journey,
     io: &Io,
@@ -462,29 +501,56 @@ fn commit_step(
     client: &RpcClient,
     sandbox: &Sandbox,
     ws: &str,
+    other: &str,
     worktree: &Path,
 ) {
     use hyprlayer_core::Stage;
 
-    j.step("ws.commit starts a commit-stage session with the commit prompt, then reuses it");
+    j.step("ws.commit starts one commit-stage session, through a press during the start and a sidebar rebuilt for another workstream");
     std::fs::write(worktree.join("README.md"), "# demo\n\nMore.\n").expect("edit the readme");
     shell.click("changes-pane:changes");
     shell.wait(SETTLE, |d| painted(d, "changes-commit"));
+    // Held replies keep the start in flight while the press and the switches below land.
+    shell.proxy.stalled.store(true, Relaxed);
     let (_, handled) = shell.chord("ws.commit");
+    let at_press = changes(&shell.dump())["committing"].clone();
+    let (_, early) = shell.chord("ws.commit");
+    shell.click(&format!("workstreams:{other}"));
+    let (away, _) = shell.wait(SETTLE, |d| changes(d)["workstream"] == json!(other));
+    shell.click(&format!("workstreams:{ws}"));
+    let (back, d) = shell.wait(SETTLE, |d| changes(d)["workstream"] == json!(ws));
+    let rebuilt = changes(&d)["committing"].clone();
+    shell.proxy.stalled.store(false, Relaxed);
     let (opened, d) = shell.wait(SETTLE, |d| {
         active(d).0 == "session" && active(d).1 == "Commit"
     });
     let key = commit_tabs(&d).first().cloned().unwrap_or_default();
     j.alias(&key, "$COMMIT_SESSION");
+    let (released, _) = shell.wait(SETTLE, |d| changes(d)["committing"].is_null());
     let sessions = io
         .handle()
         .block_on(client.list_sessions(ws.to_string()))
         .expect("list_sessions");
-    let session = sessions.iter().find(|s| s.id == key);
+    // On windows the launch fails with no harness, but the start still made its row.
+    let commits: Vec<_> = sessions
+        .iter()
+        .filter(|s| s.stage == Stage::Commit)
+        .collect();
+    j.note("early_press", json!(early));
     j.guard(
         "the chord opens a Commit tab on a commit-stage session the server started",
-        handled && opened && session.is_some_and(|s| s.stage == Stage::Commit),
-        json!({ "stage": session.map(|s| s.stage.as_str()) }),
+        handled && opened && commits.iter().any(|s| s.id == key),
+        json!({ "commit_sessions": commits.len() }),
+    );
+    j.guard(
+        "the guard holds at a second press during the start and across the rebuilt sidebar, and the server made one commit-stage session",
+        at_press == json!("starting")
+            && away
+            && back
+            && rebuilt == json!("starting")
+            && released
+            && commits.len() == 1,
+        json!({ "at_press": at_press, "rebuilt": rebuilt, "commit_sessions": commits.len() }),
     );
     #[cfg(unix)]
     let reached = reuse(j, io, shell, client, sandbox, ws, &key);
@@ -494,7 +560,7 @@ fn commit_step(
         true
     };
     j.guard(
-        "with a stub agent (unix), a press during the start starts nothing more, its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
+        "with a stub agent (unix), its first turn is the stage's commit prompt, and a later press sends it again in the same tab",
         reached,
         json!({}),
     );
@@ -533,11 +599,6 @@ fn reuse(
             .filter(|s| s.stage == Stage::Commit)
             .count()
     };
-    // Pressed before the new session can be in the active list.
-    let (_, early) = shell.chord("ws.commit");
-    let (released, _) = shell.wait(SETTLE, |d| changes(d)["committing"] == json!(false));
-    let single = commits() == 1;
-    j.note("early_press", json!(early));
     let view = io
         .handle()
         .block_on(client.list_all_workstreams())
@@ -571,18 +632,10 @@ fn reuse(
     let resent = io.handle().block_on(hyprlayer_e2e::eventually(SETTLE, || {
         read(&log).matches(&escaped).count() > before
     }));
-    let (settled, _) = shell.wait(SETTLE, |d| changes(d)["committing"] == json!(false));
+    let (settled, _) = shell.wait(SETTLE, |d| changes(d)["committing"].is_null());
     let tabs = commit_tabs(&shell.dump());
     j.note("commit_tabs", json!(tabs.len()));
-    released
-        && single
-        && delivered
-        && live
-        && again
-        && resent
-        && settled
-        && tabs == [key]
-        && commits() == 1
+    delivered && live && again && resent && settled && tabs == [key] && commits() == 1
 }
 
 fn folder_step(j: &mut Journey, io: &Io, shell: &mut Shell, client: &RpcClient, sandbox: &Sandbox) {
