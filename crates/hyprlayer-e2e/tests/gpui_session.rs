@@ -1448,6 +1448,38 @@ fn gpui_session() {
         json!({ "typed": typed, "handled": handled, "state": stopped.dump["session"]["state"] }),
     );
     compare(&mut j, "tab.stop", &stopped);
+    j.step("chords still land after the route leaves the tab, and after a click in its transcript");
+    let left = run.chord("nav.dashboard") && run.dump()["shell"]["route"]["page"] == "home";
+    let back = run.chord("nav.back");
+    let shown = run.dump()["session"]["id"] == s5.as_str();
+    let tools = |d: &Value| {
+        d["session"]["kinds"]
+            .as_array()
+            .map_or(0, |k| k.iter().filter(|k| *k == "tool").count())
+    };
+    let before = tools(&run.dump());
+    let sent = run.compose("E2E_STOP again");
+    let (running, dump) = run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true && tools(d) == before + 1
+    });
+    let row = dump["session"]["rows"][0]["id"]
+        .as_str()
+        .unwrap_or_default();
+    let clicked = run.press(&format!("row:{row}"));
+    let handled = run.chord("session.stop");
+    let refocused = run.settle(&s5, at_rest);
+    j.guard(
+        "nav.back's chord is handled after the tab was hidden, and session.stop's after the click",
+        left && back
+            && shown
+            && sent
+            && running
+            && clicked
+            && handled
+            && turn_ended(&run.log(&s5), "E2E_STOP again"),
+        json!({ "back": back, "handled": handled }),
+    );
+    compare(&mut j, "tab.refocus", &refocused);
 
     // auth_required
     restage(&claude, claude_stubs::AUTH_REQUIRED);

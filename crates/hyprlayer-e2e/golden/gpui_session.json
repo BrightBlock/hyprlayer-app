@@ -970,6 +970,77 @@
       ]
     },
     {
+      "step": "chords still land after the route leaves the tab, and after a click in its transcript",
+      "guards": [
+        {
+          "guard": "nav.back's chord is handled after the tab was hidden, and session.stop's after the click",
+          "ok": true,
+          "evidence": {
+            "back": true,
+            "handled": true
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "an expired login's reply shows the sign-in card",
       "guards": [
         {
