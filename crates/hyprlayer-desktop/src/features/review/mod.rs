@@ -11,7 +11,7 @@ use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyView, App, AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{AnyView, App, AppContext as _, Context, Entity, EntityId, Subscription, Window};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
@@ -93,6 +93,8 @@ struct Pane {
     diff: Option<Entity<DiffView>>,
     /// One stable view per (side, line) with blocks: the diff remeasures a row whose view changes.
     slots: BTreeMap<(Side, u32), Entity<Slot>>,
+    /// The diff that last took the slots as blocks; a new one starts with none.
+    blocked: Option<EntityId>,
 }
 
 fn same_sides(a: &ReviewFileSides, b: &ReviewFileSides) -> bool {
@@ -361,6 +363,7 @@ impl ReviewTab {
                 sides: None,
                 diff: None,
                 slots: BTreeMap::new(),
+                blocked: None,
             });
         }
         let pane = self.pane.as_mut().expect("set above");
@@ -463,13 +466,7 @@ impl ReviewTab {
                     .iter()
                     .filter(|n| n.path == pane.path)
                     .collect();
-                let lines = pane.diff.as_ref().map(|d| {
-                    let diff = d.read(cx).diff();
-                    [
-                        diff.line_count(Side::Original),
-                        diff.line_count(Side::Modified),
-                    ]
-                });
+                // A file the list or its read calls binary keeps its last diff, unshown.
                 let no_diff = pane
                     .sides
                     .as_ref()
@@ -479,6 +476,13 @@ impl ReviewTab {
                         .files
                         .iter()
                         .any(|f| f.path == pane.path && f.binary);
+                let lines = pane.diff.as_ref().filter(|_| !no_diff).map(|d| {
+                    let diff = d.read(cx).diff();
+                    [
+                        diff.line_count(Side::Original),
+                        diff.line_count(Side::Modified),
+                    ]
+                });
                 let composer = self.composers.keys().find_map(|c| match c {
                     Compose::Line { path, side, line } if *path == pane.path => {
                         Some((*side, *line, c.clone()))
@@ -499,7 +503,8 @@ impl ReviewTab {
         if let Some(pane) = self.pane.as_mut() {
             let wanted: Vec<(Side, u32)> = self.placed.slots.keys().copied().collect();
             let before: Vec<(Side, u32)> = pane.slots.keys().copied().collect();
-            if wanted != before {
+            let fresh = pane.diff.as_ref().map(|d| d.entity_id()) != pane.blocked;
+            if wanted != before || fresh {
                 pane.slots.retain(|k, _| wanted.contains(k));
                 for key in &wanted {
                     pane.slots.entry(*key).or_insert_with(|| {
@@ -515,6 +520,7 @@ impl ReviewTab {
                         .collect();
                     diff.update(cx, |d, cx| d.set_blocks(blocks, cx));
                 }
+                pane.blocked = pane.diff.as_ref().map(|d| d.entity_id());
             }
             for slot in pane.slots.values() {
                 slot.update(cx, |_, cx| cx.notify());
