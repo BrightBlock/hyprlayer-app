@@ -119,6 +119,25 @@
       "guards": [
         {
           "evidence": {
+            "allowedTools": [
+              "Read",
+              "Glob",
+              "Grep",
+              "Task",
+              "Agent",
+              "TodoWrite",
+              "WebFetch",
+              "WebSearch",
+              "Bash(git log:*)",
+              "Bash(git diff:*)",
+              "Bash(git show:*)",
+              "Bash(git status:*)",
+              "Bash(git blame:*)",
+              "Bash(rg:*)",
+              "Bash(hyprlayer:*)",
+              "Write",
+              "Edit"
+            ],
             "disallowedTools": [
               "Bash(git push:*)",
               "EnterPlanMode"
@@ -129,7 +148,7 @@
             ],
             "spawn": "ok"
           },
-          "guard": "its claude opens on /create_plan in auto under plan's deny list",
+          "guard": "its claude opens on /create_plan in auto under plan's allow and deny lists",
           "ok": true
         }
       ],
@@ -139,6 +158,25 @@
       "guards": [
         {
           "evidence": {
+            "allowedTools": [
+              "Read",
+              "Glob",
+              "Grep",
+              "Task",
+              "Agent",
+              "TodoWrite",
+              "WebFetch",
+              "WebSearch",
+              "Bash(git log:*)",
+              "Bash(git diff:*)",
+              "Bash(git show:*)",
+              "Bash(git status:*)",
+              "Bash(git blame:*)",
+              "Bash(rg:*)",
+              "Bash(hyprlayer:*)",
+              "Write",
+              "Edit"
+            ],
             "disallowedTools": [
               "Bash(git push:*)",
               "EnterPlanMode"
@@ -149,7 +187,7 @@
             ],
             "spawn": "ok"
           },
-          "guard": "its claude-code opens on /create_plan in auto under plan's deny list",
+          "guard": "its claude-code opens on /create_plan in auto under plan's allow and deny lists",
           "ok": true
         },
         {
@@ -180,6 +218,25 @@
           "evidence": {
             "acceptEdits": "agent_control_denied: agent control refused this: a child cannot run in accept-edits mode, above this agent's own default",
             "engine": {
+              "allowedTools": [
+                "Read",
+                "Glob",
+                "Grep",
+                "Task",
+                "Agent",
+                "TodoWrite",
+                "WebFetch",
+                "WebSearch",
+                "Bash(git log:*)",
+                "Bash(git diff:*)",
+                "Bash(git show:*)",
+                "Bash(git status:*)",
+                "Bash(git blame:*)",
+                "Bash(rg:*)",
+                "Bash(hyprlayer:*)",
+                "Write",
+                "Edit"
+              ],
               "disallowedTools": [
                 "Bash(git push:*)",
                 "EnterPlanMode"
