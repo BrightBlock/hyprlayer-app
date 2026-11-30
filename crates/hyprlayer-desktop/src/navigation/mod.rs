@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, Window,
+    Subscription, Task, WeakEntity, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
@@ -102,6 +102,17 @@ pub struct Toast {
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 
+/// What a tab kind's view reaches the server and the shell through: `TabKind::open` runs while
+/// `Navigation` renders, so it can't read it.
+#[derive(Clone)]
+pub struct Services {
+    pub nav: WeakEntity<Navigation>,
+    pub connection: Entity<Connection>,
+    pub io: Io,
+}
+
+impl Global for Services {}
+
 pub struct Navigation {
     pub connection: Entity<Connection>,
     pub io: Io,
@@ -190,6 +201,12 @@ impl Navigation {
                 }
             }),
         ];
+        let nav = cx.weak_entity();
+        cx.set_global(Services {
+            nav,
+            connection: connection.clone(),
+            io: io.clone(),
+        });
         Self {
             connection,
             io,

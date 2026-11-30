@@ -21,6 +21,24 @@ pub enum BoardView {
     Table,
 }
 
+/// `useDiffMode`'s choice, shared by every diff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffMode {
+    #[default]
+    Unified,
+    Split,
+}
+
+impl From<DiffMode> for hyprlayer_ui::diff::Mode {
+    fn from(mode: DiffMode) -> Self {
+        match mode {
+            DiffMode::Unified => Self::Unified,
+            DiffMode::Split => Self::Split,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HostState {
@@ -32,6 +50,9 @@ pub struct HostState {
     pub pins_collapsed: bool,
     pub board_view: BoardView,
     pub lead_panel_hidden: bool,
+    pub diff_mode: DiffMode,
+    /// Tauri's `diffHidden`: the workstream page's changes sidebar.
+    pub changes_hidden: bool,
     pub tabs: BTreeMap<String, WsTabs>,
 }
 
