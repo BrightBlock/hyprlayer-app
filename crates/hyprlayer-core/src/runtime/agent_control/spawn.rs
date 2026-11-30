@@ -38,6 +38,8 @@ const POLL: Duration = Duration::from_millis(250);
 /// old width's copy in scrollback. This is the size before any desktop has fitted one.
 pub(super) const SPAWN_COLS: u16 = 120;
 pub(super) const SPAWN_ROWS: u16 = 32;
+/// Answers to claude's folder-trust prompt before it is left to a person.
+const TRUST_TRIES: u32 = 3;
 /// A first prompt still waiting on its TUI counts as owed this long past each check.
 pub(super) const PROMPT_WAIT: Duration = Duration::from_secs(60);
 /// An unhooked TUI reports no ready state; this much quiet output stands in for one.
@@ -1419,7 +1421,7 @@ async fn first_prompt(
     agents: Arc<PtyAgents>,
     launch: PtySnapshot,
     text: String,
-    mut trust: Option<String>,
+    trust: Option<String>,
 ) -> bool {
     let terminal_id = launch.agent.terminal_id.clone();
     let send = || async {
@@ -1441,6 +1443,7 @@ async fn first_prompt(
         };
         let codex = launch.agent.engine_id == "codex";
         let mut reader = launch.session.subscribe();
+        let mut answers = 0;
         loop {
             let Some(now) = agents.snapshot(&terminal_id) else {
                 break None;
@@ -1465,7 +1468,9 @@ async fn first_prompt(
                 continue;
             }
             let rows = now.screen.as_ref().and_then(|screen| screen.rows());
-            if let (Some(folder), Some(screen), Some(rows)) = (&trust, &now.screen, &rows) {
+            // A prompt that comes back after an answer is answered again, up to `TRUST_TRIES`.
+            let folder = trust.as_deref().filter(|_| answers < TRUST_TRIES);
+            if let (Some(folder), Some(screen), Some(rows)) = (folder, &now.screen, &rows) {
                 if pty_controls::folder_trust(rows, folder) {
                     let _input = launch.input.lock().await;
                     match pty_controls::accept_folder_trust(screen, &launch.session).await {
@@ -1477,7 +1482,7 @@ async fn first_prompt(
                             "terminal {terminal_id}: claude's folder-trust prompt wasn't answered: {e}"
                         ),
                     }
-                    trust = None;
+                    answers += 1;
                     continue;
                 }
             }
