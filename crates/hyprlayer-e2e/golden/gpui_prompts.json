@@ -314,7 +314,7 @@
       "step": "leaving the section mid-pause still saves the text",
       "guards": [
         {
-          "guard": "the name typed just before leaving reaches the server",
+          "guard": "the name typed just before leaving reaches the server before its pause could end",
           "ok": true,
           "evidence": {
             "typing": true,
@@ -324,13 +324,21 @@
       ]
     },
     {
-      "step": "with the server gone, a save shows its error and the server keeps the prompt as it was",
+      "step": "with the server gone a save fails; a typed name saves once it's back, a pin doesn't",
       "guards": [
         {
-          "guard": "the error shows, and after a restart the prompt is still pinned with the same text",
+          "guard": "the name's save fails with its error, and the field keeps the name as unsaved",
           "ok": true,
           "evidence": {
             "error": "Not connected to the Hyprlayer server.",
+            "editor": "Review module offline"
+          }
+        },
+        {
+          "guard": "after a restart the name typed while down is on the server, and the pin is as it was",
+          "ok": true,
+          "evidence": {
+            "name": "Review module offline",
             "pinned": true
           }
         }

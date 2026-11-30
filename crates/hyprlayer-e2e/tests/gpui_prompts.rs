@@ -1,9 +1,9 @@
 //! The Workshop's prompt library against the real server: create, edit, pin, shortcut, a project
 //! override, export and import through the client's own file IO, delete, the palette's list, and
-//! a save with the server gone. Runs needing an agent are `gpui_prompt_run`. Needs `--features gpui`.
+//! saves with the server gone. Runs needing an agent are `gpui_prompt_run`. Needs `--features gpui`.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyprlayer_core::pipeline::COMMIT_PROMPT_DEFAULT;
 use hyprlayer_core::runtime::prompts::PromptExportResult;
@@ -515,26 +515,25 @@ fn gpui_prompts() {
     shell.type_text("Review module v2");
     let typing = library(&shell.dump())["pending"] == true;
     shell.click("workshop-section:skills");
-    let (left, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["section"] == "skills");
-    let mut kept = false;
-    for _ in 0..100 {
-        kept = custom(&settings(&io, &mut j, &client))
+    // From here GPUI's clock stands still, so the 600 ms debounce never fires: only leaving saves.
+    let left = shell.dump()["shell"]["route"]["section"] == "skills";
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let kept = loop {
+        let kept = custom(&settings(&io, &mut j, &client))
             .first()
             .is_some_and(|p| p.name == "Review module v2");
-        if kept {
-            break;
+        if kept || Instant::now() >= deadline {
+            break kept;
         }
-        shell.wait(Duration::from_millis(100), |_| false);
-    }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     j.guard(
-        "the name typed just before leaving reaches the server",
+        "the name typed just before leaving reaches the server before its pause could end",
         typing && left && kept,
         json!({ "typing": typing, "kept": kept }),
     );
 
-    j.step(
-        "with the server gone, a save shows its error and the server keeps the prompt as it was",
-    );
+    j.step("with the server gone a save fails; a typed name saves once it's back, a pin doesn't");
     shell.nav(|n, _, cx| n.open_workshop(Section::Prompts, None, cx));
     shell.wait(SETTLE, |d| painted(d, &format!("prompt-row:{mine}")));
     shell.click(&format!("prompt-row:{mine}"));
@@ -542,11 +541,23 @@ fn gpui_prompts() {
     let before = custom(&settings(&io, &mut j, &client));
     let killed = io.handle().block_on(server.kill());
     let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
-    shell.click("prompt-editor:pin");
+    shell.click("prompt-editor:name");
+    shell.key(select_all());
+    shell.type_text("Review module offline");
     let (failed, d) = shell.wait(SETTLE, |d| {
         library(d)["error"].is_string() && painted(d, "prompt-save-error")
     });
     let error = library(&d)["error"].clone();
+    let kept =
+        library(&d)["pending"] == true && library(&d)["editor"]["name"] == "Review module offline";
+    shell.click("prompt-editor:pin");
+    let (_, d) = shell.wait(SETTLE, |d| library(d)["saving"] == 0);
+    let unpinned = library(&d)["editor"]["pinned"] == json!(before[0].pinned);
+    j.guard(
+        "the name's save fails with its error, and the field keeps the name as unsaved",
+        killed && lost && failed && kept && unpinned,
+        json!({ "error": error, "editor": library(&d)["editor"]["name"] }),
+    );
     drop(server);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
@@ -554,18 +565,17 @@ fn gpui_prompts() {
     let (back, _) = shell.wait(Duration::from_secs(60), |d| {
         d["connection"]["state"] == "connected"
     });
+    let (saved, _) = shell.wait(SETTLE, saved_all);
     let after = custom(&settings(&io, &mut j, &client));
     j.guard(
-        "the error shows, and after a restart the prompt is still pinned with the same text",
-        killed
-            && lost
-            && failed
-            && back
+        "after a restart the name typed while down is on the server, and the pin is as it was",
+        back && saved
             && after.len() == 1
+            && after[0].name == "Review module offline"
             && after[0].pinned == before[0].pinned
             && after[0].pinned
             && after[0].body == before[0].body,
-        json!({ "error": error, "pinned": after.first().map(|p| p.pinned) }),
+        json!({ "name": after.first().map(|p| &p.name), "pinned": after.first().map(|p| p.pinned) }),
     );
 
     shell.quit();
