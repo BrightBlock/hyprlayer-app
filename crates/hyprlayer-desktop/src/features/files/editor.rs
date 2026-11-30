@@ -116,6 +116,8 @@ pub struct TextEditor {
     dirty: bool,
     saving: bool,
     reading: bool,
+    /// A change landed while a read was in flight, so it reads once more.
+    again: bool,
     just_saved: bool,
     flashes: u64,
     /// The last save's failure.
@@ -145,6 +147,7 @@ impl TextEditor {
             dirty: false,
             saving: false,
             reading: false,
+            again: false,
             just_saved: false,
             flashes: 0,
             error: None,
@@ -199,6 +202,7 @@ impl TextEditor {
 
     fn read(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading && then != Then::Reload {
+            self.again = true;
             return;
         }
         self.reading = true;
@@ -222,6 +226,9 @@ impl TextEditor {
                     (Err(e), Then::Reload) => this.error = Some(e),
                     (Err(_), Then::Adopt) => {}
                 }
+                if std::mem::take(&mut this.again) && this.base.is_some() {
+                    this.read(Then::Adopt, window, cx);
+                }
                 cx.notify();
             },
             window,
@@ -230,12 +237,10 @@ impl TextEditor {
     }
 
     fn open(&mut self, base: Base, window: &mut Window, cx: &mut Context<Self>) {
-        let kept = cx
-            .try_global::<Stash>()
-            .is_some_and(|s| s.0.contains_key(&base.id));
-        let restored = kept
-            .then(|| cx.default_global::<Stash>().0.remove(&base.id))
-            .flatten()
+        let restored = cx
+            .default_global::<Stash>()
+            .0
+            .remove(&base.id)
             .filter(|(edited_from, _)| *edited_from == base.text)
             .map(|(_, text)| text);
         let text = restored.as_deref().unwrap_or(&base.text);

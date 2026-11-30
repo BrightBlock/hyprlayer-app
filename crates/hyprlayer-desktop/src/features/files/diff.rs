@@ -102,6 +102,7 @@ pub struct DiffTab {
     view: Option<Entity<DiffView>>,
     error: Option<UiError>,
     reading: bool,
+    again: bool,
     _notices: Subscription,
 }
 
@@ -121,6 +122,7 @@ impl DiffTab {
             view: None,
             error: None,
             reading: false,
+            again: false,
             _notices: notices,
         };
         this.read(window, cx);
@@ -156,6 +158,7 @@ impl DiffTab {
             return;
         };
         if self.reading {
+            self.again = true;
             return;
         }
         self.reading = true;
@@ -170,11 +173,14 @@ impl DiffTab {
                     At::Staged => c.worktree_file_sides(ws, key.path, true).await,
                 }
             },
-            |this, result, _, cx| {
+            |this, result, window, cx| {
                 this.reading = false;
                 match result {
                     Ok(sides) => this.show(sides, cx),
                     Err(e) => this.error = Some(e),
+                }
+                if std::mem::take(&mut this.again) {
+                    this.read(window, cx);
                 }
                 cx.notify();
             },
