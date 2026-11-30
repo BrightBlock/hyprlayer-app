@@ -1,11 +1,11 @@
 //! Building a plan from the GPUI shell starts real work: Approve & build launches the implement
 //! session with the plan attached and only then marks it active, Approve & build until met starts
 //! a goal from a second plan, and the goal sheet's submit starts one and closes its tab. The
-//! harness is `goal_stub`'s claude stand-in, holding every turn. Needs `--features gpui`.
+//! harness is `goal_stub`'s claude stand-in, holding every goal turn. Needs `--features gpui`.
 #![cfg(unix)] // windows: its stub agent is a #!/bin/sh script
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::goal::{GoalSource, GoalStatus};
 use hyprlayer_core::Stage;
@@ -55,6 +55,20 @@ fn status(path: &Path) -> String {
     hyprlayer_desktop::features::plan::doc::parse(&content, "")
         .status
         .unwrap_or_default()
+}
+
+/// Polls `read` until it answers or `within` passes.
+fn poll<T>(within: Duration, mut read: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(found) = read() {
+            return Some(found);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The text of each user message the stub read from stdin, in order.
@@ -112,8 +126,6 @@ fn gpui_goal_start() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     sandbox.stage_tool("claude", GOAL_CLAUDE);
-    // Every turn waits for a release the scenario never writes, so its goals stay running.
-    control(&sandbox, "hold", "");
     let mut j = Journey::new("gpui_goal_start", &sandbox);
     let repo = sandbox.fixture_repo(
         "demo",
@@ -173,7 +185,10 @@ fn gpui_goal_start() {
             "inFirstWorkstream": started.map(|a| a.workstream.id == ws_a),
         }),
     );
-    let lines = user_lines(&sandbox, &session);
+    let lines = poll(START, || {
+        Some(user_lines(&sandbox, &session)).filter(|l| !l.is_empty())
+    })
+    .unwrap_or_default();
     j.guard(
         "its first turn names the plan",
         lines.first().is_some_and(|l| l.contains(&plan_a)),
@@ -187,6 +202,9 @@ fn gpui_goal_start() {
     );
 
     j.step("Approve & build until met starts a goal from the second plan");
+    // From here every turn waits for a release, so the goals stay running and only the
+    // released turn ends.
+    control(&sandbox, "hold", "");
     let (ready, _) = open_plan(&mut shell, &ws_b, "plan-chip:counter-b.md");
     shell.click("plan-build-mode:until");
     let (derived, _) = shell.wait(SETTLE, |d| {
@@ -237,6 +255,38 @@ fn gpui_goal_start() {
         json!({ "status": status(Path::new(&plan_b)), "goalAction": view(&d, "plan")["goalAction"] }),
     );
 
+    j.step("a finished iteration's command outcomes show on the plan's checks");
+    // One release lets the goal's held first iteration end; its second then holds.
+    let until_goal = goal.map(|g| g.id.clone()).unwrap_or_default();
+    control(&sandbox, "release", "");
+    let checked = poll(START, || {
+        let detail = io
+            .handle()
+            .block_on(client.get_goal(until_goal.clone()))
+            .ok()?;
+        detail
+            .iterations
+            .iter()
+            .any(|i| !i.results.is_empty())
+            .then_some(())
+    });
+    let outcome = |d: &Value, phase: usize, row: usize| {
+        view(d, "plan")["phases"][phase]["rows"][row]["outcome"].clone()
+    };
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        outcome(d, 0, 0) == "fail" && outcome(d, 1, 1) == "pass"
+    });
+    j.guard(
+        "the counter's command failed and the root's passed, beside their boxes; prose and manual checks show none",
+        checked.is_some() && shown && outcome(&d, 1, 0).is_null() && outcome(&d, 1, 2).is_null(),
+        json!({
+            "counter": outcome(&d, 0, 0),
+            "root": outcome(&d, 1, 1),
+            "prose": outcome(&d, 1, 0),
+            "manual": outcome(&d, 1, 2),
+        }),
+    );
+
     j.step("the goal sheet's submit starts a goal and closes its tab");
     let row = format!("workstreams:{ws_a}");
     shell.click(&row);
@@ -285,29 +335,33 @@ fn gpui_goal_start() {
     );
 
     j.step("the goals stop and the sessions end");
-    let quiet = io.handle().block_on(async {
-        let mut quiet = true;
+    let failures = io.handle().block_on(async {
+        let mut failures = Vec::new();
         for ws in [&ws_a, &ws_b] {
             for goal in client
                 .list_goals(Some(ws.clone()), true)
                 .await
                 .unwrap_or_default()
             {
-                quiet &= client.stop_goal(goal.id).await.is_ok();
+                if let Err(e) = client.stop_goal(goal.id).await {
+                    failures.push(format!("stop_goal: {}", e.code));
+                }
             }
         }
         for active in client.list_active_sessions().await.unwrap_or_default() {
             if active.workstream.id == ws_a || active.workstream.id == ws_b {
-                quiet &= client.kill_session(active.session.id).await.is_ok();
+                if let Err(e) = client.kill_session(active.session.id).await {
+                    failures.push(format!("kill_session: {}", e.code));
+                }
             }
         }
-        quiet
+        failures
     });
     clear(&sandbox, "hold");
     j.guard(
         "every goal stopped and every session ended",
-        quiet,
-        json!({}),
+        failures.is_empty(),
+        json!({ "failures": failures }),
     );
 
     shell.quit();

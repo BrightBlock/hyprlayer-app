@@ -56,6 +56,21 @@
       ]
     },
     {
+      "step": "a finished iteration's command outcomes show on the plan's checks",
+      "guards": [
+        {
+          "guard": "the counter's command failed and the root's passed, beside their boxes; prose and manual checks show none",
+          "ok": true,
+          "evidence": {
+            "counter": "fail",
+            "root": "pass",
+            "prose": null,
+            "manual": null
+          }
+        }
+      ]
+    },
+    {
       "step": "the goal sheet's submit starts a goal and closes its tab",
       "guards": [
         {
@@ -92,7 +107,9 @@
         {
           "guard": "every goal stopped and every session ended",
           "ok": true,
-          "evidence": {}
+          "evidence": {
+            "failures": []
+          }
         },
         {
           "guard": "the server shuts down cleanly",

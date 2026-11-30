@@ -42,12 +42,14 @@
                 "collapsed": false,
                 "rows": [
                   {
+                    "outcome": null,
                     "key": "P1.1",
                     "title": "Counter reaches 3: test \"$(cat counter.txt)\" -ge 3",
                     "state": "pending",
                     "check": "automated"
                   },
                   {
+                    "outcome": null,
                     "key": "P1.2",
                     "title": "The counter reads well",
                     "state": "pending",
@@ -62,18 +64,21 @@
                 "collapsed": false,
                 "rows": [
                   {
+                    "outcome": null,
                     "key": "P2.1",
                     "title": "Counter file exists",
                     "state": "pending",
                     "check": "automated"
                   },
                   {
+                    "outcome": null,
                     "key": "P2.2",
                     "title": "The root is a directory: test -d .",
                     "state": "pending",
                     "check": "automated"
                   },
                   {
+                    "outcome": null,
                     "key": "P2.3",
                     "title": "Nobody minds the file",
                     "state": "pending",
@@ -88,24 +93,28 @@
                 "collapsed": false,
                 "rows": [
                   {
+                    "outcome": null,
                     "key": "P3.1",
                     "title": "Marker is in the app dir: test -f marker.txt",
                     "state": "pending",
                     "check": "automated"
                   },
                   {
+                    "outcome": null,
                     "key": "P3.2",
                     "title": "The app is a directory: test -d .",
                     "state": "pending",
                     "check": "automated"
                   },
                   {
+                    "outcome": null,
                     "key": "P3.3",
                     "title": "The app sits in the repo (gh alone would pass):",
                     "state": "pending",
                     "check": "automated"
                   },
                   {
+                    "outcome": null,
                     "key": "P3.4",
                     "title": "The app dir looks right",
                     "state": "pending",
@@ -120,12 +129,14 @@
                 "collapsed": false,
                 "rows": [
                   {
+                    "outcome": null,
                     "key": "P4.1",
                     "title": "Marker still there: test -f marker.txt",
                     "state": "pending",
                     "check": "automated"
                   },
                   {
+                    "outcome": null,
                     "key": "P4.2",
                     "title": "A sample payload:",
                     "state": "pending",

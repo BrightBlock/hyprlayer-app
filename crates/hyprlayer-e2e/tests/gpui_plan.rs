@@ -282,7 +282,10 @@ fn gpui_plan() {
 
     j.step("Run phase until met opens the goal sheet, which validates and cancels");
     shell.click("plan-phase-goal:2");
-    let (sheet, d) = shell.wait(SETTLE, |d| view(d, "goal")["ready"] == true);
+    let (sheet, d) = shell.wait(SETTLE, |d| {
+        view(d, "goal")["ready"] == true
+            && view(d, "goal")["title"] == "Start a goal · Counter plan"
+    });
     let g = view(&d, "goal");
     let nav: Vec<Value> = g["nav"]
         .as_array()
