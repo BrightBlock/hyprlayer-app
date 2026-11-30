@@ -399,8 +399,9 @@ impl Desktop {
             div()
                 .id(id)
                 .relative()
-                .flex_1()
-                .min_w_0()
+                // Beside two 60% panes a basis-0 column shrinks to nothing.
+                .flex_none()
+                .w(px(220.0))
                 .flex()
                 .flex_col()
                 .border_r_1()
