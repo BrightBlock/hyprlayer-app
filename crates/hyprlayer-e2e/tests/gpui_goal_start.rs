@@ -28,6 +28,21 @@ fn tabs(dump: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// Each tab `keep` picks, as its `tab:<pane>:<id>` tracker id.
+fn tab_ids(dump: &Value, keep: impl Fn(&Value) -> bool) -> Vec<String> {
+    let panes = dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    panes
+        .flat_map(|p| {
+            let tabs = p["tabs"].as_array().into_iter().flatten();
+            tabs.filter(|t| keep(t))
+                .map(move |t| format!("tab:{}:{}", p["id"], t["id"]))
+        })
+        .collect()
+}
+
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
     tabs(dump)
         .into_iter()
@@ -431,7 +446,12 @@ fn gpui_goal_start() {
         }),
     );
 
-    j.step("Save on the workstream's only tab, an edit sheet, saves and leaves a fresh agent tab");
+    j.step("Save on an edit sheet beside only its goal's session tab saves and closes the sheet");
+    let until_session = io
+        .handle()
+        .block_on(client.get_goal(until_goal.clone()))
+        .map(|d| d.goal.session_id)
+        .unwrap_or_default();
     let row = format!("workstreams:{ws_b}");
     shell.click(&row);
     shell.wait(SETTLE, |d| painted(d, &format!("plan-chip:{plan_b}")));
@@ -445,8 +465,16 @@ fn gpui_goal_start() {
     let (sheet, _) = shell.wait(SETTLE, |d| {
         view(d, "goal")["mode"] == "edit" && view(d, "goal")["ready"] == true
     });
-    let pressed = shell.close_tabs_but("goal");
-    let (sole, _) = shell.wait(SETTLE, |d| tabs(d).len() == 1);
+    // Closing the goal's own session tab would end the session, and the goal with it.
+    let kept = |t: &Value| t["kind"] == "goal" || t["key"] == until_session.as_str();
+    let pressed = tab_ids(&shell.dump(), |t| !kept(t))
+        .iter()
+        .all(|tab| shell.click(tab) && shell.chord("tab.close").1);
+    let (pair, _) = shell.wait(SETTLE, |d| {
+        tabs(d).len() == 2 && tabs(d).into_iter().all(kept)
+    });
+    let sheet_tab = tab_ids(&shell.dump(), |t| t["kind"] == "goal");
+    let shown = sheet_tab.first().is_some_and(|tab| shell.click(tab));
     shell.click("goal-nav:goal");
     shell.click("goal-condition");
     shell.key(select_all());
@@ -456,7 +484,7 @@ fn gpui_goal_start() {
         view(d, "goal")["fields"]["condition"] == "The counter reaches three"
     });
     shell.click("goal-submit");
-    let (fresh, d) = shell.wait(START, |d| view(d, "goal").is_null());
+    let (closed, d) = shell.wait(START, |d| view(d, "goal").is_null());
     let left: Vec<Value> = tabs(&d)
         .iter()
         .map(|t| json!([t["kind"], t["key"], t["title"]]))
@@ -467,17 +495,57 @@ fn gpui_goal_start() {
         .map(|d| d.goal.condition)
         .unwrap_or_default();
     j.guard(
-        "the edit sheet saves the condition and closes into one unstarted agent tab",
+        "the edit sheet saves the condition and closes, leaving the goal's session tab",
         sheet
             && pressed
-            && sole
+            && pair
+            && shown
             && typed
-            && fresh
+            && closed
             && condition == "The counter reaches three"
             && left.len() == 1
             && left[0][0] == "session"
-            && left[0][1].is_null(),
+            && left[0][1] == until_session.as_str(),
         json!({ "tabs": left, "condition": condition }),
+    );
+
+    j.step("closing the goal's session tab ends the session, and the goal with it");
+    // The last tab never closes, as `isLastTab` keeps it.
+    let added = shell.chord("tab.new").1;
+    let closed = added
+        && tab_ids(&shell.dump(), |t| t["key"] == until_session.as_str())
+            .first()
+            .is_some_and(|tab| shell.click(tab) && shell.chord("tab.close").1);
+    let deadline = Instant::now() + START;
+    let ended = loop {
+        let detail = io
+            .handle()
+            .block_on(client.get_goal(until_goal.clone()))
+            .ok();
+        let goal = detail.map(|d| d.goal);
+        if goal.as_ref().is_some_and(|g| g.end_reason.is_some()) || Instant::now() >= deadline {
+            break goal;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let live = io
+        .handle()
+        .block_on(client.list_active_sessions())
+        .unwrap_or_default()
+        .iter()
+        .any(|a| a.session.id == until_session);
+    let reason = ended
+        .as_ref()
+        .and_then(|g| g.end_reason)
+        .map(|r| r.as_str());
+    j.guard(
+        "the server no longer runs the session, and the goal ended as session_ended",
+        closed && !live && reason == Some("session_ended"),
+        json!({
+            "status": ended.as_ref().map(|g| g.status.as_str()),
+            "endReason": reason,
+            "live": live,
+        }),
     );
 
     j.step("the goals stop and the sessions end");

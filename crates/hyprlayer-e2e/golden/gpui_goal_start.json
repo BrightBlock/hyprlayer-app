@@ -122,20 +122,34 @@
       ]
     },
     {
-      "step": "Save on the workstream's only tab, an edit sheet, saves and leaves a fresh agent tab",
+      "step": "Save on an edit sheet beside only its goal's session tab saves and closes the sheet",
       "guards": [
         {
-          "guard": "the edit sheet saves the condition and closes into one unstarted agent tab",
+          "guard": "the edit sheet saves the condition and closes, leaving the goal's session tab",
           "ok": true,
           "evidence": {
             "tabs": [
               [
                 "session",
-                null,
-                "Agent 5"
+                "$UNTIL_SESSION",
+                "Implement"
               ]
             ],
             "condition": "The counter reaches three"
+          }
+        }
+      ]
+    },
+    {
+      "step": "closing the goal's session tab ends the session, and the goal with it",
+      "guards": [
+        {
+          "guard": "the server no longer runs the session, and the goal ended as session_ended",
+          "ok": true,
+          "evidence": {
+            "status": "stopped",
+            "endReason": "session_ended",
+            "live": false
           }
         }
       ]
