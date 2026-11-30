@@ -68,3 +68,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_review"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_worktree"
+required-features = ["gpui"]
