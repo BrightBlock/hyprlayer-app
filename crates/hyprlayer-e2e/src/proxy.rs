@@ -64,10 +64,16 @@ async fn pipe(
             while stalled.load(Relaxed) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            match up_rd.read(&mut buf).await {
+            let n = match up_rd.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) if down_wr.write_all(&buf[..n]).await.is_err() => break,
-                Ok(_) => {}
+                Ok(n) => n,
+            };
+            // A read already parked when the stall began holds its bytes too.
+            while stalled.load(Relaxed) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if down_wr.write_all(&buf[..n]).await.is_err() {
+                break;
             }
         }
     };
