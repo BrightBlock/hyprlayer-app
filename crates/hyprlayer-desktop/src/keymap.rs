@@ -221,20 +221,21 @@ pub fn format_chord(chord: &str, mac: bool) -> String {
                 _ => "",
             })
             .collect();
-        return format!("{glyphs}{key}");
+        format!("{glyphs}{key}")
+    } else {
+        let labels = mods.iter().map(|m| match *m {
+            "mod" | "ctrl" => "Ctrl",
+            "meta" => "Win",
+            "alt" => "Alt",
+            "shift" => "Shift",
+            _ => "",
+        });
+        labels
+            .chain([key.as_str()])
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("+")
     }
-    let labels = mods.iter().map(|m| match *m {
-        "mod" | "ctrl" => "Ctrl",
-        "meta" => "Win",
-        "alt" => "Alt",
-        "shift" => "Shift",
-        _ => "",
-    });
-    labels
-        .chain([key.as_str()])
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("+")
 }
 
 /// A command's default chord as it reads in the UI; empty when it has none.

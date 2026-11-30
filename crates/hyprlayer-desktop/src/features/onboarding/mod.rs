@@ -3,6 +3,7 @@
 
 mod view;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
@@ -135,6 +136,15 @@ pub fn hyprlayer(binaries: &[BinaryStatus]) -> Option<&BinaryStatus> {
     binaries.iter().find(|b| b.kind == BinaryKind::Hyprlayer)
 }
 
+/// A file dialog's pick; cancelled, failed or empty is none.
+fn first_path<E>(picked: Result<gpui::Result<Option<Vec<PathBuf>>>, E>) -> Option<PathBuf> {
+    picked
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
+        .and_then(|paths| paths.into_iter().next())
+}
+
 impl Onboarding {
     pub fn new(
         services: Services,
@@ -171,17 +181,16 @@ impl Onboarding {
                 let bare = !k.modifiers.modified();
                 let Some(me) = me.upgrade() else { return };
                 let (field, terminal) = me.read(cx).typing(window, cx);
-                if bare && k.key == "escape" && !terminal {
-                    me.update(cx, |this, cx| this.exit(cx));
-                    cx.stop_propagation();
-                } else if bare
-                    && k.key == "enter"
-                    && !field
-                    && !terminal
-                    && me.read(cx).can_continue(cx)
-                {
-                    me.update(cx, |this, cx| this.next(window, cx));
-                    cx.stop_propagation();
+                match (bare && !terminal, k.key.as_str(), field) {
+                    (true, "escape", _) => {
+                        me.update(cx, |this, cx| this.exit(cx));
+                        cx.stop_propagation();
+                    }
+                    (true, "enter", false) if me.read(cx).can_continue(cx) => {
+                        me.update(cx, |this, cx| this.next(window, cx));
+                        cx.stop_propagation();
+                    }
+                    _ => {}
                 }
             }),
         ];
@@ -437,10 +446,7 @@ impl Onboarding {
             prompt: Some("Locate hyprlayer".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+            let Some(path) = first_path(picked.await) else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -618,10 +624,7 @@ impl Onboarding {
 
     /// `RepoSourcePicker.setMode`: another mode starts from its defaults.
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(current) = self.thoughts.mode else {
-            return;
-        };
-        if mode == current {
+        if self.thoughts.mode.is_none_or(|current| current == mode) {
             return;
         }
         let default = self.default_location();
@@ -655,10 +658,7 @@ impl Onboarding {
             prompt: Some(title.into()),
         });
         cx.spawn_in(window, async move |_, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            if let Some(path) = paths.into_iter().next() {
+            if let Some(path) = first_path(picked.await) {
                 let _ = field.update_in(cx, |f, window, cx| {
                     f.set_value(path.display().to_string(), window, cx)
                 });

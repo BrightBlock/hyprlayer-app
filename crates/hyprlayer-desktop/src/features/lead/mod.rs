@@ -307,16 +307,18 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.lead_ask.as_ref().is_none_or(|(p, _)| p != project) {
-            let (nav, path) = (cx.entity().downgrade(), project.to_string());
-            let ask = cx.new(|cx| LeadAsk::new(nav, path.clone(), window, cx));
-            self.lead_ask = Some((path, ask));
-        }
-        if let Some((_, ask)) = &self.lead_ask {
-            let input = ask.read(cx).input.clone();
-            input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
-            input.read(cx).focus_handle(cx).focus(window, cx);
-        }
+        let ask = match &self.lead_ask {
+            Some((p, ask)) if p == project => ask.clone(),
+            _ => {
+                let (nav, path) = (cx.entity().downgrade(), project.to_string());
+                let ask = cx.new(|cx| LeadAsk::new(nav, path.clone(), window, cx));
+                self.lead_ask = Some((path, ask.clone()));
+                ask
+            }
+        };
+        let input = ask.read(cx).input.clone();
+        input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+        input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 

@@ -78,38 +78,38 @@ pub fn place_coach(
         .unwrap_or(preferred);
     let cx = a.left + a.width / 2.0;
     let cy = a.top + a.height / 2.0;
-    if matches!(side, Side::Top | Side::Bottom) {
-        let left = clamp(cx - panel.0 / 2.0, MARGIN, view.0 - panel.0 - MARGIN);
-        let top = if side == Side::Top {
-            a.top - GAP - panel.1
-        } else {
-            a.top + a.height + GAP
-        };
-        let top = clamp(top, MARGIN, view.1 - panel.1 - MARGIN);
-        let caret = clamp(
-            cx - left - CARET / 2.0,
-            CARET_INSET,
-            panel.0 - CARET_INSET - CARET,
-        );
-        return Placement {
-            left,
-            top,
-            side,
-            caret,
-        };
-    }
-    let top = clamp(cy - panel.1 / 2.0, MARGIN, view.1 - panel.1 - MARGIN);
-    let left = if side == Side::Left {
-        a.left - GAP - panel.0
-    } else {
-        a.left + a.width + GAP
+    let (left, top, caret) = match side {
+        Side::Top | Side::Bottom => {
+            let left = clamp(cx - panel.0 / 2.0, MARGIN, view.0 - panel.0 - MARGIN);
+            let top = if side == Side::Top {
+                a.top - GAP - panel.1
+            } else {
+                a.top + a.height + GAP
+            };
+            let top = clamp(top, MARGIN, view.1 - panel.1 - MARGIN);
+            let caret = clamp(
+                cx - left - CARET / 2.0,
+                CARET_INSET,
+                panel.0 - CARET_INSET - CARET,
+            );
+            (left, top, caret)
+        }
+        Side::Left | Side::Right => {
+            let top = clamp(cy - panel.1 / 2.0, MARGIN, view.1 - panel.1 - MARGIN);
+            let left = if side == Side::Left {
+                a.left - GAP - panel.0
+            } else {
+                a.left + a.width + GAP
+            };
+            let left = clamp(left, MARGIN, view.0 - panel.0 - MARGIN);
+            let caret = clamp(
+                cy - top - CARET / 2.0,
+                CARET_INSET,
+                panel.1 - CARET_INSET - CARET,
+            );
+            (left, top, caret)
+        }
     };
-    let left = clamp(left, MARGIN, view.0 - panel.0 - MARGIN);
-    let caret = clamp(
-        cy - top - CARET / 2.0,
-        CARET_INSET,
-        panel.1 - CARET_INSET - CARET,
-    );
     Placement {
         left,
         top,

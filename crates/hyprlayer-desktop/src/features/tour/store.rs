@@ -103,10 +103,7 @@ impl TourStore {
 
     fn find(&self, status: Status) -> Option<ActiveTour> {
         TourPath::ALL.into_iter().find_map(|path| {
-            let p = self.progress(path);
-            if p.status != status {
-                return None;
-            }
+            let p = Some(self.progress(path)).filter(|p| p.status == status)?;
             let steps = steps_of(p);
             let step = *steps.get(p.index)?;
             Some(ActiveTour {

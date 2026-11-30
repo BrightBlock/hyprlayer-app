@@ -486,24 +486,25 @@ pub fn by_id(id: &str) -> Option<&'static Step> {
 
 /// Why this client can't run `step` yet, or `None` when it can.
 pub fn skipped(step: &Step) -> Option<&'static str> {
-    if let Some(Err(reason)) = step.anchor.map(Anchor::built) {
-        if !step.anchor_optional {
-            return Some(reason);
-        }
-    }
-    match step.reveal {
-        Reveal::LeadExpanded => return Some("the Lead dock has no expanded chat yet"),
-        Reveal::TourAgentTab => return Some("the tour can't open the task agent's tab yet"),
-        Reveal::None | Reveal::ProjectBoard => {}
-    }
-    match step.try_it.as_ref().map(|t| t.signal) {
+    let anchor = step
+        .anchor
+        .map(Anchor::built)
+        .and_then(Result::err)
+        .filter(|_| !step.anchor_optional);
+    let reveal = || match step.reveal {
+        Reveal::LeadExpanded => Some("the Lead dock has no expanded chat yet"),
+        Reveal::TourAgentTab => Some("the tour can't open the task agent's tab yet"),
+        Reveal::None | Reveal::ProjectBoard => None,
+    };
+    let signal = || match step.try_it.as_ref().map(|t| t.signal) {
         Some(Signal::LeadOpened | Signal::LeadMessageSent) | None => None,
         Some(Signal::ProjectAdded) => Some("the client doesn't report a project being added"),
         Some(Signal::LeadExpanded) => Some("the Lead dock has no expanded chat yet"),
         Some(Signal::AgentSpawned) => Some("the client doesn't follow the Lead's spawns"),
         Some(Signal::LeadPanelAdjusted) => Some("the Lead panel can't be resized yet"),
         Some(Signal::LeadAnswered) => Some("the Lead's questions aren't shown yet"),
-    }
+    };
+    anchor.or_else(reveal).or_else(signal)
 }
 
 /// The steps this client can run.

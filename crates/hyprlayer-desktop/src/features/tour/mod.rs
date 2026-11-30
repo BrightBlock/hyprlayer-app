@@ -353,38 +353,35 @@ impl Tour {
             _ => false,
         };
         let done = run.done;
-        if blocked {
-            run.revealed = None;
-        } else if run.revealed != Some(run.attempt) {
-            run.revealed = Some(run.attempt);
-            if let (Reveal::ProjectBoard, Some(path)) = (tour.step.reveal, project.clone()) {
-                if !on_board {
-                    let nav = self.nav.clone();
-                    window.defer(cx, move |_, cx| {
-                        nav.update(cx, |n, cx| n.go(Route::project(&path), cx))
-                    });
-                }
-            }
+        let reveal = !blocked && run.revealed != Some(run.attempt);
+        run.revealed = (!blocked).then_some(run.attempt);
+        if let (true, Reveal::ProjectBoard, Some(path), false) =
+            (reveal, tour.step.reveal, project.clone(), on_board)
+        {
+            let nav = self.nav.clone();
+            window.defer(cx, move |_, cx| {
+                nav.update(cx, |n, cx| n.go(Route::project(&path), cx))
+            });
         }
         let wanted =
             (!blocked && tour.step.anchor.is_some()).then(|| (run.attempt, target.clone()));
         if run.searching_for != wanted {
             run.searching_for = wanted.clone();
             run.seen_once = false;
-            run.anchor = if wanted.is_some() {
-                Search::Searching
-            } else {
-                Search::Missing
-            };
+            run.anchor = wanted
+                .as_ref()
+                .map_or(Search::Missing, |_| Search::Searching);
             run._wait = wanted.map(|_| {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(ANCHOR_WAIT).await;
                     let _ = this.update(cx, |this, cx| {
-                        if let Some(run) = this.run.as_mut().filter(|r| r.key == key) {
-                            if run.anchor == Search::Searching {
-                                run.anchor = Search::Missing;
-                                cx.notify();
-                            }
+                        let searching = this
+                            .run
+                            .as_mut()
+                            .filter(|r| r.key == key && r.anchor == Search::Searching);
+                        if let Some(run) = searching {
+                            run.anchor = Search::Missing;
+                            cx.notify();
                         }
                     });
                 })
@@ -417,20 +414,25 @@ impl Tour {
                 Search::Found(_) => "found",
                 Search::Missing => "missing",
             });
-            let mut out = summary(&t);
-            out["project"] = json!(project);
-            out["anchor"] = json!(t.step.anchor.map(Anchor::id));
-            out["target"] = json!(target);
-            out["search"] = json!(anchor);
-            out["tryIt"] = json!(t.step.try_it.as_ref().map(|_| {
+            let try_it = t.step.try_it.as_ref().map(|_| {
                 if run.is_some_and(|r| r.done) {
                     "done"
                 } else {
                     "waiting"
                 }
-            }));
-            out["attempt"] = json!(run.map(|r| r.attempt));
-            out
+            });
+            json!({
+                "path": t.path,
+                "step": t.step.id,
+                "index": t.index,
+                "total": t.steps.len(),
+                "project": project,
+                "anchor": t.step.anchor.map(Anchor::id),
+                "target": target,
+                "search": anchor,
+                "tryIt": try_it,
+                "attempt": run.map(|r| r.attempt),
+            })
         });
         let card = self.store.card_open.then(|| {
             let c = self.card();
@@ -524,23 +526,36 @@ fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation) -> Option
 
 /// The step's body text with each `{chord:<id>}` replaced, and the replaced ranges.
 fn chords(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
-    let mac = cfg!(target_os = "macos");
-    let (mut out, mut ranges, mut rest) = (String::new(), Vec::new(), text);
-    while let Some(start) = rest.find("{chord:") {
-        let Some(len) = rest[start..].find('}') else {
-            break;
-        };
-        out.push_str(&rest[..start]);
-        let id = &rest[start + "{chord:".len()..start + len];
-        let chord = crate::keymap::chord_text(id, mac);
-        if !chord.is_empty() {
-            ranges.push(out.len()..out.len() + chord.len());
-            out.push_str(&chord);
-        }
-        rest = &rest[start + len + 1..];
-    }
-    out.push_str(rest);
+    let parts = chord_parts(text, cfg!(target_os = "macos"));
+    let out = parts.iter().map(|(part, _)| part.as_str()).collect();
+    let ranges = parts
+        .iter()
+        .scan(0, |end, (part, chord)| {
+            let start = *end;
+            *end += part.len();
+            Some((start..*end, *chord))
+        })
+        .filter(|(range, chord)| *chord && !range.is_empty())
+        .map(|(range, _)| range)
+        .collect();
     (out, ranges)
+}
+
+/// `text` as literal runs and replaced chords, in order; a marker with no `}` stays literal.
+fn chord_parts(text: &str, mac: bool) -> Vec<(String, bool)> {
+    let marker = text
+        .split_once("{chord:")
+        .and_then(|(before, after)| Some((before, after.split_once('}')?)));
+    match marker {
+        Some((before, (id, rest))) => [
+            (before.to_string(), false),
+            (crate::keymap::chord_text(id, mac), true),
+        ]
+        .into_iter()
+        .chain(chord_parts(rest, mac))
+        .collect(),
+        None => vec![(text.to_string(), false)],
+    }
 }
 
 fn step_body(step: &Step) -> Vec<(String, Vec<std::ops::Range<usize>>)> {

@@ -203,9 +203,6 @@ fn paragraph(text: String, chords: Vec<std::ops::Range<usize>>, t: Tokens) -> St
 }
 
 fn points(step: &Step, t: Tokens) -> Option<Div> {
-    if step.points.is_empty() {
-        return None;
-    }
     let rows = step.points.iter().enumerate().map(|(i, p)| {
         div()
             .flex()
@@ -243,7 +240,7 @@ fn points(step: &Step, t: Tokens) -> Option<Div> {
                     .child(div().typed(Type::Body).text_color(t.ink_2).child(p.text)),
             )
     });
-    Some(
+    (!step.points.is_empty()).then(|| {
         div()
             .mt(px(4.0))
             .rounded(px(5.0))
@@ -252,8 +249,8 @@ fn points(step: &Step, t: Tokens) -> Option<Div> {
             .bg(t.surface)
             .flex()
             .flex_col()
-            .children(rows),
-    )
+            .children(rows)
+    })
 }
 
 impl Tour {
@@ -407,28 +404,28 @@ impl Tour {
         let key = run.key;
         let intro = step.anchor.is_none();
         let (search, also_rect, panel) = (run.anchor, run.also, run.panel);
-        let mut notice = unmet.as_ref().map(|u| u.notice.to_string());
-        let mut anchored = match search {
+        let anchored = match search {
             Search::Found(b) => Some(b),
             _ => None,
         };
         let missing =
             unmet.is_none() && !intro && search == Search::Missing && !step.anchor_optional;
-        if missing {
-            notice = Some("What this step points at isn’t on screen.".into());
-            anchored = None;
-        }
-        if let Some(Unmet {
-            need: Need::LeadPanel,
-            notice: base,
-        }) = &unmet
-        {
-            let shortcut =
-                crate::keymap::chord_text("view.toggleLeadPanel", cfg!(target_os = "macos"));
-            if !shortcut.is_empty() {
-                notice = Some(format!("{base} Press {shortcut} to show it."));
+        let notice = match &unmet {
+            Some(Unmet {
+                need: Need::LeadPanel,
+                notice: base,
+            }) => {
+                let shortcut =
+                    crate::keymap::chord_text("view.toggleLeadPanel", cfg!(target_os = "macos"));
+                Some(if shortcut.is_empty() {
+                    base.to_string()
+                } else {
+                    format!("{base} Press {shortcut} to show it.")
+                })
             }
-        }
+            Some(u) => Some(u.notice.to_string()),
+            None => missing.then(|| "What this step points at isn’t on screen.".into()),
+        };
         let fix = unmet
             .as_ref()
             .map(|u| Fix::for_need(u.need))
@@ -509,12 +506,10 @@ impl Tour {
                 .h(px(3.0))
                 .w(px(if total > 6 { 11.0 } else { 18.0 }))
                 .rounded(px(1.0))
-                .bg(if i < tour.index {
-                    t.ok
-                } else if i == tour.index {
-                    t.accent
-                } else {
-                    t.edge
+                .bg(match i.cmp(&tour.index) {
+                    std::cmp::Ordering::Less => t.ok,
+                    std::cmp::Ordering::Equal => t.accent,
+                    std::cmp::Ordering::Greater => t.edge,
                 })
         });
         let header = div()
@@ -1008,10 +1003,10 @@ impl Tour {
     /// Shown in the status bar only while a tour is paused and none is active.
     pub fn resume_button(tour: &Entity<Self>, cx: &App) -> Option<AnyElement> {
         let this = tour.read(cx);
-        if this.suspended || this.store.active().is_some() {
-            return None;
-        }
-        let paused = this.store.paused()?;
+        let paused = this
+            .store
+            .paused()
+            .filter(|_| !this.suspended && this.store.active().is_none())?;
         let t = tokens(cx);
         let total = paused.steps.len();
         let toggle = tour.clone();
@@ -1171,16 +1166,15 @@ fn rect(b: Bounds<Pixels>) -> Value {
 }
 
 pub(super) fn dump(tour: &Tour) -> Value {
-    let Some(s) = tour.shown.as_ref() else {
-        return Value::Null;
-    };
-    json!({
-        "notice": s.notice,
-        "fix": s.fix.map(Fix::label),
-        "anchored": s.anchored.map(rect),
-        "side": s.placement.map(|p| p.side.name()),
-        "placed": s.placement.map(|p| [p.left, p.top]),
-        "intro": s.intro,
-        "canAdvance": s.can_advance,
+    tour.shown.as_ref().map_or(Value::Null, |s| {
+        json!({
+            "notice": s.notice,
+            "fix": s.fix.map(Fix::label),
+            "anchored": s.anchored.map(rect),
+            "side": s.placement.map(|p| p.side.name()),
+            "placed": s.placement.map(|p| [p.left, p.top]),
+            "intro": s.intro,
+            "canAdvance": s.can_advance,
+        })
     })
 }

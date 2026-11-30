@@ -59,14 +59,14 @@ pub fn launch_plan(
     has_projects: bool,
     first_run: Status,
 ) -> Option<Launch> {
-    if !stored && !has_projects {
-        return Some(Launch::FirstRun);
+    match (stored || has_projects, first_run) {
+        (false, _) => Some(Launch::FirstRun),
+        (true, Status::Active | Status::Paused) => None,
+        (true, _) => {
+            let steps = whats_new_steps(last_seen.unwrap_or(PRE_TOUR_VERSION), seen);
+            (!steps.is_empty()).then_some(Launch::WhatsNew)
+        }
     }
-    if matches!(first_run, Status::Active | Status::Paused) {
-        return None;
-    }
-    let steps = whats_new_steps(last_seen.unwrap_or(PRE_TOUR_VERSION), seen);
-    (!steps.is_empty()).then_some(Launch::WhatsNew)
 }
 
 /// The version a finished what's-new run records, so the same steps don't come back.
@@ -85,23 +85,24 @@ pub struct CardContent {
 pub fn card_content(last_seen: Option<&str>, seen: &[String]) -> CardContent {
     let since = last_seen.unwrap_or(PRE_TOUR_VERSION);
     let fresh = whats_new_steps(since, seen);
-    if !fresh.is_empty() {
-        return CardContent {
+    if fresh.is_empty() {
+        let all = path_steps(TourPath::WhatsNew);
+        let latest = max_version(all.iter().map(|s| s.since))
+            .unwrap_or(since)
+            .to_string();
+        CardContent {
+            steps: all
+                .into_iter()
+                .filter(|s| compare_versions(s.since, &latest).is_eq())
+                .collect(),
+            since: latest,
+            replay: true,
+        }
+    } else {
+        CardContent {
             steps: fresh,
             since: since.to_string(),
             replay: false,
-        };
-    }
-    let all = path_steps(TourPath::WhatsNew);
-    let latest = max_version(all.iter().map(|s| s.since))
-        .unwrap_or(since)
-        .to_string();
-    CardContent {
-        steps: all
-            .into_iter()
-            .filter(|s| compare_versions(s.since, &latest).is_eq())
-            .collect(),
-        since: latest,
-        replay: true,
+        }
     }
 }

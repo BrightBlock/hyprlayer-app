@@ -33,10 +33,10 @@ impl Writer {
     pub fn new(path: PathBuf, io: &Io) -> Self {
         let (writes, mut rx) = unbounded_channel::<String>();
         io.handle().spawn(async move {
-            while let Some(mut raw) = rx.recv().await {
-                while let Ok(newer) = rx.try_recv() {
-                    raw = newer;
-                }
+            while let Some(raw) = rx.recv().await {
+                let raw = std::iter::from_fn(|| rx.try_recv().ok())
+                    .last()
+                    .unwrap_or(raw);
                 let path = path.clone();
                 // A crash mid-write leaves the previous file whole.
                 let written = tokio::task::spawn_blocking(move || {

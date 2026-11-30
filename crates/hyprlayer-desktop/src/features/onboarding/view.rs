@@ -38,13 +38,17 @@ fn machine() -> &'static str {
 
 /// One text with the `true` parts in mono: separate elements wouldn't share a baseline.
 fn inline(parts: &[(&str, bool)]) -> StyledText {
-    let (mut text, mut mono) = (String::new(), Vec::new());
-    for &(part, is_mono) in parts {
-        if is_mono && !part.is_empty() {
-            mono.push(text.len()..text.len() + part.len());
-        }
-        text.push_str(part);
-    }
+    let text: String = parts.iter().map(|&(part, _)| part).collect();
+    let mono: Vec<_> = parts
+        .iter()
+        .scan(0, |end, &(part, is_mono)| {
+            let start = *end;
+            *end += part.len();
+            Some((start..*end, is_mono))
+        })
+        .filter(|(range, is_mono)| *is_mono && !range.is_empty())
+        .map(|(range, _)| range)
+        .collect();
     // A family override only lands on a run it covers whole, so the highlights split the runs.
     StyledText::new(text)
         .with_highlights(mono.iter().map(|r| (r.clone(), HighlightStyle::default())))
@@ -490,16 +494,14 @@ impl Onboarding {
         let loaded = self.bootstrap.read(cx).last().is_some();
         let hl = self.binaries(cx).and_then(hyprlayer).cloned();
         let ok = hl.as_ref().is_some_and(|b| b.state == BinaryState::Ok);
-        let body = if !loaded {
-            card(t)
+        let body = match (loaded, hl.filter(|_| ok)) {
+            (false, _) => card(t)
                 .items_center()
                 .justify_center()
                 .py(px(48.0))
                 .child(spinner(t))
-                .into_any_element()
-        } else if ok {
-            let hl = hl.expect("checked above");
-            card(t)
+                .into_any_element(),
+            (true, Some(hl)) => card(t)
                 .gap(px(12.0))
                 .child(
                     div()
@@ -532,9 +534,8 @@ impl Onboarding {
                             (".", false),
                         ]))
                 })
-                .into_any_element()
-        } else {
-            self.install_picker(cx).into_any_element()
+                .into_any_element(),
+            (true, None) => self.install_picker(cx).into_any_element(),
         };
         Shell {
             title: "Install the CLI",
@@ -586,7 +587,8 @@ impl Onboarding {
                         ),
                 )
         });
-        let installer = if let Some((method, view)) = &cli.terminal {
+        let installer = match (&cli.terminal, &cli.methods, cli.installing) {
+            (Some((method, view)), _, _) => {
             div()
                 .flex()
                 .flex_col()
@@ -606,14 +608,16 @@ impl Onboarding {
                         )),
                     )
                 })
-        } else if cli.methods.is_none() {
+        }
+            (None, None, _) => {
             div()
                 .flex()
                 .items_center()
                 .justify_center()
                 .py(px(24.0))
                 .child(spinner(t))
-        } else if let Some(id) = cli.installing {
+        }
+            (None, Some(_), Some(id)) => {
             let label = all
                 .iter()
                 .find(|m| m.id == id)
@@ -628,7 +632,8 @@ impl Onboarding {
                 .text_color(t.ink_dim)
                 .child(spinner(t))
                 .child(format!("Installing{label}…"))
-        } else if !available.is_empty() {
+        }
+            (None, Some(_), None) if !available.is_empty() => {
             let labels = available
                 .iter()
                 .map(|m| m.label.as_str())
@@ -681,7 +686,8 @@ impl Onboarding {
                         .gap(px(8.0))
                         .children(buttons),
                 )
-        } else {
+        }
+            (None, Some(_), None) => {
             div()
                 .flex()
                 .flex_col()
@@ -696,6 +702,7 @@ impl Onboarding {
                 .child(div().typed(Type::Body).text_color(t.ink_dim).child(
                     "No supported package manager was found on your system. Install one of the options below, or point Hyprlayer at an existing install.",
                 ))
+        }
         };
         let rows = all.iter().map(|m| {
             let key = format!("setup-copy:{}", method_key(m));
@@ -830,40 +837,6 @@ impl Onboarding {
                 .child(label)
                 .into_any_element()
         };
-        let Some(status) = &self.agents.status else {
-            let body = match &self.agents.phase {
-                Phase::Checking => centered("Checking status…"),
-                _ => centered("Setting up Claude Code and Codex agents…"),
-            };
-            return Shell {
-                title: AGENTS_TITLE,
-                lede,
-                body,
-                back: true,
-                next: None,
-                footer: None,
-            };
-        };
-        if let Phase::Running(view) = &self.agents.phase {
-            return Shell {
-                title: AGENTS_TITLE,
-                lede,
-                body: div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(card(t).child(
-                        div().typed(Type::Body).text_color(t.ink_dim).child(
-                            "Repairing the shared Claude Code and Codex agent installation.",
-                        ),
-                    ))
-                    .child(terminal_box(view, 320.0, t))
-                    .into_any_element(),
-                back: true,
-                next: Some(false),
-                footer: None,
-            };
-        }
         let repair = |primary: bool, label: &'static str, cx: &mut Context<Self>| {
             tracked(
                 "setup-repair",
@@ -873,9 +846,21 @@ impl Onboarding {
                     .child(label),
             )
         };
-        let body = match status {
-            _ if matches!(self.agents.phase, Phase::Checking) => centered("Checking status…"),
-            Ok(s) if s.installed => {
+        let body = match (&self.agents.status, &self.agents.phase) {
+            (_, Phase::Checking) => centered("Checking status…"),
+            (None, _) => centered("Setting up Claude Code and Codex agents…"),
+            (Some(_), Phase::Running(view)) => div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(card(t).child(
+                    div().typed(Type::Body).text_color(t.ink_dim).child(
+                        "Repairing the shared Claude Code and Codex agent installation.",
+                    ),
+                ))
+                .child(terminal_box(view, 320.0, t))
+                .into_any_element(),
+            (Some(Ok(s)), _) if s.installed => {
                 let rows = s.platforms.iter().map(|p| {
                     let counts = self
                         .agents
@@ -968,7 +953,7 @@ impl Onboarding {
                     )
                     .into_any_element()
             }
-            _ => card(t)
+            (Some(status), _) => card(t)
                 .gap(px(12.0))
                 .child(div().typed(Type::Body).text_color(t.ink_dim).child(
                     "Automatic setup did not finish. Repair the shared installation to link Hyprlayer's agents into both Claude Code and Codex.",
@@ -982,7 +967,8 @@ impl Onboarding {
             lede,
             body,
             back: true,
-            next: Some(self.agents_ok()),
+            // No Next until the first status read lands.
+            next: self.agents.status.is_some().then(|| self.agents_ok()),
             footer: None,
         }
     }
@@ -1040,20 +1026,20 @@ impl Onboarding {
                 )
                 .child(div().flex_1().min_w_0().child(text))
         };
-        let note = if configured {
-            Some(check_line(inline(&[(
+        let note = match (configured, found) {
+            (true, _) => Some(check_line(inline(&[(
                 "Your thoughts repository is already set up. Keep it, or select a different one below and Hyprlayer will switch to it.",
                 false,
-            )])))
-        } else if found {
-            let location = self.default_location();
-            Some(check_line(inline(&[
-                ("Using the existing thoughts repo at ", false),
-                (&location, true),
-                (".", false),
-            ])))
-        } else {
-            None
+            )]))),
+            (false, true) => {
+                let location = self.default_location();
+                Some(check_line(inline(&[
+                    ("Using the existing thoughts repo at ", false),
+                    (&location, true),
+                    (".", false),
+                ])))
+            }
+            (false, false) => None,
         };
         let picker = match th.mode {
             None => div()
