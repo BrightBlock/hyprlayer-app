@@ -146,6 +146,8 @@ pub struct PlanView {
     manual_collapsed: bool,
     approving: bool,
     starting: bool,
+    /// The doc's mtime when a build launched: approval stays off until the doc changes.
+    launched: Option<f64>,
     checking: BTreeSet<String>,
     error: Option<UiError>,
     _subscriptions: Vec<Subscription>,
@@ -332,6 +334,7 @@ impl PlanView {
             manual_collapsed: false,
             approving: false,
             starting: false,
+            launched: None,
             checking: BTreeSet::new(),
             error: None,
             _subscriptions: subscriptions,
@@ -402,6 +405,26 @@ impl PlanView {
         self.approving || self.starting
     }
 
+    fn latched(&self, cx: &App) -> bool {
+        self.launched
+            .is_some_and(|at| self.doc.read(cx).last().is_some_and(|d| d.mtime_ms == at))
+    }
+
+    /// Hidden while latched, so no second click builds before the activation re-reads.
+    fn approve_state(&self, tracked: &Tracked, cx: &App) -> Approval {
+        match tracked.mode {
+            Mode::Draft if !self.latched(cx) => {
+                let status = self.plan.as_ref().and_then(|p| p.status.as_deref());
+                approval(self.indexed(cx), status, self.signal(cx))
+            }
+            _ => Approval::Hidden,
+        }
+    }
+
+    fn latch(&mut self, cx: &App) {
+        self.launched = self.doc.read(cx).last().map(|d| d.mtime_ms);
+    }
+
     fn launch(&self, cx: &App) -> Launch {
         Launch::from_settings(self.settings.read(cx).last())
     }
@@ -459,7 +482,7 @@ impl PlanView {
     /// `approvePlan` for a thoughts doc: starts the implement session with the plan attached,
     /// and only once it launched marks a draft active.
     fn approve(&mut self, cx: &mut Context<Self>) {
-        if self.building() || self.settings.read(cx).last().is_none() {
+        if self.building() || self.latched(cx) || self.settings.read(cx).last().is_none() {
             return;
         }
         self.approving = true;
@@ -502,6 +525,7 @@ impl PlanView {
                 this.approving = false;
                 match result {
                     Ok((session, activated)) => {
+                        this.latch(cx);
                         this.error = activated.map(UiError::from);
                         this.open_session(session, cx);
                         this.reread(cx);
@@ -516,7 +540,7 @@ impl PlanView {
 
     /// `approvePlanUntilMet`: the derived goal starts its own implement session.
     fn approve_until(&mut self, spec: GoalSpec, cx: &mut Context<Self>) {
-        if self.building() {
+        if self.building() || self.latched(cx) {
             return;
         }
         self.starting = true;
@@ -543,6 +567,7 @@ impl PlanView {
                 this.starting = false;
                 match result {
                     Ok((session, activated)) => {
+                        this.latch(cx);
                         this.error = activated.map(UiError::from);
                         this.open_session(session, cx);
                         this.reread(cx);
@@ -1594,10 +1619,7 @@ impl PlanView {
             });
         };
         let tracked = tracker::track(plan, self.signal(cx));
-        let approve = match tracked.mode {
-            Mode::Draft => approval(self.indexed(cx), plan.status.as_deref(), self.signal(cx)),
-            Mode::Tracking => Approval::Hidden,
-        };
+        let approve = self.approve_state(&tracked, cx);
         let outcomes = self.outcomes(cx);
         let phases: Vec<Value> = tracked
             .phases
@@ -1772,17 +1794,13 @@ impl Render for PlanView {
                 .child(error.map_or("Loading the plan…".to_string(), |e| e.message))
                 .into_any_element();
         };
-        let status = self.plan.as_ref().and_then(|p| p.status.clone());
         let epoch = (tracked.mode, tracked.current_phase);
         if self.epoch != Some(epoch) {
             self.epoch = Some(epoch);
             self.flipped.clear();
             self.completed_flipped = false;
         }
-        let approve = match tracked.mode {
-            Mode::Draft => approval(self.indexed(cx), status.as_deref(), self.signal(cx)),
-            Mode::Tracking => Approval::Hidden,
-        };
+        let approve = self.approve_state(&tracked, cx);
         let goal_action = self.goal_action(&tracked, cx).map(|(label, request)| {
             let tab = request.tab();
             tracked_div(
