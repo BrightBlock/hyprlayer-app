@@ -251,6 +251,13 @@ impl PromptLibrary {
         cx.notify();
     }
 
+    /// Escape closes the open dropdown; false when none was open.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.is_some();
+        self.close_menu(cx);
+        open
+    }
+
     pub(super) fn editor_dump(&self, settings: &AppSettings, cx: &App) -> Value {
         let selection = self.selection(settings);
         let prompt = self.selected_prompt(settings);

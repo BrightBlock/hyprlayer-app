@@ -268,11 +268,17 @@ impl WorkshopPage {
         cx.notify();
     }
 
-    /// Escape closes the scope picker, as the webview's `Popover` does.
-    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if self.scope_open {
-            self.scope_open = false;
+    /// Escape closes the scope picker, as the webview's `Popover` does, else the section's menus.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if std::mem::take(&mut self.scope_open) {
             cx.notify();
+            return true;
+        }
+        match self.view.as_ref().map(|c| c.shown.clone()) {
+            Some(Shown::Agents(v)) => v.update(cx, |v, cx| v.dismiss(cx)),
+            Some(Shown::Skills(v)) => v.update(cx, |v, cx| v.dismiss(cx)),
+            Some(Shown::Prompts(v)) => v.update(cx, |v, cx| v.dismiss(cx)),
+            None => false,
         }
     }
 
@@ -498,7 +504,10 @@ impl WorkshopPage {
                         .occlude()
                         .on_mouse_down(
                             gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.dismiss(cx)),
+                            cx.listener(|this, _, _, cx| {
+                                this.scope_open = false;
+                                cx.notify();
+                            }),
                         ),
                 ),
             )

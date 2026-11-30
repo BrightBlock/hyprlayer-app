@@ -733,6 +733,13 @@ impl SkillLibrary {
     }
 
     /// `onSelect`: a new skill opens on its last tab, none clears it.
+    /// Escape closes the detail's More menu; false when it wasn't open.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|(detail, _)| detail.update(cx, |d, cx| d.dismiss(cx)))
+    }
+
     fn select(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         if path.is_none() {
             self.tab = SkillTab::Instructions;

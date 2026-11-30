@@ -156,6 +156,17 @@ fn gpui_system_agents() {
         menu_opened && menu && items == ["open", "duplicate", "default", "export"],
         json!({ "items": items }),
     );
+    shell.key("escape");
+    let (closed, _) = shell.wait(SETTLE, |d| {
+        library(d)["menu"].is_null() && !painted(d, "agent-menu:duplicate")
+    });
+    let reopened = right_click(&mut shell, &row);
+    let (menu, d) = shell.wait(SETTLE, |d| painted(d, "agent-menu:duplicate"));
+    j.guard(
+        "Escape closes the menu, and a right click opens it again",
+        closed && reopened && menu,
+        json!({ "closed": closed, "reopened": menu }),
+    );
     let after = toast(&d)["shown"].as_u64().unwrap_or_default();
     shell.click("agent-menu:duplicate");
     let (duplicated, d) = shell.wait(SETTLE, |d| {

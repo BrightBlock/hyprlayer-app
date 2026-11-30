@@ -427,6 +427,13 @@ impl SkillDetail {
         cx.notify();
     }
 
+    /// Escape closes the More menu; false when it wasn't open.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = std::mem::take(&mut self.menu_open);
+        cx.notify();
+        open
+    }
+
     fn remote(&self, cx: &App) -> Option<String> {
         match self.services.connection.read(cx).target() {
             Target::Remote(host) => Some(if host.label.is_empty() {

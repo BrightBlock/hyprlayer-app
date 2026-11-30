@@ -1149,6 +1149,13 @@ impl AgentLibrary {
         cx.notify();
     }
 
+    /// Escape closes the open menu; false when none was open.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.is_some();
+        self.close_menu(cx);
+        open
+    }
+
     /// The open context menu: a row's, a folder's, or the editor's More actions.
     fn render_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.clone()?;
