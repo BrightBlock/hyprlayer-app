@@ -4186,6 +4186,8 @@ dependencies = [
  "ghostty-vt",
  "gpui-component",
  "gpui-pre",
+ "gpui-pre-apple",
+ "gpui-pre-platform",
  "hyprlayer-client",
  "hyprlayer-core",
  "hyprlayer-desktop",

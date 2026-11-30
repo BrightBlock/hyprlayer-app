@@ -52,6 +52,9 @@ pub fn app_id(identifier: &str) -> &'static str {
 
 /// What a window needs before it opens; the E2E tier calls it too.
 pub fn init(cx: &mut App) {
+    if let Err(e) = hyprlayer_ui::fonts::register(cx) {
+        log::error!("could not register the embedded fonts: {e}");
+    }
     gpui_component::init(cx);
     crate::keymap::bind(cx);
 }
