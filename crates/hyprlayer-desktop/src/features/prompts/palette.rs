@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
+use gpui_component::Sizable as _;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -405,12 +406,11 @@ impl Render for PromptPalette {
                             .child(tracked(
                                 "prompts-palette:input",
                                 div().relative().flex_1().typed(Type::Body).child(
-                                    // A bare `<input>` is one line tall; gpui-component's keeps its 32px.
+                                    // A bare `<input>` is one line tall; gpui-component's smallest is 20px.
                                     Input::new(&self.input)
                                         .appearance(false)
-                                        .typed(Type::Body)
-                                        .p(px(0.0))
-                                        .h(px(18.0)),
+                                        .xsmall()
+                                        .typed(Type::Body),
                                 ),
                             ))
                             .child(kbd("esc", cx)),
