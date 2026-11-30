@@ -15,6 +15,7 @@ pub mod logging;
 pub mod navigation;
 pub mod notify;
 pub mod omarchy;
+pub mod persist;
 pub mod query;
 pub mod recovery;
 pub mod services;

@@ -1,0 +1,238 @@
+//! `tourStore.ts`: where each tour stands, profile-wide in its own file, saved on every change.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use super::selection::seen_through;
+use super::steps::{self, Step, TourPath};
+use crate::io::Io;
+use crate::persist::{self, Writer};
+
+const FILE: &str = "native-tour.json";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Status {
+    #[default]
+    New,
+    Active,
+    Paused,
+    Done,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Progress {
+    pub status: Status,
+    pub step_ids: Vec<String>,
+    pub index: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Persisted {
+    pub last_seen_version: Option<String>,
+    /// Features whose step was finished or skipped.
+    pub seen: Vec<String>,
+    pub first_run: Progress,
+    pub whats_new: Progress,
+    /// The project the tour last pointed at, so a later step finds it.
+    pub project_path: Option<String>,
+}
+
+pub struct ActiveTour {
+    pub path: TourPath,
+    pub steps: Vec<&'static Step>,
+    pub index: usize,
+    pub step: &'static Step,
+}
+
+pub struct TourStore {
+    pub state: Persisted,
+    /// Not persisted: each launch decides it again.
+    pub card_open: bool,
+    /// The file was there before this launch.
+    pub stored_at_launch: bool,
+    version: &'static str,
+    writer: Writer,
+}
+
+fn steps_of(p: &Progress) -> Vec<&'static Step> {
+    p.step_ids
+        .iter()
+        .filter_map(|id| steps::by_id(id))
+        .collect()
+}
+
+impl TourStore {
+    /// Written back at once, as the webview's store persists on every launch: a relaunch
+    /// mid-setup then counts as stored.
+    pub fn load(config_dir: &Path, version: &'static str, io: &Io) -> Self {
+        let path = config_dir.join(FILE);
+        let (state, stored_at_launch) = persist::load(&path);
+        let store = Self {
+            state,
+            card_open: false,
+            stored_at_launch,
+            version,
+            writer: Writer::new(path, io),
+        };
+        store.save();
+        store
+    }
+
+    fn save(&self) {
+        self.writer.save(&self.state);
+    }
+
+    pub fn progress(&self, path: TourPath) -> &Progress {
+        match path {
+            TourPath::FirstRun => &self.state.first_run,
+            TourPath::WhatsNew => &self.state.whats_new,
+        }
+    }
+
+    fn progress_mut(&mut self, path: TourPath) -> &mut Progress {
+        match path {
+            TourPath::FirstRun => &mut self.state.first_run,
+            TourPath::WhatsNew => &mut self.state.whats_new,
+        }
+    }
+
+    fn find(&self, status: Status) -> Option<ActiveTour> {
+        TourPath::ALL.into_iter().find_map(|path| {
+            let p = self.progress(path);
+            if p.status != status {
+                return None;
+            }
+            let steps = steps_of(p);
+            let step = *steps.get(p.index)?;
+            Some(ActiveTour {
+                path,
+                index: p.index,
+                step,
+                steps,
+            })
+        })
+    }
+
+    pub fn active(&self) -> Option<ActiveTour> {
+        self.find(Status::Active)
+    }
+
+    pub fn paused(&self) -> Option<ActiveTour> {
+        self.find(Status::Paused)
+    }
+
+    /// One tour at a time: the other one waits, paused where it was.
+    pub fn start(&mut self, path: TourPath, steps: &[&'static Step], start_at: Option<&str>) {
+        if steps.is_empty() {
+            return;
+        }
+        let index = start_at
+            .and_then(|id| steps.iter().position(|s| s.id == id))
+            .unwrap_or(0);
+        *self.progress_mut(path) = Progress {
+            status: Status::Active,
+            step_ids: steps.iter().map(|s| s.id.to_string()).collect(),
+            index,
+        };
+        let other = self.progress_mut(path.other());
+        if other.status == Status::Active {
+            other.status = Status::Paused;
+        }
+        self.card_open = false;
+        self.save();
+    }
+
+    fn mark_seen(&mut self, features: impl IntoIterator<Item = &'static str>) {
+        for feature in features {
+            if !self.state.seen.iter().any(|f| f == feature) {
+                self.state.seen.push(feature.to_string());
+            }
+        }
+    }
+
+    fn finish(&mut self, path: TourPath, status: Status) {
+        let steps = steps_of(self.progress(path));
+        self.mark_seen(steps.iter().map(|s| s.feature));
+        self.progress_mut(path).status = status;
+        if path == TourPath::WhatsNew {
+            self.state.last_seen_version = Some(seen_through(self.version, &steps));
+        }
+        self.save();
+    }
+
+    fn step(&mut self, delta: isize, mark_seen: bool) {
+        let Some(t) = self.active() else {
+            return;
+        };
+        if mark_seen {
+            self.mark_seen([t.step.feature]);
+        }
+        let index = t.index as isize + delta;
+        if index >= t.steps.len() as isize {
+            self.finish(t.path, Status::Done);
+            return;
+        }
+        self.progress_mut(t.path).index = index.max(0) as usize;
+        self.save();
+    }
+
+    pub fn next(&mut self) {
+        self.step(1, true);
+    }
+
+    pub fn prev(&mut self) {
+        self.step(-1, false);
+    }
+
+    /// Esc, the ✕, or Skip: the place is kept for Resume.
+    pub fn pause(&mut self) {
+        let Some(t) = self.active() else {
+            return;
+        };
+        self.progress_mut(t.path).status = Status::Paused;
+        self.save();
+    }
+
+    pub fn resume(&mut self) {
+        let Some(t) = self.paused() else {
+            return;
+        };
+        self.progress_mut(t.path).status = Status::Active;
+        let other = self.progress_mut(t.path.other());
+        if other.status == Status::Active {
+            other.status = Status::Paused;
+        }
+        self.save();
+    }
+
+    /// Skip tour: the path ends and its features count as seen.
+    pub fn end(&mut self, path: Option<TourPath>) {
+        let path = path.or_else(|| self.active().or_else(|| self.paused()).map(|t| t.path));
+        if let Some(path) = path {
+            self.finish(path, Status::Skipped);
+        }
+    }
+
+    pub fn open_card(&mut self) {
+        self.card_open = true;
+    }
+
+    /// Later and ✕ both settle this version: the card won't come back on its own.
+    pub fn dismiss_card(&mut self, shown: &[&Step]) {
+        self.card_open = false;
+        self.state.last_seen_version = Some(seen_through(self.version, shown));
+        self.save();
+    }
+
+    pub fn set_project(&mut self, project: &str) {
+        if self.state.project_path.as_deref() != Some(project) {
+            self.state.project_path = Some(project.to_string());
+            self.save();
+        }
+    }
+}
