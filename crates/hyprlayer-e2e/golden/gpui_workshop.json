@@ -1,0 +1,205 @@
+{
+  "scenario": "gpui_workshop",
+  "steps": [
+    {
+      "step": "the Workshop opens on Your agents, Global, and each rail count matches the server",
+      "guards": [
+        {
+          "guard": "the route names the section and the scope, and the rail paints every section",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            },
+            "view": {
+              "kind": "agents",
+              "tab": "yours",
+              "project": null
+            },
+            "scopeShown": true
+          }
+        },
+        {
+          "guard": "each count is what the server lists for Global, and the prompts are the two built in plus one",
+          "ok": true,
+          "evidence": {
+            "agents": true,
+            "system": true,
+            "skills": true,
+            "prompts": 3
+          }
+        },
+        {
+          "guard": "every icon the libraries draw loads from the app's asset source",
+          "ok": true,
+          "evidence": {
+            "layers": true,
+            "plugin": true,
+            "skill": true,
+            "prompt": true,
+            "import": true,
+            "export": true,
+            "pullRequest": true,
+            "permissions": true,
+            "external": true,
+            "braces": true,
+            "commit": true,
+            "download": true,
+            "ship": true,
+            "tool": true,
+            "chevronDown": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "each section shows its own library, and switching never grows the back stack",
+      "guards": [
+        {
+          "guard": "System, Skills, Prompts and Your agents each show their view; Prompts hides the scope",
+          "ok": true,
+          "evidence": [
+            {
+              "section": "system",
+              "view": {
+                "kind": "agents",
+                "tab": "system",
+                "project": null
+              },
+              "scope": true
+            },
+            {
+              "section": "skills",
+              "view": {
+                "kind": "skills",
+                "project": null
+              },
+              "scope": true
+            },
+            {
+              "section": "prompts",
+              "view": {
+                "kind": "prompts"
+              },
+              "scope": false
+            },
+            {
+              "section": "agents",
+              "view": {
+                "kind": "agents",
+                "tab": "yours",
+                "project": null
+              },
+              "scope": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "step": "a project scope reads that project's lists, and Global reads the global ones again",
+      "guards": [
+        {
+          "guard": "the picker lists Global and the project, closes on Escape, and the project's counts are its own",
+          "ok": true,
+          "evidence": {
+            "yours": 1,
+            "system": true,
+            "skills": true,
+            "prompts": 3,
+            "view": "agents"
+          }
+        },
+        {
+          "guard": "Global shows the global counts again",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "prompts.palette toggles the palette, and Manage prompts opens the Prompts section",
+      "guards": [
+        {
+          "guard": "the chord opens and closes it, and Escape closes it",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "closed": true,
+            "escaped": true
+          }
+        },
+        {
+          "guard": "on the Workshop, Manage prompts closes the palette and shows Prompts in place",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "prompts",
+              "project": null
+            },
+            "back": true
+          }
+        },
+        {
+          "guard": "from a workstream the palette carries it and its focused tab, and Back returns there",
+          "ok": true,
+          "evidence": {
+            "tab": {
+              "kind": "session",
+              "key": null
+            },
+            "route": "workstream"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the sidebar chord folds the Workshop's nav away and back",
+      "guards": [
+        {
+          "guard": "the nav hides and returns, and the project sidebar's own setting is untouched",
+          "ok": true,
+          "evidence": {
+            "navCollapsed": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the server gone, the page keeps the counts it read and says the link is lost",
+      "guards": [
+        {
+          "guard": "the Workshop stays, its counts unchanged, under the lost-link notice",
+          "ok": true,
+          "evidence": {
+            "page": "workshop",
+            "kept": true,
+            "notice": true
+          }
+        },
+        {
+          "guard": "a scope not read on this link shows no list counts rather than another scope's",
+          "ok": true,
+          "evidence": {
+            "counts": {
+              "agents": null,
+              "system": null,
+              "skills": null,
+              "prompts": 3
+            },
+            "view": "agents"
+          }
+        }
+      ]
+    }
+  ]
+}

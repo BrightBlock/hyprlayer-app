@@ -164,14 +164,13 @@ fn list<T: Send + 'static>(
 impl Navigation {
     pub fn new(
         services: crate::services::Services,
-        connection: Entity<Connection>,
-        io: Io,
         projects: Entity<Query<(), Vec<ProjectView>>>,
         workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
         config_dir: &std::path::Path,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (connection, io) = (services.connection.clone(), services.io.clone());
         let host = connection.read(cx).target().profile_id();
         let store = ClientState::load(config_dir, &host, io.clone());
         let state = store.get();

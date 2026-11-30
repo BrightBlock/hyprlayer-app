@@ -463,6 +463,9 @@ impl WorkshopPage {
                             .shadow_md()
                             .flex()
                             .flex_col()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
                             .children(items),
                     )),
             )

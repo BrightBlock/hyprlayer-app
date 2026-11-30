@@ -64,3 +64,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_goal_start"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_workshop"
+required-features = ["gpui"]
