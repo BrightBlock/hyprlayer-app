@@ -1126,11 +1126,13 @@ async fn relay_until_closed(
     owned: Option<String>,
     mut closed: watch::Receiver<bool>,
 ) {
+    // Closed first: once the view drops, `relay` returns at its next event, which would win at random.
     tokio::select! {
-        _ = relay(tx, generation, events) => {}
+        biased;
         Ok(()) = async { closed.wait_for(|closed| *closed).await.map(drop) } => {
             end(client, Some(stream), owned).await
         }
+        _ = relay(tx, generation, events) => {}
     }
 }
 
