@@ -348,6 +348,14 @@ impl Navigation {
         Some((id, self.state.tabs.get(id)?))
     }
 
+    /// The focused pane's active tab and its view, once built.
+    pub fn active_view(&self) -> Option<(&TabSpec, &AnyView)> {
+        let (ws, tabs) = self.current_tabs()?;
+        let tab = tabs.active_tab()?;
+        let view = self.views.get(&(ws.to_string(), tab.id))?;
+        Some((&tab.spec, view))
+    }
+
     fn with_tabs(
         &mut self,
         cx: &mut Context<Self>,

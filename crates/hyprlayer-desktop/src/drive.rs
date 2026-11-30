@@ -292,9 +292,8 @@ fn composer(
     desktop: &Entity<Desktop>,
     cx: &App,
 ) -> Option<Entity<crate::features::session::composer::Composer>> {
-    // Sessions open as tabs once the port lands; until then none is reachable.
-    let _ = (desktop, cx);
-    None
+    let view = desktop.read(cx).session_tab(cx)?.read(cx).view.clone()?;
+    Some(view.read(cx).composer.clone())
 }
 
 fn bounds(b: gpui::Bounds<gpui::Pixels>) -> Value {

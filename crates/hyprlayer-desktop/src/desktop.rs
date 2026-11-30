@@ -1,5 +1,5 @@
-//! The root view: the navigation shell, the recovery screen while the first connect fails, and
-//! the state dump the drive bridge and the E2E tier read.
+//! The root view: the navigation shell with sessions as its `session` tabs, the recovery screen
+//! while the first connect fails, and the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
     div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
@@ -19,11 +19,16 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::session::drafts::Drafts;
+use crate::features::session::model::Watch;
+use crate::features::session::tab::{SessionTab, SessionTabs};
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::recovery::Recovery;
+use crate::tabs::kinds;
+use crate::tabs::tree::SESSION;
 use crate::terminal_theme;
 
 pub struct Desktop {
@@ -32,6 +37,7 @@ pub struct Desktop {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub navigation: Entity<Navigation>,
+    pub watch: Entity<Watch>,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
@@ -80,6 +86,7 @@ impl Desktop {
         let (mode, t, terminal) = look(appearance, omarchy.as_ref());
         theme::install(mode, t, cx);
         let config_dir = config.paths.config.clone();
+        let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -111,6 +118,15 @@ impl Desktop {
             );
             Navigation::new(c, io.clone(), p, w, s, &config_dir, cx)
         });
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let tabs = SessionTabs::new(
+            connection.clone(),
+            io.clone(),
+            sessions.clone(),
+            watch.clone(),
+            drafts,
+        );
+        kinds::register(SESSION, tabs, cx);
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -151,6 +167,7 @@ impl Desktop {
             workstreams,
             sessions,
             navigation,
+            watch,
             appearance,
             omarchy,
             _subscriptions: subscriptions,
@@ -210,6 +227,13 @@ impl Desktop {
         )
     }
 
+    /// The session tab shown in the focused pane.
+    pub fn session_tab(&self, cx: &App) -> Option<Entity<SessionTab>> {
+        let nav = self.navigation.read(cx);
+        let (_, view) = nav.active_view().filter(|(spec, _)| spec.kind == SESSION)?;
+        SessionTab::of(view)
+    }
+
     /// What the drive bridge's `state` op returns. A list is `null` unless it was read on the
     /// live connection, so a lost link never reports stale rows as current.
     pub fn dump(&self, cx: &App) -> Value {
@@ -251,6 +275,8 @@ impl Desktop {
                 "workstreams": self.workstreams.read(cx).fetches(),
                 "sessions": self.sessions.read(cx).fetches(),
             },
+            "session": self.session_tab(cx).map(|tab| tab.read(cx).dump(cx)),
+            "watches": self.watch.read(cx).sends(),
             "painted": painted,
             "shell": self.navigation.read(cx).dump(cx),
             "theme": {

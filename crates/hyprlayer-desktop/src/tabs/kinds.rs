@@ -85,12 +85,14 @@ pub fn get(kind: &str, cx: &App) -> Option<Rc<dyn TabKind>> {
 pub fn open(place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
     match get(&place.spec.kind, cx) {
         Some(kind) => kind.open(place, window, cx),
-        None => cx
-            .new(|_| Placeholder {
-                title: place.spec.title.clone().into(),
-            })
-            .into(),
+        None => placeholder(&place.spec.title, cx),
     }
+}
+
+/// What a tab shows until its kind has content for it.
+pub fn placeholder(title: &str, cx: &mut App) -> AnyView {
+    let title = SharedString::from(title.to_string());
+    cx.new(|_| Placeholder { title }).into()
 }
 
 struct Placeholder {
