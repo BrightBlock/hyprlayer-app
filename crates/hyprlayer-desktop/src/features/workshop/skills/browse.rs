@@ -22,15 +22,15 @@ use serde_json::{json, Value};
 
 use super::detail::{detail_frame, rail_row, rail_section, raw_text, repo_link};
 use super::install::{open_pick_dialog, FlowEvent, InstallFlow, Mode};
-use super::widgets::{
-    badge, empty_note, empty_state, error_note, preview_file_row, segmented, spinner, tab, Btn,
-    Segment, Tone,
-};
+use super::widgets::{empty_note, preview_file_row, spinner};
 use super::{
     compact_count, format_bytes, grouped, plural, short_sha, skill_folder, Place, Refresh,
 };
 use crate::error::UiError;
-use crate::features::workshop::chrome::{frame, list_card_row, list_header, Card};
+use crate::features::workshop::chrome::{
+    badge, empty_state, error_note, frame, list_card_row, list_header, segmented, strip_tab, Btn,
+    Card, Segment, Tone,
+};
 use crate::services::Services;
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -554,36 +554,35 @@ impl SkillSourceBrowse {
         let on = pick.tab;
         let files = preview.as_ref().map(|p| p.files.len());
         let tabs = vec![
-            tab(
+            strip_tab(
                 "skills-sh-tab:instructions",
-                div().child("Instructions").into_any_element(),
+                div().child("Instructions"),
                 on == Tab::Instructions,
-                Box::new(cx.listener(|this, _, _, cx| {
-                    if let Some(p) = &mut this.pick {
-                        p.tab = Tab::Instructions;
-                    }
-                    cx.notify();
-                })),
                 cx,
             )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(p) = &mut this.pick {
+                    p.tab = Tab::Instructions;
+                }
+                cx.notify();
+            }))
             .into_any_element(),
-            tab(
+            strip_tab(
                 "skills-sh-tab:files",
                 div()
                     .flex()
                     .gap(px(4.0))
                     .child("Files")
-                    .children(files.map(|n| div().text_color(t.ink_dim).child(n.to_string())))
-                    .into_any_element(),
+                    .children(files.map(|n| div().text_color(t.ink_dim).child(n.to_string()))),
                 on == Tab::Files,
-                Box::new(cx.listener(|this, _, _, cx| {
-                    if let Some(p) = &mut this.pick {
-                        p.tab = Tab::Files;
-                    }
-                    cx.notify();
-                })),
                 cx,
             )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(p) = &mut this.pick {
+                    p.tab = Tab::Files;
+                }
+                cx.notify();
+            }))
             .into_any_element(),
         ];
         let body = match &pick.preview {

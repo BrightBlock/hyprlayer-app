@@ -37,10 +37,11 @@ use serde_json::{json, Value};
 use self::browse::SkillSourceBrowse;
 use self::detail::{DetailEvent, SkillDetail};
 use self::install::{AddEvent, AddSkill, FlowEvent, InstallFlow, Mode};
-use self::widgets::{
-    badge, empty_note, empty_state, error_note, spinner, step_list, step_row, Btn, Tone,
+use self::widgets::{empty_note, spinner, step_list, step_row};
+use super::chrome::{
+    badge, empty_state, error_note, frame, list_card_row, list_header, nav_filter_row,
+    nav_group_label, Btn, Card, Tone,
 };
-use super::chrome::{frame, list_card_row, list_header, nav_filter_row, nav_group_label, Card};
 use super::toast::Toast;
 use super::{Scope, SkillFiles, WorkshopRequest};
 use crate::error::UiError;

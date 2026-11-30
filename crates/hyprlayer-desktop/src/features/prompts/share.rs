@@ -32,9 +32,10 @@ use super::model::{
     will_import_count, write_export, BuiltinId, ExportEntry, ExportOptions, ImportDecision,
     ImportRow, BUILTIN_PROMPTS,
 };
-use super::parts::{badge, idle, mac, Tone};
+use super::parts::{idle, mac};
 use crate::error::UiError;
 use crate::features::settings::store;
+use crate::features::workshop::chrome::{badge, Tone};
 
 /// The paths the next file prompts answer with, oldest first, so the drive bridge and the E2E
 /// tier never reach a native picker.

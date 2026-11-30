@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, InteractiveElement as _, IntoElement, Keystroke,
+    div, px, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, Keystroke,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::input::{Input, Textarea};
@@ -22,10 +22,8 @@ use serde_json::{json, Value};
 use super::chord;
 use super::library::{Menu, PromptLibrary, Recording, Selected};
 use super::model::{is_builtin_modified, slug, BuiltinId, PROMPT_INPUT_TOKEN, PROMPT_VARS};
-use super::parts::{
-    badge, card, chord_pill, code_chip, error_note, idle, label, mac, menu, menu_item, Tone,
-};
-use crate::features::plan::widgets::toggle;
+use super::parts::{chord_pill, code_chip, idle, label, mac};
+use crate::features::workshop::chrome::{badge, card, error_note, menu, menu_item, toggle, Tone};
 
 impl PromptLibrary {
     /// The shortcut the selection has now: a built-in's command chord or the prompt's own.
@@ -295,12 +293,12 @@ impl PromptLibrary {
             error_note(
                 "prompt-save-error",
                 &e,
-                move |_, _, cx| {
+                Some(Box::new(move |_, _, cx| {
                     store.update(cx, |s, cx| {
                         s.error = None;
                         cx.notify();
                     })
-                },
+                })),
                 cx,
             )
         });
@@ -543,15 +541,11 @@ impl PromptLibrary {
                 let id = format!("prompt-override:{path}");
                 let at = path.clone();
                 items.push(
-                    tracked(
-                        id.clone(),
-                        menu_item(id, cx)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.add_override(at.clone(), window, cx)
-                            }))
-                            .child(name.clone()),
-                    )
-                    .into_any_element(),
+                    menu_item(id, name.clone(), false, false, None, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add_override(at.clone(), window, cx)
+                        }))
+                        .into_any_element(),
                 );
             }
             if available.is_empty() {
@@ -674,46 +668,26 @@ impl PromptLibrary {
                 .map(|v| {
                     let id = format!("prompt-var:{}", v.token);
                     let token = v.token;
-                    tracked(
-                        id.clone(),
-                        menu_item(id, cx)
-                            .gap(px(10.0))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.insert_variable(token, window, cx)
-                            }))
-                            .child(code_chip(v.token, t.brand))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(t.ink_dim)
-                                    .child(v.desc),
-                            ),
-                    )
-                    .into_any_element()
+                    let row = var_row(code_chip(v.token, t.brand), v.desc, cx);
+                    menu_item(id, row, false, false, None, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.insert_variable(token, window, cx)
+                        }))
+                        .into_any_element()
                 })
                 .collect();
             items.push(div().my(px(4.0)).h(px(1.0)).bg(t.edge).into_any_element());
+            let row = var_row(
+                code_chip(PROMPT_INPUT_TOKEN, t.accent),
+                "Ask me for a value when it runs",
+                cx,
+            );
             items.push(
-                tracked(
-                    "prompt-var:input",
-                    menu_item("prompt-var:input", cx)
-                        .gap(px(10.0))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.insert_variable(PROMPT_INPUT_TOKEN, window, cx)
-                        }))
-                        .child(code_chip(PROMPT_INPUT_TOKEN, t.accent))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(t.ink_dim)
-                                .child("Ask me for a value when it runs"),
-                        ),
-                )
-                .into_any_element(),
+                menu_item("prompt-var:input", row, false, false, None, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.insert_variable(PROMPT_INPUT_TOKEN, window, cx)
+                    }))
+                    .into_any_element(),
             );
             items.push(
                 div()
@@ -988,4 +962,23 @@ impl PromptLibrary {
             )
             .into_any_element()
     }
+}
+
+/// A variable's token chip and what it fills in, as one menu row.
+fn var_row(chip: Div, desc: &'static str, cx: &App) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(chip)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .typed(Type::Ui)
+                .text_color(tokens(cx).ink_dim)
+                .child(desc),
+        )
 }

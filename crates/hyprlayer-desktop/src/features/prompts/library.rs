@@ -23,8 +23,9 @@ use super::model::{
     effective_builtin_body, first_line, is_builtin_modified, plural, prompt_inputs, sanitize, slug,
     BuiltinId, Filter, BUILTIN_PROMPTS,
 };
-use super::parts::{badge, chord_hint, icon_button, mac, Tone};
+use super::parts::{chord_hint, icon_button, mac};
 use super::preview::Preview;
+use crate::features::workshop::chrome::{badge, Tone};
 use crate::features::workshop::chrome::{
     frame, list_card_row, list_header, nav_filter_row, nav_group_label, Card,
 };

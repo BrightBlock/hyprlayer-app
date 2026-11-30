@@ -21,20 +21,21 @@ use hyprlayer_core::skill_sources::{
 };
 use hyprlayer_models::{SkillScope, SkillTarget};
 use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::widgets::{
-    badge, card, dim_label, error_note, preview_file_row, segmented, step_list, step_row,
-    toggle_row, warn_callout, Btn, Segment, Tone,
-};
+use super::widgets::{dim_label, preview_file_row, step_list, step_row};
 use super::{
     call_in, format_elapsed, plural, scope_key, source_line, target_label, Place, Refresh,
     SkillLibrary, TARGETS,
 };
 use crate::error::UiError;
+use crate::features::workshop::chrome::{
+    badge, callout, card, error_note, segmented, toggle_row, Btn, Segment, Tone,
+};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 
@@ -410,7 +411,7 @@ impl InstallFlow {
                 );
         }
         if let Some(trust) = trust_line(&self.preview) {
-            body = body.child(warn_callout(trust, cx));
+            body = body.child(callout(Tone::Warn, Key::Warning, trust, cx));
         }
         let failed = match &self.run {
             Run::Failed(e) => Some(e.clone()),

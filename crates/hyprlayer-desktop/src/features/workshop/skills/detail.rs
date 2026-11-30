@@ -23,7 +23,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::widgets::{badge, error_note, spinner, tab, Btn, Tone};
+use super::widgets::spinner;
 use super::{
     call_in, file_rows, format_bytes, frontmatter_value, location, plural, preapproved_tools,
     short_sha, skill_body, skill_folder, skill_scope, source_label, target_badge, token_line,
@@ -31,7 +31,9 @@ use super::{
 };
 use crate::error::UiError;
 use crate::features::agents::AgentTab;
-use crate::features::workshop::chrome::{LIST_WIDTH, NAV_WIDTH};
+use crate::features::workshop::chrome::{
+    badge, error_note, menu_item, strip_tab, Btn, Tone, LIST_WIDTH, NAV_WIDTH,
+};
 use crate::query::{fetch, Query};
 use crate::services::Services;
 
@@ -602,24 +604,8 @@ impl SkillDetail {
     fn render_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let remote = self.remote(cx);
-        let item = |id: &'static str, label: &str, danger: bool, enabled: bool| {
-            tracked(
-                id,
-                div()
-                    .id(id)
-                    .relative()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(4.0))
-                    .typed(Type::Body)
-                    .text_color(if danger { t.bad_ink } else { t.ink })
-                    .when(!enabled, |el| el.opacity(0.5))
-                    .when(enabled, |el| {
-                        el.cursor_pointer().hover(move |s| s.bg(t.panel_2))
-                    })
-                    .child(label.to_string()),
-            )
+        let item = |id: &'static str, label: &'static str, danger: bool, enabled: bool| {
+            menu_item(id, label, danger, !enabled, None, cx)
         };
         let reveal_label = if cfg!(target_os = "macos") {
             "Reveal in Finder"
@@ -1186,26 +1172,25 @@ impl Render for SkillDetail {
         let header = self.render_header(window, cx);
         let files_count = self.skill.assets.len() + 1;
         let tabs = vec![
-            tab(
+            strip_tab(
                 "skill-tab:instructions",
-                div().child("Instructions").into_any_element(),
+                div().child("Instructions"),
                 self.tab == SkillTab::Instructions,
-                Box::new(cx.listener(|this, _, _, cx| this.set_tab(SkillTab::Instructions, cx))),
                 cx,
             )
+            .on_click(cx.listener(|this, _, _, cx| this.set_tab(SkillTab::Instructions, cx)))
             .into_any_element(),
-            tab(
+            strip_tab(
                 "skill-tab:files",
                 div()
                     .flex()
                     .gap(px(4.0))
                     .child("Files")
-                    .child(div().text_color(t.ink_dim).child(files_count.to_string()))
-                    .into_any_element(),
+                    .child(div().text_color(t.ink_dim).child(files_count.to_string())),
                 self.tab == SkillTab::Files,
-                Box::new(cx.listener(|this, _, _, cx| this.set_tab(SkillTab::Files, cx))),
                 cx,
             )
+            .on_click(cx.listener(|this, _, _, cx| this.set_tab(SkillTab::Files, cx)))
             .into_any_element(),
         ];
         let body = match self.tab {

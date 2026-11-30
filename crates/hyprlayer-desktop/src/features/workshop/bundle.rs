@@ -23,6 +23,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use super::chrome::Btn;
 use super::skills::{call_in, relative_time, short_sha};
 use super::Scope;
 use crate::error::UiError;
@@ -464,13 +465,13 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
                         cx,
                     )),
                 ))
-                .footer(div().w_full().flex().justify_end().child(dialog_button(
-                    "bundle-report-done",
-                    "Done",
-                    false,
-                    close,
-                    cx,
-                ))),
+                .footer(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_end()
+                        .child(Btn::new("bundle-report-done", "Done").render(close, cx)),
+                ),
             Outcome::Failure { message, still_on } => {
                 let settings = {
                     let footer = footer.downgrade();
@@ -508,65 +509,19 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
                             .flex()
                             .justify_end()
                             .gap(px(8.0))
-                            .child(dialog_button(
-                                "bundle-failure-settings",
-                                "Open AI settings",
-                                false,
-                                settings,
-                                cx,
-                            ))
-                            .child(dialog_button(
-                                "bundle-failure-retry",
-                                "Try again",
-                                true,
-                                retry,
-                                cx,
-                            )),
+                            .child(
+                                Btn::new("bundle-failure-settings", "Open AI settings")
+                                    .render(settings, cx),
+                            )
+                            .child(
+                                Btn::new("bundle-failure-retry", "Try again")
+                                    .primary()
+                                    .render(retry, cx),
+                            ),
                     )
             }
         }
     });
-}
-
-fn dialog_button(
-    id: &'static str,
-    label: &'static str,
-    primary: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    let t = tokens(cx);
-    tracked(
-        id,
-        div()
-            .id(id)
-            .relative()
-            .flex()
-            .items_center()
-            .rounded(px(3.0))
-            .border_1()
-            .px(px(12.0))
-            .py(px(6.0))
-            .typed(Type::Body)
-            .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
-            .map(|el| {
-                if primary {
-                    el.border_color(t.accent)
-                        .bg(t.accent)
-                        .text_color(t.accent_ink)
-                        .hover(move |s| s.bg(t.accent_hover))
-                } else {
-                    el.border_color(t.edge)
-                        .bg(t.panel_2)
-                        .text_color(t.ink)
-                        .hover(move |s| s.bg(t.edge.opacity(0.6)))
-                }
-            })
-            .on_click(on_click)
-            .child(label),
-    )
-    .into_any_element()
 }
 
 impl Render for BundleFooter {

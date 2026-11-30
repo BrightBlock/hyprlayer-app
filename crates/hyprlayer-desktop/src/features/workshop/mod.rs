@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
+    div, px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -25,7 +25,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use self::bundle::BundleFooter;
-use self::chrome::{bordered_row, NAV_WIDTH};
+use self::chrome::{bordered_row, error_note, menu, NAV_WIDTH};
 use self::skills::SkillLibrary;
 use self::toast::Toast;
 use crate::error::UiError;
@@ -492,63 +492,28 @@ impl WorkshopPage {
         for p in &projects {
             items.push(item(format!("workshop-scope:{}", p.0), Some(p), cx));
         }
-        // The webview's modal `Popover`: a backdrop over the window closes it, trigger included.
-        let backdrop = self.scope_open.then(|| {
-            let size = window.viewport_size();
-            deferred(
-                anchored().position(gpui::point(px(0.0), px(0.0))).child(
-                    div()
-                        .id("workshop-scope-backdrop")
-                        .w(size.width)
-                        .h(size.height)
-                        .occlude()
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.scope_open = false;
-                                cx.notify();
-                            }),
-                        ),
-                ),
+        let page = cx.weak_entity();
+        let picker = self.scope_open.then(|| {
+            menu(
+                "workshop-scope-menu",
+                NAV_WIDTH - 24.0,
+                items,
+                move |_, cx| {
+                    let _ = page.update(cx, |this, cx| {
+                        this.scope_open = false;
+                        cx.notify();
+                    });
+                },
+                window,
+                cx,
             )
-            .with_priority(1)
-        });
-        let panel = self.scope_open.then(|| {
-            deferred(
-                anchored()
-                    .snap_to_window_with_margin(px(8.0))
-                    .child(tracked(
-                        "workshop-scope-menu",
-                        div()
-                            .id("workshop-scope-menu")
-                            .relative()
-                            .mt(px(4.0))
-                            .min_w(px(NAV_WIDTH - 24.0))
-                            .max_h(px(288.0))
-                            .overflow_y_scroll()
-                            .rounded(px(5.0))
-                            .border_1()
-                            .border_color(t.edge)
-                            .bg(t.panel)
-                            .p(px(4.0))
-                            .shadow_md()
-                            .flex()
-                            .flex_col()
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .children(items),
-                    )),
-            )
-            .with_priority(2)
         });
         div()
             .relative()
             .flex()
             .flex_col()
             .child(trigger)
-            .children(backdrop)
-            .children(panel)
+            .children(picker)
             .into_any_element()
     }
 
@@ -667,27 +632,9 @@ fn avatar(name: &str, t: Tokens) -> impl IntoElement {
 
 /// `PageError`.
 fn page_error(error: &UiError, cx: &App) -> AnyElement {
-    let t = tokens(cx);
     div()
         .p(px(32.0))
-        .child(tracked(
-            "workshop-error",
-            div()
-                .relative()
-                .rounded(px(3.0))
-                .border_1()
-                .border_color(t.bad.opacity(0.3))
-                .bg(t.bad.opacity(0.1))
-                .p(px(12.0))
-                .typed(Type::Body)
-                .child(div().text_color(t.bad).child(error.message.clone()))
-                .children(
-                    error
-                        .remedy
-                        .clone()
-                        .map(|r| div().mt(px(4.0)).text_color(t.ink_dim).child(r)),
-                ),
-        ))
+        .child(error_note("workshop-error", error, None, cx))
         .into_any_element()
 }
 

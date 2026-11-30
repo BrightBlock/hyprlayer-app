@@ -24,11 +24,11 @@ use super::model::{
     Working, AGENT_TOOLS, BYPASS, EFFORTS, HARNESSES, INHERIT_MODEL, MEMORY_SCOPES,
     PERMISSION_MODES, PROMPT_VARS, RULE_ACTIONS,
 };
-use super::parts::{
-    badge, callout, chip, editor_section, form_row, radio_row, strip_tab, FolderCombo, Tone,
-};
+use super::parts::{chip, editor_section, form_row, radio_row, FolderCombo};
 use super::{follow_combo, AgentLibrary, Field, FieldState, Menu};
-use crate::features::plan::widgets::{segment, segmented, toggle};
+use crate::features::workshop::chrome::{
+    badge, callout, segmented, strip_tab, toggle, Segment, Tone,
+};
 
 /// `max-w-6xl`, the editor's centred column.
 const COLUMN: f32 = 1152.0;
@@ -148,10 +148,16 @@ impl AgentLibrary {
         ro: bool,
         cx: &mut Context<Self>,
         f: impl Fn(&mut Working) + Clone + 'static,
-    ) -> Stateful<Div> {
-        segment(id, label, on, cx).when(!ro, |el| {
-            el.on_click(cx.listener(move |this, _, _, cx| this.patch(cx, f.clone())))
-        })
+    ) -> Segment {
+        Segment {
+            id: id.into(),
+            label: label.into(),
+            on,
+            disabled: ro,
+            on_click: Some(Box::new(
+                cx.listener(move |this, _, _, cx| this.patch(cx, f.clone())),
+            )),
+        }
     }
 
     pub(super) fn render_editor(
@@ -534,19 +540,19 @@ impl AgentLibrary {
                 ))
                 .child(form_row(
                     "Reasoning effort",
-                    div().flex().child(segmented(efforts, cx)),
+                    div().flex().child(segmented(efforts.into(), false, cx)),
                     None,
                     cx,
                 ))
                 .child(form_row(
                     "Harness",
-                    div().flex().child(segmented(harnesses, cx)),
+                    div().flex().child(segmented(harnesses.into(), false, cx)),
                     None,
                     cx,
                 ))
                 .child(form_row(
                     "Persistent memory",
-                    div().flex().child(segmented(scopes, cx)),
+                    div().flex().child(segmented(scopes, false, cx)),
                     Some(memory_hint),
                     cx,
                 ))

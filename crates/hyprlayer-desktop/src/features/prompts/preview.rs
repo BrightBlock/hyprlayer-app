@@ -23,8 +23,9 @@ use super::model::{
     is_builtin_modified, preview_args, preview_candidates, prompt_inputs, resolve_body, slug,
     used_vars, worktree_status_line, BuiltinId,
 };
-use super::parts::{card, code_chip, menu, menu_item};
+use super::parts::code_chip;
 use crate::events::Topic;
+use crate::features::workshop::chrome::{card, error_note, menu, menu_item};
 use crate::query::{fetch, Query};
 
 type ContextQuery = Entity<Query<String, PromptContext>>;
@@ -135,20 +136,17 @@ impl PromptLibrary {
                 .map(|c| {
                     let id = format!("prompt-preview:{}", c.item.id);
                     let ws = c.item.id.clone();
-                    tracked(
-                        id.clone(),
-                        menu_item(id, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.preview.target = Some(ws.clone());
-                                this.close_menu(cx);
-                            }))
-                            .child(format!(
-                                "{} · {}",
-                                self.project_name(&c.item.project_path, cx),
-                                c.item.branch
-                            )),
-                    )
-                    .into_any_element()
+                    let label = format!(
+                        "{} · {}",
+                        self.project_name(&c.item.project_path, cx),
+                        c.item.branch
+                    );
+                    menu_item(id, label, false, false, None, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.preview.target = Some(ws.clone());
+                            this.close_menu(cx);
+                        }))
+                        .into_any_element()
                 })
                 .collect();
             let open = self.menu == Some(Menu::PreviewTarget);
@@ -206,17 +204,7 @@ impl PromptLibrary {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .children(ctx_error.map(|e| {
-                    div()
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(t.bad.opacity(0.3))
-                        .bg(t.bad.opacity(0.1))
-                        .p(px(12.0))
-                        .typed(Type::Body)
-                        .text_color(t.bad)
-                        .child(e.message)
-                }))
+                .children(ctx_error.map(|e| error_note("prompt-preview:error", &e, None, cx)))
                 .child(tracked(
                     "prompt-preview:text",
                     div()

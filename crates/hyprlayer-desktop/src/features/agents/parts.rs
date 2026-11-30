@@ -1,5 +1,5 @@
-//! `parts.tsx`, `editorForm.tsx` and the `ui.tsx` pieces the agent library draws: badges, callouts,
-//! the tab strip, form rows, radio rows, the point-anchored menu and `FolderCombo`.
+//! `parts.tsx`, `editorForm.tsx` and the `ui.tsx` pieces only the agent library draws: form rows,
+//! radio rows, the point-anchored menu and `FolderCombo`.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -31,97 +31,6 @@ pub fn folder_color(folder: &str, cx: &App) -> Hsla {
         Some(hex) => gpui::rgb(hex).into(),
         None => tokens(cx).ink_dim.opacity(0.55),
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Warn,
-    Bad,
-    Dim,
-    Accent,
-}
-
-/// `Badge`.
-pub fn badge(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
-    let t = tokens(cx);
-    let el = div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .rounded(px(3.0))
-        .px(px(6.0))
-        .py(px(2.0))
-        .typed(Type::Ui)
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .child(label.into());
-    match tone {
-        Tone::Warn => el.bg(t.warn.opacity(0.15)).text_color(t.warn_ink),
-        Tone::Bad => el.bg(t.bad.opacity(0.15)).text_color(t.bad),
-        Tone::Dim => el.bg(t.edge.opacity(0.6)).text_color(t.ink_dim),
-        Tone::Accent => el
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel_2)
-            .text_color(t.ink),
-    }
-}
-
-/// `Callout` in its warn or bad tone.
-pub fn callout(tone: Tone, glyph: Key, body: impl IntoElement, cx: &App) -> Div {
-    let t = tokens(cx);
-    let (edge, bg, ink) = match tone {
-        Tone::Bad => (t.bad.opacity(0.35), t.bad.opacity(0.1), t.bad),
-        _ => (t.warn.opacity(0.35), t.warn.opacity(0.1), t.warn_ink),
-    };
-    div()
-        .flex()
-        .gap(px(10.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(edge)
-        .bg(bg)
-        .p(px(12.0))
-        .typed(Type::Ui)
-        .text_color(t.ink_dim)
-        .child(
-            div()
-                .flex_none()
-                .pt(px(1.0))
-                .text_color(ink)
-                .child(icon(glyph, Size::Sm)),
-        )
-        .child(div().flex_1().min_w_0().child(body))
-}
-
-/// One `TabStrip` tab; the caller adds `on_click`.
-pub fn strip_tab(
-    id: impl Into<SharedString>,
-    label: &'static str,
-    on: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let t = tokens(cx);
-    let id = id.into();
-    tracked(
-        id.clone(),
-        div()
-            .id(id)
-            .relative()
-            .rounded(px(6.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .typed(Type::Ui)
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .cursor_pointer()
-            .map(|el| {
-                if on {
-                    el.bg(t.panel_2).text_color(t.ink)
-                } else {
-                    el.text_color(t.ink_dim).hover(move |s| s.text_color(t.ink))
-                }
-            })
-            .child(label),
-    )
 }
 
 /// `EditorSection`; `first` drops the divider above it, as `first:` does.
@@ -293,51 +202,6 @@ pub fn chip(label: impl Into<SharedString>, bg: Hsla, ink: Hsla, cx: &App) -> Di
         .child(label.into())
 }
 
-/// `ContextMenuItem`; the caller adds `on_click` when it is enabled.
-pub fn menu_item(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    danger: bool,
-    disabled: bool,
-    hint: Option<&'static str>,
-    cx: &App,
-) -> Stateful<Div> {
-    let t = tokens(cx);
-    let id = id.into();
-    tracked(
-        id.clone(),
-        div()
-            .id(id)
-            .relative()
-            .w_full()
-            .rounded(px(3.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .typed(Type::Body)
-            .map(|el| match (danger, disabled) {
-                (_, true) => el
-                    .opacity(0.5)
-                    .text_color(if danger { t.bad } else { t.ink }),
-                (true, false) => el
-                    .cursor_pointer()
-                    .text_color(t.bad)
-                    .hover(move |s| s.bg(t.bad.opacity(0.1))),
-                (false, false) => el
-                    .cursor_pointer()
-                    .text_color(t.ink)
-                    .hover(move |s| s.bg(t.panel_2)),
-            })
-            .child(label.into())
-            .children(hint.map(|h| {
-                div()
-                    .mt(px(2.0))
-                    .typed(Type::Ui)
-                    .text_color(t.warn_ink)
-                    .child(h)
-            })),
-    )
-}
-
 /// `ContextMenu` at `at`, over a backdrop that closes it, as a click anywhere else does.
 pub fn context_menu(
     id: &'static str,
@@ -389,24 +253,6 @@ pub fn context_menu(
             .with_priority(2),
         )
         .into_any_element()
-}
-
-/// `EmptyState`.
-pub fn empty_state(title: &str, cx: &App) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(8.0))
-        .p(px(48.0))
-        .child(
-            div()
-                .typed(Type::Title)
-                .text_color(tokens(cx).ink)
-                .child(title.to_string()),
-        )
 }
 
 pub enum ComboEvent {

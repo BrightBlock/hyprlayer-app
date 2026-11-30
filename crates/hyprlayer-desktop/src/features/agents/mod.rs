@@ -36,13 +36,11 @@ use self::model::{
     system_folder_of, AgentRow, Draft, EditorTab, Folders, ModelOption, Working, NEW_AGENT_PATH,
 };
 pub use self::model::{is_system, visible_agents, AgentTab};
-use self::parts::{
-    badge, context_menu, empty_state, folder_color, menu_item, ComboEvent, FolderCombo, Tone,
-};
+use self::parts::{context_menu, folder_color, ComboEvent, FolderCombo};
 use crate::error::UiError;
-use crate::features::plan::widgets::toggle;
 use crate::features::workshop::chrome::{
-    frame, list_card_row, list_header, nav_filter_row, nav_group_label, Card,
+    badge, empty_state, frame, list_card_row, list_header, menu_item, nav_filter_row,
+    nav_group_label, toggle, Card, Tone,
 };
 use crate::features::workshop::{Scope, WorkshopRequest};
 use crate::query::{fetch, Query};
