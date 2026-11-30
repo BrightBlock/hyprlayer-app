@@ -299,6 +299,38 @@ fn gpui_agent_tab() {
         json!({ "asked": asked, "unbound": unbound, "ended": ended, "typed": typed }),
     );
 
+    j.step("a second Enter while the first starts adds nothing, and a harness that dies at once still binds the tab");
+    let crash = created(&mut j, "Crash chat", "$WS_CRASH");
+    goal_stub::control(&sandbox, "crash", "");
+    let shown = open(&mut shell, &crash);
+    shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    shell.type_text("E2E_CRASH");
+    shell.key("enter");
+    shell.key("enter");
+    let (bound, d) = shell.wait(START, |d| {
+        tabs(d)
+            .iter()
+            .any(|(kind, key)| kind == "session" && key.is_some())
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "user"))
+    });
+    let key = tabs(&d)
+        .into_iter()
+        .find_map(|(kind, key)| key.filter(|_| kind == "session"))
+        .unwrap_or_default();
+    j.alias(&key, "$CRASH_SESSION");
+    let sessions = io
+        .handle()
+        .block_on(client.list_sessions(crash.clone()))
+        .expect("list_sessions");
+    goal_stub::clear(&sandbox, "crash");
+    j.guard(
+        "one session, the tab holds it, and its transcript shows the sent message",
+        shown && bound && sessions.len() == 1 && sessions[0].id == key,
+        json!({ "bound": bound, "sessions": sessions.len() }),
+    );
+
     j.step("with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent");
     let mut settings = io
         .handle()
