@@ -1058,7 +1058,7 @@ impl Onboarding {
                         Mode::Create,
                         "create",
                         "Create new",
-                        Key::Add,
+                        Key::CirclePlus,
                         "Start an empty git repo for your notes".to_string(),
                     ),
                     (
@@ -1086,6 +1086,7 @@ impl Onboarding {
                             .id(SharedString::from(key))
                             .relative()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(6.0))
