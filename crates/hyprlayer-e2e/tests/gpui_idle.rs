@@ -1,6 +1,6 @@
-//! An idle GPUI window on a project page draws no frames and keeps its bounds, and the drive
-//! bridge's `frame` op repaints it without resizing it: a one-pixel `resize` to force a frame
-//! made the user's window oscillate. Needs `--features gpui`.
+//! An idle GPUI window on a project page draws no frames and keeps its bounds, and a drive
+//! bridge read of a covered window repaints it without resizing it: a one-pixel `resize` to force
+//! a frame made the user's window oscillate. Needs `--features gpui`.
 
 use std::time::Duration;
 
@@ -68,14 +68,29 @@ fn gpui_idle() {
         json!({ "moved": shell.bounds() != start }),
     );
 
-    j.step("the bridge forces a frame");
-    shell.frame();
-    let forced = shell.dump();
-    let drawn = renders(&forced) - renders(&after);
+    j.step("the bridge reads a visible window");
+    let (first, second) = (
+        shell.ask(json!({ "op": "state" })),
+        shell.ask(json!({ "op": "state" })),
+    );
+    let drawn = renders(&second) - renders(&first);
     j.guard(
-        "it draws exactly one",
-        drawn == 1 && painted(&forced, &card),
+        "reads draw nothing",
+        drawn == 0,
         json!({ "renders": drawn }),
+    );
+
+    j.step("the window is covered and the user moves to the Library");
+    shell.set_visible(false);
+    shell.chord("nav.library");
+    // GPUI's test mode draws a dirty window even while hidden, so only the read's own frame shows.
+    let stale = shell.dump();
+    let read = shell.ask(json!({ "op": "state" }));
+    let drawn = renders(&read) - renders(&stale);
+    j.guard(
+        "a read paints it once and sees the Library",
+        read["visible"] == json!(false) && drawn == 1 && !painted(&read, &card),
+        json!({ "visible": read["visible"], "renders": drawn }),
     );
     j.guard(
         "the window does not resize",
