@@ -72,6 +72,31 @@ fn parse(workstream: &str, key: &str) -> Option<(Kind, Option<String>)> {
     Some((kind, terminal))
 }
 
+/// An agent tab that runs `engine` in a PTY of its own.
+pub fn agent_tab(engine: &str, title: String) -> TabSpec {
+    let kind = Kind::Agent {
+        workstream: String::new(),
+        engine: engine.to_string(),
+    };
+    TabSpec {
+        kind: TERMINAL.into(),
+        key: Some(key(&kind, None)),
+        title,
+    }
+}
+
+/// A running PTY agent, attached: closing the tab leaves it running for whoever started it.
+pub fn attached_tab(terminal: &str, title: String) -> TabSpec {
+    let kind = Kind::Attach {
+        terminal: terminal.to_string(),
+    };
+    TabSpec {
+        kind: TERMINAL.into(),
+        key: Some(key(&kind, None)),
+        title,
+    }
+}
+
 struct TerminalKind {
     connection: Entity<Connection>,
     io: Io,

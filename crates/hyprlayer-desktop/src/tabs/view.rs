@@ -11,7 +11,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::navigation::Navigation;
-use crate::tabs::tree::{Dir, Layout, TabSpec};
+use crate::tabs::seed;
+use crate::tabs::tree::{Dir, Layout};
 
 impl Navigation {
     pub fn render_panes(
@@ -20,6 +21,9 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if !self.seeded(workstream, cx) {
+            return div().size_full().into_any_element();
+        }
         let layout = self.tabs(workstream).layout.clone();
         self.render_layout(workstream, &layout, window, cx)
     }
@@ -143,12 +147,13 @@ impl Navigation {
                 .text_color(t.ink_dim)
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    let engine = this.new_tab_engine(cx);
                     let tabs = this.tabs(&add_ws);
                     if !tabs.focus_pane(pane) {
                         return;
                     }
                     let title = tabs.new_agent_title();
-                    tabs.append(TabSpec::agent(title));
+                    tabs.append(seed::agent(engine.as_deref(), title));
                     this.save();
                     cx.notify();
                 }))

@@ -16,6 +16,7 @@ use gpui::{
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{LeadQueueItem, LeadView, WorkstreamDoc};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
@@ -33,6 +34,7 @@ use crate::keymap::*;
 use crate::query::{fetch, Query};
 use crate::state::{ClientState, HostState};
 use crate::tabs::kinds::{self, Change, TabPlace};
+use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +113,9 @@ pub struct Navigation {
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
+    /// For a new tab's engine; no event marks a change, so each seed re-reads it.
+    pub settings: Entity<Query<(), AppSettings>>,
+    pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     /// The shown workstream's docs, for its header's plan chips.
@@ -180,6 +185,13 @@ impl Navigation {
             &io,
             cx,
         );
+        let settings = list(
+            &[Topic::Bootstrap],
+            fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
+            &connection,
+            &io,
+            cx,
+        );
         let subscriptions = vec![
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -203,6 +215,8 @@ impl Navigation {
             sessions,
             archived,
             leads,
+            settings,
+            seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
             docs: None,
@@ -496,6 +510,7 @@ impl Navigation {
         if changes.is_empty() {
             return;
         }
+        let engine = self.new_tab_engine(cx);
         for (place, change) in changes {
             let Some(tabs) = self.state.tabs.get_mut(&place.workstream) else {
                 continue;
@@ -518,7 +533,7 @@ impl Navigation {
                     // `close` keeps the last tab, so a view closing itself leaves a fresh one.
                     if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {
                         let title = tabs.new_agent_title();
-                        tabs.append(TabSpec::agent(title));
+                        tabs.append(seed::agent(engine.as_deref(), title));
                     }
                     tabs.close(place.tab)
                 }
@@ -648,9 +663,10 @@ impl Navigation {
     }
 
     fn on_new_tab(&mut self, _: &TabNew, _: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
-            t.append(TabSpec::agent(title));
+            t.append(seed::agent(engine.as_deref(), title));
             true
         });
     }
@@ -698,9 +714,10 @@ impl Navigation {
     }
 
     fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
+        let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
-            t.split(dir, TabSpec::agent(title));
+            t.split(dir, seed::agent(engine.as_deref(), title));
             true
         });
     }

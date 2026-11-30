@@ -1,0 +1,77 @@
+{
+  "scenario": "gpui_agent_tab",
+  "steps": [
+    {
+      "step": "a fresh workstream's Agent tab takes typing and Enter with no click, and starts a chat",
+      "guards": [
+        {
+          "guard": "the tab's composer shows, takes the typed text, and Enter starts a session it then holds",
+          "ok": true,
+          "evidence": {
+            "composer": true,
+            "typed": true,
+            "tabs": 1
+          }
+        },
+        {
+          "guard": "the harness reads the first message once",
+          "ok": true,
+          "evidence": {
+            "lines": [
+              "E2E_FIRST hello"
+            ]
+          }
+        },
+        {
+          "guard": "the started session's composer then takes typing, still with no click",
+          "ok": true,
+          "evidence": {
+            "attached": true,
+            "refocused": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a workstream with a live session adopts it as its tab, not a fresh composer",
+      "guards": [
+        {
+          "guard": "its one tab is the live session's",
+          "ok": true,
+          "evidence": {
+            "tabs": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent",
+      "guards": [
+        {
+          "guard": "both tabs are claude-code terminal agents",
+          "ok": true,
+          "evidence": {
+            "tabs": [
+              "terminal",
+              "terminal"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a workstream with a running PTY agent attaches it, and does not launch another",
+      "guards": [
+        {
+          "guard": "its one tab attaches the running PTY, which stays the workstream's only one",
+          "ok": true,
+          "evidence": {
+            "tabs": 1,
+            "listed": 1,
+            "after": 1
+          }
+        }
+      ]
+    }
+  ]
+}

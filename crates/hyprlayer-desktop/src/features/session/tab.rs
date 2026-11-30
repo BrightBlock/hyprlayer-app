@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::drafts::{self, Drafts};
 use super::model::{SessionModel, SessionNotice, Watch};
+use super::start::{Start, Started};
 use super::store::{self, Unsent};
 use super::view::SessionView;
 use crate::connection::Connection;
@@ -26,7 +27,7 @@ use crate::keymap::{SessionStop, When};
 use crate::navigation::Navigation;
 use crate::notify;
 use crate::query::Query;
-use crate::tabs::kinds::{self, TabKind, TabPlace};
+use crate::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
 
 type Sessions = Entity<Query<(), Vec<ActiveSession>>>;
 
@@ -107,16 +108,24 @@ impl TabKind for SessionTabs {
         })
     }
 
-    /// Before the model is built the shell keeps focus; `build` focuses the composer after.
+    /// An unstarted tab's start composer, or the session's; while a started session's model is
+    /// built the shell keeps focus, and `build` focuses the composer after.
     fn focus(&self, view: &AnyView, window: &mut Window, cx: &mut App) -> bool {
-        let Some(composer) = SessionTab::of(view)
-            .and_then(|tab| Some(tab.read(cx).view.as_ref()?.read(cx).composer.clone()))
-        else {
+        let Some(tab) = SessionTab::of(view) else {
             return false;
         };
-        window.defer(cx, move |window, cx| {
-            composer.update(cx, |c, cx| c.focus(window, cx))
-        });
+        let tab = tab.read(cx);
+        if let Some(composer) = tab.view.as_ref().map(|v| v.read(cx).composer.clone()) {
+            window.defer(cx, move |window, cx| {
+                composer.update(cx, |c, cx| c.focus(window, cx))
+            });
+        } else if let Some(start) = tab.start.clone() {
+            window.defer(cx, move |window, cx| {
+                start.update(cx, |s, cx| s.focus(window, cx))
+            });
+        } else {
+            return false;
+        }
         true
     }
 
@@ -213,6 +222,8 @@ pub struct SessionTab {
     origin: Option<SessionOrigin>,
     model: Option<Entity<SessionModel>>,
     pub view: Option<Entity<SessionView>>,
+    /// A tab with no session yet; its first send starts one.
+    start: Option<Entity<Start>>,
     _sessions: Subscription,
     _model: Vec<Subscription>,
 }
@@ -228,6 +239,22 @@ impl SessionTab {
         let sessions = cx.observe_in(&shared.sessions, window, |this, _, window, cx| {
             this.build(window, cx)
         });
+        let start = place.spec.key.is_none().then(|| {
+            let (ws, connection, io) = (
+                place.workstream.clone(),
+                shared.connection.clone(),
+                shared.io.clone(),
+            );
+            cx.new(|cx| Start::new(ws, connection, io, window, cx))
+        });
+        let mut model = Vec::new();
+        if let Some(start) = &start {
+            model.push(
+                cx.subscribe_in(start, window, |this, _, started: &Started, window, cx| {
+                    this.started(started.0.clone(), window, cx)
+                }),
+            );
+        }
         let mut this = Self {
             shared,
             place,
@@ -236,8 +263,9 @@ impl SessionTab {
             origin: None,
             model: None,
             view: None,
+            start,
             _sessions: sessions,
-            _model: Vec::new(),
+            _model: model,
         };
         this.build(window, cx);
         this
@@ -249,6 +277,18 @@ impl SessionTab {
 
     pub fn model(&self) -> Option<&Entity<SessionModel>> {
         self.model.as_ref()
+    }
+
+    /// The tab holds the session it started, and opens it once the row is listed.
+    fn started(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.place.spec.key = Some(id.clone());
+        let update = TabUpdate {
+            key: Some(id),
+            title: None,
+        };
+        kinds::update(&self.place, update, cx);
+        self.shared.sessions.update(cx, |q, cx| q.invalidate(cx));
+        self.build(window, cx);
     }
 
     /// Opens the model once the row is listed; a model whose open failed is replaced, so the
@@ -313,6 +353,7 @@ impl SessionTab {
         });
         self.model = Some(model);
         self.view = Some(view);
+        self.start = None;
         cx.notify();
     }
 
@@ -345,7 +386,10 @@ impl SessionTab {
         match (&self.view, &self.model) {
             (Some(view), _) => view.read(cx).dump(cx),
             (None, Some(model)) => model.read(cx).dump(),
-            (None, None) => Value::Null,
+            (None, None) => self
+                .start
+                .as_ref()
+                .map_or(Value::Null, |s| s.read(cx).dump(cx)),
         }
     }
 }
@@ -357,9 +401,10 @@ impl Render for SessionTab {
             .as_ref()
             .and_then(|m| m.read(cx).entry())
             .is_some_and(|e| store::is_busy(&e.view));
-        let body = match &self.view {
-            Some(view) => view.clone().into_any_element(),
-            None => self.fallback.clone().into_any_element(),
+        let body = match (&self.view, &self.start) {
+            (Some(view), _) => view.clone().into_any_element(),
+            (None, Some(start)) => start.clone().into_any_element(),
+            (None, None) => self.fallback.clone().into_any_element(),
         };
         div()
             .key_context(When::Session.context())

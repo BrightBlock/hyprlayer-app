@@ -3,5 +3,5 @@
 mod kind;
 mod view;
 
-pub use kind::{active, font_size, key, register, TERMINAL};
+pub use kind::{active, agent_tab, attached_tab, font_size, key, register, TERMINAL};
 pub use view::{Kind, TerminalView};
