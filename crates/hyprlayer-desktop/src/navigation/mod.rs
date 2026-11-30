@@ -348,6 +348,16 @@ impl Navigation {
         Some((id, self.state.tabs.get(id)?))
     }
 
+    /// `isSessionVisible`'s tab half: the workstream is shown and the tab is a pane's active one.
+    pub fn shows(&self, workstream: &str, tab: u32) -> bool {
+        self.route.item() == Some(workstream)
+            && self
+                .state
+                .tabs
+                .get(workstream)
+                .is_some_and(|t| t.active.values().any(|id| *id == tab))
+    }
+
     /// The focused pane's active tab and its view, once built.
     pub fn active_view(&self) -> Option<(&TabSpec, &AnyView)> {
         let (ws, tabs) = self.current_tabs()?;

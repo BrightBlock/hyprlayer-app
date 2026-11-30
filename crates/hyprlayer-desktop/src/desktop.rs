@@ -125,6 +125,7 @@ impl Desktop {
             sessions.clone(),
             watch.clone(),
             drafts,
+            navigation.downgrade(),
         );
         kinds::register(SESSION, tabs, cx);
         let subscriptions = vec![

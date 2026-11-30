@@ -226,18 +226,15 @@ impl WsTabs {
         id
     }
 
-    /// Focuses the tab whose spec matches, or appends one.
+    /// Focuses the tab whose spec matches, restores a closed one (`openSessionTab`), or appends one.
     pub fn open(&mut self, spec: TabSpec) -> u32 {
-        let found = self
-            .tabs
-            .iter()
-            .find(|t| t.spec.kind == spec.kind && t.spec.key.is_some() && t.spec.key == spec.key)
-            .map(|t| (t.id, t.pane));
-        match found {
-            Some((id, _)) => {
-                self.focus_tab(id);
-                id
-            }
+        let same = |s: &TabSpec| s.kind == spec.kind && s.key.is_some() && s.key == spec.key;
+        if let Some(id) = self.tabs.iter().find(|t| same(&t.spec)).map(|t| t.id) {
+            self.focus_tab(id);
+            return id;
+        }
+        match self.archived.iter().position(|a| same(&a.spec)) {
+            Some(at) => self.restore(at),
             None => self.append(spec),
         }
     }
@@ -308,17 +305,18 @@ impl WsTabs {
     }
 
     pub fn reopen(&mut self) -> Option<u32> {
-        if self.archived.is_empty() {
-            return None;
-        }
-        let Archived { id, spec } = self.archived.remove(0);
+        (!self.archived.is_empty()).then(|| self.restore(0))
+    }
+
+    fn restore(&mut self, at: usize) -> u32 {
+        let Archived { id, spec } = self.archived.remove(at);
         self.tabs.push(Tab {
             id,
             pane: self.focused,
             spec,
         });
         self.active.insert(self.focused, id);
-        Some(id)
+        id
     }
 
     /// mod+1..8: the nth tab of the focused pane.

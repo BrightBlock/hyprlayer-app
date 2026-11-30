@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use serde_json::Value;
@@ -20,6 +20,7 @@ use super::view::SessionView;
 use crate::connection::Connection;
 use crate::io::Io;
 use crate::keymap::{SessionStop, When};
+use crate::navigation::Navigation;
 use crate::notify;
 use crate::query::Query;
 use crate::tabs::kinds::{self, TabKind, TabPlace};
@@ -32,6 +33,7 @@ struct Shared {
     sessions: Sessions,
     watch: Entity<Watch>,
     drafts: Entity<Drafts>,
+    navigation: WeakEntity<Navigation>,
     /// Each closed tab's sends, which outlive its model.
     kept: RefCell<HashMap<String, Unsent>>,
 }
@@ -45,6 +47,7 @@ impl SessionTabs {
         sessions: Sessions,
         watch: Entity<Watch>,
         drafts: Entity<Drafts>,
+        navigation: WeakEntity<Navigation>,
     ) -> Self {
         Self(Rc::new(Shared {
             connection,
@@ -52,6 +55,7 @@ impl SessionTabs {
             sessions,
             watch,
             drafts,
+            navigation,
             kept: RefCell::default(),
         }))
     }
@@ -60,8 +64,8 @@ impl SessionTabs {
 impl TabKind for SessionTabs {
     fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
         let fallback = kinds::placeholder(&place.spec.title, cx);
-        let (shared, key) = (self.0.clone(), place.spec.key.clone());
-        cx.new(|cx| SessionTab::new(shared, key, fallback, window, cx))
+        let shared = self.0.clone();
+        cx.new(|cx| SessionTab::new(shared, place.clone(), fallback, window, cx))
             .into()
     }
 
@@ -83,7 +87,7 @@ impl TabKind for SessionTabs {
 
 pub struct SessionTab {
     shared: Rc<Shared>,
-    key: Option<String>,
+    place: TabPlace,
     fallback: AnyView,
     /// A click inside the tab lands here, so it stays in the `Session` key context.
     focus: FocusHandle,
@@ -96,7 +100,7 @@ pub struct SessionTab {
 impl SessionTab {
     fn new(
         shared: Rc<Shared>,
-        key: Option<String>,
+        place: TabPlace,
         fallback: AnyView,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -106,7 +110,7 @@ impl SessionTab {
         });
         let mut this = Self {
             shared,
-            key,
+            place,
             fallback,
             focus: cx.focus_handle(),
             model: None,
@@ -136,7 +140,7 @@ impl SessionTab {
         if self.model.is_some() && !failed {
             return;
         }
-        let Some(id) = self.key.clone() else {
+        let Some(id) = self.place.spec.key.clone() else {
             return;
         };
         let Some(row) = self
@@ -192,7 +196,10 @@ impl SessionTab {
 
     /// `maybeNotifyTransition`: only for a session out of view.
     fn needs_you(&self, row: &ActiveSession, window: &Window, cx: &App) {
-        if window.is_window_active() {
+        let (ws, tab) = (&self.place.workstream, self.place.tab);
+        let shown =
+            (self.shared.navigation.upgrade()).is_some_and(|nav| nav.read(cx).shows(ws, tab));
+        if window.is_window_active() && shown {
             return;
         }
         let identifier = self.shared.connection.read(cx).identifier().to_string();
