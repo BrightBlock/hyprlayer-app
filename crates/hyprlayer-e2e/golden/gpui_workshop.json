@@ -86,7 +86,21 @@
               "section": "skills",
               "view": {
                 "kind": "skills",
-                "project": null
+                "project": null,
+                "filter": "all",
+                "browsing": false,
+                "selected": null,
+                "tab": "instructions",
+                "updates": null,
+                "updating": false,
+                "restoring": false,
+                "error": null,
+                "detail": null,
+                "add": null,
+                "review": null,
+                "restore": null,
+                "browse": null,
+                "toast": null
               },
               "scope": true
             },

@@ -1,0 +1,300 @@
+{
+  "scenario": "gpui_skills",
+  "steps": [
+    {
+      "step": "Skills lists the server's skills, and the bundle footer shows its status",
+      "guards": [
+        {
+          "guard": "the section opens on All with nothing selected, and the footer is agent_bundle_status's chip",
+          "ok": true,
+          "evidence": {
+            "filter": "all",
+            "chipMatches": true,
+            "control": true,
+            "updating": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "Add skill installs a link into Global: preview, review, install, then its row",
+      "guards": [
+        {
+          "guard": "the preview offers Global only, for both targets, and lists its files",
+          "ok": true,
+          "evidence": {
+            "name": "demo",
+            "mode": "add",
+            "scope": "global",
+            "targets": [
+              "claude",
+              "agents"
+            ],
+            "files": 2
+          }
+        },
+        {
+          "guard": "the install reports each step, writes the lock and links both targets to the store",
+          "ok": true,
+          "evidence": {
+            "steps": [
+              {
+                "kind": "verify",
+                "target": null,
+                "status": "done"
+              },
+              {
+                "kind": "store",
+                "target": null,
+                "status": "done"
+              },
+              {
+                "kind": "link",
+                "target": "claude",
+                "status": "done"
+              },
+              {
+                "kind": "link",
+                "target": "agents",
+                "status": "done"
+              },
+              {
+                "kind": "lock",
+                "target": null,
+                "status": "done"
+              }
+            ],
+            "locks": [
+              "global:demo"
+            ],
+            "lock": {
+              "commit": "$HEAD",
+              "ref": "main",
+              "repo": "code/skill-src",
+              "source": "github",
+              "targets": [
+                "agents",
+                "claude"
+              ]
+            },
+            "linked": true,
+            "toast": {
+              "title": "Skill added",
+              "detail": "demo"
+            }
+          }
+        },
+        {
+          "guard": "Done closes the dialog and selects the new row",
+          "ok": true,
+          "evidence": {
+            "detail": {
+              "name": "demo",
+              "scope": "global",
+              "instructions": "Demo body."
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "in the project's scope the same skill installs into the project, as a distinct row",
+      "guards": [
+        {
+          "guard": "Global is taken by the installed copy, so the flow picks This project",
+          "ok": true,
+          "evidence": {
+            "scope": "project",
+            "conflicts": [
+              "global"
+            ]
+          }
+        },
+        {
+          "guard": "the project lock and its relative links land in the checkout",
+          "ok": true,
+          "evidence": {
+            "locks": [
+              "global:demo",
+              "project:demo"
+            ],
+            "lock": {
+              "commit": "$HEAD",
+              "ref": "main",
+              "repo": "code/skill-src",
+              "source": "github",
+              "targets": [
+                "agents",
+                "claude"
+              ]
+            },
+            "links": {
+              ".claude/skills/demo": "../../.agents/hyprlayer/skills/demo",
+              ".agents/skills/demo": "../hyprlayer/skills/demo"
+            }
+          }
+        },
+        {
+          "guard": "Installed shows two demo rows, one per scope, each tracked by its own path",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "painted": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "when the branch tip moves, Check for updates finds both and Update all applies them",
+      "guards": [
+        {
+          "guard": "each changed update stops for approval, then both locks and stores move to the tip",
+          "ok": true,
+          "evidence": {
+            "outdated": [
+              "project:demo",
+              "global:demo"
+            ],
+            "reviews": [
+              {
+                "asked": true,
+                "mode": "update",
+                "scope": "project",
+                "changes": {
+                  "added": [],
+                  "removed": [],
+                  "changed": [
+                    "SKILL.md"
+                  ]
+                },
+                "done": true
+              },
+              {
+                "asked": true,
+                "mode": "update",
+                "scope": "global",
+                "changes": {
+                  "added": [],
+                  "removed": [],
+                  "changed": [
+                    "SKILL.md"
+                  ]
+                },
+                "done": true
+              }
+            ],
+            "moved": true,
+            "rewritten": true,
+            "updatesAfter": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "Remove deletes the project copy, its links and its lock entry, and nothing global",
+      "guards": [
+        {
+          "guard": "the project entry, store and links are gone; the global install stays",
+          "ok": true,
+          "evidence": {
+            "locks": [
+              "global:demo"
+            ],
+            "cleared": true,
+            "toast": {
+              "title": "Skill removed",
+              "detail": "demo"
+            },
+            "flow": [
+              true,
+              true,
+              true,
+              true
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a missing link offers Restore, which relinks it from the lock",
+      "guards": [
+        {
+          "guard": "Restore runs for the broken scope, reports the relink, and the button goes once the lock is whole",
+          "ok": true,
+          "evidence": {
+            "reports": [
+              {
+                "scope": "global",
+                "entries": [
+                  {
+                    "name": "demo",
+                    "outcome": "relinked"
+                  }
+                ]
+              }
+            ],
+            "relinked": true,
+            "locks": [
+              "demo:Ok"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "skills.sh lists its leaderboard, searches, and a pick installs through the same flow",
+      "guards": [
+        {
+          "guard": "the stub's rows show, the pick previews and installs into the project, and shows Installed",
+          "ok": true,
+          "evidence": {
+            "leaderboard": [
+              "code/skill-src/demo",
+              "code/skill-src/other"
+            ],
+            "search": [
+              "code/skill-src/other"
+            ],
+            "scope": "project",
+            "locks": [
+              "global:demo",
+              "project:other"
+            ],
+            "pick": {
+              "id": "code/skill-src/other",
+              "preview": "ready",
+              "name": "other",
+              "files": 1,
+              "installed": true,
+              "tab": "instructions"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the server gone, an install and a bundle update fail, say why, and write nothing",
+      "guards": [
+        {
+          "guard": "the install says why and offers a new preview; the update failure says why and leads to Settings; no lock entry appears",
+          "ok": true,
+          "evidence": {
+            "installError": "Not connected to the Hyprlayer server.",
+            "bundle": {
+              "kind": "failure",
+              "message": "Not connected to the Hyprlayer server."
+            },
+            "global": [
+              "global:demo"
+            ],
+            "project": [
+              "global:demo",
+              "project:other"
+            ],
+            "untouched": true
+          }
+        }
+      ]
+    }
+  ]
+}

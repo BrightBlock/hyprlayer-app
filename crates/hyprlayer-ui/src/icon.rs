@@ -15,6 +15,7 @@ gpui_kit_assets::icon_assets!(
         Braces,
         Download,
         FolderOpen,
+        FoldHorizontal,
         GitCommitHorizontal,
         GitPullRequest,
         Import,
@@ -24,6 +25,7 @@ gpui_kit_assets::icon_assets!(
         Share,
         Shield,
         Sparkle,
+        UnfoldHorizontal,
         Wrench,
         Zap,
     ]
@@ -97,6 +99,9 @@ pub enum Key {
     Ship,
     Tool,
     FolderOpen,
+    Sync,
+    Widen,
+    Narrow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +178,9 @@ impl Key {
             Self::Ship => IconName::Rocket,
             Self::Tool => IconName::Wrench,
             Self::FolderOpen => IconName::FolderOpen,
+            Self::Sync => IconName::RotateCw,
+            Self::Widen => IconName::UnfoldHorizontal,
+            Self::Narrow => IconName::FoldHorizontal,
         }
     }
 
