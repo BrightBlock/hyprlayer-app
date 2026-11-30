@@ -89,7 +89,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
 | `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
-| `frame` | renders and lays out one frame without presenting it, so `painted` is current on a covered window; the window doesn't move |
+| `frame` | renders and lays out one frame, so `painted` is current on a covered window; the window doesn't move, and a covered window presents the frame only once it shows again |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
