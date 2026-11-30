@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
 use hyprlayer_core::pipeline::policy_for;
+use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::{SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, env_var, set_level, tool_failed, tool_text, update_settings, McpDriver,
+    agent_env, env_var, install, launch_log, lines, set_engine, set_level, tool_failed, tool_text,
+    update_settings, McpDriver, PTY_CLAUDE,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
@@ -19,6 +21,9 @@ use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, V
 use hyprlayer_server::client::RpcClient;
 
 const IO: Duration = Duration::from_secs(30);
+
+const PLAN: &str = "---\ntitle: Stage plan\ntype: plan\nstatus: draft\nauthor: e2e\n---\n\n\
+# Stage plan\n\n## Phase 1\n\n- [ ] Raise the counter\n";
 
 const STAGES: [Stage; 8] = [
     Stage::Research,
@@ -35,6 +40,7 @@ const STAGES: [Stage; 8] = [
 async fn lead_stage_spawn() {
     let sandbox = Sandbox::new();
     sandbox.stage_tool("claude", GOAL_CLAUDE);
+    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("lead_stage_spawn", &sandbox);
     let server = Server::start(&sandbox).await;
@@ -43,10 +49,12 @@ async fn lead_stage_spawn() {
     let view = create_workstream(&mut j, &c, &project, "Stages").await;
     let ws = text(&view, "/item/id");
     set_level(&mut j, &c, AgentControlLevel::Full).await;
+    set_engine(&mut j, &c, "claude-code", &pty_claude, &[]).await;
     update_settings(&mut j, &c, |s| {
         let mut lead = s.agent_control.lead();
-        lead.max_live_children = 12;
+        lead.max_live_children = 16;
         s.agent_control.lead = Some(lead);
+        s.agent_control.max_live_children = 16;
     })
     .await;
 
@@ -127,6 +135,83 @@ async fn lead_stage_spawn() {
         json!({ "children": children }),
     );
 
+    j.step("the Lead approves and validates a plan");
+    let plan = write_plan(&mut j, &c, &project).await;
+    let mut plan_spawns = Vec::new();
+    for tool in ["approve_plan", "validate_plan"] {
+        let spawned = mcp
+            .call(
+                tool,
+                json!({ "plan": plan, "harness": "claude", "workstream_id": ws }),
+            )
+            .await;
+        let id = text(&parsed(&spawned), "/sessionId");
+        j.alias(&id, format!("${}", tool.to_uppercase()));
+        let launch = first_launch(&sandbox, &id).await;
+        plan_spawns.push(json!({
+            "tool": tool,
+            "spawn": refusal(&spawned),
+            "stage": parsed(&spawned)["stage"],
+            "permissionMode": flag(&launch, "--permission-mode"),
+        }));
+    }
+    j.guard(
+        "approve_plan opens an implement child and validate_plan a validate child, both in auto",
+        plan_spawns
+            .iter()
+            .all(|s| s["spawn"] == json!("ok") && s["permissionMode"] == json!("auto"))
+            && plan_spawns[0]["stage"] == json!("implement")
+            && plan_spawns[1]["stage"] == json!("validate"),
+        json!({ "spawns": plan_spawns }),
+    );
+
+    j.step("the Lead spawns a plan agent in the user's default terminal engine");
+    update_settings(&mut j, &c, |s| s.multiplexer.enabled = true).await;
+    let spawned = mcp
+        .call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_PTY_PLAN", "stage": "plan", "workstream_id": ws }),
+        )
+        .await;
+    update_settings(&mut j, &c, |s| s.multiplexer.enabled = false).await;
+    let term = text(&parsed(&spawned), "/terminalId");
+    j.alias(&term, "$PTY_PLAN");
+    let log = launch_log(&sandbox, &term);
+    let opened = eventually(IO, || {
+        lines(&log.join("stdin.log"))
+            .first()
+            .is_some_and(|line| line.starts_with("/create_plan "))
+    })
+    .await;
+    let argv = lines(&log.join("argv"));
+    let values = |name: &str| -> Vec<String> {
+        argv.windows(2)
+            .filter(|w| w[0] == name)
+            .map(|w| w[1].clone())
+            .collect()
+    };
+    let denied: Vec<String> = values("--disallowedTools")
+        .iter()
+        .flat_map(|v| v.split(',').map(str::to_string))
+        .collect();
+    let plan_policy = policy_for(Stage::Plan);
+    j.guard(
+        "its claude opens on /create_plan in auto under plan's deny list",
+        refusal(&spawned) == "ok"
+            && opened
+            && values("--permission-mode") == ["auto"]
+            && plan_policy
+                .disallowed_tools
+                .iter()
+                .all(|t| denied.contains(t)),
+        json!({
+            "spawn": refusal(&spawned),
+            "opened": opened,
+            "permissionMode": values("--permission-mode"),
+            "disallowedTools": denied,
+        }),
+    );
+
     j.step("a child still cannot run above the Lead's mode");
     let bypass = refusal(
         &mcp.call(
@@ -193,9 +278,74 @@ async fn lead_stage_spawn() {
         }),
     );
 
+    j.step("a Lead the user turned off loses the exemption");
+    set_lead_enabled(&mut j, &c, false).await;
+    let off = refusal(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_LEAD_OFF", "stage": "plan", "harness": "claude", "workstream_id": ws }),
+        )
+        .await,
+    );
+    set_lead_enabled(&mut j, &c, true).await;
+    j.guard(
+        "its plan child is refused by the stage comparison every other caller meets",
+        off.starts_with("agent_control_denied: ")
+            && off.contains("cannot run the plan stage, which pre-approves tools this agent's general stage does not"),
+        json!({ "refusal": off }),
+    );
+
     drop(mcp);
     server.shutdown(&c).await;
     j.finish();
+}
+
+async fn set_lead_enabled(j: &mut Journey, c: &RpcClient, enabled: bool) {
+    update_settings(j, c, |s| {
+        let mut lead = s.agent_control.lead();
+        lead.enabled = enabled;
+        s.agent_control.lead = Some(lead);
+    })
+    .await;
+}
+
+/// A draft plan doc in the project's thoughts; returns its path.
+async fn write_plan(j: &mut Journey, c: &RpcClient, project: &str) -> String {
+    let meta = j
+        .call(
+            c,
+            Request::CreateDoc {
+                input: CreateDocumentRequest {
+                    project_repo_path: Some(project.to_string()),
+                    scope: "shared".into(),
+                    doc_type: "plan".into(),
+                    title: "Stage plan".into(),
+                    date: "2026-01-01".into(),
+                    ticket: None,
+                    tags: vec![],
+                },
+            },
+        )
+        .await
+        .expect("create_doc");
+    let path = j
+        .call(
+            c,
+            Request::ResolveDocPath {
+                id: text(&meta, "/id"),
+            },
+        )
+        .await
+        .expect("resolve_doc_path");
+    let path = text(&path, "");
+    if let Some(dir) = std::path::Path::new(&path)
+        .parent()
+        .and_then(std::path::Path::parent)
+    {
+        j.alias(dir.display().to_string(), "$SHARED");
+    }
+    std::fs::write(&path, PLAN).expect("write the plan");
+    path
 }
 
 /// The first launch's argv from `goal_stub`'s `argv.log`, one line, space-joined.

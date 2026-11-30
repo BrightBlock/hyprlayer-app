@@ -231,8 +231,7 @@ Two related, harness-aware seams sit alongside it:
 - *(Amended 2026-11-30 —)* **A Lead's children get their stage's own lists.** Outside bypass,
   `check_spawn` refuses a child whose stage pre-approves a tool the caller's own stage doesn't.
   An enabled Lead is exempt: it is denied file tools and delegates every change, so its
-  `plan`, `implement`, `validate`, `commit`, `ship` and `revise` children launch with
-  `policy_for`'s lists in full. The product rule: a Lead is not restricted from spawning an
+  children in every stage launch with `policy_for`'s lists in full. The product rule: a Lead is not restricted from spawning an
   agent with the permissions its job needs. The permission-mode ceiling and the agent-control
   level still hold for every caller, the Lead included.
 

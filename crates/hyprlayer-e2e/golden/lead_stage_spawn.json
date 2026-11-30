@@ -94,6 +94,51 @@
       "guards": [
         {
           "evidence": {
+            "spawns": [
+              {
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "implement",
+                "tool": "approve_plan"
+              },
+              {
+                "permissionMode": "auto",
+                "spawn": "ok",
+                "stage": "validate",
+                "tool": "validate_plan"
+              }
+            ]
+          },
+          "guard": "approve_plan opens an implement child and validate_plan a validate child, both in auto",
+          "ok": true
+        }
+      ],
+      "step": "the Lead approves and validates a plan"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "disallowedTools": [
+              "Bash(git push:*)",
+              "EnterPlanMode"
+            ],
+            "opened": true,
+            "permissionMode": [
+              "auto"
+            ],
+            "spawn": "ok"
+          },
+          "guard": "its claude opens on /create_plan in auto under plan's deny list",
+          "ok": true
+        }
+      ],
+      "step": "the Lead spawns a plan agent in the user's default terminal engine"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "refusal": "agent_control_denied: agent control refused this: a child cannot run in bypass mode, above this agent's own auto"
           },
           "guard": "a bypass plan child is agent_control_denied, above the Lead's own auto",
@@ -115,6 +160,18 @@
         }
       ],
       "step": "a Lead lowered to default still spawns plan, clamped to default"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refusal": "agent_control_denied: agent control refused this: a child cannot run the plan stage, which pre-approves tools this agent's general stage does not"
+          },
+          "guard": "its plan child is refused by the stage comparison every other caller meets",
+          "ok": true
+        }
+      ],
+      "step": "a Lead the user turned off loses the exemption"
     }
   ]
 }
