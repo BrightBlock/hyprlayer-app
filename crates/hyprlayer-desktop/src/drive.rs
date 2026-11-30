@@ -133,10 +133,24 @@ fn answer(
         "click" => match Tracker::find(cx, id) {
             Some(b) => {
                 let at = b.center();
+                let button = match text(request, "button") {
+                    Some("right") => MouseButton::Right,
+                    _ => MouseButton::Left,
+                };
                 let clicked = window
-                    .update(cx, |_, window, cx| click(window, at, cx))
+                    .update(cx, |_, window, cx| press(window, at, button, cx))
                     .is_ok();
                 json!({ "ok": clicked, "id": id, "at": [f32::from(at.x), f32::from(at.y)] })
+            }
+            None => failed(&format!("{id} is not painted")),
+        },
+        "hover" => match Tracker::find(cx, id) {
+            Some(b) => {
+                let at = b.center();
+                let moved = window
+                    .update(cx, |_, window, cx| hover(window, at, cx))
+                    .is_ok();
+                json!({ "ok": moved, "id": id })
             }
             None => failed(&format!("{id} is not painted")),
         },
@@ -230,7 +244,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, resize, quit"
+            "unknown op {other:?}; ops: ids, find, click, hover, key, pick, state, capture, notify, resize, quit"
         )),
     })
 }
@@ -246,18 +260,20 @@ fn bounds(b: gpui::Bounds<gpui::Pixels>) -> Value {
 
 /// The `click` op's events, public so the E2E tier clicks the same way.
 pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
+    press(window, position, MouseButton::Left, cx);
+}
+
+fn press(
+    window: &mut Window,
+    position: gpui::Point<gpui::Pixels>,
+    button: MouseButton,
+    cx: &mut App,
+) {
     let modifiers = Modifiers::default();
-    window.dispatch_event(
-        PlatformInput::MouseMove(MouseMoveEvent {
-            position,
-            pressed_button: None,
-            modifiers,
-        }),
-        cx,
-    );
+    hover(window, position, cx);
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
-            button: MouseButton::Left,
+            button,
             position,
             modifiers,
             click_count: 1,
@@ -267,10 +283,21 @@ pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
     );
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Left,
+            button,
             position,
             modifiers,
             click_count: 1,
+        }),
+        cx,
+    );
+}
+
+fn hover(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
         }),
         cx,
     );

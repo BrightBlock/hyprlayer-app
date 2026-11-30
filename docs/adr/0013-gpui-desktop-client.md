@@ -84,7 +84,8 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 |---|---|
 | `ids` | every tracked element painted in the last frame, with window bounds |
 | `find {id}` | one element's bounds |
-| `click {id}` | mouse move, down and up at its centre, dispatched in-app |
+| `click {id, button?}` | mouse move, down and up at its centre, dispatched in-app; `button: "right"` opens a context menu |
+| `hover {id}` | a mouse move to its centre, which also parks the pointer off a hovered row |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
 | `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, the installed `theme`) and whether the window is `visible` |
