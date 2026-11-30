@@ -612,7 +612,8 @@ fn note_conversation(
     .into_any_element()
 }
 
-/// `CommentComposer`: Cmd/Ctrl+Enter sends, Escape cancels, and the text clears only once sent.
+/// `CommentComposer`: Cmd/Ctrl+Enter sends, Escape cancels unless a send is in flight, and the
+/// text clears only once sent.
 fn composer(
     tab: &ReviewTab,
     weak: &WeakEntity<ReviewTab>,
@@ -683,7 +684,12 @@ fn composer(
                     .child(tracked(
                         cancel_id.clone(),
                         small(cancel_id, "Cancel", cx)
-                            .on_click(act(weak, move |tab, _, cx| tab.close_composer(&cancel, cx))),
+                            .when(c.sending, |b| b.opacity(0.5))
+                            .when(!c.sending, |b| {
+                                b.on_click(act(weak, move |tab, _, cx| {
+                                    tab.close_composer(&cancel, cx)
+                                }))
+                            }),
                     ))
                     .child(tracked(
                         send_id.clone(),

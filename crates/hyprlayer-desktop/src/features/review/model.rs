@@ -278,7 +278,7 @@ pub fn place(
     threads: &[Thread],
     notes: &[&ReviewNote],
     lines: Option<[u32; 2]>,
-    composer: Option<(Side, u32, Compose)>,
+    composers: Vec<(Side, u32, Compose)>,
 ) -> Placement {
     let mut out = Placement::default();
     let put = |out: &mut Placement, side: Side, current: Option<u32>, line: u32, item: Item| {
@@ -326,7 +326,7 @@ pub fn place(
             item,
         );
     }
-    if let Some((side, line, compose)) = composer.filter(|_| lines.is_some()) {
+    for (side, line, compose) in composers.into_iter().filter(|_| lines.is_some()) {
         out.slots
             .entry((side, line))
             .or_default()

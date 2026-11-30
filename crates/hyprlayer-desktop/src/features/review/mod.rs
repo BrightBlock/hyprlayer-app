@@ -355,8 +355,7 @@ impl ReviewTab {
         let (path, oid, binary) = (file.path.clone(), file.content_oid.clone(), file.binary);
         let same = self.pane.as_ref().is_some_and(|p| p.path == path);
         if !same {
-            self.composers
-                .retain(|c, _| !matches!(c, Compose::Line { .. } | Compose::Note(_)));
+            self.drop_new_thread_composers();
             self.pane = Some(Pane {
                 path: path.clone(),
                 oid: String::new(),
@@ -483,17 +482,21 @@ impl ReviewTab {
                         diff.line_count(Side::Modified),
                     ]
                 });
-                let composer = self.composers.keys().find_map(|c| match c {
-                    Compose::Line { path, side, line } if *path == pane.path => {
-                        Some((*side, *line, c.clone()))
-                    }
-                    _ => None,
-                });
+                let composers = self
+                    .composers
+                    .keys()
+                    .filter_map(|c| match c {
+                        Compose::Line { path, side, line } if *path == pane.path => {
+                            Some((*side, *line, c.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 if lines.is_none() && !no_diff {
                     // Still loading: nothing sits above a diff that is coming.
                     Placement::default()
                 } else {
-                    model::place(&threads, &notes, lines, composer)
+                    model::place(&threads, &notes, lines, composers)
                 }
             }
             _ => Placement::default(),
@@ -696,7 +699,7 @@ impl ReviewTab {
         self.place(cx);
     }
 
-    /// The gutter's "+": one new-thread composer at a time, as the pane's `opened` is.
+    /// The gutter's "+".
     fn compose_line(&mut self, side: Side, line: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = &self.pane else {
             return;
@@ -717,14 +720,12 @@ impl ReviewTab {
             }
             return;
         }
-        self.composers
-            .retain(|c, _| !matches!(c, Compose::Line { .. } | Compose::Note(_)));
+        self.drop_new_thread_composers();
         self.open_composer(compose, anchor, "", window, cx);
     }
 
     fn compose_note_reply(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.composers
-            .retain(|c, _| !matches!(c, Compose::Line { .. } | Compose::Note(_)));
+        self.drop_new_thread_composers();
         self.shown.insert(note.to_string());
         self.open_composer(
             Compose::Note(note.to_string()),
@@ -760,7 +761,17 @@ impl ReviewTab {
         );
     }
 
+    /// One new-thread or note composer at a time, as the pane's `opened` is. One still sending
+    /// stays, so its text survives a failure and its success isn't a surprise.
+    fn drop_new_thread_composers(&mut self) {
+        self.composers
+            .retain(|c, s| s.sending || !matches!(c, Compose::Line { .. } | Compose::Note(_)));
+    }
+
     fn close_composer(&mut self, compose: &Compose, cx: &mut Context<Self>) {
+        if self.composers.get(compose).is_some_and(|c| c.sending) {
+            return;
+        }
         self.composers.remove(compose);
         self.place(cx);
     }
