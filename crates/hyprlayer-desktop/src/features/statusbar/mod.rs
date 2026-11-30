@@ -18,6 +18,8 @@ use serde_json::{json, Value};
 use crate::connection::Status;
 use crate::navigation::Navigation;
 
+const SESSION_ROW: &str = "session-row";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
     Ok,
@@ -249,7 +251,7 @@ impl Navigation {
                         } else {
                             t.warn
                         }))
-                        .child(target)
+                        .child(div().typed(Type::Body).child(target))
                         .child(div().flex_1())
                         .child(div().typed(Type::Meta).text_color(t.ink_dim).child(detail)),
                 )
@@ -301,6 +303,7 @@ impl Navigation {
                     cx,
                 )
                 .gap(px(6.0))
+                .group(SESSION_ROW)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.go(crate::navigation::Route::workstream(&project, &ws), cx);
                     this.select_agent_tab(&ws, &session, &stage, cx);
@@ -310,6 +313,9 @@ impl Navigation {
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .typed(Type::Meta)
+                        .font_weight(FontWeight::MEDIUM)
+                        .group_hover(SESSION_ROW, |s| s.font_weight(FontWeight::SEMIBOLD))
                         .child(a.workstream.title.clone()),
                 )
                 .child(

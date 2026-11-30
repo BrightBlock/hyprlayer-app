@@ -1687,10 +1687,13 @@ impl Render for GoalView {
         });
         let footer = self.render_footer(cx);
         if self.form.is_none() {
-            let message = match (&self.request, self.load_error(cx)) {
-                (None, _) => "This goal tab's request could not be read.".to_string(),
-                (_, Some(e)) => e.message,
-                (_, None) => "Loading…".to_string(),
+            let (message, token) = match (&self.request, self.load_error(cx)) {
+                (None, _) => (
+                    "This goal tab's request could not be read.".to_string(),
+                    Type::Ui,
+                ),
+                (_, Some(e)) => (e.message, Type::Body),
+                (_, None) => ("Loading…".to_string(), Type::Ui),
             };
             return div()
                 .size_full()
@@ -1704,7 +1707,7 @@ impl Render for GoalView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .typed(Type::Ui)
+                        .typed(token)
                         .text_color(t.ink_4)
                         .child(message),
                 )

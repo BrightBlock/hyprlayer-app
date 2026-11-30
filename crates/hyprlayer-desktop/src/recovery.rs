@@ -1,8 +1,8 @@
 //! The screen shown while there is no server: what is wrong, what to do, and a retry.
 
 use gpui::{
-    div, px, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, px, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::theme::tokens;
@@ -78,7 +78,8 @@ impl Recovery {
         let button = div()
             .id("recovery-retry")
             .relative()
-            .typed(Type::Ui)
+            .typed(Type::Body)
+            .font_weight(FontWeight::MEDIUM)
             .px(px(12.0))
             .h(px(28.0))
             .flex()
