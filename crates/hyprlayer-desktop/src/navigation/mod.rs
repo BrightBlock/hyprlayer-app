@@ -804,9 +804,10 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_tab_changes(cx);
-        let refocus = std::mem::take(&mut self.refocus)
-            && self.overlay.is_none()
-            && !window.has_active_dialog(cx);
+        // Held while a dialog is up: closing it restores the focus it took, maybe the hidden field.
+        let refocus = self.overlay.is_none()
+            && !window.has_active_dialog(cx)
+            && std::mem::take(&mut self.refocus);
         if refocus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
