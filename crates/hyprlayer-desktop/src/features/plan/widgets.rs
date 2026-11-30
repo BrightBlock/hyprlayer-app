@@ -143,15 +143,17 @@ pub fn error_note(
             .text_color(t.bad_ink)
             .child(icon(Key::Warning, Size::Xs))
             .child(div().flex_1().min_w_0().child(text))
-            .child(
+            .child(tracked(
+                format!("{id}-dismiss"),
                 div()
                     .id(SharedString::from(format!("{id}-dismiss")))
+                    .relative()
                     .cursor_pointer()
                     .text_color(t.ink_4)
                     .hover(move |s| s.text_color(t.ink))
                     .on_click(on_dismiss)
                     .child(icon(Key::Close, Size::Xs)),
-            ),
+            )),
     )
     .into_any_element()
 }
