@@ -583,7 +583,7 @@ impl AgentControl {
                 .child(
                     ui::icon_button(
                         format!("settings:agent-control:rules:{}:remove", rule.id),
-                        Key::Delete,
+                        Key::Trash,
                         false,
                         click(move |_, cx| {
                             let id = drop_id.clone();
@@ -753,11 +753,11 @@ impl Render for AgentControl {
                 .items_start()
                 .justify_between()
                 .gap(zpx(16.0))
-                .child(ui::card_head(
+                .child(div().flex_1().min_w_0().child(ui::card_head(
                     "Guardrails",
                     Some("Rules the Lead follows and writes into every brief it gives an agent. A project can add its own in .claude/agents/lead-engineer.md."),
                     cx,
-                ))
+                )))
                 .child(ui::small(ui::button(
                     "settings:agent-control:rules:add",
                     "Add rule",

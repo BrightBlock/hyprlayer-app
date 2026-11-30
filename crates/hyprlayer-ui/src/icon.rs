@@ -51,6 +51,7 @@ pub enum Key {
     Settings,
     Sidebar,
     Stop,
+    Trash,
     Warning,
     Appearance,
     Decrease,
@@ -86,8 +87,9 @@ impl Size {
     }
 }
 
-/// Lucide's lock, which the embedded subset lacks.
+/// Lucide's lock and trash, which the embedded subset lacks.
 const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
+const TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -120,6 +122,7 @@ impl Key {
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Icon::default().data(LOCK),
+            Self::Trash => return Icon::default().data(TRASH),
             Self::More => IconName::Ellipsis,
             Self::Permissions => IconName::CircleAlert,
             Self::Pin => IconName::Star,
