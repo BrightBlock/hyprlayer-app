@@ -2,7 +2,6 @@
 //! one general session in the empty agent tab, then by a prompt's own shortcut, which sends into
 //! that session even right after its start. A held key runs its prompt once; a shortcut a command
 //! owns, by default or by override, runs no prompt. Needs `--features gpui`.
-#![cfg(unix)] // windows: its stub agent is a #!/bin/sh script
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +11,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 
@@ -94,7 +93,7 @@ fn prompt(id: &str, name: &str, body: &str, chord: Option<&str>) -> CustomPrompt
 fn gpui_prompt_run() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_prompt_run", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));

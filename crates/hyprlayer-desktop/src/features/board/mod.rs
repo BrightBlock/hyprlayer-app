@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
+    div, px, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
@@ -230,7 +230,13 @@ impl Navigation {
         }
     }
 
-    fn card(&self, w: &WorkstreamView, column: Column, cx: &mut Context<Self>) -> AnyElement {
+    fn card(
+        &self,
+        w: &WorkstreamView,
+        column: Column,
+        title_weight: FontWeight,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = tokens(cx);
         let id = w.item.id.clone();
         let key = format!("card:{id}");
@@ -273,7 +279,8 @@ impl Navigation {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .typed(Type::Ui)
+                                .typed(Type::Body)
+                                .font_weight(title_weight)
                                 .text_color(t.ink)
                                 .child(w.item.title.clone()),
                         ),
@@ -320,6 +327,11 @@ impl Navigation {
                         .rounded(px(3.0))
                         .cursor_pointer()
                         .typed(Type::Ui)
+                        .font_weight(if on {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
                         .text_color(if on { t.ink } else { t.ink_dim })
                         .when(on, |el| el.bg(t.panel_2))
                         .on_click(cx.listener(move |nav, _, _, cx| {
@@ -344,7 +356,7 @@ impl Navigation {
                 "board-title",
                 div()
                     .relative()
-                    .typed(Type::Title)
+                    .typed(Type::H2)
                     .text_color(t.ink)
                     .child(name),
             ))
@@ -375,6 +387,8 @@ impl Navigation {
             .child(tracked(
                 "board-new",
                 button("board-new", "New worktree", Variant::Primary, cx)
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::MEDIUM)
                     .on_click(cx.listener(|this, _, window, cx| this.new_workstream(window, cx))),
             ));
         let body = if active == 0 {
@@ -459,18 +473,20 @@ impl Navigation {
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .typed(Type::Label)
+                        .typed(Type::Ui)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.ink_dim)
                         .child(div().size(px(6.0)).rounded_full().bg(column.dot(t)))
-                        .child(column.label().to_uppercase())
+                        .child(column.label())
                         .child(
                             div()
+                                .typed(Type::Meta)
                                 .text_color(column.dot(t))
                                 .child((cards.len() + extra).to_string()),
                         ),
                 );
             for w in &cards {
-                col = col.child(self.card(w, column, cx));
+                col = col.child(self.card(w, column, FontWeight::SEMIBOLD, cx));
             }
             if column == Column::Merged {
                 for a in merged.iter().take(MERGED_VISIBLE) {
@@ -480,7 +496,8 @@ impl Navigation {
                             .rounded(px(5.0))
                             .border_1()
                             .border_color(t.edge)
-                            .typed(Type::Ui)
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.ink_dim)
                             .child(a.item.title.clone()),
                     );
@@ -527,13 +544,14 @@ impl Navigation {
             }
             body = body.child(
                 div()
-                    .typed(Type::Label)
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink_dim)
-                    .child(group.label().to_uppercase()),
+                    .child(group.label()),
             );
             for w in members {
                 let column = column_of(w, self.needs_you(&w.item.id, cx));
-                body = body.child(self.card(w, column, cx));
+                body = body.child(self.card(w, column, FontWeight::MEDIUM, cx));
             }
         }
         body.into_any_element()
@@ -579,18 +597,25 @@ impl Navigation {
                 .gap(px(8.0))
                 .typed(Type::Ui)
                 .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
-                .child(cell(220.0, w.item.title.clone()))
-                .child(cell(180.0, w.item.branch.clone()))
+                .child(
+                    cell(220.0, w.item.title.clone())
+                        .typed(Type::Body)
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(cell(180.0, w.item.branch.clone()).typed(Type::Meta))
                 .child(cell(110.0, column.label().into()))
                 .child(cell(90.0, w.item.stage.as_str().into()))
-                .child(cell(90.0, git_chip(&w).unwrap_or_default()))
-                .child(cell(
-                    60.0,
-                    w.item
-                        .pr_number
-                        .map(|n| format!("#{n}"))
-                        .unwrap_or_default(),
-                )),
+                .child(cell(90.0, git_chip(&w).unwrap_or_default()).typed(Type::Meta))
+                .child(
+                    cell(
+                        60.0,
+                        w.item
+                            .pr_number
+                            .map(|n| format!("#{n}"))
+                            .unwrap_or_default(),
+                    )
+                    .typed(Type::Meta),
+                ),
             ));
         }
         body.into_any_element()

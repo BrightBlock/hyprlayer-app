@@ -35,6 +35,17 @@ pub trait TabKind: 'static {
     /// ends the session and marks it archived. `tab.close` ends it outright.
     fn close(&self, _place: &TabPlace, _view: &AnyView, _archived: bool, _cx: &mut App) {}
 
+    /// Still mid-turn, so `tab.archive` asks before it stops it (`StopAgentDialog`).
+    fn working(&self, _view: &AnyView, _cx: &App) -> bool {
+        false
+    }
+
+    /// It became the focused pane's shown tab; whether its view took keyboard focus, which the
+    /// shell keeps otherwise. Runs while `Navigation` renders.
+    fn focus(&self, _view: &AnyView, _window: &mut Window, _cx: &mut App) -> bool {
+        false
+    }
+
     /// The tab's slice of the drive bridge's `state`.
     fn dump(&self, _view: &AnyView, _cx: &App) -> Value {
         Value::Null
@@ -69,6 +80,8 @@ pub enum Change {
     Open(TabSpec),
     /// The view's own tab.
     Close,
+    /// The view's own tab holds no session any more (`resetSession`).
+    Unbind,
 }
 
 #[derive(Default)]
@@ -100,12 +113,14 @@ pub fn get(kind: &str, cx: &App) -> Option<Rc<dyn TabKind>> {
 pub fn open(place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
     match get(&place.spec.kind, cx) {
         Some(kind) => kind.open(place, window, cx),
-        None => cx
-            .new(|_| Placeholder {
-                title: place.spec.title.clone().into(),
-            })
-            .into(),
+        None => placeholder(&place.spec.title, cx),
     }
+}
+
+/// What a tab shows until its kind has content for it.
+pub fn placeholder(title: &str, cx: &mut App) -> AnyView {
+    let title = SharedString::from(title.to_string());
+    cx.new(|_| Placeholder { title }).into()
 }
 
 struct Placeholder {

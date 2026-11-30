@@ -4,6 +4,8 @@
 use gpui::{rgb, App, Global, Hsla, WindowAppearance};
 use gpui_component::{Theme, ThemeMode};
 
+use crate::code;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Dark,
@@ -43,6 +45,36 @@ pub struct Tokens {
     pub bad_ink: Hsla,
     pub brand: Hsla,
     pub brand_soft: Hsla,
+    pub stages: Stages,
+}
+
+/// `--color-research` and the rest: the agent modes' tones.
+#[derive(Clone, Copy, Debug)]
+pub struct Stages {
+    pub research: Hsla,
+    pub plan: Hsla,
+    pub implement: Hsla,
+    pub validate: Hsla,
+}
+
+impl Stages {
+    pub fn dark() -> Self {
+        Self {
+            research: c(0x38bdf8),
+            plan: c(0xfbbf24),
+            implement: c(0x34d399),
+            validate: c(0xa78bfa),
+        }
+    }
+
+    pub fn light() -> Self {
+        Self {
+            research: c(0x0284c7),
+            plan: c(0xb45309),
+            implement: c(0x047857),
+            validate: c(0x6d28d9),
+        }
+    }
 }
 
 fn c(hex: u32) -> Hsla {
@@ -74,6 +106,7 @@ impl Tokens {
             bad_ink: c(0xff7389),
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
+            stages: Stages::dark(),
         }
     }
 
@@ -101,6 +134,7 @@ impl Tokens {
             bad_ink: c(0xb80020),
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
+            stages: Stages::light(),
         }
     }
 
@@ -117,6 +151,7 @@ impl Global for Current {}
 
 /// Installs `t` under `mode` and points gpui-component's theme at the same tokens, so its chrome matches.
 pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
+    code::register_aliases();
     cx.set_global(Current(mode, t));
     Theme::change(
         match mode {
@@ -127,6 +162,8 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         cx,
     );
     Theme::update(cx, |theme| {
+        theme.font_family = crate::fonts::SANS.into();
+        theme.mono_font_family = crate::fonts::MONO.into();
         let colors = &mut theme.colors;
         colors.background = t.surface;
         colors.foreground = t.ink;
@@ -138,6 +175,7 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         colors.popover_foreground = t.ink;
         colors.muted = t.panel_2;
         colors.muted_foreground = t.ink_dim;
+        theme.highlight_theme = code::highlight_theme(mode, &t);
     });
 }
 

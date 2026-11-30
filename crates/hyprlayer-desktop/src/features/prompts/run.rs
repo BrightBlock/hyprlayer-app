@@ -135,6 +135,7 @@ fn show_prompt_session(place: &TabPlace, session: String, title: String, cx: &mu
             kind: SESSION.into(),
             key: Some(session),
             title,
+            adopted: false,
         };
         kinds::request(place, Change::Open(spec), cx);
     }

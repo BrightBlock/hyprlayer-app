@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    div, px, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::tooltip::Tooltip;
@@ -107,6 +107,14 @@ impl Field {
             self,
             Self::Condition | Self::WorkPrompt | Self::Command(_, CommandField::Command)
         )
+    }
+
+    fn token(&self) -> Type {
+        match self {
+            Self::Condition | Self::WorkPrompt => Type::Body,
+            Self::Command(_, CommandField::Label) => Type::Ui,
+            _ => Type::Meta,
+        }
     }
 }
 
@@ -246,7 +254,7 @@ impl GoalView {
                 workstream_id: self.place.workstream.clone(),
                 source: start.source,
                 harness,
-                text: None,
+                text: start.text.clone(),
                 plan_path: start.plan.clone(),
                 phases: start.phases.clone(),
                 research_path: None,
@@ -468,6 +476,7 @@ impl GoalView {
                                     kind: SESSION.into(),
                                     key: Some(goal.session_id),
                                     title: title.into(),
+                                    adopted: false,
                                 };
                                 kinds::request(&this.place, Change::Open(tab), cx);
                                 this.close(cx);
@@ -631,9 +640,10 @@ impl GoalView {
             };
             self.editors.insert(field.clone(), editor);
         }
+        let token = field.token();
         let el = match &self.editors[&field].0 {
-            Editor::Line(state) => Input::new(state).into_any_element(),
-            Editor::Area(state) => Textarea::new(state).into_any_element(),
+            Editor::Line(state) => Input::new(state).typed(token).into_any_element(),
+            Editor::Area(state) => Textarea::new(state).typed(token).into_any_element(),
         };
         track::tracked(field.id(), div().relative().w_full().child(el)).into_any_element()
     }
@@ -798,9 +808,12 @@ impl GoalView {
             let run_in = form.run_in;
             let seg =
                 |id: &'static str, label: &'static str, value: RunIn, cx: &mut Context<Self>| {
-                    segment(id, label, run_in == value, cx).on_click(
-                        cx.listener(move |this, _, _, cx| this.edit_form(cx, |f| f.run_in = value)),
-                    )
+                    let on = run_in == value;
+                    segment(id, label, on, cx)
+                        .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_form(cx, |f| f.run_in = value)
+                        }))
                 };
             col = col.child(div().flex().child(segmented(
                 [
@@ -835,6 +848,7 @@ impl GoalView {
                     harness == h,
                     cx,
                 )
+                .typed(Type::Body)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let settings = this.settings.read(cx).last().cloned();
                     this.edit_form(cx, |f| {
@@ -846,20 +860,22 @@ impl GoalView {
             let model = form.model.clone();
             let mut models =
                 vec![
-                    segment("goal-model:default", "Default model", model.is_none(), cx).on_click(
-                        cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None)),
-                    ),
+                    segment("goal-model:default", "Default model", model.is_none(), cx)
+                        .typed(Type::Body)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None)),
+                        ),
                 ];
             for id in choices {
                 let on = model.as_deref() == Some(id.as_str());
                 let pick = id.clone();
                 models.push(
-                    segment(format!("goal-model:{id}"), id, on, cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    segment(format!("goal-model:{id}"), id, on, cx)
+                        .typed(Type::Body)
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             let pick = pick.clone();
                             this.edit_form(cx, |f| f.model = Some(pick))
-                        },
-                    )),
+                        })),
                 );
             }
             col = col
@@ -876,6 +892,7 @@ impl GoalView {
                         shown == m,
                         cx,
                     )
+                    .typed(Type::Body)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.edit_form(cx, |f| f.permission = Some(m))
                     }))
@@ -955,6 +972,7 @@ impl GoalView {
                     .min_w_0()
                     .truncate()
                     .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(t.ink)
                     .when(!lit, |el| el.opacity(0.5))
                     .child(label),
@@ -1210,7 +1228,48 @@ impl GoalView {
         let common = form.common_dir(&pid);
         let on = !form.phase_off.contains(&pid);
         let toggle_pid = pid.clone();
-        let mut col = div().flex().flex_col().gap(px(16.0)).child(
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex_none()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(format!("Phase {pid}")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child(phase.name.clone().unwrap_or_default()),
+            )
+            .child(
+                toggle(format!("goal-phase-on:{pid}"), on, true, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let id = toggle_pid.clone();
+                        this.edit_form(cx, |f| f.toggle_phase(&id))
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("Run these checks"),
+            );
+        let runs_in = has_commands.then(|| {
+            let placeholder = if common.is_none() {
+                "Each check sets its own"
+            } else {
+                "Worktree root"
+            };
+            let dir = self.field(Field::PhaseDir(pid.clone()), placeholder, window, cx);
             div()
                 .flex()
                 .items_center()
@@ -1218,107 +1277,69 @@ impl GoalView {
                 .child(
                     div()
                         .flex_none()
-                        .typed(Type::Body)
-                        .text_color(t.ink)
-                        .child(format!("Phase {pid}")),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
-                        .child(phase.name.clone().unwrap_or_default()),
+                        .child("Runs in"),
                 )
-                .child(
-                    toggle(format!("goal-phase-on:{pid}"), on, true, cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            let id = toggle_pid.clone();
-                            this.edit_form(cx, |f| f.toggle_phase(&id))
-                        },
-                    )),
-                )
-                .child(
-                    div()
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child("Run these checks"),
-                ),
-        );
-        if has_commands {
-            let placeholder = if common.is_none() {
-                "Each check sets its own"
-            } else {
-                "Worktree root"
-            };
-            let dir = self.field(Field::PhaseDir(pid.clone()), placeholder, window, cx);
-            col = col.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .typed(Type::Ui)
-                            .text_color(t.ink_dim)
-                            .child("Runs in"),
-                    )
-                    .child(div().flex_1().min_w_0().child(dir)),
-            );
-        }
+                .child(div().flex_1().min_w_0().child(dir))
+        });
         let phase_dir = common
             .as_deref()
             .map(|d| normalize_dir(Some(d)))
             .unwrap_or_default();
         let cards = self.cards(own, phase_dir.as_deref(), window, cx);
-        col = col
+        let add = self.add_button(Some(pid.clone()), common.filter(|c| !c.is_empty()), cx);
+        let shared_section = (!shared.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .typed(Type::Label)
+                        .text_color(t.ink_dim)
+                        .child("SHARED WITH EARLIER PHASES"),
+                )
+                .children(shared.into_iter().map(|(id, label, home, included)| {
+                    let row_id = format!("goal-shared:{id}");
+                    let target = home.clone();
+                    track::tracked(
+                        row_id.clone(),
+                        row(SharedString::from(row_id), Tier::Compact, cx)
+                            .gap(px(8.0))
+                            .typed(Type::Ui)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.page = Some(Page::Phase(target.clone()));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(t.ink_2)
+                                    .when(!included, |el| el.opacity(0.5))
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .typed(Type::UiSm)
+                                    .text_color(t.ink_dim)
+                                    .child(format!("Phase {home}")),
+                            ),
+                    )
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(header)
+            .children(runs_in)
             .child(div().flex().flex_col().gap(px(8.0)).children(cards))
-            .child(div().flex().child(self.add_button(
-                Some(pid.clone()),
-                common.filter(|c| !c.is_empty()),
-                cx,
-            )));
-        if !shared.is_empty() {
-            let mut section = div().flex().flex_col().gap(px(4.0)).child(
-                div()
-                    .typed(Type::Label)
-                    .text_color(t.ink_dim)
-                    .child("SHARED WITH EARLIER PHASES"),
-            );
-            for (id, label, home, included) in shared {
-                let row_id = format!("goal-shared:{id}");
-                let target = home.clone();
-                section = section.child(track::tracked(
-                    row_id.clone(),
-                    row(SharedString::from(row_id), Tier::Compact, cx)
-                        .gap(px(8.0))
-                        .typed(Type::Ui)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.page = Some(Page::Phase(target.clone()));
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(t.ink_2)
-                                .when(!included, |el| el.opacity(0.5))
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .typed(Type::UiSm)
-                                .text_color(t.ink_dim)
-                                .child(format!("Phase {home}")),
-                        ),
-                ));
-            }
-            col = col.child(section);
-        }
-        col.into_any_element()
+            .child(div().flex().child(add))
+            .children(shared_section)
+            .into_any_element()
     }
 
     fn render_other_page(
@@ -1347,54 +1368,63 @@ impl GoalView {
         let commands_el = self.cards(commands, None, window, cx);
         let others_block = div().flex().flex_col().gap(px(4.0)).children(others_el);
         let add = self.add_button(None, None, cx);
-        let mut col = div()
+        // Phased plans list the other checks first; a plan without phases lists them last.
+        let (before, after) = if phases.is_empty() {
+            (None, Some(others_block))
+        } else {
+            (Some(others_block), None)
+        };
+        div()
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(div().typed(Type::Body).text_color(t.ink).child(heading));
-        let phased = !phases.is_empty();
-        if phased {
-            col = col.child(others_block);
-            col = col.child(div().flex().flex_col().gap(px(8.0)).children(commands_el));
-            col.child(div().flex().child(add)).into_any_element()
-        } else {
-            col = col.child(div().flex().flex_col().gap(px(8.0)).children(commands_el));
-            col.child(div().flex().child(add))
-                .child(others_block)
-                .into_any_element()
-        }
+            .child(
+                div()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(heading),
+            )
+            .children(before)
+            .child(div().flex().flex_col().gap(px(8.0)).children(commands_el))
+            .child(div().flex().child(add))
+            .children(after)
+            .into_any_element()
     }
 
     fn render_manual_page(&self, manual: &[ManualItem], cx: &App) -> AnyElement {
         let t = tokens(cx);
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(div().typed(Type::Body).text_color(t.ink).child("Manual"));
-        let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
-        for item in manual {
-            match groups.last_mut() {
-                Some((phase, titles)) if *phase == item.phase => titles.push(item.title.clone()),
-                _ => groups.push((item.phase.clone(), vec![item.title.clone()])),
-            }
-        }
-        for (phase, titles) in groups {
-            let mut section = div().flex().flex_col().gap(px(4.0));
-            if let Some(phase) = phase {
-                section = section.child(
+        let sections = manual.chunk_by(|a, b| a.phase == b.phase).map(|group| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(group[0].phase.as_ref().map(|phase| {
                     div()
                         .typed(Type::Label)
                         .text_color(t.ink_dim)
-                        .child(format!("PHASE {phase}")),
-                );
-            }
-            for title in titles {
-                section = section.child(div().typed(Type::Ui).text_color(t.ink_2).child(title));
-            }
-            col = col.child(section);
-        }
-        col.into_any_element()
+                        .child(format!("Phase {phase}").to_uppercase())
+                }))
+                .children(group.iter().map(|item| {
+                    div()
+                        .typed(Type::Ui)
+                        .text_color(t.ink_2)
+                        .child(item.title.clone())
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child("Manual"),
+            )
+            .children(sections)
+            .into_any_element()
     }
 
     fn nav_item(&self, item: NavItem, selected: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1427,6 +1457,7 @@ impl GoalView {
                         .min_w_0()
                         .truncate()
                         .text_color(if selected { t.ink } else { t.ink_2 })
+                        .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
                         .when(off, |el| el.opacity(0.5))
                         .child(label),
                 )
@@ -1481,7 +1512,9 @@ impl GoalView {
             Some(GoalRequest::Extend(_)) => "Extend and resume",
             _ => "Start goal",
         };
-        let cancel = button("goal-cancel", "Cancel", Variant::Subtle, cx);
+        let cancel = button("goal-cancel", "Cancel", Variant::Subtle, cx)
+            .typed(Type::Body)
+            .font_weight(FontWeight::MEDIUM);
         let cancel = if busy {
             cancel.opacity(0.5)
         } else {
@@ -1492,7 +1525,9 @@ impl GoalView {
             if busy { "Working…" } else { label },
             Variant::Primary,
             cx,
-        );
+        )
+        .typed(Type::Body)
+        .font_weight(FontWeight::MEDIUM);
         let submit = match (ready, blocked, busy) {
             (true, None, false) => submit.on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             (_, Some(reason), _) => submit
@@ -1621,6 +1656,15 @@ impl GoalView {
 impl Render for GoalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
+        let title = self.title();
+        // Tauri's " · {plan}" suffix is font-normal.
+        let plan_title = title.find(" · ").map(|at| {
+            let normal = HighlightStyle {
+                font_weight: Some(FontWeight::NORMAL),
+                ..Default::default()
+            };
+            (at..title.len(), normal)
+        });
         let header = div()
             .h(px(38.0))
             .flex_none()
@@ -1631,7 +1675,13 @@ impl Render for GoalView {
             .border_b_1()
             .border_color(t.edge)
             .child(div().text_color(t.ink_4).child(icon(Key::Goal, Size::Sm)))
-            .child(div().typed(Type::Ui).text_color(t.ink).child(self.title()));
+            .child(
+                div()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(StyledText::new(title).with_highlights(plan_title)),
+            );
         let error = self.error.as_ref().map(|e| {
             error_note(
                 "goal-error",
@@ -1645,10 +1695,13 @@ impl Render for GoalView {
         });
         let footer = self.render_footer(cx);
         if self.form.is_none() {
-            let message = match (&self.request, self.load_error(cx)) {
-                (None, _) => "This goal tab's request could not be read.".to_string(),
-                (_, Some(e)) => e.message,
-                (_, None) => "Loading…".to_string(),
+            let (message, token) = match (&self.request, self.load_error(cx)) {
+                (None, _) => (
+                    "This goal tab's request could not be read.".to_string(),
+                    Type::Ui,
+                ),
+                (_, Some(e)) => (e.message, Type::Body),
+                (_, None) => ("Loading…".to_string(), Type::Ui),
             };
             return div()
                 .size_full()
@@ -1662,7 +1715,7 @@ impl Render for GoalView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .typed(Type::Ui)
+                        .typed(token)
                         .text_color(t.ink_4)
                         .child(message),
                 )

@@ -1,0 +1,1004 @@
+//! The GPUI terminal view against the real server: claude's `/effort` capture in the screen stub,
+//! attached from the desktop in a `TestAppContext`. After every step the grid's painted text must
+//! equal the `FrameScreen` it paints. Needs `--features gpui`.
+#![cfg(unix)] // windows: not yet ported: its stubs are `#!/bin/sh` scripts
+
+use std::time::{Duration, Instant};
+
+use gpui::Focusable as _;
+use gpui::{
+    point, px, size, AnyWindowHandle, AppContext as _, ClipboardItem, Entity,
+    EntityInputHandler as _, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, TestAppContext,
+};
+use gpui_component::Root;
+use hyprlayer_client::hosts::Target;
+use hyprlayer_client::paths::AppPaths;
+use hyprlayer_core::models::TerminalEvent;
+use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_core::settings::DEFAULT_ENGINE_ID;
+use hyprlayer_core::ScriptKind;
+use hyprlayer_desktop::config::Config;
+use hyprlayer_desktop::desktop::Desktop;
+use hyprlayer_desktop::features::terminal::{self, Kind};
+use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::tabs::tree::TabSpec;
+use hyprlayer_desktop::{keymap, shell};
+use hyprlayer_e2e::agent_stub::{install, set_engine, SCREEN_TUI};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_ui::track::Tracker;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+const SETTLE: Duration = Duration::from_secs(30);
+const FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../hyprlayer-core/tests/fixtures/claude_tui/effort-2.1.330-120x40.bin"
+);
+
+/// Forwards each desktop connection to the server; `cut` drops every live one, and `hold` keeps
+/// the server's replies back until released.
+struct Proxy {
+    cut: tokio::sync::watch::Sender<u64>,
+    hold: tokio::sync::watch::Sender<bool>,
+}
+
+impl Proxy {
+    fn start(io: &Io, listen: &std::path::Path, upstream: std::path::PathBuf) -> Self {
+        std::fs::create_dir_all(listen.parent().expect("socket dir")).expect("the proxy dir");
+        let listener = io
+            .handle()
+            .block_on(async { tokio::net::UnixListener::bind(listen) })
+            .expect("bind the proxy socket");
+        let (cut, cuts) = tokio::sync::watch::channel(0);
+        let (hold, holds) = tokio::sync::watch::channel(false);
+        io.handle().spawn(async move {
+            while let Ok((down, _)) = listener.accept().await {
+                let Ok(up) = tokio::net::UnixStream::connect(&upstream).await else {
+                    continue;
+                };
+                let (mut cuts, mut holds) = (cuts.clone(), holds.clone());
+                cuts.mark_unchanged();
+                tokio::spawn(async move {
+                    let ((mut down_r, mut down_w), (mut up_r, mut up_w)) =
+                        (down.into_split(), up.into_split());
+                    let replies = async {
+                        let mut buf = vec![0u8; 64 * 1024];
+                        while let Ok(n @ 1..) = up_r.read(&mut buf).await {
+                            let _ = holds.wait_for(|held| !*held).await;
+                            if down_w.write_all(&buf[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    };
+                    tokio::select! {
+                        _ = tokio::io::copy(&mut down_r, &mut up_w) => {}
+                        _ = replies => {}
+                        _ = cuts.changed() => {}
+                    }
+                });
+            }
+        });
+        Self { cut, hold }
+    }
+
+    fn hold(&self, held: bool) {
+        self.hold.send_replace(held);
+    }
+
+    fn cut(&self) {
+        self.cut.send_modify(|n| *n += 1);
+    }
+}
+
+fn wait(
+    cx: &mut TestAppContext,
+    desktop: &Entity<Desktop>,
+    within: Duration,
+    done: impl Fn(&Value) -> bool,
+) -> (bool, Value) {
+    let deadline = Instant::now() + within;
+    loop {
+        cx.run_until_parked();
+        let dump = cx.read(|cx| desktop.read(cx).dump(cx));
+        if done(&dump) {
+            return (true, dump);
+        }
+        if Instant::now() >= deadline {
+            return (false, dump);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        cx.executor().advance_clock(Duration::from_millis(50));
+    }
+}
+
+/// The shown workstream's `n`th terminal tab, in the order they opened.
+fn tab(dump: &Value, n: usize) -> &Value {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|pane| pane["tabs"].as_array().into_iter().flatten())
+        .filter(|t| t["kind"] == json!(terminal::TERMINAL))
+        .nth(n)
+        .map_or(&Value::Null, |t| &t["view"])
+}
+
+fn open(cx: &mut TestAppContext, desktop: &Entity<Desktop>, workstream: &str, kind: Kind) {
+    let nav = cx.read(|cx| desktop.read(cx).navigation.clone());
+    let opened = cx.update(|cx| nav.update(cx, |nav, cx| nav.open_terminal(workstream, kind, cx)));
+    assert!(opened, "the workstream is listed, so its tab opens");
+    cx.run_until_parked();
+}
+
+/// A `commands.ts` command's default chord here, pressed.
+fn chord(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let mac = cfg!(target_os = "macos");
+    let cmd = keymap::command(id).expect("a command id");
+    let chord = keymap::chords(cmd, mac)[0];
+    let os = if mac {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    let k = Keystroke::parse_with_os(&keymap::keystroke(chord, mac), os).expect("a keystroke");
+    cx.dispatch_keystroke(window, k);
+}
+
+/// Every pid in `file` has exited; a zombie counts, as its PTY is closed.
+fn all_gone(file: &std::path::Path, count: usize) -> bool {
+    let pids = std::fs::read_to_string(file).unwrap_or_default();
+    let pids: Vec<&str> = pids.split_whitespace().collect();
+    pids.len() == count
+        && pids.iter().all(|pid| {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output()
+                .expect("run ps");
+            let stat = String::from_utf8_lossy(&out.stdout);
+            stat.trim().is_empty() || stat.trim().starts_with('Z')
+        })
+}
+
+fn lines(tab: &Value, key: &str) -> Vec<String> {
+    tab[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The painted grid shows exactly the model's rows, and at least one frame arrived.
+fn agrees(tab: &Value) -> bool {
+    let (painted, screen) = (lines(tab, "painted"), lines(tab, "screen"));
+    tab["frames"].as_u64().unwrap_or(0) > 0 && !screen.is_empty() && painted == screen
+}
+
+fn shows(tab: &Value, needle: &str) -> bool {
+    lines(tab, "painted").iter().any(|l| l.contains(needle))
+}
+
+/// Where the rows differ, for a failed guard.
+fn difference(tab: &Value) -> Value {
+    let (painted, screen) = (lines(tab, "painted"), lines(tab, "screen"));
+    let first = (0..painted.len().max(screen.len()))
+        .find(|&i| painted.get(i) != screen.get(i))
+        .map(|i| json!({ "row": i, "painted": painted.get(i), "screen": screen.get(i) }));
+    json!({ "agrees": painted == screen, "first_difference": first })
+}
+
+fn key(cx: &mut TestAppContext, window: AnyWindowHandle, keystroke: &'static str) {
+    let k = Keystroke::parse(keystroke).expect("a keystroke");
+    cx.dispatch_keystroke(window, k);
+}
+
+fn event(cx: &mut TestAppContext, window: AnyWindowHandle, input: PlatformInput) {
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(input, cx);
+    })
+    .expect("the window");
+}
+
+/// The grid's cell at `(col, row)`, from its painted origin and the view's cell size.
+fn cell(cx: &TestAppContext, tab: &Value, col: f32, row: f32) -> gpui::Point<gpui::Pixels> {
+    let bounds = cx
+        .read(|cx| Tracker::find(cx, "terminal-grid"))
+        .expect("the grid is painted");
+    let (w, h) = (
+        tab["cell"][0].as_f64().unwrap_or(1.0) as f32,
+        tab["cell"][1].as_f64().unwrap_or(1.0) as f32,
+    );
+    point(
+        bounds.origin.x + px(w * (col + 0.5)),
+        bounds.origin.y + px(h * (row + 0.5)),
+    )
+}
+
+#[test]
+fn gpui_terminal() {
+    // The IME step's shell echoes UTF-8 only under a UTF-8 locale. The desktop forwards its own
+    // LANG and LC_* to PTYs, so the caller's are replaced before any thread starts.
+    for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("LC_")) {
+        std::env::remove_var(key);
+    }
+    std::env::set_var("LANG", "en_US.UTF-8");
+    let io = Io::start();
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("LANG", "en_US.UTF-8");
+    let mut j = Journey::new("gpui_terminal", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let created = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "G5 terminal"));
+    let workstream = text(&created, "/item/id");
+
+    let stub = install(&sandbox, "screen-tui", SCREEN_TUI);
+    let command = format!("'{}' '{FIXTURE}'", stub.display());
+    let terminal = io.handle().block_on(async {
+        let (terminal, stream, _events) = client
+            .spawn_shell_terminal_stream(command, 120, 40)
+            .await
+            .expect("spawn the stub");
+        // The desktop is the PTY's only viewer from here, so it owns the size.
+        let _ = client.cancel_stream(stream).await;
+        terminal
+    });
+
+    let proxy_dir = sandbox.root.join("proxy");
+    let proxy = Proxy::start(
+        &io,
+        &hyprlayer_server::socket::bind_path(&proxy_dir),
+        sandbox.socket(),
+    );
+    let desktop_dir = sandbox.root.join("desktop");
+    let paths = AppPaths {
+        config: desktop_dir.join("config"),
+        data: desktop_dir.join("data"),
+        log: desktop_dir.join("logs"),
+    };
+    let config = Config::new(
+        "ai.brightblock.hyprlayer.e2e".into(),
+        paths,
+        Some(Target::LocalProfile(proxy_dir)),
+    )
+    .expect("prepare the desktop's profile");
+
+    let mut cx = TestAppContext::single();
+    cx.executor().allow_parking();
+    cx.update(shell::init);
+    let mut desktop = None;
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| Desktop::new(config, io.clone(), window, cx));
+        desktop = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let desktop = desktop.expect("the window builds its root view");
+    let any: AnyWindowHandle = window.into();
+    j.step("the desktop connects to the sandbox's server");
+    let (connected, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && d["lists"]["workstreams"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|w| w["key"] == json!(workstream)))
+    });
+    j.guard("the desktop attaches", connected, json!({}));
+    // Narrow enough that the link step's URL wraps.
+    cx.simulate_window_resize(any, size(px(1400.0), px(900.0)));
+
+    j.step("a tab attaches to the PTY running claude's /effort capture");
+    let attach = Kind::Attach {
+        terminal: terminal.clone(),
+    };
+    open(&mut cx, &desktop, &workstream, attach);
+    let (drawn, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "Effort ·") && t["size"] == t["fit"]
+    });
+    let t = tab(&dump, 0);
+    j.guard(
+        "the painted grid's text is FrameScreen's, picker included",
+        drawn,
+        json!({ "match": difference(t), "picker": shows(t, "Effort ·") }),
+    );
+    j.guard(
+        "the PTY takes the pane's fit, and this desktop owns the size",
+        t["size"] == t["fit"] && t["owner"] == json!(true),
+        json!({ "follows_fit": t["size"] == t["fit"], "owner": t["owner"] }),
+    );
+    j.guard(
+        "frames are acked once written into the FrameScreen",
+        t["acked"].as_u64().unwrap_or(0) > 0,
+        json!({ "acked": t["acked"].as_u64().unwrap_or(0) > 0 }),
+    );
+
+    j.step("typing: j through text input, Enter through ghostty's key encoder");
+    key(&mut cx, any, "j");
+    let (moved, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "❯ 2. medium")
+    });
+    key(&mut cx, any, "enter");
+    let (chose, dump2) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "Set effort level to medium")
+    });
+    j.guard(
+        "the program read both keys, and the grid shows its answer",
+        moved && chose,
+        json!({ "moved": difference(tab(&dump, 0)), "chose": difference(tab(&dump2, 0)) }),
+    );
+
+    j.step("wide cells and an emoji row paint at their columns");
+    key(&mut cx, any, "shift-e");
+    let (wide, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "Option one")
+    });
+    j.guard(
+        "the emoji row matches",
+        wide,
+        json!({ "match": difference(tab(&dump, 0)) }),
+    );
+
+    j.step("a click opens a URL that wraps across rows");
+    key(&mut cx, any, "u");
+    let (printed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "see https://example.com/")
+    });
+    let t = tab(&dump, 0).clone();
+    let row = lines(&t, "painted")
+        .iter()
+        .position(|l| l.starts_with("see https://"))
+        .unwrap_or(0) as f32;
+    let wrapped = lines(&t, "painted")
+        .get(row as usize + 1)
+        .is_some_and(|l| l.starts_with("aaaa"));
+    // On the row the URL wrapped onto.
+    let at = cell(&cx, &t, 10.0, row + 1.0);
+    // The capture tracks the mouse, so Shift keeps the click ours.
+    let modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    for input in [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers,
+            click_count: 1,
+        }),
+    ] {
+        event(&mut cx, any, input);
+    }
+    cx.run_until_parked();
+    let url = format!("https://example.com/{}", "a".repeat(150));
+    let opened = cx.opened_url();
+    j.guard(
+        "the whole URL opens, both rows of it",
+        printed && wrapped && opened.as_deref() == Some(url.as_str()),
+        json!({ "printed": printed, "wrapped": wrapped, "opened_whole_url": opened.as_deref() == Some(url.as_str()) }),
+    );
+
+    j.step("the window narrows, and the PTY follows the new fit");
+    let before = tab(&dump, 0)["size"].clone();
+    cx.simulate_window_resize(any, size(px(900.0), px(600.0)));
+    let (resized, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        t["size"] != before && t["size"] == t["fit"] && agrees(t) && {
+            let s = &t["size"];
+            shows(t, &format!("Effort · {}x{}", s[0], s[1]))
+        }
+    });
+    j.guard(
+        "the program repainted at the new size, and the grid shows it",
+        resized,
+        json!({ "match": difference(tab(&dump, 0)) }),
+    );
+
+    j.step("another desktop takes the size, and this one paints at it and offers to take it back");
+    let other = io.handle().block_on(server.connect());
+    let other_stream = io.handle().block_on(async {
+        let attached = other
+            .terminal_attach_stream(terminal.clone(), None)
+            .await
+            .expect("attach the other desktop")
+            .expect("a live terminal");
+        let (stream, mut events) = (attached.stream_id, attached.events);
+        let acks = other.clone();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let TerminalEvent::Output {
+                    frame: Some(seq), ..
+                } = event
+                {
+                    let _ = acks.terminal_frame_ack(stream, seq).await;
+                }
+            }
+        });
+        other
+            .terminal_resize(terminal.clone(), 90, 30)
+            .await
+            .expect("the other desktop's fit");
+        other
+            .terminal_take_size(terminal.clone())
+            .await
+            .expect("the other desktop takes the size");
+        stream
+    });
+    let (yielded, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        t["owner"] == json!(false)
+            && t["size"] == json!([90, 30])
+            && agrees(t)
+            && shows(t, "Effort · 90x30")
+    });
+    let offered = cx.read(|cx| Tracker::find(cx, "terminal-take-size"));
+    j.guard(
+        "it paints the other desktop's 90x30 and shows Use this window's size",
+        yielded && offered.is_some(),
+        json!({ "match": difference(tab(&dump, 0)), "offered": offered.is_some() }),
+    );
+    if let Some(button) = offered {
+        cx.update_window(any, |_, window, cx| {
+            hyprlayer_desktop::drive::click(window, button.center(), cx)
+        })
+        .expect("the window");
+    }
+    let (took, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        t["owner"] == json!(true) && t["size"] == t["fit"] && agrees(t)
+    });
+    j.guard(
+        "the click takes the size back at this pane's fit",
+        took,
+        json!({ "match": difference(tab(&dump, 0)), "owner": tab(&dump, 0)["owner"] }),
+    );
+    let _ = io.handle().block_on(other.cancel_stream(other_stream));
+
+    j.step("300 lines go into history; the wheel and Shift+PageUp scroll back through it");
+    key(&mut cx, any, "shift-l");
+    let (scrolled_in, now) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "history line 2") && t["history"].as_u64().unwrap_or(0) >= 200
+    });
+    let bottom = tab(&now, 0)["viewportTop"].as_u64().unwrap_or(0);
+    let at = cell(&cx, tab(&now, 0), 5.0, 5.0);
+    event(
+        &mut cx,
+        any,
+        PlatformInput::Scroll(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(point(0.0, 10.0)),
+            // The capture tracks the mouse, so the wheel is the program's unless Shift keeps it ours.
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            ..Default::default()
+        }),
+    );
+    let (wheeled, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && t["viewportTop"].as_u64().unwrap_or(u64::MAX) < bottom
+    });
+    let top = tab(&dump, 0)["viewportTop"].as_u64().unwrap_or(0);
+    key(&mut cx, any, "shift-pageup");
+    let (paged, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && t["viewportTop"].as_u64().unwrap_or(u64::MAX) < top
+    });
+    j.guard(
+        "scrolled back, the grid paints the history rows the model holds there",
+        scrolled_in && wheeled && paged,
+        json!({ "history": scrolled_in, "wheel": wheeled, "page": paged, "match": difference(tab(&dump, 0)) }),
+    );
+
+    j.step("a Shift-drag selects history text past the program's mouse mode, and the copy key copies it");
+    let t = tab(&dump, 0).clone();
+    let row = lines(&t, "painted")
+        .iter()
+        .position(|l| l.starts_with("history line"))
+        .unwrap_or(0) as f32;
+    let (from, to) = (cell(&cx, &t, 0.0, row), cell(&cx, &t, 16.0, row));
+    let button = MouseButton::Left;
+    let tracking = t["mouseTracking"] == json!(true);
+    let modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    event(
+        &mut cx,
+        any,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+    );
+    event(
+        &mut cx,
+        any,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(button),
+            modifiers,
+        }),
+    );
+    event(
+        &mut cx,
+        any,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            modifiers,
+            click_count: 1,
+        }),
+    );
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-shift-c"
+    };
+    key(&mut cx, any, copy);
+    let (_, dump) = wait(&mut cx, &desktop, Duration::from_secs(2), |_| true);
+    let selected = tab(&dump, 0)["selection"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let clipboard = cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default();
+    j.guard(
+        "the selection is one history row's start, and it is what was copied",
+        tracking && selected.starts_with("history line") && clipboard == selected,
+        json!({ "program_tracks_mouse": tracking, "selected_history": selected.starts_with("history line"), "copied": clipboard == selected }),
+    );
+
+    j.step("the program copies with OSC 52 right after a key press");
+    key(&mut cx, any, "shift-end");
+    key(&mut cx, any, "shift-c");
+    let (copied, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 0)["copies"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| c == "copied by the program"))
+    });
+    let clipboard = cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default();
+    j.guard(
+        "the size owner's copy lands on the clipboard",
+        copied && clipboard == "copied by the program",
+        json!({ "copied": copied, "clipboard": clipboard }),
+    );
+
+    j.step("a shell tab on the workstream runs pasted text");
+    let shell = Kind::Shell {
+        workstream: workstream.clone(),
+    };
+    open(&mut cx, &desktop, &workstream, shell);
+    let (_, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 1)["frames"].as_u64().unwrap_or(0) > 0
+    });
+    cx.write_to_clipboard(ClipboardItem::new_string(
+        "echo G5_$((40 + 2))_PASTED".into(),
+    ));
+    let paste = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-shift-v"
+    };
+    key(&mut cx, any, paste);
+    // A shell with bracketed paste on holds the line until Enter.
+    key(&mut cx, any, "enter");
+    let (ran, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t) && shows(t, "G5_42_PASTED")
+    });
+    let t = tab(&dump, 1);
+    j.guard(
+        "the shell ran the paste, and its grid matches",
+        ran && t["kind"] == json!("shell"),
+        json!({ "match": difference(t), "kind": t["kind"] }),
+    );
+
+    j.step("IME: a composition paints as preedit, and its commit reaches the shell");
+    let shell = cx
+        .read(|cx| terminal::active(desktop.read(cx).navigation.read(cx)))
+        .expect("the shell tab");
+    for k in ["e", "c", "h", "o", "space"] {
+        key(&mut cx, any, k);
+    }
+    cx.update_window(any, |_, window, cx| {
+        shell.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "にほん", None, window, cx)
+        })
+    })
+    .expect("the window");
+    let (composing, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 1)["preedit"] == json!("にほん")
+    });
+    cx.update_window(any, |_, window, cx| {
+        shell.update(cx, |v, cx| {
+            v.replace_text_in_range(None, "日本", window, cx)
+        })
+    })
+    .expect("the window");
+    key(&mut cx, any, "enter");
+    let (committed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t)
+            && t["preedit"].is_null()
+            && lines(t, "painted").iter().any(|l| l.trim() == "日本")
+    });
+    j.guard(
+        "the preedit shows while composing, and the shell echoes the committed text",
+        composing && committed,
+        json!({ "composing": composing, "committed": committed, "match": difference(tab(&dump, 1)) }),
+    );
+
+    j.step("keys follow the program's kitty flags and modifyOtherKeys, which frames carry");
+    // Reads keys raw until a second's gap and prints them as hex, per mode.
+    const READ_KEYS: &str = r#"read_keys() {
+  stty min 1 time 0; got=$(dd bs=64 count=1 2>/dev/null | od -An -tx1)
+  stty min 0 time 10
+  while c=$(dd bs=64 count=1 2>/dev/null | od -An -tx1); [ -n "$c" ]; do got="$got$c"; done
+  printf '%s' "$got" | tr -d ' \n'
+}
+"#;
+    let probe = sandbox.root.join("keys.sh");
+    std::fs::write(
+        &probe,
+        READ_KEYS.to_string()
+            + r#"stty raw -echo
+printf '\033[>1u'; printf 'KITTY_READY\r\n'; printf 'KITTY %s\r\n' "$(read_keys)"
+printf '\033[<u\033[>4;2m'; printf 'OTHER_READY\r\n'; printf 'OTHER %s\r\n' "$(read_keys)"
+printf '\033[>4m'; printf 'LEGACY_READY\r\n'; printf 'LEGACY %s\r\n' "$(read_keys)"
+stty sane
+"#,
+    )
+    .expect("write the key probe");
+    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+        "sh '{}'",
+        probe.display()
+    )));
+    key(&mut cx, any, paste);
+    key(&mut cx, any, "enter");
+    let mut ready = Vec::new();
+    for (banner, mode, keys) in [
+        ("KITTY_READY", (1, false), &["escape", "ctrl-shift-x"][..]),
+        ("OTHER_READY", (0, true), &["ctrl-;", "ctrl-shift-x"][..]),
+        ("LEGACY_READY", (0, false), &["ctrl-shift-x"][..]),
+    ] {
+        let (up, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+            let t = tab(d, 1);
+            shows(t, banner)
+                && t["kittyFlags"] == json!(mode.0)
+                && t["modifyOtherKeys"] == json!(mode.1)
+        });
+        ready.push(up);
+        for &k in keys {
+            key(&mut cx, any, k);
+        }
+    }
+    let (read, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t) && shows(t, "LEGACY ")
+    });
+    let heard = |label: &str| {
+        lines(tab(&dump, 1), "painted")
+            .iter()
+            .find_map(|l| l.trim().strip_prefix(label).map(str::to_string))
+            .unwrap_or_default()
+    };
+    let (kitty, other, legacy) = (heard("KITTY "), heard("OTHER "), heard("LEGACY "));
+    j.guard(
+        "Esc and Ctrl+Shift+X go out as CSI u under kitty; Ctrl+; and Ctrl+Shift+X as CSI 27 under modifyOtherKeys 2",
+        ready.iter().all(|&r| r)
+            && read
+            // CSI 27 u, CSI 120;6 u
+            && kitty == "1b5b3237751b5b3132303b3675"
+            // CSI 27;5;59 ~, CSI 27;6;88 ~
+            && other == "1b5b32373b353b35397e1b5b32373b363b38387e"
+            && !legacy.is_empty(),
+        json!({ "ready": ready, "kitty": kitty, "other": other, "legacy": legacy }),
+    );
+
+    j.step("a paste that rebuilds the end marker once one is stripped stays inside the bracket");
+    let probe = sandbox.root.join("paste.sh");
+    std::fs::write(
+        &probe,
+        READ_KEYS.to_string()
+            + r#"stty raw -echo
+printf '\033[?2004h'; printf 'PASTE_READY\r\n'; printf 'PASTE %s\r\n' "$(read_keys)"
+printf '\033[?2004l'; stty sane
+"#,
+    )
+    .expect("write the paste probe");
+    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+        "sh '{}'",
+        probe.display()
+    )));
+    key(&mut cx, any, paste);
+    key(&mut cx, any, "enter");
+    let (up, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        shows(tab(d, 1), "PASTE_READY")
+    });
+    cx.write_to_clipboard(ClipboardItem::new_string("\x1b[20\x1b[201~1~".into()));
+    key(&mut cx, any, paste);
+    let (read, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t) && shows(t, "PASTE ")
+    });
+    let pasted = lines(tab(&dump, 1), "painted")
+        .iter()
+        .find_map(|l| l.trim().strip_prefix("PASTE ").map(str::to_string))
+        .unwrap_or_default();
+    j.guard(
+        "the PTY reads one CSI 200~, the text with its ESCs dropped, then the only CSI 201~",
+        up && read
+            // CSI 200~, "[20[201~1~", CSI 201~
+            && pasted == "1b5b3230307e5b32305b3230317e317e1b5b3230317e",
+        json!({ "ready": up, "pasted": pasted }),
+    );
+
+    j.step("the link drops; on reconnect both tabs reattach from their history counts");
+    let before: Vec<u64> = (0..2)
+        .map(|n| tab(&dump, n)["attaches"].as_u64().unwrap_or(0))
+        .collect();
+    proxy.cut();
+    let (lost, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["connection"]["state"] == json!("lost")
+    });
+    let (back, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && (0..2).all(|n| {
+                let t = tab(d, n);
+                t["attaches"].as_u64().unwrap_or(0) > before[n] && agrees(t)
+            })
+    });
+    let resumed = (0..2).all(|n| tab(&dump, n)["resumes"].as_u64().unwrap_or(0) >= 1);
+    for k in [
+        "e", "c", "h", "o", "space", "shift-r", "e", "s", "u", "m", "e", "d", "enter",
+    ] {
+        key(&mut cx, any, k);
+    }
+    let (typed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        agrees(t) && lines(t, "painted").iter().any(|l| l.trim() == "Resumed")
+    });
+    j.guard(
+        "both tabs resume without a reset, and the shell takes input on the new connection",
+        lost && back && resumed && typed,
+        json!({ "lost": lost, "back": back, "resumed": resumed, "typed": typed, "match": difference(tab(&dump, 1)) }),
+    );
+
+    j.step("an agent tab launches the engine's CLI in a PTY");
+    let agent_pids = sandbox.root.join("agent-pids");
+    let engine = install(
+        &sandbox,
+        "g5-agent",
+        &format!(
+            "#!/bin/sh\necho $$ >> '{}'\nprintf 'G5_AGENT_PTY\\r\\n'\nexec sleep 600\n",
+            agent_pids.display()
+        ),
+    );
+    io.handle()
+        .block_on(set_engine(&mut j, &client, DEFAULT_ENGINE_ID, &engine, &[]));
+    let agent = Kind::Agent {
+        workstream: workstream.clone(),
+        engine: DEFAULT_ENGINE_ID.into(),
+    };
+    open(&mut cx, &desktop, &workstream, agent);
+    let (agent, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 2);
+        agrees(t) && shows(t, "G5_AGENT_PTY") && t["size"] == t["fit"]
+    });
+    j.guard(
+        "the engine's CLI paints in the tab at the pane's fit",
+        agent && tab(&dump, 2)["kind"] == json!("agent"),
+        json!({ "match": difference(tab(&dump, 2)), "kind": tab(&dump, 2)["kind"] }),
+    );
+
+    j.step("a script tab runs the project's Run script, and a second one reattaches to it");
+    io.handle()
+        .block_on(client.set_scripts(
+            project.clone(),
+            ScriptSettings {
+                setup: String::new(),
+                run: "printf 'G5_SCRIPT_READY\\n'; exec sleep 600".into(),
+                archive: String::new(),
+            },
+        ))
+        .expect("set_scripts");
+    let script = || Kind::Script {
+        workstream: workstream.clone(),
+        kind: ScriptKind::Run,
+    };
+    open(&mut cx, &desktop, &workstream, script());
+    let (ran, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 3);
+        agrees(t) && shows(t, "G5_SCRIPT_READY")
+    });
+    let first = tab(&dump, 3)["terminalId"].clone();
+    open(&mut cx, &desktop, &workstream, script());
+    let (again, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 4);
+        agrees(t) && shows(t, "G5_SCRIPT_READY")
+    });
+    let same = !first.is_null() && tab(&dump, 4)["terminalId"] == first;
+    j.guard(
+        "the script's output paints, and the second tab shows the same run",
+        ran && again && same,
+        json!({ "ran": ran, "again": again, "same_terminal": same }),
+    );
+
+    j.step("terminal chords go through the shell's keymap, from inside a terminal tab");
+    let before = tab(&dump, 4).clone();
+    chord(&mut cx, any, "terminal.zoomIn");
+    let (bigger, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 4);
+        t["fontSize"] == json!(14.0) && t["size"] == t["fit"] && t["size"] != before["size"]
+    });
+    chord(&mut cx, any, "terminal.zoomReset");
+    let (reset, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 4);
+        t["fontSize"] == json!(13.0) && t["size"] == before["size"]
+    });
+    chord(&mut cx, any, "terminal.open");
+    let (opened, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 5)["kind"] == json!("shell") && tab(d, 5)["frames"].as_u64().unwrap_or(0) > 0
+    });
+    for k in [
+        "e", "c", "h", "o", "space", "shift-c", "h", "o", "r", "d", "enter",
+    ] {
+        key(&mut cx, any, k);
+    }
+    let (focused, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        lines(tab(d, 5), "painted")
+            .iter()
+            .any(|l| l.trim() == "Chord")
+    });
+    j.guard(
+        "zoom steps every terminal's font and refits it; terminal.open opens a focused shell",
+        bigger && reset && opened && focused,
+        json!({ "zoomed": bigger, "reset": reset, "opened": opened, "focused": focused }),
+    );
+
+    j.step("scripts.run stops the running Run script, from the shell's own focus");
+    let nav = cx.read(|cx| desktop.read(cx).navigation.clone());
+    cx.update_window(any, |_, window, cx| {
+        let focus = nav.read(cx).focus_handle(cx);
+        window.focus(&focus, cx)
+    })
+    .expect("the window");
+    chord(&mut cx, any, "scripts.run");
+    let (stopped, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        !tab(d, 3)["exited"].is_null()
+    });
+    j.guard(
+        "the Run tab's script exits",
+        stopped,
+        json!({ "stopped": stopped }),
+    );
+
+    j.step("switching tabs moves focus: the shown terminal types, a hidden one takes no chord");
+    chord(&mut cx, any, "tab.select3");
+    for k in [
+        "e", "c", "h", "o", "space", "shift-b", "a", "c", "k", "enter",
+    ] {
+        key(&mut cx, any, k);
+    }
+    let (typed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        lines(tab(d, 1), "painted")
+            .iter()
+            .any(|l| l.trim() == "Back")
+    });
+    // To the agent tab, which takes no focus, so the shell's chords land.
+    chord(&mut cx, any, "tab.select1");
+    chord(&mut cx, any, "view.toggleProjectSidebar");
+    let (collapsed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["sidebarCollapsed"] == json!(true)
+    });
+    chord(&mut cx, any, "tab.selectLast");
+    chord(&mut cx, any, "tab.close");
+    let (closed, _) = wait(&mut cx, &desktop, SETTLE, |d| tab(d, 5).is_null());
+    // The previous terminal is shown and focused now, and ctrl+b would be its program's (xterm's
+    // ctrl+letter); ctrl+1 is the app's everywhere.
+    chord(&mut cx, any, "tab.select1");
+    chord(&mut cx, any, "view.toggleProjectSidebar");
+    let (restored, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["sidebarCollapsed"] == json!(false)
+    });
+    j.guard(
+        "the reselected shell takes typing; sidebar chords work from the agent tab, and tab chords after a close",
+        typed && collapsed && closed && restored,
+        json!({ "typed": typed, "collapsed": collapsed, "closed": closed, "restored": restored }),
+    );
+
+    j.step("closing an agent tab ends its PTY on the server");
+    let dump = cx.read(|cx| desktop.read(cx).dump(cx));
+    let agent_terminal = text(tab(&dump, 2), "/terminalId");
+    chord(&mut cx, any, "tab.select4");
+    chord(&mut cx, any, "tab.close");
+    let (closed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 2)["kind"] != json!("agent") && all_gone(&agent_pids, 1)
+    });
+    let attachable = io
+        .handle()
+        .block_on(client.terminal_attach_stream(agent_terminal.clone(), None))
+        .expect("terminal_attach_stream")
+        .is_some();
+    j.guard(
+        "the agent's process exits, and the server has no terminal to attach",
+        closed && !attachable,
+        json!({ "closed": closed, "attachable": attachable }),
+    );
+
+    j.step("closing an agent tab while its PTY opens ends that PTY too");
+    let agent = Kind::Agent {
+        workstream: workstream.clone(),
+        engine: DEFAULT_ENGINE_ID.into(),
+    };
+    // The server's replies wait at the proxy, so the PTY runs before the tab hears it opened.
+    proxy.hold(true);
+    open(&mut cx, &desktop, &workstream, agent);
+    let (running, dump) = wait(&mut cx, &desktop, SETTLE, |_| {
+        std::fs::read_to_string(&agent_pids).is_ok_and(|p| p.split_whitespace().count() == 2)
+    });
+    let in_flight =
+        tab(&dump, 4)["kind"] == json!("agent") && tab(&dump, 4)["terminalId"].is_null();
+    chord(&mut cx, any, "tab.close");
+    let (closed, _) = wait(&mut cx, &desktop, SETTLE, |d| tab(d, 4).is_null());
+    proxy.hold(false);
+    let (gone, _) = wait(&mut cx, &desktop, SETTLE, |_| all_gone(&agent_pids, 2));
+    j.guard(
+        "the PTY runs and the tab closes before its open replies; once it does, the PTY exits",
+        running && in_flight && closed && gone,
+        json!({ "running": running, "in_flight": in_flight, "closed": closed, "gone": gone }),
+    );
+
+    j.step("a restored shell whose PTY ended opens a fresh one");
+    let nav = cx.read(|cx| desktop.read(cx).navigation.clone());
+    let spec = TabSpec {
+        kind: terminal::TERMINAL.into(),
+        key: Some(format!("shell@{agent_terminal}")),
+        title: "Shell".into(),
+        adopted: false,
+    };
+    cx.update(|cx| nav.update(cx, |nav, cx| nav.open_tab(&workstream, spec, cx)))
+        .expect("the workstream is listed");
+    let (fresh, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 4);
+        t["frames"].as_u64().unwrap_or(0) > 0
+            && t["terminalId"]
+                .as_str()
+                .is_some_and(|id| id != agent_terminal)
+    });
+    j.guard(
+        "the tab runs a new shell, not a notice that the old one ended",
+        fresh && tab(&dump, 4)["error"].is_null(),
+        json!({ "fresh": fresh, "error": tab(&dump, 4)["error"] }),
+    );
+
+    cx.update(|cx| cx.quit());
+    drop(server);
+    j.finish();
+}

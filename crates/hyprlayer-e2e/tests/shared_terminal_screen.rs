@@ -9,7 +9,6 @@
 
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -612,8 +611,6 @@ struct FrameDesktop {
     screen: Arc<Mutex<FrameScreen>>,
     /// Time spent writing frames into `screen`.
     native_cpu: Arc<Mutex<Duration>>,
-    /// Set once this client is narrower than the history rows it was sent: it then lacks their text past its width.
-    narrowed: Arc<AtomicBool>,
     log: Arc<Mutex<FrameLog>>,
 }
 
@@ -627,7 +624,6 @@ impl FrameDesktop {
                 FrameScreen::new(80, 24).expect("a frame screen"),
             )),
             native_cpu: Arc::default(),
-            narrowed: Arc::default(),
             log: Arc::default(),
         }
     }
@@ -762,12 +758,7 @@ impl FrameDesktop {
                 (bad, history, first, keyboard(screen.terminal()))
             };
             let keyboard_matches = native_keyboard == snapshot.keyboard;
-            let lossy = self.narrowed.load(Relaxed);
-            let done = bad == 0
-                && history
-                && native_bad == 0
-                && (native_history || lossy)
-                && keyboard_matches;
+            let done = bad == 0 && history && native_bad == 0 && native_history && keyboard_matches;
             if done || Instant::now() >= deadline {
                 let raw = self.log.lock().unwrap().raw;
                 if !done {
@@ -776,7 +767,7 @@ impl FrameDesktop {
                         snapshot.keyboard
                     );
                 }
-                let evidence = json!({
+                return json!({
                     "grids_match": bad == 0,
                     "mismatched_cells": bad,
                     "history_matches": history,
@@ -787,14 +778,6 @@ impl FrameDesktop {
                     "keyboard": snapshot.keyboard,
                     "raw_output_events": raw,
                 });
-                return if lossy {
-                    with(
-                        evidence,
-                        json!({ "frame_screen_history_known_lossy": true }),
-                    )
-                } else {
-                    evidence
-                };
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -807,8 +790,7 @@ fn frames_ok(evidence: &Value) -> bool {
     evidence["grids_match"] == json!(true)
         && evidence["history_matches"] == json!(true)
         && evidence["frame_screen_grids_match"] == json!(true)
-        && (evidence["frame_screen_history_matches"] == json!(true)
-            || evidence["frame_screen_history_known_lossy"] == json!(true))
+        && evidence["frame_screen_history_matches"] == json!(true)
         && evidence["frame_screen_keyboard_matches"] == json!(true)
         && evidence["raw_output_events"] == json!(0)
 }
@@ -1168,7 +1150,6 @@ async fn shared_terminal_screen() {
     j.step("frames: C narrows to 60 columns and back, so both sides reflow that history");
     let mut reflowed = Vec::new();
     for (cols, rows) in [(60, 30), (110, 32)] {
-        c.narrowed.store(true, Relaxed);
         let paints = tap.paints();
         c.fit(cols, rows).await;
         let settled = tap.repainted(paints).await;
@@ -1213,7 +1194,6 @@ async fn shared_terminal_screen() {
     d.theme(LIGHT_THEME).await;
     let (d_stream, _) = d.attach(None).await;
     d.fit(72, 40).await;
-    d.narrowed.store(true, Relaxed);
     c.fit(124, 40).await;
     c.take().await;
     let paints = tap.paints();

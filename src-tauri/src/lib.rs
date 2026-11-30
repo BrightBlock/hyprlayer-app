@@ -547,7 +547,10 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir()?;
             let app_log_dir = app.path().app_log_dir()?;
             // Before any `attach_client`, which announces it.
-            app.manage(client_identity::load_or_create(&app_config_dir));
+            app.manage(client_identity::load_or_create(
+                &app_config_dir,
+                client_identity::TAURI_CLIENT_ID,
+            ));
             app.manage(commands::terminal::TerminalColors::default());
             app.manage(hyprlayer_client::account::SignInFlight::default());
             let ssh = ssh::Ssh::new(ssh::SshSetup::for_app(&app_data_dir));

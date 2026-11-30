@@ -19,6 +19,7 @@ use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{LeadQueueItem, LeadView, WorkstreamDoc};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
@@ -36,6 +37,7 @@ use crate::keymap::*;
 use crate::query::{fetch, Query};
 use crate::state::{ClientState, HostState};
 use crate::tabs::kinds::{self, Change, TabPlace};
+use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +124,9 @@ pub struct Navigation {
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
+    /// For a new tab's engine; no event marks a change, so each seed re-reads it.
+    pub settings: Entity<Query<(), AppSettings>>,
+    pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     /// The shown workstream's docs, for its header's plan chips.
@@ -132,6 +137,8 @@ pub struct Navigation {
     store: ClientState,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
+    /// The focused pane's shown tab, which holds keyboard focus.
+    shown: Option<(String, u32)>,
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     pub sessions_open: bool,
@@ -193,6 +200,13 @@ impl Navigation {
             &io,
             cx,
         );
+        let settings = list(
+            &[Topic::Bootstrap],
+            fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
+            &connection,
+            &io,
+            cx,
+        );
         let subscriptions = vec![
             Self::watch_prompt_chords(cx),
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
@@ -219,6 +233,8 @@ impl Navigation {
             sessions,
             archived,
             leads,
+            settings,
+            seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
             docs: None,
@@ -235,6 +251,7 @@ impl Navigation {
             pending_stage: None,
             stage_write: None,
             focus: cx.focus_handle(),
+            shown: None,
             refocus: false,
             key_held: false,
             _tick: None,
@@ -270,7 +287,8 @@ impl Navigation {
             let query = self.workstreams.read(cx);
             if let Some(list) = query.current(cx).filter(|_| query.settled()) {
                 if !list.iter().any(|w| &w.item.id == id) {
-                    self.route = Route::project(&path.clone());
+                    let board = Route::project(path);
+                    self.set_route(board);
                 }
             }
         }
@@ -304,16 +322,21 @@ impl Navigation {
 
     // Routing
 
+    /// Every route write, so each one sets `refocus`.
+    fn set_route(&mut self, route: Route) -> Route {
+        self.refocus = true;
+        std::mem::replace(&mut self.route, route)
+    }
+
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
         if route == self.route {
             return;
         }
-        let previous = std::mem::replace(&mut self.route, route);
+        let previous = self.set_route(route);
         self.back.push(previous);
         self.overlay = None;
         self.status_open = false;
         self.sessions_open = false;
-        self.refocus = true;
         self.follow_project(cx);
         cx.notify();
     }
@@ -330,8 +353,7 @@ impl Navigation {
                     route = Route::project(path);
                 }
             }
-            self.route = route;
-            self.refocus = true;
+            self.set_route(route);
             self.follow_project(cx);
             cx.notify();
         }
@@ -390,6 +412,16 @@ impl Navigation {
         Some((id, self.state.tabs.get(id)?))
     }
 
+    /// `isSessionVisible`'s tab half: the workstream is shown and the tab is a pane's active one.
+    pub fn shows(&self, workstream: &str, tab: u32) -> bool {
+        self.route.item() == Some(workstream)
+            && self
+                .state
+                .tabs
+                .get(workstream)
+                .is_some_and(|t| t.active.values().any(|id| *id == tab))
+    }
+
     fn with_tabs(
         &mut self,
         cx: &mut Context<Self>,
@@ -414,6 +446,9 @@ impl Navigation {
     }
 
     fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
+        if let Some(running) = seed::running(&tab.spec) {
+            self.tabs(workstream).dismissed.push(running.to_string());
+        }
         let archived = self
             .state
             .tabs
@@ -449,9 +484,56 @@ impl Navigation {
             kind: crate::tabs::tree::SESSION.into(),
             key: Some(session.to_string()),
             title: title.to_string(),
+            adopted: false,
         });
         self.save();
         cx.notify();
+    }
+
+    /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.
+    pub fn open_tab(
+        &mut self,
+        workstream: &str,
+        spec: TabSpec,
+        cx: &mut Context<Self>,
+    ) -> Option<u32> {
+        let project = self.workstream(workstream, cx)?.item.project_path;
+        let tab = self.tabs(workstream).append(spec);
+        self.go(Route::workstream(&project, workstream), cx);
+        self.save();
+        cx.notify();
+        Some(tab)
+    }
+
+    /// The shown workstream's focused tab's view, once it has rendered.
+    pub fn active_view(&self) -> Option<AnyView> {
+        let (workstream, tabs) = self.current_tabs()?;
+        let tab = tabs.active_tab()?;
+        self.views.get(&(workstream.to_string(), tab.id)).cloned()
+    }
+
+    /// Moves keyboard focus to the focused pane's shown tab when it changes, or to the shell, since
+    /// a hidden view keeps focus otherwise.
+    pub fn follow_focus(
+        &mut self,
+        workstream: &str,
+        tab: Option<&crate::tabs::tree::Tab>,
+        view: Option<&AnyView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = tab.map(|tab| (workstream.to_string(), tab.id));
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        let took = tab.zip(view).is_some_and(|(tab, view)| {
+            kinds::get(&tab.spec.kind, cx).is_some_and(|kind| kind.focus(view, window, cx))
+        });
+        if !took {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
     }
 
     fn apply_tab_changes(&mut self, cx: &mut Context<Self>) {
@@ -459,6 +541,7 @@ impl Navigation {
         if changes.is_empty() {
             return;
         }
+        let engine = self.new_tab_engine(cx);
         for (place, change) in changes {
             let Some(tabs) = self.state.tabs.get_mut(&place.workstream) else {
                 continue;
@@ -477,11 +560,18 @@ impl Navigation {
                     tabs.open(spec);
                     None
                 }
+                Change::Unbind => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.key = None;
+                        tab.spec.adopted = false;
+                    }
+                    None
+                }
                 Change::Close => {
                     // `close` keeps the last tab, so a view closing itself leaves a fresh one.
                     if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {
                         let title = tabs.new_agent_title();
-                        tabs.append(TabSpec::agent(title));
+                        tabs.append(seed::agent(engine.as_deref(), title));
                     }
                     tabs.close(place.tab)
                 }
@@ -611,22 +701,39 @@ impl Navigation {
     }
 
     fn on_new_tab(&mut self, _: &TabNew, _: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
-            t.append(TabSpec::agent(title));
+            t.append(seed::agent(engine.as_deref(), title));
             true
         });
     }
 
-    fn on_archive_tab(&mut self, _: &TabArchive, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_archive_tab(&mut self, _: &TabArchive, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .current_tabs()
+            .and_then(|(_, t)| t.active_tab())
+            .cloned()
+        else {
+            return;
+        };
+        let working = self.active_view().is_some_and(|view| {
+            kinds::get(&tab.spec.kind, cx).is_some_and(|kind| kind.working(&view, cx))
+        });
+        if working {
+            self.stop_agent_dialog(tab.id, tab.spec.title, window, cx);
+        } else {
+            self.archive_tab(tab.id, cx);
+        }
+    }
+
+    pub fn archive_tab(&mut self, id: u32, cx: &mut Context<Self>) {
         self.with_tabs(cx, |t, closed| {
-            let Some(id) = t.active_tab().map(|tab| tab.id) else {
+            let Some(tab) = t.tabs.iter().find(|tab| tab.id == id) else {
                 return false;
             };
             // Viewer and terminal tabs close; only agent tabs are kept to reopen.
-            let agent = t
-                .active_tab()
-                .is_some_and(|tab| tab.spec.kind == crate::tabs::tree::SESSION);
+            let agent = tab.spec.kind == crate::tabs::tree::SESSION;
             let taken = if agent { t.archive(id) } else { t.close(id) };
             closed.extend(taken.clone());
             taken.is_some()
@@ -645,9 +752,10 @@ impl Navigation {
     }
 
     fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
+        let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
-            t.split(dir, TabSpec::agent(title));
+            t.split(dir, seed::agent(engine.as_deref(), title));
             true
         });
     }
@@ -811,6 +919,8 @@ impl Render for Navigation {
         let refocus = self.refocus && self.overlay.is_none() && !window.has_active_dialog(cx);
         if refocus {
             self.refocus = false;
+            // The shown tab takes focus back as it paints, after the shell's (defers run in order).
+            self.shown = None;
         }
         if refocus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
@@ -913,6 +1023,17 @@ impl Render for Navigation {
                         this.tab_command(cx, |t| t.select_last())
                     }))
                     .on_action(cx.listener(Self::on_cycle_stage))
+                    .on_action(cx.listener(Self::on_terminal_open))
+                    .on_action(cx.listener(Self::on_scripts_run))
+                    .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
+                        this.on_terminal_zoom(Some(1.0), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomOut, _, cx| {
+                        this.on_terminal_zoom(Some(-1.0), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomReset, _, cx| {
+                        this.on_terminal_zoom(None, cx)
+                    }))
             })
             .child(
                 div()

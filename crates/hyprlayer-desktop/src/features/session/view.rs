@@ -1,0 +1,302 @@
+//! An open session: its transcript over its composer, and a plan's preview beside them, which
+//! Decision 4 accepts in place of the webview's inline preview.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, relative, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::Sizable as _;
+use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_proto::WireError;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::markdown;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::composer::{Composer, ComposerEvent};
+use super::drafts::Drafts;
+use super::model::SessionModel;
+use super::ready::Ready;
+use super::rows::Plan;
+use super::transcript::{Transcript, TranscriptEvent};
+use crate::connection::Connection;
+use crate::io::Io;
+
+enum Shown {
+    Loading,
+    Text(String),
+    Failed(String),
+}
+
+struct Preview {
+    plan: Plan,
+    shown: Shown,
+}
+
+pub struct SessionView {
+    model: Entity<SessionModel>,
+    title: String,
+    pub transcript: Entity<Transcript>,
+    pub composer: Entity<Composer>,
+    connection: Entity<Connection>,
+    io: Io,
+    preview: Option<Preview>,
+    store: markdown::Store,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SessionView {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        row: &ActiveSession,
+        model: Entity<SessionModel>,
+        connection: Entity<Connection>,
+        io: Io,
+        drafts: Entity<Drafts>,
+        composer: Option<Entity<Composer>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cwd = row.workstream.worktree_path.clone();
+        let ready = cx.new(|cx| {
+            Ready::new(
+                model.clone(),
+                row.workstream.clone(),
+                connection.clone(),
+                io.clone(),
+                cx,
+            )
+        });
+        let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, cwd, cx));
+        let (stage, id) = (row.session.stage, row.session.id.clone());
+        let composer = match composer {
+            Some(composer) => {
+                composer.update(cx, |c, cx| c.attach(model.clone(), stage, window, cx));
+                composer
+            }
+            None => cx.new(|cx| {
+                let ws = row.workstream.clone();
+                let (c, io) = (connection.clone(), io.clone());
+                Composer::new(
+                    Some(model.clone()),
+                    stage,
+                    &id,
+                    ws,
+                    c,
+                    io,
+                    drafts,
+                    window,
+                    cx,
+                )
+            }),
+        };
+        let subscriptions = vec![
+            cx.subscribe(
+                &transcript,
+                |this, _, event: &TranscriptEvent, cx| match event {
+                    TranscriptEvent::Preview(plan) => this.preview(plan.clone(), cx),
+                },
+            ),
+            cx.subscribe(
+                &composer,
+                |this, _, event: &ComposerEvent, cx| match event {
+                    ComposerEvent::Sent => {
+                        this.transcript.update(cx, |t, cx| t.scroll_to_bottom(cx))
+                    }
+                    ComposerEvent::Started(_) | ComposerEvent::Goal(_) | ComposerEvent::Clear => {}
+                },
+            ),
+            cx.observe(&model, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            model,
+            title: format!("{} · {}", row.workstream.title, row.session.stage.as_str()),
+            transcript,
+            composer,
+            connection,
+            io,
+            preview: None,
+            store: markdown::Store::default(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn model(&self) -> &Entity<SessionModel> {
+        &self.model
+    }
+
+    /// The model's dump, plus what the view rendered from it.
+    pub fn dump(&self, cx: &gpui::App) -> Value {
+        let mut dump = self.model.read(cx).dump();
+        let transcript = self.transcript.read(cx).dump(cx);
+        if let (Some(dump), Value::Object(rendered)) = (dump.as_object_mut(), transcript) {
+            dump.extend(rendered);
+            dump.insert("composer".into(), self.composer.read(cx).dump(cx));
+            dump.insert(
+                "preview".into(),
+                json!(self.preview.as_ref().map(|p| json!({
+                    "toolUseId": p.plan.tool_use_id,
+                    "key": p.plan.key,
+                    "loaded": matches!(p.shown, Shown::Text(_)),
+                }))),
+            );
+        }
+        dump
+    }
+
+    fn preview(&mut self, plan: Plan, cx: &mut Context<Self>) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.plan.tool_use_id == plan.tool_use_id)
+        {
+            self.preview = None;
+            cx.notify();
+            return;
+        }
+        let shown = match &plan.text {
+            Some(text) => Shown::Text(text.clone()),
+            None => {
+                self.load(plan.key.clone(), cx);
+                Shown::Loading
+            }
+        };
+        self.preview = Some(Preview { plan, shown });
+        cx.notify();
+    }
+
+    fn load(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        let wanted = key.clone();
+        let doc = self.io.spawn(async move { client.get_doc(key).await });
+        cx.spawn(async move |this, cx| {
+            let doc = doc
+                .await
+                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
+            let _ = this.update(cx, |this, cx| {
+                let Some(preview) = this.preview.as_mut().filter(|p| p.plan.key == wanted) else {
+                    return;
+                };
+                preview.shown = match doc {
+                    Ok(doc) => Shown::Text(doc.content),
+                    Err(e) => Shown::Failed(e.message),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for SessionView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let state = self
+            .model
+            .read(cx)
+            .entry()
+            .map(|e| e.view.state.as_str().replace('_', " "));
+        let header = div()
+            .h(px(28.))
+            .px(px(20.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(t.edge)
+            .typed(Type::Ui)
+            .text_color(t.ink_dim)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.ink)
+                    .child(self.title.clone()),
+            )
+            .when_some(state, |el, s| {
+                el.child(div().ml_auto().typed(Type::Meta).child(s))
+            });
+        let chat = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(self.transcript.clone())
+            .child(self.composer.clone());
+        let pane = self.preview.as_ref().map(|p| {
+            let body = match &p.shown {
+                Shown::Loading => div()
+                    .text_color(t.ink_dim)
+                    .child("Loading the plan…")
+                    .into_any_element(),
+                Shown::Failed(e) => div().text_color(t.bad).child(e.clone()).into_any_element(),
+                Shown::Text(text) => {
+                    let state = self.store.sync("preview", text, cx);
+                    markdown::view(&state, cx).into_any_element()
+                }
+            };
+            tracked(
+                "preview",
+                div()
+                    .relative()
+                    .w(relative(0.45))
+                    .flex()
+                    .flex_col()
+                    .border_l_1()
+                    .border_color(t.edge)
+                    .child(
+                        div()
+                            .h(px(28.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .border_b_1()
+                            .border_color(t.edge)
+                            .typed(Type::Ui)
+                            .child(icon(Key::Doc, Size::Xs).text_color(t.ink_dim))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(p.plan.title.clone()),
+                            )
+                            .child(tracked(
+                                "preview:close",
+                                Button::new("preview:close")
+                                    .relative()
+                                    .icon(icon(Key::Close, Size::Xs))
+                                    .ghost()
+                                    .xsmall()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.preview = None;
+                                        cx.notify();
+                                    })),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("preview:body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(16.))
+                            .child(body),
+                    ),
+            )
+        });
+        div()
+            .size_full()
+            .flex()
+            .child(chat)
+            .when_some(pane, |el, pane| el.child(pane))
+    }
+}

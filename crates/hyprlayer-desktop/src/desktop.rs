@@ -1,5 +1,5 @@
-//! The root view: the navigation shell, the recovery screen while the first connect fails, and
-//! the state dump the drive bridge and the E2E tier read.
+//! The root view: the navigation shell with sessions as its `session` tabs, the recovery screen
+//! while the first connect fails, and the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
     div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
@@ -19,12 +19,18 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::session::drafts::Drafts;
+use crate::features::session::model::Watch;
+use crate::features::session::tab::{SessionTab, SessionTabs};
 use crate::features::settings::store::Settings;
+use crate::features::terminal;
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::recovery::Recovery;
+use crate::tabs::kinds;
+use crate::tabs::tree::SESSION;
 use crate::terminal_theme;
 
 pub struct Desktop {
@@ -33,9 +39,15 @@ pub struct Desktop {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub navigation: Entity<Navigation>,
+    pub watch: Entity<Watch>,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
+    /// Every window draw renders the root, so an idle window's count stands still.
+    renders: u64,
+    /// The drive bridge's type specimen, shown in place of the page for parity captures.
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    pub specimen: bool,
     _subscriptions: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
 }
@@ -81,6 +93,7 @@ impl Desktop {
         let (mode, t, terminal) = look(appearance, omarchy.as_ref());
         theme::install(mode, t, cx);
         let config_dir = config.paths.config.clone();
+        let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -120,6 +133,18 @@ impl Desktop {
             let (p, w, s) = (projects.clone(), workstreams.clone(), sessions.clone());
             Navigation::new(services, p, w, s, &config_dir, cx)
         });
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let tabs = SessionTabs::new(
+            connection.clone(),
+            io.clone(),
+            sessions.clone(),
+            workstreams.clone(),
+            watch.clone(),
+            drafts,
+            navigation.downgrade(),
+        );
+        kinds::register(SESSION, tabs, cx);
+        terminal::register(connection.clone(), io.clone(), cx);
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -160,8 +185,12 @@ impl Desktop {
             workstreams,
             sessions,
             navigation,
+            watch,
             appearance,
             omarchy,
+            renders: 0,
+            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+            specimen: false,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
@@ -219,6 +248,12 @@ impl Desktop {
         )
     }
 
+    /// The session tab shown in the focused pane.
+    pub fn session_tab(&self, cx: &App) -> Option<Entity<SessionTab>> {
+        let nav = self.navigation.read(cx);
+        SessionTab::of(&nav.active_view()?)
+    }
+
     /// What the drive bridge's `state` op returns. A list is `null` unless it was read on the
     /// live connection, so a lost link never reports stale rows as current.
     pub fn dump(&self, cx: &App) -> Value {
@@ -260,7 +295,10 @@ impl Desktop {
                 "workstreams": self.workstreams.read(cx).fetches(),
                 "sessions": self.sessions.read(cx).fetches(),
             },
+            "session": self.session_tab(cx).map(|tab| tab.read(cx).dump(cx)),
+            "watches": self.watch.read(cx).sends(),
             "painted": painted,
+            "renders": self.renders,
             "shell": self.navigation.read(cx).dump(cx),
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
@@ -274,6 +312,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         Tracker::clear(cx);
         let t = tokens(cx);
         let (status, target, attempting) = {
@@ -291,6 +330,12 @@ impl Render for Desktop {
                 recovery.render(attempting, retry, cx).into_any_element()
             }
             None => self.navigation.clone().into_any_element(),
+        };
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        let body = if self.specimen {
+            crate::drive::specimen(t)
+        } else {
+            body
         };
         div()
             .size_full()

@@ -13,6 +13,9 @@ the server (ADR-0009). Until the cutover the binary is `hyprlayer-native`, a dev
 - `gpui-component =0.11.0` is the component library. It is built against exactly
   `gpui-pre =0.3.14`, and a window also needs `gpui-pre-platform =0.3.14`. The three are pinned
   together with `=`, in `hyprlayer-ui` and `hyprlayer-desktop`, and move together in one PR.
+  The E2E crate's `gpui` feature pins `gpui-pre-platform` and, on macOS, `gpui-pre-apple` to the
+  same version: `gpui_fonts` measures with the real text system, and the Mac platform only builds
+  on the main thread.
 - `cargo tree -d | grep -i gpui` shows one `gpui-pre`. A second `gpui` in the tree is the
   September spike's failure and blocks the PR that adds it.
 - Zed's GPL crates (`editor`, `terminal_view`, `markdown`, `ui`) are reference reading only.
@@ -24,7 +27,8 @@ the server (ADR-0009). Until the cutover the binary is `hyprlayer-native`, a dev
 ```text
 hyprlayer-client   connection, supervisor, hosts, ssh, identity, geometry (no UI)
        ▼
-hyprlayer-ui       theme tokens, type scale, row tiers, Dialog, Popover, icons, the tracker
+hyprlayer-ui       theme tokens, type scale, row tiers, Dialog, Popover, icons, the tracker,
+                   the terminal grid and its ghostty-vt input encoders
        ▼
 hyprlayer-desktop  connection entity, Query<K, T>, views, shell, drive bridge, hyprlayer-native
 ```
@@ -54,9 +58,10 @@ lost link never presents stale rows.
   `native-window.json`, `native-instance.lock` and the `native.sock` single-instance socket,
   which sits beside `drive.sock`. On Windows both are named pipes,
   `hl-native-<profile hash>-native` and `-drive`, apart from the server's `hyprlayer-<hash>`.
-- The window class is `Hyprlayer` for the release identifier, `Hyprlayer-Dev` for `.dev`, and
-  `Hyprlayer-Debug` for any other identifier, so a verify profile's window matches the verify
-  skill's Hyprland rule and never the user's.
+- The window class is `Hyprlayer` for the release identifier, `Hyprlayer-Dev` for `.dev`,
+  `Hyprlayer-Debug-<suffix>` for `ai.brightblock.hyprlayer.<suffix>`, and `Hyprlayer-Debug` for
+  any other identifier. A verify run's Hyprland rule matches its own window, never the user's or
+  another run's.
 
 ### Coexistence
 
@@ -82,17 +87,33 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click`, `hover` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
 | `click {id, button?}` | mouse move, down and up at its centre, dispatched in-app; `button: "right"` opens a context menu |
 | `hover {id}` | a mouse move to its centre, which also parks the pointer off a hovered row |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
-| `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, the installed `theme`) and whether the window is `visible` |
+| `type {text}` | text typed into the open session's composer, which it focuses |
+| `paste` | the composer's paste with the clipboard's contents: an image or a copied file attaches, text is typed |
+| `clipboard {image?, text?}` | puts an image file or text on the clipboard, overwriting it, and answers what it holds |
+| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
-| `resize {width, height}` | sets the window's content size, clamped to the app's minimum (`MIN_W`×`MIN_H`, 1180×620) |
+| `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
+| `terminal-open {kind, workstream?, terminal?, engine?}` | a `terminal` tab on the shown or given workstream's page: `shell`, `agent`, `script`, or `attach` to an id |
+| `terminal-type {text}` | bytes to the active tab's PTY, bypassing the key path |
+| `drag {from, to, shift?}` and `scroll {from, lines, shift?}` | pointer events in window coordinates |
+| `resize {width, height}` | the window's size, clamped to the app's minimum (`MIN_W`×`MIN_H`, 1180×620), for a check of resizing itself; never to force a frame, since the user sees the window jump |
+| `pick {path}` | the path the next prompt import or export file picker answers with, so a check gets past the native dialog |
+| `fonts` | each type token's family, weight, size, `H` advance in font units, and whether the running text system fell back |
+| `specimen {on?}` | shows every type token in place of the page, for a parity capture beside Tauri; answers the rows |
 | `quit` | quits after answering |
+
+A terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` puts the grid's painted text
+(`painted`, recorded at the paint call) beside the `FrameScreen` it painted from (`screen`), with
+`size`, `fit`, `cell` (its pixel size), `fontSize`, `owner`, `selection`, `viewportTop`, `history`,
+`frames` and `resumes`. The terminal's own tracked ids are `terminal-grid` and `terminal-take-size`;
+its tab is the shell's `tab:<pane>:<id>`.
 
 Tracked ids are cleared at the top of each root render and recorded in prepaint, clipped to the
 content mask, so `ids` lists what the last frame painted. On Wayland a synthetic in-app key has
@@ -124,7 +145,7 @@ shell keeps the label an AUMID's first toast showed, so the key must exist befor
 
 `scripts/release.sh` runs nextest with `--exclude hyprlayer-ui --exclude hyprlayer-desktop`,
 so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
-`cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`. The `gpui` feature makes
+`cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton --test gpui_session`. The `gpui` feature makes
 `hyprlayer-desktop` an optional dependency of the E2E crate, so no default build pulls GPUI in.
 `scripts/check-server-compat.mjs` reads both GPUI crates, so their RPC calls meet
 `MIN_SERVER_VERSION`.
@@ -155,17 +176,45 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 
 - Adding the GPUI crates grew `Cargo.lock` and patch-bumped crates the server shares. Review
   such bumps in the PR that causes them.
-- `@fontsource` ships only woff and woff2, which neither Core Text nor fontdb loads. The client
-  registers no fonts yet, and an uninstalled Inter or JetBrains Mono falls back to the system's.
+- `@fontsource` ships only woff and woff2, which neither Core Text nor fontdb loads, and cosmic
+  loads a variable face at its default weight only. `scripts/gpui-fonts.py` builds static TTFs
+  from the same upstream files into `hyprlayer-ui/assets/fonts`, and `fonts::register` embeds them
+  on every OS under `Hyprlayer …` family names, so an installed face of the same name can't win.
+- GPUI has no letter spacing, so each tracked token has its own face with the tracking in its
+  advances. GPUI rounds line boxes where WebKit truncates them, so `typed()` sets the truncated
+  pixel height outside Windows. `gpui_fonts` checks every token's face.
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
-  display link and draws nothing, so `painted` keeps the last visible frame. `state` reports
-  `visible` so a check can tell.
+  display link and draws nothing on its own, and on Hyprland a locked session holds the window's
+  frames while `visible` stays true. So every read (`ids`, `find`, `click`, `state`) draws one
+  frame in place first, and `painted` is current; the screen shows it only once the window does.
 - The client follows Omarchy as the Tauri app's default `system` mode does. It has no theme
   picker, so a parsed palette always wins over the OS appearance, a palette that fails to parse
   keeps the last one, and removing `theme.name` falls back to the OS. It polls `theme.name` and
   `theme/colors.toml` every 2 s on the io thread, as the Tauri shell does, and re-sends the
   terminal theme and `COLORFGBG` on a change. Only Linux honours `XDG_STATE_HOME`; macOS and
   Windows read `omarchy/current` under the config dir.
+
+### Terminal
+
+Each tab feeds its frame stream into a `FrameScreen` and paints that `ghostty-vt` viewport. It
+renders at the size `resized` gives; it asks for the size only with "Use this window's size"
+(`terminal_take_size`), as the Tauri `TakeSizeButton` does. Keys and mouse are encoded by
+ghostty from the client terminal's modes; plain text goes through the platform input handler so
+IME composes. Frames carry the program's kitty keyboard flags and modifyOtherKeys, so keys go out
+in the encoding the program asked for.
+
+Tabs are the `terminal` kind of G9's `tabs::kinds`. The spec's key is what the tab runs (`shell`,
+`agent:<engine>`, `script:<kind>`), then `@<terminal id>` once started, so a relaunch reattaches
+while the PTY lives and says it ended otherwise. The focused pane's shown tab takes keyboard focus
+when it changes (`TabKind::focus`), or the shell does, since GPUI leaves focus on a hidden view.
+
+GPUI runs a matching binding before the view's key handler. The shown terminal takes a bound chord
+only where the Tauri app's xterm consumes it (`Keyboard.ts`'s `evaluateKeyboardEvent`: ctrl+letter,
+ctrl+space, ctrl+3 to 8 and ctrl+[ \ ], Alt off macOS, and named keys such as Escape and Tab), plus
+its own copy and paste. So on Linux and Windows ctrl+r and ctrl+w are the program's, while ctrl+1 to
+9, ctrl+shift chords and ctrl+comma stay the app's. `terminal.*` is always the app's, as Tauri keeps
+ctrl+_ for zoom. `terminal.open` opens a shell tab and `scripts.run` starts or stops the Run script;
+`terminal.toggleFullscreen` has no dock to act on.
 
 ## Open items
 
@@ -176,5 +225,7 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 - Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
   after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows
   toasts read "Windows PowerShell" until G13's installer registers the AUMID.
-- On Wayland, `visible` stays true while the output is off, so `painted` can be stale.
-- The fonts above.
+- On Wayland, `visible` stays true while the output is off.
+- Tauri's Appearance alternates (Geist, Geist Mono, IBM Plex Sans, Fira Code) are not embedded.
+- On macOS a volatile `AppleFontSmoothing = 0` stops GPUI's glyph dilation, but CoreGraphics' own
+  smoothing stays on, so light text draws a little heavier than Tauri's `antialiased`.

@@ -7,9 +7,9 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window,
+    div, px, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
@@ -444,7 +444,7 @@ impl Render for SearchPalette {
                     cx,
                 )
                 .gap(px(8.0))
-                .typed(Type::Ui)
+                .typed(Type::Body)
                 .when(i == active, |el| el.bg(t.edge.opacity(0.5)))
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.pick(pick.clone(), window, cx)),
@@ -458,6 +458,7 @@ impl Render for SearchPalette {
                     div()
                         .min_w_0()
                         .truncate()
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(t.ink)
                         .child(hit.title.clone()),
                 )
@@ -466,18 +467,19 @@ impl Render for SearchPalette {
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .child(hit.subtitle.clone()),
                 )
                 .children(hit.tag.clone().map(|tag| {
                     div()
-                        .typed(Type::Tag)
+                        .typed(Type::UiSm)
                         .px(px(5.0))
                         .py(px(2.0))
                         .rounded(px(3.0))
                         .bg(t.panel_2)
                         .text_color(t.ink_dim)
-                        .child(tag.to_uppercase())
+                        .child(tag)
                 })),
             ));
         }
@@ -485,7 +487,7 @@ impl Render for SearchPalette {
             list = list.child(
                 div()
                     .p(px(12.0))
-                    .typed(Type::Ui)
+                    .typed(Type::Body)
                     .text_color(t.ink_4)
                     .child("Type to search workstreams, documents, and agents"),
             );
@@ -530,11 +532,9 @@ impl Render for SearchPalette {
                             .border_color(t.edge)
                             .text_color(t.ink_dim)
                             .child(icon(Key::Search, Size::Sm))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.input).appearance(false)),
-                            ),
+                            .child(div().flex_1().child(
+                                Input::new(&self.input).appearance(false).typed(Type::Body),
+                            )),
                     )
                     .child(list),
             ))

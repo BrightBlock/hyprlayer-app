@@ -3,7 +3,7 @@
 //! Plan commands run in the directory their criteria heading or a `Run from` line names.
 //!
 //! The harness is `goal_stub`'s claude stand-in; nothing here covers the real binary.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: its goal checks are POSIX shell, and checks run under the Windows shell
 
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::runtime::providers::ValidationSummary;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{clear, control, GOAL_CLAUDE};
+use hyprlayer_e2e::goal_stub::{self, clear, control};
 use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
@@ -37,7 +37,7 @@ const SUMMARY: &str = r#"{"gate":"PASS","checks":[{"text":"cargo test","outcome"
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_from_plan() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let repo = sandbox.fixture_repo(
         "demo",
         &[
