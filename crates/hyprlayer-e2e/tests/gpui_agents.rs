@@ -6,7 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{AppContext as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+use gpui::{
+    AppContext as _, AssetSource as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    PlatformInput,
+};
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::features::workshop::Section;
@@ -15,6 +18,7 @@ use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_ui::icon::{Assets, Key};
 use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -168,6 +172,7 @@ fn gpui_agents() {
     });
 
     j.step("a new agent in Global saves to the home library with what was typed and picked");
+    let folder_open = matches!(Assets.load(&Key::FolderOpen.path()), Ok(Some(_)));
     shell.click("agent-new");
     let (blank, _) = shell.wait(SETTLE, |d| {
         library(d)["selected"] == "new" && painted(d, "agent-field:name")
@@ -207,8 +212,8 @@ fn gpui_agents() {
         .cloned();
     j.guard(
         "the editor opens blank, and typing and picking land in the draft before Save",
-        connected && opened && blank && typed,
-        json!({ "editor": before_save }),
+        connected && opened && blank && typed && folder_open,
+        json!({ "editor": before_save, "folderOpenIcon": folder_open }),
     );
     j.guard(
         "Save writes ~/.claude/agents/e2e-scoped.md, named by its stem, with the description, model, tools and prompt",
@@ -474,6 +479,9 @@ fn gpui_agents() {
     let (failed, d) = shell.wait(SETTLE, |d| {
         shown(d) > after && toast(d)["title"] == "Save failed" && toast(d)["bad"] == true
     });
+    let bounds = |id: &str| shell.cx.read(|cx| Tracker::find(cx, id));
+    let (card, notice) = (bounds("agent-toast"), bounds("recovery"));
+    let beside = card.zip(notice).is_some_and(|(c, n)| !c.intersects(&n));
     j.guard(
         "Save says it failed and why, the draft stays, and the file's bytes are the same",
         dirty
@@ -481,12 +489,13 @@ fn gpui_agents() {
             && lost
             && clicked
             && failed
+            && beside
             && editor(&d)["dirty"] == true
             && editor(&d)["saving"] == false
             && editor(&d)["description"] == "Never written."
             && read(Path::new(&project_path)) == before
             && before.is_some(),
-        json!({ "toast": toast(&d), "editor": editor(&d) }),
+        json!({ "toast": toast(&d), "editor": editor(&d), "besideLostNotice": beside }),
     );
 
     shell.quit();

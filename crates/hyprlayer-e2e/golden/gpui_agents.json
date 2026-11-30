@@ -21,7 +21,8 @@
               "system": false,
               "default": false,
               "status": "published"
-            }
+            },
+            "folderOpenIcon": true
           }
         },
         {
@@ -208,7 +209,8 @@
               "system": false,
               "default": false,
               "status": "published"
-            }
+            },
+            "besideLostNotice": true
           }
         }
       ]
