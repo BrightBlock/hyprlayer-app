@@ -91,6 +91,11 @@ impl Observed {
     }
 }
 
+/// Only claude's launch applies a stage's guardrails; codex's sandbox posture is the session's.
+fn carries_stage(engine_id: &str, stage: Stage) -> bool {
+    stage == Stage::General || engine_id == "claude-code"
+}
+
 struct PtyChild {
     workstream_id: String,
     engine_id: String,
@@ -605,8 +610,7 @@ impl AgentControlService<'_> {
             .await
             .multiplexer
             .action_engine()?;
-        // Only claude's launch applies a stage's guardrails; codex's sandbox posture is the session's.
-        if request.stage.is_some_and(|s| s != Stage::General) && engine_id != "claude-code" {
+        if request.stage.is_some_and(|s| !carries_stage(&engine_id, s)) {
             return None;
         }
         let harness = engines::harness_of(&engine_id);
@@ -628,6 +632,8 @@ impl AgentControlService<'_> {
         let SpawnPtyAgentRequest {
             workstream_id,
             engine_id,
+            stage,
+            attached_docs,
             prompt,
             bypass,
             permission_mode,
@@ -644,8 +650,9 @@ impl AgentControlService<'_> {
             PtyChild {
                 workstream_id,
                 engine_id,
-                stage: None,
-                attached_docs: Vec::new(),
+                // Docs ride in a stage's first prompt.
+                stage: stage.or((!attached_docs.is_empty()).then_some(Stage::General)),
+                attached_docs,
                 prompt,
                 permission_mode,
                 model,
@@ -683,6 +690,12 @@ impl AgentControlService<'_> {
         // An unknown id would launch as a bare command, a shell the agent could then type into.
         if !engines::is_known(&configured, &engine_id) {
             return Err(denied(&format!("{engine_id} is not a configured engine")));
+        }
+        if let Some(stage) = stage.filter(|s| !carries_stage(&engine_id, *s)) {
+            return Err(denied(&format!(
+                "{engine_id} cannot run the {} stage; only claude-code applies its tool lists",
+                stage.as_str()
+            )));
         }
         let prompted = stage.is_some() || prompt.as_ref().is_some_and(|p| !p.trim().is_empty());
         if prompted && !matches!(engine_id.as_str(), "claude-code" | "codex") {

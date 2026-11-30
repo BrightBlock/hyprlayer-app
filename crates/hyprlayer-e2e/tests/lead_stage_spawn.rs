@@ -176,40 +176,49 @@ async fn lead_stage_spawn() {
     update_settings(&mut j, &c, |s| s.multiplexer.enabled = false).await;
     let term = text(&parsed(&spawned), "/terminalId");
     j.alias(&term, "$PTY_PLAN");
-    let log = launch_log(&sandbox, &term);
-    let opened = eventually(IO, || {
-        lines(&log.join("stdin.log"))
-            .first()
-            .is_some_and(|line| line.starts_with("/create_plan "))
-    })
-    .await;
-    let argv = lines(&log.join("argv"));
-    let values = |name: &str| -> Vec<String> {
-        argv.windows(2)
-            .filter(|w| w[0] == name)
-            .map(|w| w[1].clone())
-            .collect()
-    };
-    let denied: Vec<String> = values("--disallowedTools")
-        .iter()
-        .flat_map(|v| v.split(',').map(str::to_string))
-        .collect();
-    let plan_policy = policy_for(Stage::Plan);
+    let launch = pty_plan_launch(&sandbox, &term, refusal(&spawned)).await;
     j.guard(
         "its claude opens on /create_plan in auto under plan's deny list",
-        refusal(&spawned) == "ok"
-            && opened
-            && values("--permission-mode") == ["auto"]
-            && plan_policy
-                .disallowed_tools
-                .iter()
-                .all(|t| denied.contains(t)),
-        json!({
-            "spawn": refusal(&spawned),
-            "opened": opened,
-            "permissionMode": values("--permission-mode"),
-            "disallowedTools": denied,
-        }),
+        launched_as_plan(&launch),
+        launch,
+    );
+
+    j.step("the Lead spawns a plan agent in an explicit terminal engine");
+    let spawned = mcp
+        .call(
+            "spawn_agent",
+            json!({
+                "prompt": "E2E_ENGINE_PLAN",
+                "stage": "plan",
+                "terminal_engine": "claude-code",
+                "workstream_id": ws,
+            }),
+        )
+        .await;
+    let term = text(&parsed(&spawned), "/terminalId");
+    j.alias(&term, "$ENGINE_PLAN");
+    let launch = pty_plan_launch(&sandbox, &term, refusal(&spawned)).await;
+    j.guard(
+        "its claude-code opens on /create_plan in auto under plan's deny list",
+        launched_as_plan(&launch),
+        launch,
+    );
+    let codex = refusal(
+        &mcp.call(
+            "spawn_agent",
+            json!({
+                "prompt": "E2E_CODEX_PLAN",
+                "stage": "plan",
+                "terminal_engine": "codex",
+                "workstream_id": ws,
+            }),
+        )
+        .await,
+    );
+    j.guard(
+        "a plan stage in codex is refused, not dropped",
+        codex.starts_with("agent_control_denied: ") && codex.contains("plan stage"),
+        json!({ "refusal": codex }),
     );
 
     j.step("a child still cannot run above the Lead's mode");
@@ -252,6 +261,20 @@ async fn lead_stage_spawn() {
     let id = text(&parsed(&spawned), "/sessionId");
     j.alias(&id, "$CHILD_PLAN_DEFAULT");
     let launch = first_launch(&sandbox, &id).await;
+    let engine_spawn = mcp
+        .call(
+            "spawn_agent",
+            json!({
+                "prompt": "E2E_ENGINE_PLAN_DEFAULT",
+                "stage": "plan",
+                "terminal_engine": "claude-code",
+                "workstream_id": ws,
+            }),
+        )
+        .await;
+    let term = text(&parsed(&engine_spawn), "/terminalId");
+    j.alias(&term, "$ENGINE_PLAN_DEFAULT");
+    let engine = pty_plan_launch(&sandbox, &term, refusal(&engine_spawn)).await;
     let up = refusal(
         &mcp.call(
             "spawn_agent",
@@ -266,14 +289,18 @@ async fn lead_stage_spawn() {
         .await,
     );
     j.guard(
-        "the plan child launches in default, not plan's own acceptEdits, and an acceptEdits ask is refused",
+        "the plan child, in a session or claude-code, launches in default, not plan's own acceptEdits, and an acceptEdits ask is refused",
         refusal(&spawned) == "ok"
             && flag(&launch, "--permission-mode") == "default"
+            && engine["spawn"] == json!("ok")
+            && engine["opened"] == json!(true)
+            && engine["permissionMode"] == json!(["default"])
             && up.starts_with("agent_control_denied: ")
             && up.contains("above this agent's own default"),
         json!({
             "spawn": refusal(&spawned),
             "permissionMode": flag(&launch, "--permission-mode"),
+            "engine": engine,
             "acceptEdits": up,
         }),
     );
@@ -298,6 +325,42 @@ async fn lead_stage_spawn() {
     drop(mcp);
     server.shutdown(&c).await;
     j.finish();
+}
+
+/// A spawned PTY's launch: its first typed line, mode, and plan's deny list in its argv.
+async fn pty_plan_launch(sandbox: &Sandbox, term: &str, spawn: String) -> Value {
+    let log = launch_log(sandbox, term);
+    let opened = eventually(IO, || {
+        lines(&log.join("stdin.log"))
+            .first()
+            .is_some_and(|line| line.starts_with("/create_plan "))
+    })
+    .await;
+    let argv = lines(&log.join("argv"));
+    let values = |name: &str| -> Vec<String> {
+        argv.windows(2)
+            .filter(|w| w[0] == name)
+            .flat_map(|w| w[1].split(',').map(str::to_string).collect::<Vec<_>>())
+            .collect()
+    };
+    let denied = values("--disallowedTools");
+    json!({
+        "spawn": spawn,
+        "opened": opened,
+        "permissionMode": values("--permission-mode"),
+        "disallowedTools": denied,
+    })
+}
+
+fn launched_as_plan(launch: &Value) -> bool {
+    launch["spawn"] == json!("ok")
+        && launch["opened"] == json!(true)
+        && launch["permissionMode"] == json!(["auto"])
+        && policy_for(Stage::Plan).disallowed_tools.iter().all(|t| {
+            launch["disallowedTools"]
+                .as_array()
+                .is_some_and(|d| d.contains(&json!(t)))
+        })
 }
 
 async fn set_lead_enabled(j: &mut Journey, c: &RpcClient, enabled: bool) {
