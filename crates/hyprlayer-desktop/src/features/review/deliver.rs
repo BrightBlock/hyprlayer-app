@@ -2,6 +2,7 @@
 //! resumed if it ended, and marked delivered only once the agent has the text.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui::{App, Context, Global};
 use hyprlayer_client::client::RpcClient;
@@ -9,6 +10,7 @@ use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::models::session::ExitOutcome;
 use hyprlayer_core::runtime::reviews::ReviewRound;
 use hyprlayer_core::{Harness, SessionEvent};
+use hyprlayer_models::session::SessionLogEntry;
 use hyprlayer_models::{Session, SessionState, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::StreamStartOpts;
@@ -18,6 +20,8 @@ use super::ReviewTab;
 use crate::error::UiError;
 
 const REVIEW_PROMPT: &str = "hyprlayer:review";
+/// How long a relaunched failed start has to replay its first turn.
+const REPLAY_WAIT: Duration = Duration::from_secs(30);
 
 /// The session a round's text went to, which Resend checks before it sends or starts anything.
 #[derive(Clone, Debug)]
@@ -65,6 +69,22 @@ struct Outcome {
     error: Option<UiError>,
 }
 
+/// Why a send into a session stopped short.
+enum Stop {
+    /// The session can't be resumed, so it won't take the text.
+    Unresumable(UiError),
+    /// It may hold the text, or take it on a later try.
+    Failed(UiError),
+}
+
+impl Stop {
+    fn error(self) -> UiError {
+        match self {
+            Self::Unresumable(e) | Self::Failed(e) => e,
+        }
+    }
+}
+
 fn mint() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -89,9 +109,9 @@ async fn hand_over(
         }
         Prior::Unknown => {
             if let Some(s) = usable {
-                match holds(c, &s.id, None, &message).await {
-                    Ok(true) => return (Some(target(s, None)), Ok(())),
-                    Ok(false) => {}
+                match logged(c, &s.id, None, &message).await {
+                    Ok(Logged::Holds) => return (Some(target(s, None)), Ok(())),
+                    Ok(_) => {}
                     Err(e) => return (None, Err(e)),
                 }
             }
@@ -100,8 +120,13 @@ async fn hand_over(
     }
     let id = mint();
     if let Some(s) = usable {
-        if let Some(sent) = send_to(c, s, &id, &message).await {
-            return (Some(target(s, Some(id))), sent);
+        match send_to(c, s, &id, &message).await {
+            Err(Stop::Unresumable(e)) => log::warn!(
+                "resuming {} for a review failed, so a new session takes it: {}",
+                s.id,
+                e.message
+            ),
+            sent => return (Some(target(s, Some(id))), sent.map_err(Stop::error)),
         }
     }
     fresh(c, ws, implement.as_ref(), id, message).await
@@ -115,7 +140,9 @@ fn target(s: &Session, message_id: Option<String>) -> Target {
     }
 }
 
-/// Into the session the round last reached; `None` when that session never ran or is gone.
+/// Into the session the round last reached. A review's own session takes it again, its failed
+/// start relaunched; `None` passes over an implement session that can't be resumed, as a first try
+/// does, or one that is gone.
 async fn retry(
     c: &RpcClient,
     ws: &str,
@@ -127,8 +154,9 @@ async fn retry(
         Err(e) => return Some((Some(t.clone()), Err(e.into()))),
     };
     let s = sessions.into_iter().find(|s| s.id == t.session)?;
+    let own = s.stage == Stage::General;
     match s.state {
-        SessionState::SpawnFailed => return None,
+        SessionState::SpawnFailed if !own => return None,
         // A start whose launch reply was lost may still be taking the text in.
         SessionState::Starting => {
             let starting = UiError {
@@ -140,9 +168,13 @@ async fn retry(
         }
         _ => {}
     }
-    match holds(c, &s.id, t.message_id.as_deref(), message).await {
-        Ok(true) => return Some((Some(t.clone()), Ok(()))),
-        Ok(false) => {}
+    match logged(c, &s.id, t.message_id.as_deref(), message).await {
+        Ok(Logged::Holds) => return Some((Some(t.clone()), Ok(()))),
+        Ok(Logged::Owed) if own => {
+            let replayed = replay(c, &s, t.message_id.as_deref()).await;
+            return Some((Some(t.clone()), replayed));
+        }
+        Ok(_) => {}
         Err(e) => return Some((Some(t.clone()), Err(e))),
     }
     let id = t.message_id.clone().unwrap_or_else(mint);
@@ -150,18 +182,28 @@ async fn retry(
         message_id: Some(id.clone()),
         ..t.clone()
     };
-    let sent = send_to(c, &s, &id, message).await?;
-    Some((Some(again), sent))
+    match send_to(c, &s, &id, message).await {
+        Err(Stop::Unresumable(_)) if !own => None,
+        sent => Some((Some(again), sent.map_err(Stop::error))),
+    }
 }
 
-/// Whether `session` took the text: its echo, by id or else by text, with no failed start after
-/// it, since a failed start logs its prompt too.
-async fn holds(
+/// What a session's log says of the round's text.
+enum Logged {
+    /// Its echo, by id or else by text, with no failed start after it: a failed start logs its
+    /// prompt too.
+    Holds,
+    /// The prompt of a start that failed before any init, which its resume replays.
+    Owed,
+    Missing,
+}
+
+async fn logged(
     c: &RpcClient,
     session: &str,
     id: Option<&str>,
     message: &str,
-) -> Result<bool, UiError> {
+) -> Result<Logged, UiError> {
     let log = c.get_session_log(session.into()).await?;
     let echo = log.iter().rposition(|e| match &e.event {
         SessionEvent::UserMessage {
@@ -174,26 +216,77 @@ async fn holds(
         },
         _ => false,
     });
-    Ok(echo.is_some_and(|at| {
-        !log[at..].iter().any(|e| {
-            matches!(
-                e.event,
-                SessionEvent::Exited {
-                    outcome: ExitOutcome::SpawnFailed,
-                    ..
-                }
+    let Some(at) = echo else {
+        return Ok(Logged::Missing);
+    };
+    let failed = |e: &SessionLogEntry| {
+        matches!(
+            e.event,
+            SessionEvent::Exited {
+                outcome: ExitOutcome::SpawnFailed,
+                ..
+            }
+        )
+    };
+    if !log[at..].iter().any(failed) {
+        return Ok(Logged::Holds);
+    }
+    // The server's `owes_first_turn`.
+    let inited = log
+        .iter()
+        .any(|e| matches!(e.event, SessionEvent::Init { .. }));
+    let last_exit = log.iter().rev().find_map(|e| match &e.event {
+        SessionEvent::Exited { outcome, .. } => Some(*outcome),
+        _ => None,
+    });
+    Ok(
+        if !inited
+            && matches!(
+                last_exit,
+                Some(ExitOutcome::SpawnFailed | ExitOutcome::Crashed)
             )
-        })
-    }))
+        {
+            Logged::Owed
+        } else {
+            Logged::Missing
+        },
+    )
 }
 
-/// Into `s`, resumed first unless it is live; `None` when it can't be resumed.
-async fn send_to(
-    c: &RpcClient,
-    s: &Session,
-    id: &str,
-    message: &str,
-) -> Option<Result<(), UiError>> {
+/// Relaunches a failed start, whose resume replays its first turn; done once that turn echoes.
+async fn replay(c: &RpcClient, s: &Session, id: Option<&str>) -> Result<(), UiError> {
+    let (_, _, _, mut events) = c
+        .resume_session_stream(s.id.clone(), None, None, s.requested_permission_mode, None)
+        .await?;
+    let echoed = async {
+        while let Some(event) = events.recv().await {
+            match event {
+                SessionEvent::UserMessage {
+                    client_message_id, ..
+                } if id.is_none() || client_message_id.as_deref() == id => return Ok(()),
+                SessionEvent::Exited { .. } => break,
+                _ => {}
+            }
+        }
+        Err(UiError {
+            code: "replay_failed".into(),
+            message: "The session ended before it took the review.".into(),
+            remedy: None,
+        })
+    };
+    tokio::time::timeout(REPLAY_WAIT, echoed)
+        .await
+        .unwrap_or_else(|_| {
+            Err(UiError {
+                code: "replay_timed_out".into(),
+                message: "The session didn't take the review in time.".into(),
+                remedy: None,
+            })
+        })
+}
+
+/// Into `s`, resumed first unless it is live.
+async fn send_to(c: &RpcClient, s: &Session, id: &str, message: &str) -> Result<(), Stop> {
     let send = || {
         c.send_user_message(
             s.id.clone(),
@@ -208,7 +301,7 @@ async fn send_to(
         match send().await {
             // Not live, as an idle row is after a server restart.
             Err(e) if e.code == "session_not_found" => {}
-            sent => return Some(sent.map_err(Into::into)),
+            sent => return sent.map_err(|e| Stop::Failed(e.into())),
         }
     }
     let resumed = c
@@ -219,18 +312,11 @@ async fn send_to(
         Ok((_, _, _, events)) => {
             let sent = send().await;
             drop(events);
-            Some(sent.map_err(Into::into))
+            sent.map_err(|e| Stop::Failed(e.into()))
         }
         // It may have relaunched; the next Resend checks it again.
-        Err(e) if e.code == WireError::disconnected().code => Some(Err(e.into())),
-        Err(e) => {
-            log::warn!(
-                "resuming {} for a review failed, so a new session takes it: {}",
-                s.id,
-                e.message
-            );
-            None
-        }
+        Err(e) if e.code == WireError::disconnected().code => Err(Stop::Failed(e.into())),
+        Err(e) => Err(Stop::Unresumable(e.into())),
     }
 }
 
