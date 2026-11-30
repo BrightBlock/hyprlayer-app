@@ -1,0 +1,685 @@
+//! The diff as a gpui `list`: line numbers, a sign, `codeView.ts`'s changed-line (11%) and
+//! changed-word (26%) tints over each side's syntax colours, and caller views under lines.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    canvas, combine_highlights, div, list, prelude::FluentBuilder as _, px, transparent_black,
+    AnyElement, AnyView, App, Context, Div, ElementId, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+};
+use gpui_component::highlighter::SyntaxHighlighter;
+use gpui_component::{ActiveTheme as _, Rope};
+use serde_json::{json, Value};
+
+use super::model::{self, Diff, Kind, Line, Row, Side, SplitRow};
+use crate::editor::language_for_path;
+use crate::theme::{tokens, Tokens};
+use crate::track::tracked;
+use crate::type_scale::{Type, Typed as _};
+
+/// GPUI text has no tab stops, so tabs become spaces to the next one.
+const TAB: usize = 4;
+const GUTTER: f32 = 16.;
+const SIGN: f32 = 14.;
+const GROUP: &str = "diff-line";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Unified,
+    Split,
+}
+
+/// Called with the side and 1-based line whose gutter "+" was clicked.
+pub type OnAdd = Rc<dyn Fn(Side, u32, &mut Window, &mut App)>;
+
+enum Rows {
+    Unified(Vec<Row>),
+    Split(Vec<SplitRow>),
+}
+
+impl Rows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Unified(rows) => rows.len(),
+            Self::Split(rows) => rows.len(),
+        }
+    }
+}
+
+/// One side's highlighter over its untouched text, and where each line starts in it.
+struct Syntax {
+    highlighter: SyntaxHighlighter,
+    starts: Vec<usize>,
+}
+
+pub struct DiffView {
+    diff: Diff,
+    language: Option<&'static str>,
+    syntax: [Option<Syntax>; 2],
+    mode: Mode,
+    expanded: BTreeSet<u32>,
+    rows: Rows,
+    list: ListState,
+    on_add: Option<OnAdd>,
+    blocks: Vec<(Side, u32, AnyView)>,
+    /// Row index to the blocks under it, each at its clamped line.
+    placed: BTreeMap<usize, Vec<(Side, u32, AnyView)>>,
+    /// Row indices the last frame painted, recorded in prepaint.
+    painted: Rc<RefCell<BTreeSet<usize>>>,
+}
+
+impl DiffView {
+    pub fn new(
+        original: &str,
+        modified: &str,
+        path: Option<&str>,
+        mode: Mode,
+        _: &mut Context<Self>,
+    ) -> Self {
+        let language = path.and_then(language_for_path);
+        let mut this = Self {
+            diff: model::diff(original, modified),
+            language,
+            syntax: [syntax(language, original), syntax(language, modified)],
+            mode,
+            expanded: BTreeSet::new(),
+            rows: Rows::Unified(Vec::new()),
+            list: ListState::new(0, ListAlignment::Top, px(200.)),
+            on_add: None,
+            blocks: Vec::new(),
+            placed: BTreeMap::new(),
+            painted: Rc::default(),
+        };
+        this.rebuild(true);
+        this
+    }
+
+    pub fn diff(&self) -> &Diff {
+        &self.diff
+    }
+
+    /// The mode painted: unified whenever one side is empty.
+    pub fn mode(&self) -> Mode {
+        if self.diff.one_sided() {
+            Mode::Unified
+        } else {
+            self.mode
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        let shown = self.mode();
+        self.mode = mode;
+        if self.mode() != shown {
+            self.rebuild(true);
+            cx.notify();
+        }
+    }
+
+    /// New text for the same file; collapsed ids restart with the new diff.
+    pub fn set_sides(&mut self, original: &str, modified: &str, cx: &mut Context<Self>) {
+        self.diff = model::diff(original, modified);
+        self.syntax = [
+            syntax(self.language, original),
+            syntax(self.language, modified),
+        ];
+        self.expanded.clear();
+        self.rebuild(false);
+        cx.notify();
+    }
+
+    pub fn set_on_add(&mut self, on_add: Option<OnAdd>, cx: &mut Context<Self>) {
+        self.on_add = on_add;
+        cx.notify();
+    }
+
+    /// Each view goes under its side's line, clamped to the side; one on a collapsed line opens it.
+    pub fn set_blocks(&mut self, blocks: Vec<(Side, u32, AnyView)>, cx: &mut Context<Self>) {
+        self.blocks = blocks;
+        self.rebuild(false);
+        cx.notify();
+    }
+
+    /// Puts the row showing this side's line at the top, opening its region first.
+    pub fn scroll_to(&mut self, side: Side, line: u32, cx: &mut Context<Self>) {
+        let line = self.clamp(side, line);
+        if let Some(id) = self.diff.region_of(side, line) {
+            if self.expanded.insert(id) {
+                self.rebuild(false);
+            }
+        }
+        if let Some(ix) = self.row_of(side, line) {
+            self.list.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
+    /// Mode, row count, opened regions, placed blocks and the rows the last frame painted.
+    pub fn dump(&self) -> Value {
+        let painted = self.painted.borrow();
+        let rows: Vec<Value> = match &self.rows {
+            Rows::Unified(rows) => painted
+                .iter()
+                .filter_map(|&ix| Some(row_json(ix, rows.get(ix)?)))
+                .collect(),
+            Rows::Split(rows) => painted
+                .iter()
+                .filter_map(|&ix| Some(split_json(ix, rows.get(ix)?)))
+                .collect(),
+        };
+        let blocks: Vec<Value> = self
+            .placed
+            .iter()
+            .flat_map(|(ix, blocks)| {
+                blocks.iter().map(move |(side, line, _)| {
+                    json!({ "row": ix, "side": side_name(*side), "line": line })
+                })
+            })
+            .collect();
+        json!({
+            "mode": match self.mode() {
+                Mode::Unified => "unified",
+                Mode::Split => "split",
+            },
+            "rows": self.rows.len(),
+            "expanded": self.expanded,
+            "painted": rows,
+            "blocks": blocks,
+        })
+    }
+
+    fn expand(&mut self, id: u32, cx: &mut Context<Self>) {
+        if self.expanded.insert(id) {
+            self.rebuild(false);
+            cx.notify();
+        }
+    }
+
+    fn clamp(&self, side: Side, line: u32) -> u32 {
+        line.clamp(1, self.diff.line_count(side).max(1))
+    }
+
+    /// Rebuilds the rows, splicing only what changed into the list so the scroll position holds.
+    fn rebuild(&mut self, reset: bool) {
+        for (side, line, _) in &self.blocks {
+            if let Some(id) = self.diff.region_of(*side, self.clamp(*side, *line)) {
+                self.expanded.insert(id);
+            }
+        }
+        let rows = match self.mode() {
+            Mode::Unified => Rows::Unified(self.diff.unified(&self.expanded)),
+            Mode::Split => Rows::Split(self.diff.split(&self.expanded)),
+        };
+        let splice = match (&self.rows, &rows) {
+            (Rows::Unified(a), Rows::Unified(b)) if !reset => Some(changed(a, b)),
+            (Rows::Split(a), Rows::Split(b)) if !reset => Some(changed(a, b)),
+            _ => None,
+        };
+        match splice {
+            Some((range, count)) => self.list.splice(range, count),
+            None => self.list.reset(rows.len()),
+        }
+        self.rows = rows;
+        self.painted.borrow_mut().clear();
+        self.place();
+    }
+
+    fn place(&mut self) {
+        let index = self.index();
+        let mut placed: BTreeMap<usize, Vec<(Side, u32, AnyView)>> = BTreeMap::new();
+        for (side, line, view) in &self.blocks {
+            let line = self.clamp(*side, *line);
+            // A side with no lines has no row: its blocks go under the first.
+            let row = nearest(&index[side_ix(*side)], line as usize)
+                .or((self.rows.len() > 0).then_some(0));
+            if let Some(row) = row {
+                placed
+                    .entry(row)
+                    .or_default()
+                    .push((*side, line, view.clone()));
+            }
+        }
+        let key = |m: &BTreeMap<usize, Vec<(Side, u32, AnyView)>>, ix: &usize| {
+            m.get(ix).map(|blocks| {
+                blocks
+                    .iter()
+                    .map(|(side, line, view)| (*side, *line, view.entity_id()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let moved: BTreeSet<usize> = self
+            .placed
+            .keys()
+            .chain(placed.keys())
+            .filter(|ix| key(&self.placed, ix) != key(&placed, ix))
+            .copied()
+            .collect();
+        for ix in moved.into_iter().filter(|&ix| ix < self.rows.len()) {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+        self.placed = placed;
+    }
+
+    /// For each side, line number to the row showing it.
+    fn index(&self) -> [Vec<Option<usize>>; 2] {
+        let mut at = [
+            vec![None; self.diff.line_count(Side::Original) as usize + 1],
+            vec![None; self.diff.line_count(Side::Modified) as usize + 1],
+        ];
+        let mut put = |side: Side, line: Option<u32>, ix: usize| {
+            if let Some(slot) = line.and_then(|n| at[side_ix(side)].get_mut(n as usize)) {
+                *slot = Some(ix);
+            }
+        };
+        match &self.rows {
+            Rows::Unified(rows) => {
+                for (ix, row) in rows.iter().enumerate() {
+                    if let Row::Line(l) = row {
+                        put(Side::Original, l.old, ix);
+                        put(Side::Modified, l.new, ix);
+                    }
+                }
+            }
+            Rows::Split(rows) => {
+                for (ix, row) in rows.iter().enumerate() {
+                    if let SplitRow::Pair(p) = row {
+                        put(Side::Original, p.left.as_ref().and_then(|l| l.old), ix);
+                        put(Side::Modified, p.right.as_ref().and_then(|l| l.new), ix);
+                    }
+                }
+            }
+        }
+        at
+    }
+
+    fn row_of(&self, side: Side, line: u32) -> Option<usize> {
+        nearest(&self.index()[side_ix(side)], line as usize)
+    }
+
+    fn row(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let blocks = self.placed.get(&ix);
+        let under = |side: Option<Side>, indent: Pixels| {
+            div().pl(indent).typed(Type::Body).children(
+                blocks
+                    .into_iter()
+                    .flatten()
+                    .filter(move |(s, _, _)| side.is_none_or(|side| side == *s))
+                    .map(|(_, _, view)| view.clone()),
+            )
+        };
+        let body = match &self.rows {
+            Rows::Unified(rows) => match rows.get(ix) {
+                Some(Row::Line(line)) => {
+                    let (side, n) = match line.kind {
+                        Kind::Removed => (Side::Original, line.old),
+                        _ => (Side::Modified, line.new),
+                    };
+                    let numbers = [
+                        (line.old, self.number_width(Side::Original)),
+                        (line.new, self.number_width(Side::Modified)),
+                    ];
+                    let indent = numbers.iter().map(|(_, w)| *w).sum::<Pixels>() + self.gutter();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(self.cell(line, side, n.unwrap_or(0), &numbers, &t, cx))
+                        .child(under(None, indent))
+                }
+                Some(Row::Collapsed { id, count }) => self.collapsed(*id, *count, &t, cx),
+                None => div(),
+            },
+            Rows::Split(rows) => match rows.get(ix) {
+                Some(SplitRow::Pair(pair)) => {
+                    let half = |line: &Option<Line>, side: Side| {
+                        let width = self.number_width(side);
+                        let column = div().flex_1().min_w_0().flex().flex_col();
+                        match line {
+                            Some(line) => {
+                                let n = match side {
+                                    Side::Original => line.old,
+                                    Side::Modified => line.new,
+                                };
+                                column
+                                    .child(self.cell(
+                                        line,
+                                        side,
+                                        n.unwrap_or(0),
+                                        &[(n, width)],
+                                        &t,
+                                        cx,
+                                    ))
+                                    .child(under(Some(side), width + self.gutter()))
+                            }
+                            None => column.child(
+                                div()
+                                    .flex_1()
+                                    .min_h(line_height())
+                                    .bg(t.panel_2.opacity(0.5)),
+                            ),
+                        }
+                    };
+                    div()
+                        .flex()
+                        .flex_row()
+                        .w_full()
+                        .child(half(&pair.left, Side::Original))
+                        .child(div().flex_none().w(px(1.)).bg(t.edge))
+                        .child(half(&pair.right, Side::Modified))
+                }
+                Some(SplitRow::Collapsed { id, count }) => self.collapsed(*id, *count, &t, cx),
+                None => div(),
+            },
+        };
+        let painted = self.painted.clone();
+        body.relative()
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        if !bounds.intersect(&window.content_mask().bounds).is_empty() {
+                            painted.borrow_mut().insert(ix);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    }
+
+    /// `side` and `n` are what the add gutter reports and the tracked ids name.
+    fn cell(
+        &self,
+        line: &Line,
+        side: Side,
+        n: u32,
+        numbers: &[(Option<u32>, Pixels)],
+        t: &Tokens,
+        cx: &App,
+    ) -> Div {
+        let tag = side_tag(side);
+        let (bg, mark, sign, sign_color) = match line.kind {
+            Kind::Added => (Some(t.ok.opacity(0.11)), t.ok.opacity(0.26), "+", t.ok),
+            Kind::Removed => (Some(t.bad.opacity(0.11)), t.bad.opacity(0.26), "−", t.bad),
+            Kind::Context => (None, transparent_black(), "", t.ink_dim),
+        };
+        let number_color = t.ink_dim.opacity(0.7);
+        let numbers = numbers.iter().map(|(number, width)| {
+            div()
+                .flex_none()
+                .w(*width)
+                .pr(px(6.))
+                .flex()
+                .justify_end()
+                .text_color(number_color)
+                .child(number.map(|n| n.to_string()).unwrap_or_default())
+        });
+        let (accent, accent_ink) = (t.accent, t.accent_ink);
+        let add = self.on_add.clone().map(|on_add| {
+            tracked(
+                format!("diff-add:{tag}:{n}"),
+                div()
+                    .id(ElementId::NamedInteger(
+                        format!("diff-add-{tag}").into(),
+                        n.into(),
+                    ))
+                    .relative()
+                    .flex_none()
+                    .w(px(GUTTER))
+                    .flex()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(transparent_black())
+                            .group_hover(GROUP, move |s| s.bg(accent).text_color(accent_ink))
+                            .child("+"),
+                    )
+                    .on_click(move |_, window, cx| on_add(side, n, window, cx)),
+            )
+        });
+        let (text, highlights) = self.styled(line, side, n, mark, cx);
+        tracked(
+            format!("diff-line:{tag}:{n}"),
+            div()
+                .relative()
+                .group(GROUP)
+                .flex()
+                .flex_row()
+                .w_full()
+                .min_h(line_height())
+                .when_some(bg, |row, bg| row.bg(bg))
+                .children(numbers)
+                .children(add)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(SIGN))
+                        .text_color(sign_color)
+                        .child(sign),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(StyledText::new(text).with_highlights(highlights)),
+                ),
+        )
+    }
+
+    fn collapsed(&self, id: u32, count: u32, t: &Tokens, cx: &Context<Self>) -> Div {
+        let (edge, ink) = (t.edge, t.ink);
+        let row = div()
+            .id(("diff-expand", id as usize))
+            .relative()
+            .w_full()
+            .py(px(4.))
+            .pl(px(12.))
+            .bg(t.panel_2)
+            .border_t_1()
+            .border_b_1()
+            .border_color(t.edge)
+            .text_color(t.ink_dim)
+            .cursor_pointer()
+            .hover(move |s| s.bg(edge).text_color(ink))
+            .child(format!("{count} unchanged lines"))
+            .on_click(cx.listener(move |this, _, _, cx| this.expand(id, cx)));
+        div().child(tracked(format!("diff-expand:{id}"), row))
+    }
+
+    fn styled(
+        &self,
+        line: &Line,
+        side: Side,
+        n: u32,
+        mark: Hsla,
+        cx: &App,
+    ) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
+        let theme = &cx.theme().highlight_theme;
+        let syntax = self.syntax[side_ix(side)]
+            .as_ref()
+            .and_then(|s| {
+                let start = *s.starts.get((n as usize).checked_sub(1)?)?;
+                let range = start..start + line.text.len();
+                Some(
+                    s.highlighter
+                        .styles(&range, theme.as_ref())
+                        .into_iter()
+                        .map(|(r, style)| (r.start - start..r.end - start, style))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
+        let words = line.words.iter().map(|r| {
+            let style = HighlightStyle {
+                background_color: Some(mark),
+                ..Default::default()
+            };
+            (r.clone(), style)
+        });
+        let highlights: Vec<_> = combine_highlights(syntax, words).collect();
+        expand_tabs(&line.text, highlights)
+    }
+
+    fn number_width(&self, side: Side) -> Pixels {
+        let digits = self.diff.line_count(side).max(1).ilog10() + 1;
+        px(14. + 7. * digits as f32)
+    }
+
+    fn gutter(&self) -> Pixels {
+        px(SIGN + if self.on_add.is_some() { GUTTER } else { 0. })
+    }
+}
+
+impl Render for DiffView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.painted.borrow_mut().clear();
+        let view = cx.weak_entity();
+        div()
+            .size_full()
+            .typed(Type::Meta)
+            .text_color(tokens(cx).ink)
+            .child(
+                list(self.list.clone(), move |ix, _, cx| {
+                    view.update(cx, |this, cx| this.row(ix, cx))
+                        .unwrap_or_else(|_| div().into_any_element())
+                })
+                .size_full(),
+            )
+    }
+}
+
+fn syntax(language: Option<&str>, text: &str) -> Option<Syntax> {
+    let mut highlighter = SyntaxHighlighter::new(language?);
+    highlighter.update(None, &Rope::from_str(text), None);
+    Some(Syntax {
+        highlighter,
+        starts: model::line_ranges(text)
+            .into_iter()
+            .map(|r| r.start)
+            .collect(),
+    })
+}
+
+/// The changed span of two row lists, as `ListState::splice` takes it.
+fn changed<T: PartialEq>(old: &[T], new: &[T]) -> (Range<usize>, usize) {
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    (prefix..old.len() - suffix, new.len() - prefix - suffix)
+}
+
+/// The row for `line`, or for the nearest line with one, the earlier on a tie.
+fn nearest(at: &[Option<usize>], line: usize) -> Option<usize> {
+    (0..at.len())
+        .flat_map(|d| [line.checked_sub(d), line.checked_add(d)])
+        .flatten()
+        .find_map(|n| at.get(n).copied().flatten())
+}
+
+fn expand_tabs(
+    text: &str,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+) -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
+    if !text.contains('\t') {
+        return (SharedString::from(text.to_owned()), highlights);
+    }
+    let mut out = String::with_capacity(text.len() + TAB * 2);
+    let mut at = vec![0; text.len() + 1];
+    let mut column = 0;
+    for (i, c) in text.char_indices() {
+        at[i] = out.len();
+        if c == '\t' {
+            let n = TAB - column % TAB;
+            out.extend(std::iter::repeat_n(' ', n));
+            column += n;
+        } else {
+            out.push(c);
+            column += 1;
+        }
+    }
+    at[text.len()] = out.len();
+    let highlights = highlights
+        .into_iter()
+        .map(|(r, style)| (at[r.start]..at[r.end], style))
+        .collect();
+    (out.into(), highlights)
+}
+
+fn line_height() -> Pixels {
+    let spec = Type::Meta.spec();
+    px(spec.size * spec.line_height)
+}
+
+fn side_ix(side: Side) -> usize {
+    match side {
+        Side::Original => 0,
+        Side::Modified => 1,
+    }
+}
+
+fn side_tag(side: Side) -> &'static str {
+    match side {
+        Side::Original => "o",
+        Side::Modified => "m",
+    }
+}
+
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Original => "original",
+        Side::Modified => "modified",
+    }
+}
+
+fn line_json(line: &Line) -> Value {
+    let kind = match line.kind {
+        Kind::Context => "context",
+        Kind::Added => "added",
+        Kind::Removed => "removed",
+    };
+    let words: Vec<[usize; 2]> = line.words.iter().map(|r| [r.start, r.end]).collect();
+    json!({ "kind": kind, "old": line.old, "new": line.new, "text": line.text, "words": words })
+}
+
+pub(super) fn row_json(ix: usize, row: &Row) -> Value {
+    match row {
+        Row::Line(line) => {
+            let mut v = line_json(line);
+            v["ix"] = json!(ix);
+            v
+        }
+        Row::Collapsed { id, count } => json!({ "ix": ix, "collapsed": id, "count": count }),
+    }
+}
+
+pub(super) fn split_json(ix: usize, row: &SplitRow) -> Value {
+    match row {
+        SplitRow::Pair(pair) => json!({
+            "ix": ix,
+            "left": pair.left.as_ref().map(line_json),
+            "right": pair.right.as_ref().map(line_json),
+        }),
+        SplitRow::Collapsed { id, count } => json!({ "ix": ix, "collapsed": id, "count": count }),
+    }
+}

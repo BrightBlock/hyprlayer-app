@@ -2,6 +2,8 @@
 
 pub mod code;
 pub mod dialog;
+pub mod diff;
+pub mod editor;
 pub mod fonts;
 pub mod icon;
 pub mod markdown;
