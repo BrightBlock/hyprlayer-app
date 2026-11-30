@@ -65,9 +65,13 @@ impl OllamaTab {
         cx.observe_in(&ctx.settings, window, |this, _, window, cx| {
             let ollama = providers(&this.ctx, cx).ollama;
             if ollama.endpoint != this.endpoint {
+                let shown = this.url.read(cx).value().to_string();
+                let draft = shown.trim() != this.endpoint.as_deref().unwrap_or_default();
                 this.endpoint = ollama.endpoint.clone();
-                let text = ollama.endpoint.unwrap_or_default();
-                this.url.update(cx, |i, cx| i.set_value(text, window, cx));
+                if !draft {
+                    let text = ollama.endpoint.unwrap_or_default();
+                    this.url.update(cx, |i, cx| i.set_value(text, window, cx));
+                }
                 this.status.update(cx, |q, cx| q.invalidate(cx));
             }
             this.settle_wanted(cx);
@@ -110,9 +114,8 @@ impl OllamaTab {
         if !self.set_endpoint.start() {
             return;
         }
-        store::call(
-            &self.ctx.connection,
-            &self.ctx.io,
+        store::write(
+            &self.ctx.settings,
             move |c| async move { c.ollama_set_endpoint(next).await },
             |this: &mut Self, result, cx| {
                 this.set_endpoint.land(result);
@@ -141,9 +144,8 @@ impl OllamaTab {
     fn send(&mut self, next: Vec<String>, cx: &mut Context<Self>) {
         self.models.start();
         self.sent = Some(next.clone());
-        store::call(
-            &self.ctx.connection,
-            &self.ctx.io,
+        store::write(
+            &self.ctx.settings,
             move |c| async move { c.ollama_set_selected_models(next).await },
             |this: &mut Self, result, cx| {
                 if this.models.land(result).is_some() {
@@ -174,9 +176,8 @@ impl OllamaTab {
         if !self.set_default.start() {
             return;
         }
-        store::call(
-            &self.ctx.connection,
-            &self.ctx.io,
+        store::write(
+            &self.ctx.settings,
             move |c| async move { c.ollama_set_default_model(model).await },
             |this: &mut Self, result, cx| {
                 this.set_default.land(result);

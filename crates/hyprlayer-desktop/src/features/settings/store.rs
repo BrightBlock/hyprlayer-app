@@ -1,9 +1,11 @@
 //! The settings every tab reads (`get_bootstrap`) and the one writer of `set_app_settings`, which
 //! takes the whole struct: each change is a patch, sent one at a time in the order made, over the
-//! server's newest copy (`useSetAppSettings`' `app-settings` scope).
+//! server's newest copy (`useSetAppSettings`' `app-settings` scope). RPCs that change settings on
+//! the server's side (`write`) wait in the same queue, so a patch never resends what they replaced.
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -23,6 +25,13 @@ use crate::io::Io;
 use crate::query::{fetch, Query};
 
 type Patch = Rc<dyn Fn(&mut AppSettings)>;
+type Job = Box<dyn FnOnce(Arc<RpcClient>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+enum Op {
+    Patch(Patch),
+    /// Another RPC that changes settings; the store re-reads them after it.
+    Rpc(Job),
+}
 
 pub struct Settings {
     pub bootstrap: Entity<Query<(), BootstrapResult>>,
@@ -30,8 +39,8 @@ pub struct Settings {
     pub io: Io,
     /// The server's copy: a write's reply, or a settled bootstrap read while nothing is pending.
     confirmed: Option<AppSettings>,
-    /// The front one is in flight while `sending`.
-    queue: VecDeque<Patch>,
+    /// The front patch is in flight while `sending`; an RPC leaves the queue when it starts.
+    queue: VecDeque<Op>,
     sending: bool,
     pub error: Option<UiError>,
     pub writes: u64,
@@ -75,7 +84,8 @@ impl Settings {
     /// A read that started before a write landed would undo it, so only an idle, settled read counts.
     fn adopt(&mut self, cx: &App) {
         let query = self.bootstrap.read(cx);
-        if self.sending || !self.queue.is_empty() || !query.settled() {
+        // A failed re-read keeps the value from before the last write.
+        if self.sending || !self.queue.is_empty() || !query.settled() || query.error().is_some() {
             return;
         }
         if let Some(b) = query.last() {
@@ -86,8 +96,10 @@ impl Settings {
     /// What the tabs show: the server's copy with every pending change applied.
     pub fn view(&self) -> Option<AppSettings> {
         let mut settings = self.confirmed.clone()?;
-        for patch in &self.queue {
-            patch(&mut settings);
+        for op in &self.queue {
+            if let Op::Patch(patch) = op {
+                patch(&mut settings);
+            }
         }
         Some(settings)
     }
@@ -105,7 +117,7 @@ impl Settings {
             return;
         }
         self.error = None;
-        self.queue.push_back(Rc::new(patch));
+        self.queue.push_back(Op::Patch(Rc::new(patch)));
         self.pump(cx);
         cx.notify();
     }
@@ -119,9 +131,18 @@ impl Settings {
         if self.sending {
             return;
         }
-        let (Some(patch), Some(base)) = (self.queue.front().cloned(), self.confirmed.clone())
-        else {
+        let Some(base) = self.confirmed.clone() else {
             return;
+        };
+        let patch = match self.queue.front() {
+            None => return,
+            Some(Op::Patch(patch)) => patch.clone(),
+            Some(Op::Rpc(_)) => {
+                let Some(Op::Rpc(job)) = self.queue.pop_front() else {
+                    unreachable!()
+                };
+                return self.run(job, cx);
+            }
         };
         let mut next = base.clone();
         patch(&mut next);
@@ -166,6 +187,32 @@ impl Settings {
         .detach();
     }
 
+    fn run(&mut self, job: Job, cx: &mut Context<Self>) {
+        let Some(client) = self.connection.read(cx).client() else {
+            self.error = Some(disconnected());
+            return self.pump(cx);
+        };
+        self.sending = true;
+        let landed = self.io.spawn(async move {
+            job(client.clone()).await;
+            client.get_app_settings().await
+        });
+        cx.spawn(async move |this, cx| {
+            let reread = landed.await;
+            let _ = this.update(cx, |this, cx| {
+                this.sending = false;
+                match reread {
+                    Ok(Ok(settings)) => this.confirmed = Some(settings),
+                    // The next settled bootstrap read catches up.
+                    _ => this.refresh(cx),
+                }
+                this.pump(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn dump(&self) -> Value {
         json!({
             "loaded": self.confirmed.is_some(),
@@ -202,6 +249,36 @@ pub fn disconnected() -> UiError {
         message: "Not connected to the Hyprlayer server.".into(),
         remedy: None,
     }
+}
+
+/// `call` for an RPC that changes settings on the server: it runs in the store's queue, after the
+/// writes before it and before the ones after.
+pub fn write<E, T, Fut>(
+    settings: &Entity<Settings>,
+    call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+    done: impl FnOnce(&mut E, Result<T, UiError>, &mut Context<E>) + 'static,
+    cx: &mut Context<E>,
+) where
+    E: 'static,
+    T: Send + 'static,
+    Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let job: Job = Box::new(move |client| {
+        Box::pin(async move {
+            let _ = tx.send(call(client).await.map_err(UiError::from));
+        })
+    });
+    settings.update(cx, |s, cx| {
+        s.queue.push_back(Op::Rpc(job));
+        s.pump(cx);
+        cx.notify();
+    });
+    cx.spawn(async move |this, cx| {
+        let result = rx.await.unwrap_or_else(|_| Err(disconnected()));
+        let _ = this.update(cx, |this, cx| done(this, result, cx));
+    })
+    .detach();
 }
 
 /// Runs `call` on the io thread with the live client, then `done` on `E`, for a tab's one-shot RPCs.

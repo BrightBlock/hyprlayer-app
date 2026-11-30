@@ -132,9 +132,8 @@ impl BinaryCard {
     fn set_override(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         self.error = None;
         let kind = self.kind;
-        store::call(
-            &self.ctx.connection,
-            &self.ctx.io,
+        store::write(
+            &self.ctx.settings,
             move |c| async move { c.set_binary_override(kind, path).await },
             |this: &mut Self, result, cx| {
                 this.busy = false;

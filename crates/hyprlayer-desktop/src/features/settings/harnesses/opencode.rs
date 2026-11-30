@@ -270,17 +270,21 @@ impl OpenCodeTab {
             }
         });
         if clears {
-            self.set_default_model(None, cx);
+            // Queued behind any default write in flight, so the clear is never dropped.
+            self.set_default.start();
+            self.send_default_model(None, cx);
         }
     }
 
     fn set_default_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
-        if !self.set_default.start() {
-            return;
+        if self.set_default.start() {
+            self.send_default_model(model, cx);
         }
-        store::call(
-            &self.ctx.connection,
-            &self.ctx.io,
+    }
+
+    fn send_default_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        store::write(
+            &self.ctx.settings,
             move |c| async move { c.set_opencode_default_model(model).await },
             |this: &mut Self, result, cx| {
                 this.set_default.land(result);
