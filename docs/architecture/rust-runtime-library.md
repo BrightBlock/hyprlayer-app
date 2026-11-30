@@ -671,7 +671,8 @@ refusal before anything is written: level, project, `max_depth`
 and `max_live_children` (`agent_limit_reached`), a permission mode above the caller's
 own (Plan < Default < AcceptEdits < Bypass; unset means the caller's), and, outside bypass, a
 stage whose pre-approved tools the caller's own stage lacks
-(`pipeline::pre_approves_within`; a terminal counts as General). The `SpawnCheck` holds the
+(`pipeline::pre_approves_within`; a terminal counts as General). An enabled Lead skips that
+stage comparison, so its children get their stage's own lists; the mode ceiling still holds. The `SpawnCheck` holds the
 caller's spawn lock until it is dropped, after the child is live.
 `spawn_session(&AgentIdentity, SpawnSessionRequest) -> Session` starts a composer session
 with origin `agent` and no stream: its first turn is sent before it returns, headed
