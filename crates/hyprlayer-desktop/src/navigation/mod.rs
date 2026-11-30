@@ -16,7 +16,7 @@ use gpui::{
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{LeadQueueItem, LeadView};
+use hyprlayer_models::{LeadQueueItem, LeadView, WorkstreamDoc};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
@@ -101,6 +101,7 @@ pub struct Toast {
 }
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
+pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
 pub struct Navigation {
     pub connection: Entity<Connection>,
@@ -112,6 +113,8 @@ pub struct Navigation {
     pub leads: Entity<Query<(), Vec<LeadView>>>,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    /// The shown workstream's docs, for its header's plan chips.
+    pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
@@ -200,6 +203,7 @@ impl Navigation {
             leads,
             lead_queue: None,
             lead_ask: None,
+            docs: None,
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -334,6 +338,22 @@ impl Navigation {
         let observed = cx.observe(&queue, |_, _, cx| cx.notify());
         self._subscriptions.push(observed);
         self.lead_queue = Some((path, queue));
+    }
+
+    /// Read-only: a doc counts as a plan by its role or its directory, never by attaching it.
+    pub fn follow_docs(&mut self, workstream: &str, cx: &mut Context<Self>) -> WorkstreamDocs {
+        if let Some((_, docs, _)) = self.docs.as_ref().filter(|(id, _, _)| id == workstream) {
+            return docs.clone();
+        }
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let read =
+            fetch(|c: Arc<RpcClient>, id: String| async move { c.list_workstream_docs(id).await });
+        let topics = &[Topic::Docs, Topic::Workstreams];
+        let docs =
+            cx.new(|cx| Query::new(workstream.to_string(), topics, read, connection, io, cx));
+        let observed = cx.observe(&docs, |_, _, cx| cx.notify());
+        self.docs = Some((workstream.to_string(), docs.clone(), observed));
+        docs
     }
 
     // Tabs
