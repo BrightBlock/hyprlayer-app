@@ -217,7 +217,7 @@ fn gpui_goal_start() {
     shell.click(&project_row);
 
     j.step("only a plan-stage session mid-turn holds the plan's approval");
-    let (ready, _) = open_plan(&mut shell, &ws_a, "plan-chip:counter-a.md");
+    let (ready, _) = open_plan(&mut shell, &ws_a, &format!("plan-chip:{plan_a}"));
     let chat = start_working(
         &io,
         &mut j,
@@ -302,7 +302,7 @@ fn gpui_goal_start() {
     // From here every turn waits for a release, so the goals stay running and only the
     // released turn ends.
     control(&sandbox, "hold", "");
-    let (ready, _) = open_plan(&mut shell, &ws_b, "plan-chip:counter-b.md");
+    let (ready, _) = open_plan(&mut shell, &ws_b, &format!("plan-chip:{plan_b}"));
     shell.click("plan-build-mode:until");
     let (derived, _) = shell.wait(SETTLE, |d| {
         view(d, "plan")["until"]["commands"]
@@ -387,8 +387,8 @@ fn gpui_goal_start() {
     j.step("the goal sheet's submit starts a goal and closes its tab");
     let row = format!("workstreams:{ws_a}");
     shell.click(&row);
-    shell.wait(SETTLE, |d| painted(d, "plan-chip:counter-a.md"));
-    shell.click("plan-chip:counter-a.md");
+    shell.wait(SETTLE, |d| painted(d, &format!("plan-chip:{plan_a}")));
+    shell.click(&format!("plan-chip:{plan_a}"));
     shell.wait(SETTLE, |d| {
         view(d, "plan")["goalAction"] == "Run plan until met"
     });
@@ -434,8 +434,8 @@ fn gpui_goal_start() {
     j.step("Save on the workstream's only tab, an edit sheet, saves and leaves a fresh agent tab");
     let row = format!("workstreams:{ws_b}");
     shell.click(&row);
-    shell.wait(SETTLE, |d| painted(d, "plan-chip:counter-b.md"));
-    shell.click("plan-chip:counter-b.md");
+    shell.wait(SETTLE, |d| painted(d, &format!("plan-chip:{plan_b}")));
+    shell.click(&format!("plan-chip:{plan_b}"));
     shell.wait(SETTLE, |d| {
         view(d, "plan")["goalAction"]
             .as_str()
