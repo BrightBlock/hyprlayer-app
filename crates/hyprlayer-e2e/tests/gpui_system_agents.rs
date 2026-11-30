@@ -5,7 +5,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_desktop::features::workshop::Section;
 use hyprlayer_desktop::io::Io;
@@ -13,7 +12,6 @@ use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
-use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
 
@@ -27,42 +25,6 @@ fn editor(dump: &Value) -> &Value {
 
 fn toast(dump: &Value) -> &Value {
     &dump["shell"]["workshop"]["toast"]
-}
-
-/// A right click on a tracked element, as `drive::click` sends a left one.
-fn right_click(shell: &mut Shell, id: &str) -> bool {
-    shell.cx.run_until_parked();
-    let Some(bounds) = shell.cx.read(|cx| Tracker::find(cx, id)) else {
-        return false;
-    };
-    let position = bounds.center();
-    let modifiers = Modifiers::default();
-    let sent = shell
-        .cx
-        .update_window(shell.window.into(), |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Right,
-                    position,
-                    modifiers,
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                cx,
-            );
-            window.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Right,
-                    position,
-                    modifiers,
-                    click_count: 1,
-                }),
-                cx,
-            );
-        })
-        .is_ok();
-    shell.cx.run_until_parked();
-    sent
 }
 
 fn list(io: &Io, j: &mut Journey, client: &RpcClient) -> Vec<AgentFile> {
@@ -145,7 +107,7 @@ fn gpui_system_agents() {
     );
 
     j.step("its menu has no Move or Delete, and Duplicate makes an editable copy of your own");
-    let menu_opened = right_click(&mut shell, &row);
+    let menu_opened = shell.right_click(&row);
     let (menu, d) = shell.wait(SETTLE, |d| painted(d, "agent-menu:duplicate"));
     let items: Vec<&str> = ["open", "duplicate", "default", "move", "export", "delete"]
         .into_iter()
@@ -160,7 +122,7 @@ fn gpui_system_agents() {
     let (closed, _) = shell.wait(SETTLE, |d| {
         library(d)["menu"].is_null() && !painted(d, "agent-menu:duplicate")
     });
-    let reopened = right_click(&mut shell, &row);
+    let reopened = shell.right_click(&row);
     let (menu, d) = shell.wait(SETTLE, |d| painted(d, "agent-menu:duplicate"));
     j.guard(
         "Escape closes the menu, and a right click opens it again",

@@ -6,10 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{
-    AppContext as _, AssetSource as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    PlatformInput,
-};
+use gpui::AssetSource as _;
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::features::workshop::Section;
@@ -43,42 +40,6 @@ fn select_all() -> &'static str {
     } else {
         "ctrl-a"
     }
-}
-
-/// A right click on a tracked element, as `drive::click` sends a left one.
-fn right_click(shell: &mut Shell, id: &str) -> bool {
-    shell.cx.run_until_parked();
-    let Some(bounds) = shell.cx.read(|cx| Tracker::find(cx, id)) else {
-        return false;
-    };
-    let position = bounds.center();
-    let modifiers = Modifiers::default();
-    let sent = shell
-        .cx
-        .update_window(shell.window.into(), |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Right,
-                    position,
-                    modifiers,
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                cx,
-            );
-            window.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Right,
-                    position,
-                    modifiers,
-                    click_count: 1,
-                }),
-                cx,
-            );
-        })
-        .is_ok();
-    shell.cx.run_until_parked();
-    sent
 }
 
 /// Clicks the field, then replaces whatever it holds with `text`.
@@ -431,7 +392,7 @@ fn gpui_agents() {
     j.step("deleting an agent asks first, then removes its file");
     shell.click("workshop-section:agents");
     shell.wait(SETTLE, |d| painted(d, &home_row_id));
-    let menu_opened = right_click(&mut shell, &home_row_id);
+    let menu_opened = shell.right_click(&home_row_id);
     let (menu, d) = shell.wait(SETTLE, |d| {
         library(d)["menu"] == "agent" && painted(d, "agent-menu:delete")
     });

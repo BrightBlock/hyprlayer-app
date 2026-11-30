@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, Keystroke, TestAppContext, VisualTestContext, Window,
-    WindowHandle,
+    AppContext as _, Context, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, Window, WindowHandle,
 };
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
@@ -142,6 +142,41 @@ impl Shell {
         let keystroke = keymap::keystroke(chord, mac());
         let handled = self.key(&keystroke);
         (keystroke, handled)
+    }
+
+    /// A right click on a tracked element, as `click` sends a left one.
+    pub fn right_click(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let (position, modifiers) = (bounds.center(), Modifiers::default());
+        let sent = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Right,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Right,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        sent
     }
 
     pub fn click(&mut self, id: &str) -> bool {
