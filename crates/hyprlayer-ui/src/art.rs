@@ -54,14 +54,15 @@ impl AssetSource for Assets {
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        let mut paths = crate::icon::Assets.list(path)?;
-        paths.extend(
-            FILES
-                .iter()
-                .chain(crate::icon::GLYPHS)
-                .filter(|(p, _)| p.starts_with(path))
-                .map(|(p, _)| SharedString::from(*p)),
-        );
-        Ok(paths)
+        let ours = FILES
+            .iter()
+            .chain(crate::icon::GLYPHS)
+            .filter(|(p, _)| p.starts_with(path))
+            .map(|(p, _)| SharedString::from(*p));
+        Ok(crate::icon::Assets
+            .list(path)?
+            .into_iter()
+            .chain(ours)
+            .collect())
     }
 }
