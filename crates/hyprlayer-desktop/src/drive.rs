@@ -12,6 +12,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Window,
 };
 use hyprlayer_ui::track::Tracker;
+use hyprlayer_ui::type_scale::Type;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -128,6 +129,7 @@ fn answer(
                 .collect();
             json!({ "ok": true, "ids": ids })
         }
+        "fonts" => fonts(cx),
         "find" => match Tracker::find(cx, id) {
             Some(b) => json!({ "ok": true, "id": id, "bounds": bounds(b) }),
             None => failed(&format!("{id} is not painted")),
@@ -434,6 +436,35 @@ async fn run(program: &str, args: &[String]) -> Value {
         }),
         Err(e) => failed(&format!("{program}: {e}")),
     }
+}
+
+/// Each type token's face as this OS's text system resolved it; a fallback means a missing font.
+fn fonts(cx: &App) -> Value {
+    let ts = cx.text_system();
+    let fallback = ts.resolve_font(&gpui::font("Hyprlayer No Such Family"));
+    let tokens: Vec<Value> = Type::ALL
+        .iter()
+        .map(|&token| {
+            let spec = token.spec();
+            let id = ts.resolve_font(&gpui::Font {
+                weight: spec.weight,
+                ..gpui::font(spec.family)
+            });
+            let upm = gpui::px(ts.units_per_em(id) as f32);
+            let advance = ts.advance(id, upm, 'H').map(|s| f32::from(s.width).round());
+            json!({
+                "token": format!("{token:?}"),
+                "family": spec.family,
+                "weight": spec.weight.0,
+                "size": spec.size,
+                "fallback": id == fallback,
+                "advance_h": advance.ok(),
+            })
+        })
+        .collect();
+    let mut families = ts.all_font_names();
+    families.retain(|f| f.starts_with("Hyprlayer "));
+    json!({ "ok": true, "families": families, "tokens": tokens })
 }
 
 #[cfg(target_os = "macos")]
