@@ -118,6 +118,9 @@ platform/protocol constraint, safety invariant, or tool directive, briefly, abov
 code. Never narrate control flow, restate a signature, add section banners, or keep
 implementation history.
 
+Rust is functional first: expressions, combinators and iterator chains over if/else
+chains and mutable loops. Read `.claude/rules/rust-style.md` before writing Rust.
+
 ## ADRs
 
 The decisions in `docs/adr/` are binding. They are long, so they are not loaded
