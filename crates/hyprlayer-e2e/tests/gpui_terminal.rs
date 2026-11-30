@@ -22,11 +22,13 @@ use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::features::terminal::{self, Kind};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_desktop::{keymap, shell};
 use hyprlayer_e2e::agent_stub::{install, set_engine, SCREEN_TUI};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 use hyprlayer_ui::track::Tracker;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const SETTLE: Duration = Duration::from_secs(30);
 const FIXTURE: &str = concat!(
@@ -34,9 +36,11 @@ const FIXTURE: &str = concat!(
     "/../hyprlayer-core/tests/fixtures/claude_tui/effort-2.1.330-120x40.bin"
 );
 
-/// Forwards each desktop connection to the server; `cut` drops every live one.
+/// Forwards each desktop connection to the server; `cut` drops every live one, and `hold` keeps
+/// the server's replies back until released.
 struct Proxy {
     cut: tokio::sync::watch::Sender<u64>,
+    hold: tokio::sync::watch::Sender<bool>,
 }
 
 impl Proxy {
@@ -47,22 +51,39 @@ impl Proxy {
             .block_on(async { tokio::net::UnixListener::bind(listen) })
             .expect("bind the proxy socket");
         let (cut, cuts) = tokio::sync::watch::channel(0);
+        let (hold, holds) = tokio::sync::watch::channel(false);
         io.handle().spawn(async move {
-            while let Ok((mut down, _)) = listener.accept().await {
-                let Ok(mut up) = tokio::net::UnixStream::connect(&upstream).await else {
+            while let Ok((down, _)) = listener.accept().await {
+                let Ok(up) = tokio::net::UnixStream::connect(&upstream).await else {
                     continue;
                 };
-                let mut cuts = cuts.clone();
+                let (mut cuts, mut holds) = (cuts.clone(), holds.clone());
                 cuts.mark_unchanged();
                 tokio::spawn(async move {
+                    let ((mut down_r, mut down_w), (mut up_r, mut up_w)) =
+                        (down.into_split(), up.into_split());
+                    let replies = async {
+                        let mut buf = vec![0u8; 64 * 1024];
+                        while let Ok(n @ 1..) = up_r.read(&mut buf).await {
+                            let _ = holds.wait_for(|held| !*held).await;
+                            if down_w.write_all(&buf[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    };
                     tokio::select! {
-                        _ = tokio::io::copy_bidirectional(&mut down, &mut up) => {}
+                        _ = tokio::io::copy(&mut down_r, &mut up_w) => {}
+                        _ = replies => {}
                         _ = cuts.changed() => {}
                     }
                 });
             }
         });
-        Self { cut }
+        Self { cut, hold }
+    }
+
+    fn hold(&self, held: bool) {
+        self.hold.send_replace(held);
     }
 
     fn cut(&self) {
@@ -124,6 +145,21 @@ fn chord(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     cx.dispatch_keystroke(window, k);
 }
 
+/// Every pid in `file` has exited; a zombie counts, as its PTY is closed.
+fn all_gone(file: &std::path::Path, count: usize) -> bool {
+    let pids = std::fs::read_to_string(file).unwrap_or_default();
+    let pids: Vec<&str> = pids.split_whitespace().collect();
+    pids.len() == count
+        && pids.iter().all(|pid| {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output()
+                .expect("run ps");
+            let stat = String::from_utf8_lossy(&out.stdout);
+            stat.trim().is_empty() || stat.trim().starts_with('Z')
+        })
+}
+
 fn lines(tab: &Value, key: &str) -> Vec<String> {
     tab[key]
         .as_array()
@@ -182,7 +218,9 @@ fn cell(cx: &TestAppContext, tab: &Value, col: f32, row: f32) -> gpui::Point<gpu
 #[test]
 fn gpui_terminal() {
     let io = Io::start();
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    // The IME step's shell echoes UTF-8 only under a UTF-8 locale, whatever the caller's.
+    sandbox.set_env("LANG", "en_US.UTF-8");
     let mut j = Journey::new("gpui_terminal", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -748,10 +786,14 @@ printf '\033[?2004l'; stty sane
     );
 
     j.step("an agent tab launches the engine's CLI in a PTY");
+    let agent_pids = sandbox.root.join("agent-pids");
     let engine = install(
         &sandbox,
         "g5-agent",
-        "#!/bin/sh\nprintf 'G5_AGENT_PTY\\r\\n'\nexec sleep 600\n",
+        &format!(
+            "#!/bin/sh\necho $$ >> '{}'\nprintf 'G5_AGENT_PTY\\r\\n'\nexec sleep 600\n",
+            agent_pids.display()
+        ),
     );
     io.handle()
         .block_on(set_engine(&mut j, &client, DEFAULT_ENGINE_ID, &engine, &[]));
@@ -884,6 +926,70 @@ printf '\033[?2004l'; stty sane
         "the reselected shell takes typing; sidebar chords work from the agent tab, and tab chords after a close",
         typed && collapsed && closed && restored,
         json!({ "typed": typed, "collapsed": collapsed, "closed": closed, "restored": restored }),
+    );
+
+    j.step("closing an agent tab ends its PTY on the server");
+    let dump = cx.read(|cx| desktop.read(cx).dump(cx));
+    let agent_terminal = text(tab(&dump, 2), "/terminalId");
+    chord(&mut cx, any, "tab.select4");
+    chord(&mut cx, any, "tab.close");
+    let (closed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 2)["kind"] != json!("agent") && all_gone(&agent_pids, 1)
+    });
+    let attachable = io
+        .handle()
+        .block_on(client.terminal_attach_stream(agent_terminal.clone(), None))
+        .expect("terminal_attach_stream")
+        .is_some();
+    j.guard(
+        "the agent's process exits, and the server has no terminal to attach",
+        closed && !attachable,
+        json!({ "closed": closed, "attachable": attachable }),
+    );
+
+    j.step("closing an agent tab while its PTY opens ends that PTY too");
+    let agent = Kind::Agent {
+        workstream: workstream.clone(),
+        engine: DEFAULT_ENGINE_ID.into(),
+    };
+    // The server's replies wait at the proxy, so the PTY runs before the tab hears it opened.
+    proxy.hold(true);
+    open(&mut cx, &desktop, &workstream, agent);
+    let (running, dump) = wait(&mut cx, &desktop, SETTLE, |_| {
+        std::fs::read_to_string(&agent_pids).is_ok_and(|p| p.split_whitespace().count() == 2)
+    });
+    let in_flight =
+        tab(&dump, 4)["kind"] == json!("agent") && tab(&dump, 4)["terminalId"].is_null();
+    chord(&mut cx, any, "tab.close");
+    let (closed, _) = wait(&mut cx, &desktop, SETTLE, |d| tab(d, 4).is_null());
+    proxy.hold(false);
+    let (gone, _) = wait(&mut cx, &desktop, SETTLE, |_| all_gone(&agent_pids, 2));
+    j.guard(
+        "the PTY runs and the tab closes before its open replies; once it does, the PTY exits",
+        running && in_flight && closed && gone,
+        json!({ "running": running, "in_flight": in_flight, "closed": closed, "gone": gone }),
+    );
+
+    j.step("a restored shell whose PTY ended opens a fresh one");
+    let nav = cx.read(|cx| desktop.read(cx).navigation.clone());
+    let spec = TabSpec {
+        kind: terminal::TERMINAL.into(),
+        key: Some(format!("shell@{agent_terminal}")),
+        title: "Shell".into(),
+    };
+    cx.update(|cx| nav.update(cx, |nav, cx| nav.open_tab(&workstream, spec, cx)))
+        .expect("the workstream is listed");
+    let (fresh, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 4);
+        t["frames"].as_u64().unwrap_or(0) > 0
+            && t["terminalId"]
+                .as_str()
+                .is_some_and(|id| id != agent_terminal)
+    });
+    j.guard(
+        "the tab runs a new shell, not a notice that the old one ended",
+        fresh && tab(&dump, 4)["error"].is_null(),
+        json!({ "fresh": fresh, "error": tab(&dump, 4)["error"] }),
     );
 
     cx.update(|cx| cx.quit());

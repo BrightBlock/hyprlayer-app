@@ -332,6 +332,47 @@
           }
         }
       ]
+    },
+    {
+      "step": "closing an agent tab ends its PTY on the server",
+      "guards": [
+        {
+          "guard": "the agent's process exits, and the server has no terminal to attach",
+          "ok": true,
+          "evidence": {
+            "closed": true,
+            "attachable": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "closing an agent tab while its PTY opens ends that PTY too",
+      "guards": [
+        {
+          "guard": "the PTY runs and the tab closes before its open replies; once it does, the PTY exits",
+          "ok": true,
+          "evidence": {
+            "running": true,
+            "in_flight": true,
+            "closed": true,
+            "gone": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a restored shell whose PTY ended opens a fresh one",
+      "guards": [
+        {
+          "guard": "the tab runs a new shell, not a notice that the old one ended",
+          "ok": true,
+          "evidence": {
+            "fresh": true,
+            "error": null
+          }
+        }
+      ]
     }
   ]
 }

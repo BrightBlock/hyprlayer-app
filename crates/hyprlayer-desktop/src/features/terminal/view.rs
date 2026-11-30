@@ -27,6 +27,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 
 use crate::connection::{Connection, Notice};
 use crate::io::Io;
@@ -76,6 +77,11 @@ impl Kind {
             Self::Attach { .. } => "attach",
         }
     }
+
+    /// A shell or agent PTY is the tab's own, so closing the tab ends it.
+    fn owns_pty(&self) -> bool {
+        matches!(self, Self::Shell { .. } | Self::Agent { .. })
+    }
 }
 
 enum Msg {
@@ -109,6 +115,7 @@ pub struct TerminalView {
     screen: FrameScreen,
     link: Link,
     tx: UnboundedSender<Msg>,
+    closed: watch::Sender<bool>,
     owner: Option<bool>,
     exited: Option<Option<i32>>,
     error: Option<String>,
@@ -224,6 +231,7 @@ impl TerminalView {
             screen: FrameScreen::new(80, 24).expect("a frame screen"),
             link: Link::default(),
             tx,
+            closed: watch::Sender::new(false),
             owner: None,
             exited: None,
             error: None,
@@ -251,13 +259,10 @@ impl TerminalView {
         }
     }
 
-    pub fn kind(&self) -> &Kind {
-        &self.kind
-    }
-
-    /// Ends this view's stream; a shell is the tab's own, so its PTY ends too.
+    /// Ends this view's stream, and its PTY if the tab owns it; an open still in flight ends what it opens.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.link.generation += 1;
+        self.closed.send_replace(true);
         let (Some(client), terminal, stream) = (
             self.client(cx),
             self.terminal.clone(),
@@ -265,14 +270,9 @@ impl TerminalView {
         ) else {
             return;
         };
-        let shell = matches!(self.kind, Kind::Shell { .. });
+        let owned = self.kind.owns_pty();
         self.io.handle().spawn(async move {
-            if let Some(stream) = stream {
-                let _ = client.cancel_stream(stream).await;
-            }
-            if let (true, Some(terminal)) = (shell, terminal) {
-                let _ = client.terminal_close(terminal).await;
-            }
+            end(&client, stream, terminal.filter(|_| owned)).await;
         });
     }
 
@@ -288,18 +288,24 @@ impl TerminalView {
         self.started = true;
         self.link.generation += 1;
         let (generation, tx, kind) = (self.link.generation, self.tx.clone(), self.kind.clone());
-        let terminal = self.terminal.clone();
+        let (terminal, closed, owned) = (
+            self.terminal.clone(),
+            self.closed.subscribe(),
+            self.kind.owns_pty(),
+        );
         self.io.handle().spawn(async move {
             let opened = open(&client, kind, terminal, cols, rows).await;
             match opened {
                 Ok((terminal, stream, events)) => {
                     let _ = tx.send(Msg::Opened {
                         generation,
-                        terminal,
+                        terminal: terminal.clone(),
                         stream,
                         resumed: false,
                     });
-                    relay(&tx, generation, events).await;
+                    let owned = owned.then_some(terminal);
+                    relay_until_closed(&client, &tx, generation, events, stream, owned, closed)
+                        .await;
                 }
                 Err(e) => {
                     let _ = tx.send(Msg::Failed(generation, e));
@@ -321,16 +327,28 @@ impl TerminalView {
         }
         self.link.generation += 1;
         let (generation, tx, from) = (self.link.generation, self.tx.clone(), self.link.history);
+        let (closed, owned) = (self.closed.subscribe(), self.kind.owns_pty());
         self.io.handle().spawn(async move {
             match client.terminal_attach_stream(terminal.clone(), from).await {
                 Ok(Some(attached)) => {
+                    let stream = attached.stream_id;
                     let _ = tx.send(Msg::Opened {
                         generation,
-                        terminal,
-                        stream: attached.stream_id,
+                        terminal: terminal.clone(),
+                        stream,
                         resumed: attached.resumed,
                     });
-                    relay(&tx, generation, attached.events).await;
+                    let owned = owned.then_some(terminal);
+                    relay_until_closed(
+                        &client,
+                        &tx,
+                        generation,
+                        attached.events,
+                        stream,
+                        owned,
+                        closed,
+                    )
+                    .await;
                 }
                 Ok(None) => {
                     let _ = tx.send(Msg::Event(generation, TerminalEvent::Exited { code: None }));
@@ -1029,14 +1047,16 @@ async fn open(
 ) -> Result<(String, u64, TerminalStream), String> {
     let wire = |e: hyprlayer_proto::WireError| e.message;
     if let Some(terminal) = terminal {
-        return match client
+        let attached = client
             .terminal_attach_stream(terminal.clone(), None)
             .await
-            .map_err(wire)?
-        {
-            Some(attached) => Ok((terminal, attached.stream_id, attached.events)),
-            None => Err(format!("terminal {terminal} has ended")),
-        };
+            .map_err(wire)?;
+        match attached {
+            Some(attached) => return Ok((terminal, attached.stream_id, attached.events)),
+            // As `TerminalTab.tsx` does, a restored shell whose PTY ended starts a fresh one.
+            None if matches!(kind, Kind::Shell { .. }) => {}
+            None => return Err(format!("terminal {terminal} has ended")),
+        }
     }
     match kind {
         Kind::Shell { workstream } => client
@@ -1093,6 +1113,34 @@ async fn relay(tx: &UnboundedSender<Msg>, generation: u64, mut events: TerminalS
         }
     }
     let _ = tx.send(Msg::Ended(generation));
+}
+
+/// Relays until the stream ends or the tab closes; a close ends the stream, and the PTY if `owned`.
+/// The view's drop alone ends nothing, so a relaunch can reattach.
+async fn relay_until_closed(
+    client: &RpcClient,
+    tx: &UnboundedSender<Msg>,
+    generation: u64,
+    events: TerminalStream,
+    stream: u64,
+    owned: Option<String>,
+    mut closed: watch::Receiver<bool>,
+) {
+    tokio::select! {
+        _ = relay(tx, generation, events) => {}
+        Ok(()) = async { closed.wait_for(|closed| *closed).await.map(drop) } => {
+            end(client, Some(stream), owned).await
+        }
+    }
+}
+
+async fn end(client: &RpcClient, stream: Option<u64>, terminal: Option<String>) {
+    if let Some(stream) = stream {
+        let _ = client.cancel_stream(stream).await;
+    }
+    if let Some(terminal) = terminal {
+        let _ = client.terminal_close(terminal).await;
+    }
 }
 
 /// Everything that arrived since the last wake in one update, so a burst of frames paints once.
