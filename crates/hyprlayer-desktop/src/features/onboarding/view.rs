@@ -3,9 +3,9 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, linear_color_stop, linear_gradient, px, relative, size, svg, AnyElement, App, Context,
-    Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    Div, ElementId, Entity, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Transformation, Window,
+    Styled as _, StyledText, Transformation, Window,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::spinner::Spinner;
@@ -13,6 +13,7 @@ use gpui_component::Sizable as _;
 use hyprlayer_core::process::binaries::BinaryState;
 use hyprlayer_core::runtime::settings_service::CliInstallMethod;
 use hyprlayer_ui::art;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -33,6 +34,21 @@ fn machine() -> &'static str {
     } else {
         "computer"
     }
+}
+
+/// One text with the `true` parts in mono: separate elements wouldn't share a baseline.
+fn inline(parts: &[(&str, bool)]) -> StyledText {
+    let (mut text, mut mono) = (String::new(), Vec::new());
+    for &(part, is_mono) in parts {
+        if is_mono && !part.is_empty() {
+            mono.push(text.len()..text.len() + part.len());
+        }
+        text.push_str(part);
+    }
+    // A family override only lands on a run it covers whole, so the highlights split the runs.
+    StyledText::new(text)
+        .with_highlights(mono.iter().map(|r| (r.clone(), HighlightStyle::default())))
+        .with_font_family_overrides(mono.into_iter().map(|r| (r, fonts::MONO.into())))
 }
 
 fn plural(n: u32, word: &str) -> String {
@@ -433,13 +449,12 @@ impl Onboarding {
 
     fn cli_step(&self, cx: &mut Context<Self>) -> Shell {
         let t = tokens(cx);
-        let lede = div()
-            .flex()
-            .flex_wrap()
-            .child("The app drives every agent through the ")
-            .child(div().typed(Type::Meta).child("hyprlayer"))
-            .child(" command.")
-            .into_any_element();
+        let lede = inline(&[
+            ("The app drives every agent through the ", false),
+            ("hyprlayer", true),
+            (" command.", false),
+        ])
+        .into_any_element();
         let loaded = self.bootstrap.read(cx).last().is_some();
         let hl = self.binaries(cx).and_then(hyprlayer).cloned();
         let ok = hl.as_ref().is_some_and(|b| b.state == BinaryState::Ok);
@@ -468,26 +483,23 @@ impl Onboarding {
                                 .child("Hyprlayer CLI is installed"),
                         ),
                 )
-                .child(
+                .child({
+                    let found = match &hl.version {
+                        Some(v) => format!("Found v{v}"),
+                        None => "Found the CLI".into(),
+                    };
+                    let path = hl.path.as_deref().unwrap_or_default();
+                    let at = if path.is_empty() { "" } else { " at " };
                     div()
-                        .flex()
-                        .flex_wrap()
-                        .items_baseline()
                         .typed(Type::Body)
                         .text_color(t.ink_dim)
-                        .child(match &hl.version {
-                            Some(v) => format!("Found v{v}"),
-                            None => "Found the CLI".into(),
-                        })
-                        .children(hl.path.clone().map(|p| {
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .child("\u{a0}at\u{a0}")
-                                .child(div().typed(Type::Meta).child(p))
-                        }))
-                        .child("."),
-                )
+                        .child(inline(&[
+                            (&found, false),
+                            (at, false),
+                            (path, true),
+                            (".", false),
+                        ]))
+                })
                 .into_any_element()
         } else {
             self.install_picker(cx).into_any_element()
@@ -517,17 +529,11 @@ impl Onboarding {
             card(t)
                 .gap(px(8.0))
                 .border_color(t.warn.opacity(0.4))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_baseline()
-                        .typed(Type::Body)
-                        .text_color(t.ink)
-                        .child("The installer finished, but\u{a0}")
-                        .child(div().typed(Type::Meta).child("hyprlayer"))
-                        .child("\u{a0}isn't detected yet."),
-                )
+                .child(div().typed(Type::Body).text_color(t.ink).child(inline(&[
+                    ("The installer finished, but ", false),
+                    ("hyprlayer", true),
+                    (" isn't detected yet.", false),
+                ])))
                 .child(
                     div()
                         .flex()
@@ -977,30 +983,33 @@ impl Onboarding {
         let configured = self.configured(cx);
         let found =
             matches!(&th.probe, Some(Ok(p)) if p.is_git_repo) && th.mode == Some(Mode::Disk);
-        let check_line = |children: Vec<AnyElement>| {
+        let check_line = |text: StyledText| {
             div()
                 .flex()
-                .flex_wrap()
-                .items_center()
+                .items_start()
                 .typed(Type::Ui)
                 .text_color(t.ink)
-                .child(div().mr(px(4.0)).child(icon(Key::Check, IconSize::Sm)))
-                .children(children)
+                // Tauri's `align-[-2px]` puts the inline icon 1px below the first line's top.
+                .child(
+                    div()
+                        .mt(px(1.0))
+                        .mr(px(4.0))
+                        .child(icon(Key::Check, IconSize::Sm)),
+                )
+                .child(div().flex_1().min_w_0().child(text))
         };
         let note = if configured {
-            Some(check_line(vec![
-                "Your thoughts repository is already set up. Keep it, or select a different one below and Hyprlayer will switch to it."
-                    .into_any_element(),
-            ]))
+            Some(check_line(inline(&[(
+                "Your thoughts repository is already set up. Keep it, or select a different one below and Hyprlayer will switch to it.",
+                false,
+            )])))
         } else if found {
-            Some(check_line(vec![
-                "Using the existing thoughts repo at\u{a0}".into_any_element(),
-                div()
-                    .typed(Type::Meta)
-                    .child(self.default_location())
-                    .into_any_element(),
-                ".".into_any_element(),
-            ]))
+            let location = self.default_location();
+            Some(check_line(inline(&[
+                ("Using the existing thoughts repo at ", false),
+                (&location, true),
+                (".", false),
+            ])))
         } else {
             None
         };

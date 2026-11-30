@@ -8,6 +8,7 @@ use gpui::{
     Styled as _, StyledText, Window,
 };
 use hyprlayer_ui::art;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::theme::{scrim, shadow_pop, tokens, Tokens};
 use hyprlayer_ui::track::{tracked, Tracker};
@@ -186,7 +187,9 @@ fn paragraph(text: String, chords: Vec<std::ops::Range<usize>>, t: Tokens) -> St
         font_weight: Some(FontWeight::MEDIUM),
         ..Default::default()
     };
-    StyledText::new(text).with_highlights(chords.into_iter().map(|r| (r, chip)))
+    StyledText::new(text)
+        .with_highlights(chords.iter().map(|r| (r.clone(), chip)))
+        .with_font_family_overrides(chords.into_iter().map(|r| (r, fonts::MONO.into())))
 }
 
 fn points(step: &Step, t: Tokens) -> Option<Div> {
