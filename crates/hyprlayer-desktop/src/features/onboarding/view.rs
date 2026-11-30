@@ -996,7 +996,13 @@ impl Onboarding {
         div()
             .flex()
             .gap(px(8.0))
-            .child(div().flex_1().typed(Type::Meta).child(Input::new(input)))
+            .child(
+                div().flex_1().child(
+                    Input::new(input)
+                        .text_size(Type::Meta.size())
+                        .font_family(Type::Meta.spec().family),
+                ),
+            )
             .child(tracked(
                 id,
                 button(id, false, !busy, t)
