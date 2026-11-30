@@ -2,10 +2,10 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, linear_color_stop, linear_gradient, px, relative, size, svg, AnyElement, App, Context,
-    Div, ElementId, Entity, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Transformation, Window,
+    div, font, linear_color_stop, linear_gradient, px, relative, size, svg, AnyElement, App,
+    Context, Div, ElementId, Entity, Font, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Transformation, Window,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::spinner::Spinner;
@@ -57,6 +57,26 @@ fn plural(n: u32, word: &str) -> String {
     } else {
         format!("{n} {word}s")
     }
+}
+
+/// The webview's min-content width: its widest run between spaces and after hyphens. GPUI
+/// takes a text's whole line as its minimum, so without this the flex row sizes differently.
+/// A run keeps its trailing space, which GPUI's wrapper counts instead of hanging.
+fn min_content(text: &str, token: Type, weight: FontWeight, cx: &App) -> Pixels {
+    let spec = token.spec();
+    let system = cx.text_system();
+    let id = system.resolve_font(&Font {
+        weight,
+        ..font(spec.family)
+    });
+    text.split_inclusive(|c: char| c == '-' || c.is_whitespace())
+        .map(|run| {
+            run.chars()
+                .map(|c| system.layout_width(id, px(spec.size), c))
+                .sum::<Pixels>()
+                .ceil()
+        })
+        .fold(px(0.0), |a, b| if b > a { b } else { a })
 }
 
 /// `color-mix(in srgb, a p%, b)`.
@@ -837,7 +857,7 @@ impl Onboarding {
                 "setup-repair",
                 button("setup-repair", primary, true, t)
                     .on_click(cx.listener(|this, _, window, cx| this.repair(window, cx)))
-                    .when(!primary, |el| el.child(icon(Key::Settings, IconSize::Sm)))
+                    .when(!primary, |el| el.child(icon(Key::Tool, IconSize::Sm)))
                     .child(label),
             )
         };
@@ -850,6 +870,22 @@ impl Onboarding {
                         .counts
                         .as_ref()
                         .and_then(|c| c.iter().find(|c| c.platform_id == p.id));
+                    let brand = if p.id == "codex" {
+                        Key::OpenAi
+                    } else {
+                        Key::Claude
+                    };
+                    let path = p
+                        .location
+                        .as_ref()
+                        .map(|l| format!("{}/agents", l.trim_end_matches('/')));
+                    let counts = counts.map(|c| {
+                        format!(
+                            "{} · {}",
+                            plural(c.agents, "agent"),
+                            plural(c.skills, "skill")
+                        )
+                    });
                     div()
                         .flex()
                         .items_center()
@@ -857,34 +893,30 @@ impl Onboarding {
                         .border_t_1()
                         .border_color(t.edge_2)
                         .py(px(10.0))
-                        .child(div().text_color(t.ink_dim).child(icon(Key::Agents, IconSize::Sm)))
+                        .child(div().text_color(t.ink).child(icon(brand, IconSize::Sm)))
                         .child(
                             div()
                                 .w(px(104.0))
+                                .min_w(min_content(&p.name, Type::Body, FontWeight::SEMIBOLD, cx))
                                 .typed(Type::Body)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.ink)
                                 .child(p.name.clone()),
                         )
-                        .child(
+                        .children(path.map(|path| {
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(min_content(&path, Type::Meta, FontWeight::NORMAL, cx))
                                 .typed(Type::Meta)
                                 .text_color(t.ink_dim)
-                                .children(p.location.as_ref().map(|l| {
-                                    format!("{}/agents", l.trim_end_matches('/'))
-                                })),
-                        )
-                        .children(counts.map(|c| {
+                                .child(path)
+                        }))
+                        .children(counts.map(|counts| {
                             div()
+                                .min_w(min_content(&counts, Type::Meta, FontWeight::NORMAL, cx))
                                 .typed(Type::Meta)
                                 .text_color(t.ink_dim)
-                                .child(format!(
-                                    "{} · {}",
-                                    plural(c.agents, "agent"),
-                                    plural(c.skills, "skill")
-                                ))
+                                .child(counts)
                         }))
                         .child(if p.installed {
                             div().text_color(t.ok).child(icon(Key::Check, IconSize::Sm))
