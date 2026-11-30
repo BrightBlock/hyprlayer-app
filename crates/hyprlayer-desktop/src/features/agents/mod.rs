@@ -748,9 +748,9 @@ impl AgentLibrary {
         let total = listing.in_scope.len();
         let group = listing.library.group_uncategorized;
         let mut rows = vec![tracked(
-            "agent-filter:all",
+            "agent-filter-all",
             nav_filter_row(
-                "agent-filter:all",
+                "agent-filter-all",
                 "All",
                 Some(total),
                 None,
@@ -1558,8 +1558,13 @@ impl Render for AgentLibrary {
         let menu = self.render_menu(window, cx);
         let toast = self.toast.clone().map(|toast| {
             let view = cx.entity();
+            let lost = matches!(
+                self.services.connection.read(cx).status(),
+                crate::connection::Status::Lost { .. }
+            );
             toast_card(
                 &toast,
+                lost,
                 move |_, cx| {
                     view.update(cx, |this, cx| {
                         this.toast = None;

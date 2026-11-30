@@ -54,6 +54,11 @@ impl AgentLibrary {
         }
     }
 
+    /// `syncSkillRules` renumbers the rules, so their patterns' inputs rebuild from the draft.
+    fn drop_rule_fields(&mut self) {
+        self.fields.retain(|f, _| !matches!(f, Field::Rule(_)));
+    }
+
     fn field_id(field: &Field) -> String {
         match field {
             Field::Name => "agent-field:name".into(),
@@ -1115,6 +1120,7 @@ impl AgentLibrary {
                             cx,
                             move |this, cx| {
                                 let name = name.clone();
+                                this.drop_rule_fields();
                                 this.patch(cx, move |w| {
                                     let (skills, tools) = set_skill(&w.agent, &name, !on);
                                     let restrict = skills_restricted(&w.overlay.rules);
@@ -1165,6 +1171,7 @@ impl AgentLibrary {
                         !ro,
                         cx,
                         move |this, cx| {
+                            this.drop_rule_fields();
                             this.patch(cx, move |w| {
                                 w.overlay.rules =
                                     sync_skill_rules(&w.overlay.rules, &w.agent.skills, !restricted)

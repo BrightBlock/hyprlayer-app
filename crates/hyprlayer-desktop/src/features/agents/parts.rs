@@ -403,9 +403,13 @@ pub struct Toast {
 
 pub const TOAST_MS: u64 = 5000;
 
+/// The lost-link card's right inset and width, which the toast sits left of while it shows.
+const BESIDE_RECOVERY: f32 = 12.0 + 340.0 + 12.0;
+
 /// `Toast.tsx`'s card with its dismiss pill; it hides itself after `TOAST_MS`.
 pub fn toast_card(
     toast: &Toast,
+    lost: bool,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
@@ -419,7 +423,7 @@ pub fn toast_card(
         "agent-toast",
         div()
             .absolute()
-            .right(px(24.0))
+            .right(px(if lost { BESIDE_RECOVERY } else { 24.0 }))
             .bottom(px(24.0))
             .flex()
             .items_start()
