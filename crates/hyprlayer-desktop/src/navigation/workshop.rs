@@ -1,13 +1,16 @@
 //! The shell's side of the Workshop route and the prompt palette overlay.
 
-use gpui::{AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use serde_json::Value;
 
 use super::{Navigation, Overlay, Route};
 use crate::features::prompts::{BuiltinId, PaletteEvent, PromptContext, PromptPalette};
+use crate::features::session::model::SessionModel;
+use crate::features::session::tab::SessionTab;
 use crate::features::workshop::{Section, WorkshopPage};
 use crate::keymap::{PromptsPalette, WsCommit, WsShip};
 use crate::tabs::kinds::TabPlace;
+use crate::tabs::tree::SESSION;
 
 impl Navigation {
     /// What the settings popover's Workshop row and the bundle's Manage open.
@@ -35,6 +38,47 @@ impl Navigation {
         let page = cx.new(|cx| WorkshopPage::new(services, cx));
         self.workshop = Some(page.clone());
         page
+    }
+
+    /// An open tab's model of `session`, once its first read landed.
+    pub fn session_model(&self, session: &str, cx: &App) -> Option<Entity<SessionModel>> {
+        self.views
+            .values()
+            .filter_map(SessionTab::of)
+            .find_map(|tab| {
+                let model = tab.read(cx).model()?;
+                let m = model.read(cx);
+                (m.id() == session && m.entry().is_some()).then(|| model.clone())
+            })
+    }
+
+    /// `bindSessionToShell` while `place` is still an unstarted agent tab, else `openPromptTab`.
+    /// A session tab binds itself only from its own composer, so the tab's view is rebuilt.
+    pub fn bind_session_tab(
+        &mut self,
+        place: &TabPlace,
+        session: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let unstarted = (self.state.tabs.get(&place.workstream))
+            .and_then(|t| t.tabs.iter().find(|t| t.id == place.tab))
+            .filter(|t| t.spec.kind == SESSION && t.spec.key.is_none())
+            .cloned();
+        let Some(tab) = unstarted else {
+            return self.select_agent_tab(&place.workstream, session, title, cx);
+        };
+        self.drop_view(&place.workstream, tab, cx);
+        let bound = (self.state.tabs.get_mut(&place.workstream))
+            .and_then(|t| t.tabs.iter_mut().find(|t| t.id == place.tab));
+        if let Some(tab) = bound {
+            tab.spec.key = Some(session.to_string());
+            tab.spec.title = title.to_string();
+        }
+        // The rebuilt tab opens its model once the row is listed.
+        self.sessions.update(cx, |q, cx| q.invalidate(cx));
+        self.save();
+        cx.notify();
     }
 
     /// The focused pane's active tab, where a prompt run sends.

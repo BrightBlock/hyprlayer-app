@@ -203,6 +203,8 @@ fn gpui_prompt_run() {
     let tabs = session_tabs(&d);
     let session = tabs.first().map(|(_, key)| key.clone()).unwrap_or_default();
     j.alias(&session, "$SESSION");
+    // The tab's own view, not just its spec, holds the session.
+    let (bound, shown) = shell.wait(START, |d| d["session"]["id"] == session.as_str());
     let sessions = poll(START, || {
         let listed = sessions_in(&io, &client, &ws);
         (!listed.is_empty()).then_some(listed)
@@ -212,6 +214,7 @@ fn gpui_prompt_run() {
     j.guard(
         "one general session reads the resolved text, and the empty agent tab now shows it",
         started
+            && bound
             && sessions.len() == 1
             && sessions[0] == (session.clone(), Stage::General)
             && tabs == vec![("Review module: parser".to_string(), session.clone())]
@@ -220,6 +223,7 @@ fn gpui_prompt_run() {
         json!({
             "last": prompts(&d)["last"],
             "tabs": tabs,
+            "shown": shown["session"]["id"],
             "sent": first,
             "stages": sessions.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(),
         }),

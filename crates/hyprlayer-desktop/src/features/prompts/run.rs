@@ -13,7 +13,8 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
-use hyprlayer_models::{SessionState, Stage};
+use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_models::Stage;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{PromptContext as Resolved, WorkstreamView};
 use hyprlayer_server::streams::{SessionEvents, StreamRequest, StreamResponse, StreamStartOpts};
@@ -30,7 +31,7 @@ use super::PromptContext;
 use crate::features::goals::Launch;
 use crate::features::workshop::chrome::{text_input, Btn};
 use crate::navigation::Navigation;
-use crate::tabs::kinds::{self, Change, TabPlace, TabUpdate};
+use crate::tabs::kinds::TabPlace;
 use crate::tabs::tree::{TabSpec, SESSION};
 
 /// How the last run ended, for the drive bridge.
@@ -91,17 +92,6 @@ fn runs(cx: &mut App) -> &mut Runs {
     cx.default_global::<Runs>()
 }
 
-fn terminal(state: SessionState) -> bool {
-    matches!(
-        state,
-        SessionState::Completed
-            | SessionState::Interrupted
-            | SessionState::Killed
-            | SessionState::SpawnFailed
-            | SessionState::Crashed
-    )
-}
-
 /// The drive bridge's view of the runs.
 pub fn dump(cx: &App) -> Value {
     let Some(r) = cx.try_global::<Runs>() else {
@@ -119,26 +109,6 @@ pub fn dump(cx: &App) -> Value {
         "runs": r.runs,
         "last": r.last.as_ref().map(|(title, o)| json!({ "title": title, "outcome": o.key() })),
     })
-}
-
-/// `bindSessionToShell` for the tab focused when the start began if it was an empty agent tab,
-/// else `openPromptTab`.
-fn show_prompt_session(place: &TabPlace, session: String, title: String, cx: &mut App) {
-    if place.spec.kind == SESSION && place.spec.key.is_none() {
-        let update = TabUpdate {
-            key: Some(session),
-            title: Some(title),
-        };
-        kinds::update(place, update, cx);
-    } else {
-        let spec = TabSpec {
-            kind: SESSION.into(),
-            key: Some(session),
-            title,
-            adopted: false,
-        };
-        kinds::request(place, Change::Open(spec), cx);
-    }
 }
 
 /// The dialog closed without Run.
@@ -412,6 +382,14 @@ impl Navigation {
             runs(cx).last = Some((title, Outcome::Queued));
             return;
         }
+        if let Some(model) = self.session_model(&session, cx) {
+            let live = (model.read(cx).entry()).is_some_and(|e| !is_terminal(e.view.state));
+            return if live {
+                self.send_prompts(session, vec![run], window, cx)
+            } else {
+                self.start_prompt_session(place, run, window, cx)
+            };
+        }
         // The desktop's list lags a session it just launched.
         self.rpc(
             |c| async move { c.list_active_sessions().await },
@@ -419,7 +397,7 @@ impl Navigation {
                 Ok(active)
                     if active
                         .iter()
-                        .any(|a| a.session.id == session && !terminal(a.session.state)) =>
+                        .any(|a| a.session.id == session && !is_terminal(a.session.state)) =>
                 {
                     this.send_prompts(session, vec![run], window, cx)
                 }
@@ -443,6 +421,15 @@ impl Navigation {
             return;
         }
         let Delivery { name, text, title } = queue.remove(0);
+        // An open tab's store sends it, so that tab's transcript and queue hold the run.
+        if let Some(model) = self.session_model(&session, cx) {
+            let named = Some(title.clone());
+            model.update(cx, |m, cx| {
+                m.send_message(text, Vec::new(), named, false, cx)
+            });
+            runs(cx).last = Some((title, Outcome::Sent));
+            return self.send_prompts(session, queue, window, cx);
+        }
         let (id, named) = (session.clone(), title.clone());
         self.rpc(
             move |c| async move {
@@ -509,7 +496,11 @@ impl Navigation {
                 match result {
                     Ok((session, stream_id, events)) => {
                         runs(cx).last = Some((title.clone(), Outcome::Started));
-                        show_prompt_session(&place, session.clone(), title, cx);
+                        if place.spec.kind == SESSION && place.spec.key.is_none() {
+                            this.bind_session_tab(&place, &session, &title, cx);
+                        } else {
+                            this.select_agent_tab(&place.workstream, &session, &title, cx);
+                        }
                         this.launch_prompt_session(name, session, stream_id, events, window, cx);
                     }
                     Err(e) => this.prompt_failed(&name, &e, cx),
