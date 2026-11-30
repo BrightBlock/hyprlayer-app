@@ -43,7 +43,6 @@ use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
 use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{
     claude_stubs, eventually, json, text, Journey, Request, Sandbox, Server, Value,
@@ -807,6 +806,12 @@ fn restage(path: &Path, script: &str) {
     std::fs::rename(&next, path).expect("swap the stub in");
 }
 
+fn restage_bin(path: &Path, exe: &Path) {
+    let next = path.with_extension("next");
+    std::fs::copy(exe, &next).expect("copy the next stub");
+    std::fs::rename(&next, path).expect("swap the stub in");
+}
+
 fn compare(j: &mut Journey, what: &str, settled: &Settled) {
     j.note(what, settled.hashes());
     j.guard(
@@ -1124,7 +1129,7 @@ fn gpui_session() {
     );
 
     j.step("an agent-spawned session's closed tab only detaches, and its reopen folds to the same items, hash for hash");
-    restage(&claude, GOAL_CLAUDE);
+    restage_bin(&claude, Path::new(env!("CARGO_BIN_EXE_goal_claude")));
     let client = run.client.clone();
     io.handle()
         .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
