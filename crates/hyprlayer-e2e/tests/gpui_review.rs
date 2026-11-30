@@ -1,10 +1,12 @@
 //! `review_lifecycle` through the GPUI review tab, driven by clicks and keys: open it with the
 //! chord, walk the file list and both diff layouts against an independent diff of the server's
-//! sides, leave threads from the gutter, reply, resolve, survive a failed send, mark viewed, and
-//! submit a comment round and then a change request. Needs `--features gpui`.
+//! sides, leave threads from the gutter, reply, resolve, keep threads through a binary file,
+//! survive a failed send and keep one in flight, mark viewed, submit a comment round and then a
+//! change request, and resume an ended implement session for the next. Needs `--features gpui`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewVerdict};
@@ -34,6 +36,13 @@ fn review(dump: &Value) -> Value {
         .find(|t| t["kind"] == "review")
         .map(|t| t["view"].clone())
         .unwrap_or(Value::Null)
+}
+
+/// Whether the pane's above-the-diff items hold this thread.
+fn above(view: &Value, root: &str) -> bool {
+    view["pane"]["above"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|i| i["thread"] == root))
 }
 
 fn composer<'a>(view: &'a Value, key: &str) -> Option<&'a Value> {
@@ -341,6 +350,35 @@ fn gpui_review() {
         json!({}),
     );
 
+    j.step("a file the list calls binary shows its threads above, and under their lines once text");
+    write(&worktree, CALC, &format!("{CALC_EDIT}\0"));
+    let (lifted, dump) = shell.wait(SETTLE, |d| {
+        let view = review(d);
+        view["pane"]["path"] == json!(CALC)
+            && above(&view, &root_a)
+            && (painted(d, &format!("review-thread:{root_a}"))
+                || painted(d, &format!("review-show:{root_a}")))
+    });
+    j.guard(
+        "with src/calc.rs binary, thread A sits above the pane, where it paints, and no slot holds it",
+        lifted && review(&dump)["pane"]["slots"] == json!([]),
+        json!({ "slots": review(&dump)["pane"]["slots"] }),
+    );
+    write(&worktree, CALC, CALC_EDIT);
+    let (lowered, dump) = shell.wait(SETTLE, |d| {
+        let view = review(d);
+        !above(&view, &root_a)
+            && view["pane"]["diff"]["blocks"]
+                .as_array()
+                .is_some_and(|b| b.iter().any(|b| b["side"] == "modified" && b["line"] == 2))
+            && painted(d, &format!("review-thread:{root_a}"))
+    });
+    j.guard(
+        "as text again, thread A paints under its line in the diff",
+        lowered,
+        json!({ "blocks": review(&dump)["pane"]["diff"]["blocks"] }),
+    );
+
     j.step("a send that fails keeps the composer's text");
     let line = 6;
     let key = format!("line:m:{line}");
@@ -418,6 +456,55 @@ fn gpui_review() {
         json!({ "comments": after.comments.len() }),
     );
 
+    j.step(
+        "a composer whose send is in flight survives Escape, Cancel, another + and a file switch",
+    );
+    let held = "line:m:1";
+    shell.click("diff-add:m:1");
+    let (open, _) = shell.wait(SETTLE, |d| composer(&review(d), held).is_some());
+    shell.type_text("Name the total.");
+    // Held replies keep the send in flight while the presses below land.
+    shell.proxy.stalled.store(true, Relaxed);
+    shell.key(send_chord());
+    let sending = |d: &Value| {
+        composer(&review(d), held)
+            .is_some_and(|c| c["sending"] == true && c["text"] == "Name the total.")
+    };
+    let (in_flight, _) = shell.wait(SETTLE, sending);
+    shell.key("escape");
+    let escaped = sending(&shell.dump());
+    shell.click(&format!("review-compose-cancel:{held}"));
+    let cancelled = sending(&shell.dump());
+    shell.click("diff-add:m:5");
+    let (second, dump) = shell.wait(SETTLE, |d| composer(&review(d), "line:m:5").is_some());
+    let beside = sending(&dump);
+    shell.click(&format!("review-file:{README}"));
+    let (switched, dump) = shell.wait(SETTLE, |d| review(d)["pane"]["path"] == json!(README));
+    let kept = sending(&dump) && composer(&review(&dump), "line:m:5").is_none();
+    shell.proxy.stalled.store(false, Relaxed);
+    let (landed, _) = shell.wait(SETTLE, |d| composer(&review(d), held).is_none());
+    let copies = comment_by(&read(&io, &client, &ws), "Name the total.").len();
+    j.guard(
+        "Escape, Cancel and another \"+\" leave the sending composer and its text, a file switch keeps it while dropping the idle one, and it closes once its one comment lands",
+        open && in_flight
+            && escaped
+            && cancelled
+            && second
+            && beside
+            && switched
+            && kept
+            && landed
+            && copies == 1,
+        json!({ "escaped": escaped, "cancelled": cancelled, "beside": beside, "kept": kept, "copies": copies }),
+    );
+    shell.click(&format!("review-file:{CALC}"));
+    shell.wait(SETTLE, |d| {
+        review(d)["pane"]["path"] == json!(CALC)
+            && review(d)["pane"]["diff"]["painted"]
+                .as_array()
+                .is_some_and(|p| !p.is_empty())
+    });
+
     j.step("mark viewed, then next");
     let next = shell.click("review-next");
     let (moved, dump) = shell.wait(SETTLE, |d| {
@@ -438,7 +525,17 @@ fn gpui_review() {
     let (popover, dump) = shell.wait(SETTLE, |d| painted(d, "review-submit-popover"));
     let default = review(&dump)["submit"]["verdict"].clone();
     shell.click("review-verdict:comment");
+    shell.proxy.stalled.store(true, Relaxed);
     let sent = shell.click("review-submit-send");
+    let (sending, _) = shell.wait(SETTLE, |d| review(d)["submit"]["sending"] == json!(true));
+    shell.click("review-summary");
+    shell.key("escape");
+    shell.click("review-submit-cancel");
+    shell.click("review-submit");
+    let dump = shell.dump();
+    let stayed = painted(&dump, "review-submit-popover")
+        && review(&dump)["submit"]["sending"] == json!(true);
+    shell.proxy.stalled.store(false, Relaxed);
     let (closed, _) = shell.wait(SETTLE, |d| review(d)["submit"].is_null());
     let after = read(&io, &client, &ws);
     let round = after.rounds.last();
@@ -446,6 +543,11 @@ fn gpui_review() {
         "with comments unsent and no agent busy, the popover defaults to request changes",
         opened && popover && default == json!("request_changes"),
         json!({ "default": default }),
+    );
+    j.guard(
+        "while the round sends, Escape, Cancel and Submit review leave the popover open",
+        sending && stayed,
+        json!({ "stayed": stayed }),
     );
     j.guard(
         "Comment saves the pending comments on round 1 and closes the popover",
@@ -492,7 +594,7 @@ fn gpui_review() {
         open && sent
             && submitted
             && round.as_ref().is_some_and(|r| {
-                r.number == 2 && r.verdict == ReviewVerdict::RequestChanges && r.comment_count == 3
+                r.number == 2 && r.verdict == ReviewVerdict::RequestChanges && r.comment_count == 4
             })
             && message.contains("Why sum here?"),
         json!({ "round": round.as_ref().map(|r| r.number), "comments": round.as_ref().map(|r| r.comment_count) }),
@@ -518,9 +620,102 @@ fn gpui_review() {
         json!({}),
     );
 
+    j.step("an ended implement session is resumed for the next change request, not replaced");
+    #[cfg(unix)]
+    let resumed = resume(&mut j, &io, &mut shell, &client, &sandbox, &ws, &implement);
+    #[cfg(not(unix))] // windows: no stub agent, so there is no implement session to end and resume
+    let resumed = true;
+    j.guard(
+        "with a stub agent (unix) killed, a change request (the default verdict) reaches that same session once, resumed, and starts no general session",
+        resumed,
+        json!({}),
+    );
+
     shell.quit();
     drop(server);
     j.finish();
+}
+
+/// The implement session ends; the next change request resumes it rather than starting another.
+#[cfg(unix)]
+fn resume(
+    j: &mut Journey,
+    io: &Io,
+    shell: &mut Shell,
+    client: &RpcClient,
+    sandbox: &Sandbox,
+    ws: &str,
+    implement: &str,
+) -> bool {
+    use hyprlayer_core::{SessionState, Stage};
+
+    // The last delivery brought its session tab forward.
+    shell.chord("ws.review");
+    let (back, _) = shell.wait(SETTLE, |d| painted(d, "diff-add:m:3"));
+    let (opened, sent) = comment(shell, "m", 3, "Say what it reviews.");
+    io.handle()
+        .block_on(client.kill_session(implement.to_string()))
+        .expect("kill_session");
+    let (ended, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["sessions"]
+            .as_array()
+            .is_some_and(|s| s.iter().all(|r| r["key"] != json!(implement)))
+    });
+    let killed = io
+        .handle()
+        .block_on(client.list_sessions(ws.to_string()))
+        .expect("list_sessions")
+        .iter()
+        .any(|s| s.id == implement && s.state == SessionState::Killed);
+    shell.click("review-submit");
+    let (open, dump) = shell.wait(SETTLE, |d| painted(d, "review-verdict:request_changes"));
+    let default = review(&dump)["submit"]["verdict"].clone();
+    shell.click("review-submit-send");
+    let (delivered, dump) = shell.wait(SETTLE, |d| {
+        review(d)["delivering"] == json!(false)
+            && read(io, client, ws)
+                .rounds
+                .last()
+                .is_some_and(|r| r.number == 3 && r.delivered)
+    });
+    let message = read(io, client, ws)
+        .rounds
+        .last()
+        .and_then(|r| r.message.clone())
+        .unwrap_or_default();
+    let copies = user_turns(sandbox, implement)
+        .iter()
+        .filter(|t| **t == message)
+        .count();
+    let sessions = io
+        .handle()
+        .block_on(client.list_sessions(ws.to_string()))
+        .expect("list_sessions");
+    let general = sessions
+        .iter()
+        .filter(|s| s.stage == Stage::General)
+        .count();
+    let resumed = sessions
+        .iter()
+        .find(|s| s.id == implement)
+        .map(|s| s.state.as_str());
+    let tab = session_tab(&dump, implement);
+    j.note(
+        "resume",
+        json!({ "copies": copies, "general": general, "killed": killed, "state": resumed, "tab": tab }),
+    );
+    back && opened
+        && sent
+        && ended
+        && killed
+        && open
+        && default == json!("request_changes")
+        && delivered
+        && message.contains("Say what it reviews.")
+        && copies == 1
+        && general == 0
+        && resumed.is_some_and(|s| s != "killed")
+        && tab
 }
 
 /// A live implement session on the stub, its first turn done.

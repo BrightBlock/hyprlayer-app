@@ -133,6 +133,36 @@
       ]
     },
     {
+      "step": "a file the list calls binary shows its threads above, and under their lines once text",
+      "guards": [
+        {
+          "guard": "with src/calc.rs binary, thread A sits above the pane, where it paints, and no slot holds it",
+          "ok": true,
+          "evidence": {
+            "slots": []
+          }
+        },
+        {
+          "guard": "as text again, thread A paints under its line in the diff",
+          "ok": true,
+          "evidence": {
+            "blocks": [
+              {
+                "row": 1,
+                "side": "modified",
+                "line": 2
+              },
+              {
+                "row": 2,
+                "side": "original",
+                "line": 3
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "a send that fails keeps the composer's text",
       "guards": [
         {
@@ -172,6 +202,22 @@
       ]
     },
     {
+      "step": "a composer whose send is in flight survives Escape, Cancel, another + and a file switch",
+      "guards": [
+        {
+          "guard": "Escape, Cancel and another \"+\" leave the sending composer and its text, a file switch keeps it while dropping the idle one, and it closes once its one comment lands",
+          "ok": true,
+          "evidence": {
+            "escaped": true,
+            "cancelled": true,
+            "beside": true,
+            "kept": true,
+            "copies": 1
+          }
+        }
+      ]
+    },
+    {
       "step": "mark viewed, then next",
       "guards": [
         {
@@ -197,6 +243,13 @@
           }
         },
         {
+          "guard": "while the round sends, Escape, Cancel and Submit review leave the popover open",
+          "ok": true,
+          "evidence": {
+            "stayed": true
+          }
+        },
+        {
           "guard": "Comment saves the pending comments on round 1 and closes the popover",
           "ok": true,
           "evidence": {
@@ -213,11 +266,21 @@
           "ok": true,
           "evidence": {
             "round": 2,
-            "comments": 3
+            "comments": 4
           }
         },
         {
           "guard": "with a live implement session (unix) it takes the message once, the round is marked delivered and its tab opens; with none that can start (windows) the header offers Resend",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "an ended implement session is resumed for the next change request, not replaced",
+      "guards": [
+        {
+          "guard": "with a stub agent (unix) killed, a change request (the default verdict) reaches that same session once, resumed, and starts no general session",
           "ok": true,
           "evidence": {}
         }
