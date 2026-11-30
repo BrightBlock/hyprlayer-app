@@ -470,6 +470,38 @@ fn gpui_skills() {
         }),
     );
 
+    j.step("a missing link offers Restore, which relinks it from the lock");
+    let claude_link = claude_config.join("skills/demo");
+    std::fs::remove_file(&claude_link).expect("drop the Claude Code link");
+    shell.click("workshop-section:prompts");
+    shell.wait(SETTLE, |d| view(d)["kind"] == "prompts");
+    shell.click("workshop-section:skills");
+    let (offered, _) = shell.wait(SETTLE, |d| {
+        view(d)["kind"] == "skills" && painted(d, "skills-restore")
+    });
+    shell.click("skills-restore");
+    let (restored, d) = shell.wait(SETTLE, |d| {
+        view(d)["restore"]["reports"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+            && painted(d, "skills-restore-dialog")
+    });
+    let reports = view(&d)["restore"]["reports"].clone();
+    let relinked = links_to(&claude_link, &demo_store);
+    shell.click("skills-restore-done");
+    let (closed, _) = shell.wait(SETTLE, |d| {
+        view(d)["restore"].is_null() && !painted(d, "skills-restore")
+    });
+    let states: Vec<String> = locks(&io, &client, None)
+        .iter()
+        .map(|l| format!("{}:{:?}", l.name, l.state))
+        .collect();
+    j.guard(
+        "Restore runs for the broken scope, reports the relink, and the button goes once the lock is whole",
+        offered && restored && relinked && closed && states == ["demo:Ok"],
+        json!({ "reports": reports, "relinked": relinked, "locks": states }),
+    );
+
     j.step("skills.sh lists its leaderboard, searches, and a pick installs through the same flow");
     shell.click("skills-browse");
     let (board, d) = shell.wait(SETTLE, |d| {

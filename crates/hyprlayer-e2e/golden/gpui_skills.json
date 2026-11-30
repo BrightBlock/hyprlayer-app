@@ -216,6 +216,32 @@
       ]
     },
     {
+      "step": "a missing link offers Restore, which relinks it from the lock",
+      "guards": [
+        {
+          "guard": "Restore runs for the broken scope, reports the relink, and the button goes once the lock is whole",
+          "ok": true,
+          "evidence": {
+            "reports": [
+              {
+                "scope": "global",
+                "entries": [
+                  {
+                    "name": "demo",
+                    "outcome": "relinked"
+                  }
+                ]
+              }
+            ],
+            "relinked": true,
+            "locks": [
+              "demo:Ok"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "skills.sh lists its leaderboard, searches, and a pick installs through the same flow",
       "guards": [
         {
