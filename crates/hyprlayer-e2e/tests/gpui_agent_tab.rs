@@ -1,0 +1,209 @@
+//! A workstream's Agent tab in the GPUI client: a fresh one starts a chat from its own composer
+//! with real typing, one with a live session adopts it, and with the multiplexer's CLI default it
+//! opens a terminal agent. Against `goal_stub`'s claude. Needs `--features gpui`.
+#![cfg(unix)] // windows: the terminal step's PTY echo is a Unix tty's
+
+use std::time::{Duration, Instant};
+
+use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const START: Duration = Duration::from_secs(60);
+
+/// The shown workstream's tabs as (kind, key).
+fn tabs(dump: &Value) -> Vec<(String, Option<String>)> {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .map(|t| {
+            (
+                t["kind"].as_str().unwrap_or_default().to_string(),
+                t["key"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+fn poll<T>(within: Duration, mut read: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(found) = read() {
+            return Some(found);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Each user message the stub read from stdin, in order.
+fn user_lines(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
+    let log = sandbox
+        .root
+        .join("goal-control")
+        .join(session_id)
+        .join("stdin.log");
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["type"] == "user")
+        .filter_map(|line| line["message"]["content"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) -> String {
+    let (session, _, stream, events) = io
+        .handle()
+        .block_on(client.start_stage_session_stream(
+            ws.to_string(),
+            Stage::General,
+            input.into(),
+            Vec::new(),
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        ))
+        .expect("start_stage_session");
+    io.handle()
+        .block_on(j.call(
+            client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        ))
+        .expect("launch_and_converse");
+    let _ = io.handle().block_on(client.cancel_stream(stream));
+    drop(events);
+    session.id
+}
+
+fn open(shell: &mut Shell, ws: &str) -> bool {
+    let row = format!("workstreams:{ws}");
+    shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
+}
+
+#[test]
+fn gpui_agent_tab() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let mut j = Journey::new("gpui_agent_tab", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let created = |j: &mut Journey, title: &str, alias: &str| {
+        let view = io
+            .handle()
+            .block_on(create_workstream(j, &client, &project, title));
+        let id = text(&view, "/item/id");
+        j.alias(&id, alias);
+        id
+    };
+    let fresh = created(&mut j, "Fresh chat", "$WS_FRESH");
+    let busy = created(&mut j, "Has a session", "$WS_BUSY");
+    let live = start(&io, &mut j, &client, &busy, "E2E_EARLIER");
+    j.alias(&live, "$LIVE_SESSION");
+
+    let mut shell = Shell::open(&io, &sandbox);
+    let project_row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+
+    j.step("a fresh workstream's Agent tab takes typing and Enter with no click, and starts a chat");
+    let shown = open(&mut shell, &fresh);
+    let (composer, _) = shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    shell.type_text("E2E_FIRST hello");
+    let typed = shell.dump()["session"]["composer"]["text"] == "E2E_FIRST hello";
+    shell.key("enter");
+    let (keyed, d) = shell.wait(START, |d| {
+        tabs(d)
+            .iter()
+            .any(|(kind, key)| kind == "session" && key.is_some())
+    });
+    let session = tabs(&d)
+        .into_iter()
+        .find_map(|(kind, key)| key.filter(|_| kind == "session"))
+        .unwrap_or_default();
+    j.alias(&session, "$STARTED_SESSION");
+    let lines = poll(START, || {
+        Some(user_lines(&sandbox, &session)).filter(|l| !l.is_empty())
+    })
+    .unwrap_or_default();
+    j.guard(
+        "the tab's composer shows, takes the typed text, and Enter starts a session it then holds",
+        shown && composer && typed && keyed,
+        json!({ "composer": composer, "typed": typed, "tabs": tabs(&d).len() }),
+    );
+    j.guard(
+        "the harness reads the first message once",
+        lines == ["E2E_FIRST hello"],
+        json!({ "lines": lines }),
+    );
+    let (attached, _) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == session.as_str() && d["session"]["link"] == "attached"
+    });
+    shell.type_text("E2E_SECOND");
+    let refocused = shell.dump()["session"]["composer"]["text"] == "E2E_SECOND";
+    j.guard(
+        "the started session's composer then takes typing, still with no click",
+        attached && refocused,
+        json!({ "attached": attached, "refocused": refocused }),
+    );
+
+    j.step("a workstream with a live session adopts it as its tab, not a fresh composer");
+    let shown = open(&mut shell, &busy);
+    let (adopted, d) = shell.wait(SETTLE, |d| {
+        tabs(d) == [("session".to_string(), Some(live.clone()))]
+            && d["session"]["id"] == live.as_str()
+    });
+    j.guard(
+        "its one tab is the live session's",
+        shown && adopted,
+        json!({ "tabs": tabs(&d).len() }),
+    );
+
+    j.step("with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent");
+    let mut settings = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    settings.multiplexer.enabled = true;
+    io.handle()
+        .block_on(client.set_app_settings(settings))
+        .expect("set_app_settings");
+    let cli = created(&mut j, "CLI default", "$WS_CLI");
+    let shown = open(&mut shell, &cli);
+    let agent = |d: &Value, n: usize| {
+        let t = tabs(d);
+        t.len() == n
+            && t.iter().all(|(kind, key)| {
+                kind == "terminal" && key.as_deref().is_some_and(|k| k.starts_with("agent:claude-code"))
+            })
+    };
+    let (seeded, _) = shell.wait(SETTLE, |d| agent(d, 1));
+    let (_, handled) = shell.chord("tab.new");
+    let (added, d) = shell.wait(SETTLE, |d| agent(d, 2));
+    j.guard(
+        "both tabs are claude-code terminal agents",
+        shown && seeded && handled && added,
+        json!({ "tabs": tabs(&d).iter().map(|(k, _)| k.clone()).collect::<Vec<_>>() }),
+    );
+
+    shell.quit();
+    j.finish();
+}
