@@ -11,6 +11,7 @@ pub mod flows;
 pub mod goal_stub;
 mod journey;
 pub mod link;
+pub mod plans;
 mod sandbox;
 mod server;
 mod terminal;
