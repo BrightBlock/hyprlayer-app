@@ -203,6 +203,35 @@ impl Shell {
             .update(|cx| drive::ask(&request, window, &desktop, cx))
     }
 
+    /// A command chord, then a bridge op, in one update: GPUI's test mode draws dirty windows
+    /// only when the outermost update returns, so the op meets a window no frame has caught up.
+    /// Returns the dump just before the op, and its answer.
+    pub fn ask_after_chord(&mut self, id: &str, request: Value) -> (Value, Value) {
+        let cmd = keymap::command(id).expect("a command id");
+        let chord = keymap::chords(cmd, mac())
+            .first()
+            .copied()
+            .expect("a default chord");
+        let os = if mac() {
+            gpui::OperatingSystem::Mac
+        } else {
+            gpui::OperatingSystem::Linux
+        };
+        let key =
+            Keystroke::parse_with_os(&keymap::keystroke(chord, mac()), os).expect("a keystroke");
+        let (window, desktop): (gpui::AnyWindowHandle, _) =
+            (self.window.into(), self.desktop.clone());
+        let read = self.cx.update(|cx| {
+            window
+                .update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))
+                .expect("the window is open");
+            let before = desktop.read(cx).dump(cx);
+            (before, drive::ask(&request, window, &desktop, cx))
+        });
+        self.cx.run_until_parked();
+        read
+    }
+
     pub fn set_visible(&mut self, visible: bool) {
         let visibility = if visible {
             gpui::WindowVisibility::Visible

@@ -80,6 +80,24 @@ fn gpui_idle() {
         json!({ "renders": drawn }),
     );
 
+    j.step("the compositor stops presenting a visible window and the user moves to the Library");
+    // The Hyprland locker: visible, yet no frame callback comes to draw the dirty window.
+    let (stale, read) = shell.ask_after_chord("nav.library", json!({ "op": "state" }));
+    let drawn = renders(&read) - renders(&stale);
+    j.guard(
+        "a read paints it once and sees the Library",
+        read["visible"] == json!(true) && drawn == 1 && !painted(&read, &card),
+        json!({ "visible": read["visible"], "renders": drawn, "stale": painted(&read, &card) }),
+    );
+    j.guard(
+        "the window does not resize",
+        shell.bounds() == start,
+        json!({ "moved": shell.bounds() != start }),
+    );
+    shell.chord("nav.back");
+    let (back, _) = shell.wait(SETTLE, |d| painted(d, &card));
+    assert!(back, "the project page paints again");
+
     j.step("the window is covered and the user moves to the Library");
     shell.set_visible(false);
     shell.chord("nav.library");
