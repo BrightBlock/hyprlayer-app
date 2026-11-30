@@ -2,12 +2,12 @@
 //! the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
-    div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Task, Window,
+    div, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
-use hyprlayer_core::runtime::projects::ProjectView;
+use hyprlayer_core::runtime::projects::{BootstrapResult, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::TerminalTheme;
 use hyprlayer_server::rpc::WorkstreamView;
@@ -20,7 +20,9 @@ use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
 use crate::features::terminal;
+use crate::features::tour::Tour;
 use crate::io::Io;
+use crate::keymap::{Dismiss, HelpResumeTour, HelpTour, HelpWhatsNew};
 use crate::navigation::Navigation;
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
@@ -33,6 +35,9 @@ pub struct Desktop {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub navigation: Entity<Navigation>,
+    /// The whole bootstrap: the CLI config's state, the binaries, the projects.
+    pub bootstrap: Entity<Query<(), BootstrapResult>>,
+    pub tour: Entity<Tour>,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
@@ -121,6 +126,18 @@ impl Desktop {
             Navigation::new(c, io.clone(), p, w, s, &config_dir, cx)
         });
         terminal::register(connection.clone(), io.clone(), cx);
+        let bootstrap = list(
+            &[Topic::Bootstrap],
+            fetch(|c, ()| async move { c.get_bootstrap().await }),
+            &connection,
+            &io,
+            cx,
+        );
+        let tour = cx.new(|cx| {
+            let (n, c, b) = (navigation.clone(), connection.clone(), bootstrap.clone());
+            Tour::new(&config_dir, &io, n, c, b, cx)
+        });
+        navigation.update(cx, |n, _| n.tour = Some(tour.downgrade()));
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -161,6 +178,8 @@ impl Desktop {
             workstreams,
             sessions,
             navigation,
+            bootstrap,
+            tour,
             appearance,
             omarchy,
             _subscriptions: subscriptions,
@@ -263,6 +282,7 @@ impl Desktop {
             },
             "painted": painted,
             "shell": self.navigation.read(cx).dump(cx),
+            "tour": self.tour.read(cx).dump(cx),
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.omarchy.as_ref().map(|t| &t.name),
@@ -293,11 +313,29 @@ impl Render for Desktop {
             }
             None => self.navigation.clone().into_any_element(),
         };
+        let tour = (!blocked).then(|| self.tour.clone());
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(t.surface)
+            // Esc pauses a running step before the shell's Dismiss sees it.
+            .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                if this.tour.read(cx).active_step() {
+                    this.tour.update(cx, |t, cx| t.pause(cx));
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &HelpTour, _, cx| {
+                this.tour.update(cx, |t, cx| t.take_the_tour(cx))
+            }))
+            .on_action(cx.listener(|this, _: &HelpWhatsNew, _, cx| {
+                this.tour.update(cx, |t, cx| t.show_whats_new(cx))
+            }))
+            .on_action(cx.listener(|this, _: &HelpResumeTour, _, cx| {
+                this.tour.update(cx, |t, cx| t.resume(cx))
+            }))
             .text_color(t.ink)
             .typed(Type::Body)
             .child(
@@ -309,5 +347,6 @@ impl Render for Desktop {
                 ),
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .children(tour)
     }
 }

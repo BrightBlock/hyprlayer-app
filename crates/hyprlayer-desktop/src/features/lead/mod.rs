@@ -1,9 +1,9 @@
 //! The Lead on the board: `LeadChip`, the queue (`LeadPanel`/`LeadQueue`) and the dock's ask bar.
 
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    div, px, AnyElement, App, AppContext as _, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
@@ -290,10 +290,34 @@ impl Navigation {
                                     .child(lead.summary.unwrap_or_else(|| "No replies yet".into())),
                             ),
                     )
-                    .child(ask),
+                    .child(tracked(
+                        "lead-dock-input",
+                        div().relative().flex().child(ask),
+                    )),
             )
             .into_any_element(),
         )
+    }
+
+    /// `offerLeadDraft`: puts `text` in the project's ask field and focuses it.
+    pub fn offer_lead_draft(
+        &mut self,
+        project: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lead_ask.as_ref().is_none_or(|(p, _)| p != project) {
+            let (nav, path) = (cx.entity().downgrade(), project.to_string());
+            let ask = cx.new(|cx| LeadAsk::new(nav, path.clone(), window, cx));
+            self.lead_ask = Some((path, ask));
+        }
+        if let Some((_, ask)) = &self.lead_ask {
+            let input = ask.read(cx).input.clone();
+            input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
     }
 
     pub fn message_lead(
@@ -304,10 +328,14 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let messaged = project.clone();
         self.rpc(
             move |c| async move { c.message_lead(project, text).await },
             move |this, result, window, cx| {
                 let sent = result.is_ok();
+                if sent {
+                    cx.emit(crate::navigation::NavEvent::LeadMessaged(messaged));
+                }
                 let _ = ask.update(cx, |a, cx| {
                     a.sending = false;
                     if sent {

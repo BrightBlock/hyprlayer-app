@@ -100,6 +100,18 @@ pub struct Toast {
     pub bad: bool,
 }
 
+/// What the shell tells the tour and the desktop about.
+pub enum NavEvent {
+    /// A project's sidebar row was clicked.
+    ProjectClicked(String),
+    /// A message reached the project's Lead.
+    LeadMessaged(String),
+    /// "Setup required." was clicked.
+    OpenSetup,
+}
+
+impl gpui::EventEmitter<NavEvent> for Navigation {}
+
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
@@ -131,6 +143,10 @@ pub struct Navigation {
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
+    /// Draws the status bar's Resume while a tour is paused.
+    pub tour: Option<gpui::WeakEntity<crate::features::tour::Tour>>,
+    /// The CLI config isn't ready, so the sidebar offers setup.
+    pub setup_required: bool,
     focus: FocusHandle,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -218,6 +234,8 @@ impl Navigation {
             lost_at: None,
             pending_stage: None,
             stage_write: None,
+            tour: None,
+            setup_required: false,
             focus: cx.focus_handle(),
             shown: None,
             _tick: None,

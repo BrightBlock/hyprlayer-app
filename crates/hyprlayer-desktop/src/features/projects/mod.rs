@@ -17,7 +17,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use crate::navigation::{Navigation, Route};
+use crate::navigation::{NavEvent, Navigation, Route};
 
 const RAIL_W: f32 = 48.0;
 const PANEL_W: f32 = 268.0;
@@ -407,7 +407,10 @@ impl Navigation {
             })
             .on_click(cx.listener({
                 let path = path.clone();
-                move |this, _, _, cx| this.go(Route::project(&path), cx)
+                move |this, _, _, cx| {
+                    this.go(Route::project(&path), cx);
+                    cx.emit(NavEvent::ProjectClicked(path.clone()));
+                }
             }))
             .child(
                 div()

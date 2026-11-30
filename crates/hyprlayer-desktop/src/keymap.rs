@@ -178,6 +178,73 @@ pub fn keystroke(chord: &str, mac: bool) -> String {
         .join("-")
 }
 
+/// `formatChord`: how a chord reads in the UI, glyphs on macOS and labels elsewhere.
+pub fn format_chord(chord: &str, mac: bool) -> String {
+    let parts: Vec<&str> = chord.split('+').collect();
+    let Some((key, mods)) = parts.split_last() else {
+        return String::new();
+    };
+    let key = match (*key, mac) {
+        ("enter", true) => "↩".to_string(),
+        ("escape", true) => "⎋".to_string(),
+        ("tab", true) => "⇥".to_string(),
+        ("backspace", true) => "⌫".to_string(),
+        ("delete", true) => "⌦".to_string(),
+        ("up", true) => "↑".to_string(),
+        ("down", true) => "↓".to_string(),
+        ("left", true) => "←".to_string(),
+        ("right", true) => "→".to_string(),
+        ("pageup", true) => "⇞".to_string(),
+        ("pagedown", true) => "⇟".to_string(),
+        ("enter", false) => "Enter".to_string(),
+        ("escape", false) => "Esc".to_string(),
+        ("tab", false) => "Tab".to_string(),
+        ("backspace", false) => "Backspace".to_string(),
+        ("delete", false) => "Delete".to_string(),
+        ("up", false) => "Up".to_string(),
+        ("down", false) => "Down".to_string(),
+        ("left", false) => "Left".to_string(),
+        ("right", false) => "Right".to_string(),
+        ("pageup", false) => "PgUp".to_string(),
+        ("pagedown", false) => "PgDn".to_string(),
+        ("space", _) => "Space".to_string(),
+        (other, _) => keystroke(other, mac).to_uppercase(),
+    };
+    if mac {
+        let glyphs: String = mods
+            .iter()
+            .map(|m| match *m {
+                "mod" | "meta" => "⌘",
+                "ctrl" => "⌃",
+                "alt" => "⌥",
+                "shift" => "⇧",
+                _ => "",
+            })
+            .collect();
+        return format!("{glyphs}{key}");
+    }
+    let labels = mods.iter().map(|m| match *m {
+        "mod" | "ctrl" => "Ctrl",
+        "meta" => "Win",
+        "alt" => "Alt",
+        "shift" => "Shift",
+        _ => "",
+    });
+    labels
+        .chain([key.as_str()])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// A command's default chord as it reads in the UI; empty when it has none.
+pub fn chord_text(id: &str, mac: bool) -> String {
+    command(id)
+        .and_then(|cmd| chords(cmd, mac).first().copied())
+        .map(|chord| format_chord(chord, mac))
+        .unwrap_or_default()
+}
+
 /// `hasPrimaryModifier`: a chord of shift alone is left to a focused text field.
 fn context(cmd: &Command, chord: &str) -> String {
     let primary = chord

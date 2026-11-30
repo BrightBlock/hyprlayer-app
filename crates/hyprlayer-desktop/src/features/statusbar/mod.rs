@@ -165,6 +165,12 @@ impl Navigation {
             .typed(Type::Meta)
             .text_color(t.ink_dim)
             .children(repo)
+            .children(
+                self.tour
+                    .as_ref()
+                    .and_then(|t| t.upgrade())
+                    .and_then(|t| crate::features::tour::Tour::resume_button(&t, cx)),
+            )
             .child(div().flex_1())
             .child(
                 div()
