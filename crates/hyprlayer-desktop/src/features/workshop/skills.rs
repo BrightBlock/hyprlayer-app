@@ -734,6 +734,11 @@ impl SkillLibrary {
                 .any(|u| update_key(u.scope, &u.name) == key)
     }
 
+    /// One review at a time, as the webview's review dialog is modal over the queue and the detail.
+    fn reviewing(&self) -> bool {
+        self.updating || self.review.is_some()
+    }
+
     fn needs_restore(&self, cx: &App) -> bool {
         self.locks
             .read(cx)
@@ -833,7 +838,9 @@ impl SkillLibrary {
                     tab: *tab,
                 }),
                 DetailEvent::Review(preview, scope) => {
-                    this.open_review((**preview).clone(), *scope, Vec::new(), None, window, cx)
+                    if !this.reviewing() {
+                        this.open_review((**preview).clone(), *scope, Vec::new(), None, window, cx)
+                    }
                 }
             },
         );
@@ -1193,7 +1200,7 @@ impl SkillLibrary {
                     .busy(self.updating)
                     .render(
                         cx.listener(|this, _, window, cx| {
-                            if this.updating {
+                            if this.reviewing() {
                                 return;
                             }
                             let queue = this.outdated();
@@ -1419,9 +1426,13 @@ fn restore_body(library: &Entity<SkillLibrary>, cx: &App) -> AnyElement {
                         .child(
                             Btn::new(format!("restore-review:{key}"), "Review")
                                 .small()
+                                .disabled(l.reviewing())
                                 .render(
                                     move |_, window, cx| {
                                         let _ = library.update(cx, |l, cx| {
+                                            if l.reviewing() {
+                                                return;
+                                            }
                                             l.open_review(
                                                 preview.clone(),
                                                 scope,
@@ -1561,8 +1572,9 @@ impl Render for SkillLibrary {
                             (a.path.clone(), a.name.clone(), tab)
                         })
                         .collect();
+                let reviewing = self.reviewing();
                 let view = self.detail(&skill, window, cx);
-                view.update(cx, |d, cx| d.sync(skill, update, attached, cx));
+                view.update(cx, |d, cx| d.sync(skill, update, attached, reviewing, cx));
                 view.into_any_element()
             }
             None => empty_state("Select a skill", cx).into_any_element(),

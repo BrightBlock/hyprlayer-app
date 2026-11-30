@@ -264,6 +264,8 @@ pub struct SkillDetail {
     asset: Asset,
     menu_open: bool,
     previewing: bool,
+    /// The library's update queue or a review is open, and it takes one review at a time.
+    reviewing: bool,
     preview_error: Option<UiError>,
     removing: Option<Removing>,
     _subscriptions: Vec<Subscription>,
@@ -352,23 +354,26 @@ impl SkillDetail {
             asset,
             menu_open: false,
             previewing: false,
+            reviewing: false,
             preview_error: None,
             removing: None,
             _subscriptions: subscriptions,
         }
     }
 
-    /// The library's latest copy of the row, its update badge and who loads it.
+    /// The library's latest copy of the row, its update badge, who loads it, and its review state.
     pub fn sync(
         &mut self,
         skill: SkillFile,
         update_available: bool,
         attached: Vec<(String, String, AgentTab)>,
+        reviewing: bool,
         _cx: &mut Context<Self>,
     ) {
         self.skill = skill;
         self.update_available = update_available;
         self.attached = attached;
+        self.reviewing = reviewing;
     }
 
     fn set_tab(&mut self, tab: SkillTab, cx: &mut Context<Self>) {
@@ -397,7 +402,7 @@ impl SkillDetail {
 
     /// "Review update": an update preview, approved in the library's review dialog.
     fn review_update(&mut self, cx: &mut Context<Self>) {
-        if self.previewing {
+        if self.previewing || self.reviewing {
             return;
         }
         self.previewing = true;
@@ -529,6 +534,7 @@ impl SkillDetail {
                 .primary()
                 .small()
                 .busy(self.previewing)
+                .disabled(self.reviewing)
                 .render(cx.listener(|this, _, _, cx| this.review_update(cx)), cx)
         });
         let more = tracked(
