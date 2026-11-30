@@ -158,7 +158,7 @@ impl Shell {
 
     /// A taller window paints a long page whole, so every row is clickable without scrolling.
     pub fn resize(&mut self, width: f32, height: f32) {
-        let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
+        let vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
         vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
         self.cx.run_until_parked();
     }
