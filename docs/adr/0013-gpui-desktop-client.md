@@ -186,8 +186,10 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 - Zoom is `Window::set_rem_size` at 16px × 1.2^level, levels 0–8. GPUI's `px` doesn't follow the
   rem, so the crates size with `hyprlayer_ui::scale::zpx`, a rem length. After merging a branch
   that adds `px(..)` lengths, run `node scripts/zoomable-px.mjs`; a site that needs real
-  `Pixels` (window geometry, the drive bridge's points, `Popover::offset`) stays `gpui::px`.
-  Text size scales the type tokens only. The macOS traffic lights don't move with the zoom.
+  `Pixels` stays `gpui::px`, and the codemod skips it: window geometry, the drive bridge's
+  points, `Popover::offset`, the terminal's cell paint (its size is the terminal font size, a
+  setting of its own) and the markdown tests' hit points. Text size scales the type tokens only.
+  The macOS traffic lights don't move with the zoom.
 
 ### Terminal
 
