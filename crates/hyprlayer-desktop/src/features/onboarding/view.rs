@@ -59,24 +59,36 @@ fn plural(n: u32, word: &str) -> String {
     }
 }
 
-/// The webview's min-content width: its widest run between spaces and after hyphens. GPUI
-/// takes a text's whole line as its minimum, so without this the flex row sizes differently.
-/// A run keeps its trailing space, which GPUI's wrapper counts instead of hanging.
-fn min_content(text: &str, token: Type, weight: FontWeight, cx: &App) -> Pixels {
+fn text_width(text: &str, token: Type, weight: FontWeight, cx: &App) -> Pixels {
     let spec = token.spec();
     let system = cx.text_system();
     let id = system.resolve_font(&Font {
         weight,
         ..font(spec.family)
     });
+    text.chars()
+        .map(|c| system.layout_width(id, px(spec.size), c))
+        .sum()
+}
+
+/// The webview's min-content width: its widest run between spaces and after hyphens. GPUI
+/// takes a text's whole line as its minimum, so without this the flex row sizes differently.
+fn min_content(text: &str, token: Type, weight: FontWeight, cx: &App) -> Pixels {
     text.split_inclusive(|c: char| c == '-' || c.is_whitespace())
-        .map(|run| {
-            run.chars()
-                .map(|c| system.layout_width(id, px(spec.size), c))
-                .sum::<Pixels>()
-                .ceil()
-        })
+        .map(|run| text_width(run.trim_end(), token, weight, cx).ceil())
         .fold(px(0.0), |a, b| if b > a { b } else { a })
+}
+
+/// Text that wraps as the webview's does: GPUI's wrapper counts a line's trailing space
+/// against the width, so a negative margin lets the box run one space past its column.
+fn hung(text: String, token: Type, weight: FontWeight, cx: &App) -> Div {
+    let space = text_width(" ", token, weight, cx);
+    div()
+        .mr(-space)
+        .min_w(min_content(&text, token, weight, cx))
+        .typed(token)
+        .font_weight(weight)
+        .child(text)
 }
 
 /// `color-mix(in srgb, a p%, b)`.
@@ -895,13 +907,9 @@ impl Onboarding {
                         .py(px(10.0))
                         .child(div().text_color(t.ink).child(icon(brand, IconSize::Sm)))
                         .child(
-                            div()
+                            hung(p.name.clone(), Type::Body, FontWeight::SEMIBOLD, cx)
                                 .w(px(104.0))
-                                .min_w(min_content(&p.name, Type::Body, FontWeight::SEMIBOLD, cx))
-                                .typed(Type::Body)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.ink)
-                                .child(p.name.clone()),
+                                .text_color(t.ink),
                         )
                         .children(path.map(|path| {
                             div()
@@ -912,11 +920,7 @@ impl Onboarding {
                                 .child(path)
                         }))
                         .children(counts.map(|counts| {
-                            div()
-                                .min_w(min_content(&counts, Type::Meta, FontWeight::NORMAL, cx))
-                                .typed(Type::Meta)
-                                .text_color(t.ink_dim)
-                                .child(counts)
+                            hung(counts, Type::Meta, FontWeight::NORMAL, cx).text_color(t.ink_dim)
                         }))
                         .child(if p.installed {
                             div().text_color(t.ok).child(icon(Key::Check, IconSize::Sm))
