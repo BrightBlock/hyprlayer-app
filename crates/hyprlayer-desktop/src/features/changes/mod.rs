@@ -4,12 +4,12 @@
 
 mod commit;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, ClickEvent, Context, Entity,
+    div, px, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -20,6 +20,7 @@ use hyprlayer_core::gitops::{CommitEntry, DirEntry, GitFileEntry, WorktreeGitSta
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{FileChangeKind, WorkstreamDoc, WorktreeMode};
+use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
@@ -67,10 +68,43 @@ type Read<K, T> = Entity<Query<K, T>>;
 /// second press reuses the new session rather than starting another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Committing {
-    Idle,
     Starting,
     /// Released by a settled read of the sessions started after this many.
     Rereading(u64),
+}
+
+/// Per workstream, outside the panel: the panel is rebuilt whenever another workstream shows.
+#[derive(Default)]
+struct Commits(HashMap<String, Committing>);
+
+impl Global for Commits {}
+
+fn committing(ws: &str, cx: &App) -> Option<Committing> {
+    cx.try_global::<Commits>()?.0.get(ws).copied()
+}
+
+fn set_committing(ws: &str, state: Option<Committing>, cx: &mut App) {
+    let commits = &mut cx.default_global::<Commits>().0;
+    match state {
+        Some(state) => commits.insert(ws.to_string(), state),
+        None => commits.remove(ws),
+    };
+}
+
+/// Any workstream's guard the sessions have been read past.
+fn release_commits(sessions: &Read<(), Vec<ActiveSession>>, cx: &mut App) {
+    let q = sessions.read(cx);
+    let (settled, fetches) = (q.settled(), q.fetches());
+    let read_past =
+        |c: &Committing| matches!(c, Committing::Rereading(at) if settled && fetches > *at);
+    if cx
+        .try_global::<Commits>()
+        .is_some_and(|c| c.0.values().any(read_past))
+    {
+        cx.default_global::<Commits>()
+            .0
+            .retain(|_, c| !read_past(c));
+    }
 }
 
 pub struct ChangesPanel {
@@ -89,7 +123,6 @@ pub struct ChangesPanel {
     discarding: bool,
     discard_error: Option<UiError>,
     sessions: Read<(), Vec<ActiveSession>>,
-    committing: Committing,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,7 +177,7 @@ pub fn toggle(nav: &mut Navigation, cx: &mut Context<Navigation>) {
 }
 
 /// `ws.commit` from the shell.
-pub fn commit(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigation>) {
+pub fn commit(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     let Some(ws) = nav.route.item().map(str::to_string) else {
         return;
     };
@@ -152,7 +185,7 @@ pub fn commit(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Naviga
         return;
     };
     let reuse = commit::live_session(nav, &ws, cx);
-    panel.update(cx, |p, cx| p.commit(reuse, window, cx));
+    panel.update(cx, |p, cx| p.commit(reuse, cx));
 }
 
 /// `glyphForStatus`.
@@ -248,17 +281,11 @@ impl ChangesPanel {
         sessions: Read<(), Vec<ActiveSession>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        release_commits(&sessions, cx);
         let mut subscriptions = vec![
             cx.subscribe(&services.connection, Self::on_notice),
-            cx.observe(&sessions, |this, q, cx| {
-                let q = q.read(cx);
-                if let Committing::Rereading(at) = this.committing {
-                    if q.settled() && q.fetches() > at {
-                        this.committing = Committing::Idle;
-                        cx.notify();
-                    }
-                }
-            }),
+            cx.observe(&sessions, |_, q, cx| release_commits(&q, cx)),
+            cx.observe_global::<Commits>(|_, cx| cx.notify()),
         ];
         let (status, docs) =
             if folder {
@@ -302,7 +329,6 @@ impl ChangesPanel {
             discarding: false,
             discard_error: None,
             sessions,
-            committing: Committing::Idle,
             _subscriptions: subscriptions,
         };
         this.watch(cx);
@@ -582,59 +608,58 @@ impl ChangesPanel {
         );
     }
 
-    /// Inert with nothing to commit or a start in flight.
-    fn commit(&mut self, reuse: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.folder || self.committing != Committing::Idle || self.changed(cx) == 0 {
+    /// Inert with nothing to commit or a start in flight. The start runs off the panel, so a
+    /// rebuilt panel can't strand its guard.
+    fn commit(&mut self, reuse: Option<String>, cx: &mut Context<Self>) {
+        let ws = self.workstream.clone();
+        if self.folder || committing(&ws, cx).is_some() || self.changed(cx) == 0 {
             return;
         }
-        self.committing = Committing::Starting;
-        cx.notify();
-        let ws = self.workstream.clone();
-        let (call_ws, done_ws) = (ws.clone(), ws);
-        rpc(
-            self,
-            &self.services.clone(),
-            move |c| commit::start(c, call_ws, reuse),
-            move |this, result, _, cx| {
-                let started = match result {
-                    Ok(started) => started,
-                    Err(e) => {
-                        this.committing = Committing::Idle;
-                        this.toast(&e, cx);
-                        return;
-                    }
-                };
-                if let Some(nav) = this.services.nav.upgrade() {
-                    nav.update(cx, |n, cx| {
-                        n.select_agent_tab(&done_ws, &started.session, "Commit", cx)
+        let Some(client) = self.services.connection.read(cx).client() else {
+            self.toast(
+                &UiError {
+                    code: "server_disconnected".into(),
+                    message: "Not connected to the Hyprlayer server.".into(),
+                    remedy: None,
+                },
+                cx,
+            );
+            return;
+        };
+        set_committing(&ws, Some(Committing::Starting), cx);
+        let (nav, sessions) = (self.services.nav.clone(), self.sessions.clone());
+        let started = self
+            .services
+            .io
+            .spawn(commit::start(client, ws.clone(), reuse));
+        cx.spawn(async move |_, cx| {
+            let started = started
+                .await
+                .unwrap_or_else(|_| Err(WireError::disconnected()));
+            let started = match started {
+                Ok(started) => started,
+                Err(e) => {
+                    cx.update(|cx| {
+                        set_committing(&ws, None, cx);
+                        let _ = nav.update(cx, |n, cx| n.fail(&e.into(), cx));
                     });
+                    return;
                 }
-                cx.spawn(async move |this, cx| {
-                    let launched = started.launched.await;
-                    let _ = this.update(cx, |this, cx| this.launched(launched, cx));
-                })
-                .detach();
-            },
-            window,
-            cx,
-        );
-    }
-
-    fn launched(
-        &mut self,
-        outcome: Result<
-            Result<(), hyprlayer_proto::WireError>,
-            tokio::sync::oneshot::error::RecvError,
-        >,
-        cx: &mut Context<Self>,
-    ) {
-        if let Ok(Err(e)) = outcome {
-            self.toast(&e.into(), cx);
-        }
-        let at = self.sessions.read(cx).fetches();
-        self.committing = Committing::Rereading(at);
-        self.sessions.update(cx, |q, cx| q.invalidate(cx));
-        cx.notify();
+            };
+            let _ = nav.update(cx, |n, cx| {
+                n.select_agent_tab(&ws, &started.session, "Commit", cx)
+            });
+            let launched = started.launched.await;
+            cx.update(|cx| {
+                if let Ok(Err(e)) = launched {
+                    let _ = nav.update(cx, |n, cx| n.fail(&e.into(), cx));
+                }
+                let at = sessions.read(cx).fetches();
+                set_committing(&ws, Some(Committing::Rereading(at)), cx);
+                sessions.update(cx, |q, cx| q.invalidate(cx));
+            });
+        })
+        .detach();
     }
 
     fn toast(&self, error: &UiError, cx: &mut Context<Self>) {
@@ -688,7 +713,10 @@ impl ChangesPanel {
             }),
             "commits": commits,
             "dirs": dirs,
-            "committing": self.committing != Committing::Idle,
+            "committing": committing(&self.workstream, cx).map(|c| match c {
+                Committing::Starting => "starting",
+                Committing::Rereading(_) => "rereading",
+            }),
             "discarding": self.discarding,
         })
     }
@@ -747,7 +775,7 @@ impl ChangesPanel {
             .child(div().text_color(t.ink_dim).child("→"))
             .child(div().text_color(t.ink).child(base.clone()));
         let commit = (changed > 0).then(|| {
-            let busy = self.committing != Committing::Idle;
+            let busy = committing(&self.workstream, cx).is_some();
             tracked(
                 "changes-commit",
                 button(
@@ -760,12 +788,12 @@ impl ChangesPanel {
                 .h(px(36.0))
                 .when(busy, |b| b.opacity(0.6))
                 .when(!busy, |b| {
-                    b.on_click(cx.listener(|this, _, window, cx| {
+                    b.on_click(cx.listener(|this, _, _, cx| {
                         let reuse =
                             this.services.nav.upgrade().and_then(|n| {
                                 commit::live_session(n.read(cx), &this.workstream, cx)
                             });
-                        this.commit(reuse, window, cx);
+                        this.commit(reuse, cx);
                     }))
                 }),
             )
