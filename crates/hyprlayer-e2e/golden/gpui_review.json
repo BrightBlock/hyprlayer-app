@@ -285,6 +285,16 @@
           "evidence": {}
         }
       ]
+    },
+    {
+      "step": "Resend relaunches the general session whose launch failed, rather than starting another",
+      "guards": [
+        {
+          "guard": "with no harness to launch (unix), the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
     }
   ]
 }

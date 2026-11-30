@@ -62,6 +62,26 @@ fn session_tab(dump: &Value, id: &str) -> bool {
         .any(|t| t["kind"] == "session" && t["key"] == id)
 }
 
+/// Clicks the review tab: the last delivery brought its session tab forward.
+#[cfg(unix)]
+fn to_review(shell: &mut Shell) {
+    let dump = shell.dump();
+    let tab = dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|p| {
+            let t = p["tabs"]
+                .as_array()?
+                .iter()
+                .find(|t| t["kind"] == "review")?;
+            Some(format!("tab:{}:{}", p["id"], t["id"]))
+        });
+    if let Some(tab) = tab {
+        shell.click(&tab);
+    }
+}
+
 fn send_chord() -> &'static str {
     if mac() {
         "cmd-enter"
@@ -113,7 +133,7 @@ fn gpui_review() {
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_review", &sandbox);
     #[cfg(unix)] // windows: the implement agent stub is a `#!/bin/sh` script
-    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::SESSION_LIFECYCLE);
+    let claude = sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::SESSION_LIFECYCLE);
     let repo = sandbox.fixture_repo("demo", &[(README, README_BASE), (CALC, CALC_BASE)]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
@@ -631,6 +651,19 @@ fn gpui_review() {
         json!({}),
     );
 
+    j.step(
+        "Resend relaunches the general session whose launch failed, rather than starting another",
+    );
+    #[cfg(unix)]
+    let relaunched = relaunch(&mut j, &io, &mut shell, &client, &sandbox, &ws, &claude);
+    #[cfg(not(unix))] // windows: no stub agent, so no launch can fail and then succeed
+    let relaunched = true;
+    j.guard(
+        "with no harness to launch (unix), the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
+        relaunched,
+        json!({}),
+    );
+
     shell.quit();
     drop(server);
     j.finish();
@@ -649,8 +682,7 @@ fn resume(
 ) -> bool {
     use hyprlayer_core::{SessionState, Stage};
 
-    // The last delivery brought its session tab forward.
-    shell.chord("ws.review");
+    to_review(shell);
     let (back, _) = shell.wait(SETTLE, |d| painted(d, "diff-add:m:3"));
     let (opened, sent) = comment(shell, "m", 3, "Say what it reviews.");
     io.handle()
@@ -715,6 +747,104 @@ fn resume(
         && copies == 1
         && general == 0
         && resumed.is_some_and(|s| s != "killed")
+        && tab
+}
+
+/// With the harness gone the implement session can't resume and the round's own general session
+/// fails to launch; once it is back, Resend relaunches that session.
+#[cfg(unix)]
+fn relaunch(
+    j: &mut Journey,
+    io: &Io,
+    shell: &mut Shell,
+    client: &RpcClient,
+    sandbox: &Sandbox,
+    ws: &str,
+    claude: &Path,
+) -> bool {
+    use hyprlayer_core::Stage;
+
+    let general = || {
+        io.handle()
+            .block_on(client.list_sessions(ws.to_string()))
+            .expect("list_sessions")
+            .into_iter()
+            .filter(|s| s.stage == Stage::General)
+            .collect::<Vec<_>>()
+    };
+    to_review(shell);
+    // Above round 3's thread, which can push later lines out of view.
+    let (back, _) = shell.wait(SETTLE, |d| painted(d, "diff-add:m:1"));
+    let (opened, sent) = comment(shell, "m", 1, "Say when.");
+    let implement = io
+        .handle()
+        .block_on(client.list_sessions(ws.to_string()))
+        .expect("list_sessions")
+        .into_iter()
+        .find(|s| s.stage == Stage::Implement)
+        .map(|s| s.id)
+        .unwrap_or_default();
+    io.handle()
+        .block_on(client.kill_session(implement.clone()))
+        .expect("kill_session");
+    let (ended, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["sessions"]
+            .as_array()
+            .is_some_and(|s| s.iter().all(|r| r["key"] != json!(implement)))
+    });
+    let parked = claude.with_extension("off");
+    std::fs::rename(claude, &parked).expect("take the harness away");
+    shell.click("review-submit");
+    shell.wait(SETTLE, |d| painted(d, "review-submit-send"));
+    shell.click("review-submit-send");
+    let (stopped, _) = shell.wait(SETTLE, |d| {
+        review(d)["status"] == json!("Not delivered · Resend")
+            && review(d)["delivering"] == json!(false)
+    });
+    let failed = general();
+    std::fs::rename(&parked, claude).expect("bring the harness back");
+    let resent = shell.click("review-resend");
+    let (delivered, dump) = shell.wait(SETTLE, |d| {
+        review(d)["delivering"] == json!(false)
+            && read(io, client, ws)
+                .rounds
+                .last()
+                .is_some_and(|r| r.number == 4 && r.delivered)
+    });
+    let message = read(io, client, ws)
+        .rounds
+        .last()
+        .and_then(|r| r.message.clone())
+        .unwrap_or_default();
+    let after = general();
+    let own = after.first().map(|s| s.id.clone()).unwrap_or_default();
+    let copies = user_turns(sandbox, &own)
+        .iter()
+        .filter(|t| **t == message)
+        .count();
+    let tab = session_tab(&dump, &own);
+    j.note(
+        "relaunch",
+        json!({
+            "steps": [back, opened, sent, ended, stopped, resent, delivered],
+            "failed": failed.iter().map(|s| s.state.as_str()).collect::<Vec<_>>(),
+            "general": after.len(),
+            "copies": copies,
+            "tab": tab,
+        }),
+    );
+    back && opened
+        && sent
+        && ended
+        && stopped
+        && failed.len() == 1
+        && failed[0].state == hyprlayer_core::SessionState::SpawnFailed
+        && resent
+        && delivered
+        && message.contains("Say when.")
+        && after.len() == 1
+        && after[0].id == failed[0].id
+        && copies == 1
         && tab
 }
 
