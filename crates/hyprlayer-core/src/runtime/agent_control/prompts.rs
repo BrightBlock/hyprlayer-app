@@ -1,14 +1,17 @@
 //! A spawner reads and answers its own children's prompts: a composer session's asks through its
 //! driver, a PTY agent's numbered prompt by driving its screen. Never above the spawner's own mode.
 
+use std::time::Duration;
+
 use hyprlayer_models::session::QuestionAnswers;
 use hyprlayer_models::{
     PendingPrompt, PermissionMode, PromptAnswer, PromptOption, PtyAgentState, ScreenAsk,
     ScreenPrompt,
 };
+use tokio::time::Instant;
 
 use super::pty_agents::{asking, PtySnapshot};
-use super::pty_controls::{choose, numbered_prompt};
+use super::pty_controls::{choose, numbered_prompt, NumberedPrompt};
 use super::spawn::author;
 use super::{denied, AgentControlService, AgentIdentity};
 use crate::agent::{AskReply, AskTaken};
@@ -18,6 +21,7 @@ use crate::{SessionEvent, SessionLogEntry};
 
 const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 const QUESTION_TOOL: &str = "AskUserQuestion";
+const PAINT_WAIT: Duration = Duration::from_secs(5);
 
 /// Whether a spawner in `mode` may approve `tool` for its child; denying is always open to it.
 /// Approving ExitPlanMode changes the child's mode, so that stays the user's.
@@ -117,6 +121,18 @@ fn readable(target: &PtySnapshot) -> Result<std::sync::Arc<Screen>> {
         })
 }
 
+/// claude's ask hook fires before it paints the prompt, so a read right after it waits for one.
+async fn painted_prompt(screen: &Screen) -> Option<NumberedPrompt> {
+    let deadline = Instant::now() + PAINT_WAIT;
+    loop {
+        let shown = screen.rows().and_then(|rows| numbered_prompt(&rows));
+        if shown.is_some() || Instant::now() >= deadline {
+            return shown;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 fn screen_ask(target: &PtySnapshot) -> ScreenAsk {
     match (target.agent.state, target.asks.last().map(String::as_str)) {
         (PtyAgentState::AwaitingQuestion, _) | (_, Some(QUESTION_TOOL)) => ScreenAsk::Question,
@@ -163,12 +179,9 @@ impl AgentControlService<'_> {
         if !asking(target.agent.state) {
             return Err(not_found("that agent isn't asking anything"));
         }
-        let shown = screen
-            .rows()
-            .and_then(|rows| numbered_prompt(&rows))
-            .ok_or_else(|| {
-                not_found("that agent's prompt has no numbered options; look with read_terminal")
-            })?;
+        let shown = painted_prompt(&screen).await.ok_or_else(|| {
+            not_found("that agent's prompt has no numbered options; look with read_terminal")
+        })?;
         Ok(ScreenPrompt {
             kind: screen_ask(&target),
             prompt_id: shown.id(),
