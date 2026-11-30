@@ -189,6 +189,7 @@ impl Navigation {
             cx,
         );
         let subscriptions = vec![
+            Self::watch_prompt_chords(cx),
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |this, _, cx| this.drop_gone_item(cx)),
@@ -763,6 +764,7 @@ impl Navigation {
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
             "workshop": self.workshop.as_ref().map(|p| p.read(cx).dump(cx)),
+            "prompts": crate::features::prompts::run::dump(cx),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),

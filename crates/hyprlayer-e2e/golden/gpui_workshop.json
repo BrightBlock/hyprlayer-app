@@ -107,7 +107,46 @@
             {
               "section": "prompts",
               "view": {
-                "kind": "prompts"
+                "kind": "prompts",
+                "loaded": true,
+                "filter": "all",
+                "query": "",
+                "rows": [
+                  "builtin:commit",
+                  "builtin:ship",
+                  "custom:e2e-prompt"
+                ],
+                "selected": "builtin:commit",
+                "scope": null,
+                "editor": {
+                  "name": "Commit",
+                  "body": "/commit\n\nAfter the commit lands, use the AskUserQuestion tool to ask whether to also push the branch and its new commits to the remote, and push only if the user confirms. Never open a pull request from here. That's Ship.",
+                  "chord": "mod+shift+enter",
+                  "pinned": null,
+                  "modified": false,
+                  "overrides": null,
+                  "menu": null,
+                  "recording": null
+                },
+                "preview": {
+                  "target": [
+                    "demo",
+                    "hyprlayer/workshop-$SUFFIX"
+                  ],
+                  "text": "/commit\n\nAfter the commit lands, use the AskUserQuestion tool to ask whether to also push the branch and its new commits to the remote, and push only if the user confirms. Never open a pull request from here. That's Ship.",
+                  "status": "0 files changed · 0 commits ahead of main",
+                  "loading": false
+                },
+                "pending": false,
+                "saving": 0,
+                "error": null,
+                "notice": null,
+                "importing": false,
+                "exporting": false,
+                "share": {
+                  "export": null,
+                  "import": null
+                }
               },
               "scope": false
             },

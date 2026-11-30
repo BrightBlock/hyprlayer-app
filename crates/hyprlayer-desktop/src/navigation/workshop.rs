@@ -1,12 +1,12 @@
 //! The shell's side of the Workshop route and the prompt palette overlay.
 
-use gpui::{AppContext as _, Context, Entity, Window};
+use gpui::{AppContext as _, Context, Entity, Subscription, Window};
 use serde_json::Value;
 
 use super::{Navigation, Overlay, Route};
-use crate::features::prompts::{PaletteEvent, PromptContext, PromptPalette};
+use crate::features::prompts::{BuiltinId, PaletteEvent, PromptContext, PromptPalette};
 use crate::features::workshop::{Section, WorkshopPage};
-use crate::keymap::PromptsPalette;
+use crate::keymap::{PromptsPalette, WsCommit, WsShip};
 use crate::tabs::kinds::TabPlace;
 
 impl Navigation {
@@ -49,6 +49,19 @@ impl Navigation {
         })
     }
 
+    /// The shown workstream and its focused tab: where a prompt runs.
+    pub fn prompt_context(&self, cx: &gpui::App) -> PromptContext {
+        PromptContext {
+            workstream: self.route.item().and_then(|id| self.workstream(id, cx)),
+            tab: self.focused_place(cx),
+        }
+    }
+
+    /// A custom prompt's own chord runs it; keystrokes reach this after every binding had its turn.
+    pub(super) fn watch_prompt_chords(cx: &mut Context<Self>) -> Subscription {
+        cx.observe_keystrokes(|this, event, window, cx| this.on_prompt_chord(event, window, cx))
+    }
+
     pub(super) fn on_prompts(
         &mut self,
         _: &PromptsPalette,
@@ -59,15 +72,30 @@ impl Navigation {
             self.close_overlay(window, cx);
             return;
         }
-        let context = PromptContext {
-            workstream: self.route.item().and_then(|id| self.workstream(id, cx)),
-            tab: self.focused_place(cx),
-        };
+        let context = self.prompt_context(cx);
         let services = self.services.clone();
         let palette = cx.new(|cx| PromptPalette::new(services, context, window, cx));
-        let events = cx.subscribe_in(&palette, window, |this, _, event, window, cx| match event {
-            PaletteEvent::Close => this.close_overlay(window, cx),
-            PaletteEvent::ManagePrompts => this.open_workshop(Section::Prompts, None, cx),
+        let events = cx.subscribe_in(&palette, window, |this, palette, event, window, cx| {
+            let context = palette.read(cx).context.clone();
+            match event {
+                PaletteEvent::Close => this.close_overlay(window, cx),
+                PaletteEvent::ManagePrompts => {
+                    // The palette's field held focus; the shell takes it back before it goes.
+                    this.close_overlay(window, cx);
+                    this.open_workshop(Section::Prompts, None, cx);
+                }
+                PaletteEvent::Run(id) => {
+                    this.close_overlay(window, cx);
+                    this.run_prompt(id, &context, window, cx);
+                }
+                PaletteEvent::Builtin(id) => {
+                    this.close_overlay(window, cx);
+                    match id {
+                        BuiltinId::Commit => window.dispatch_action(Box::new(WsCommit), cx),
+                        BuiltinId::Ship => window.dispatch_action(Box::new(WsShip), cx),
+                    }
+                }
+            }
         });
         self.status_open = false;
         self.sessions_open = false;

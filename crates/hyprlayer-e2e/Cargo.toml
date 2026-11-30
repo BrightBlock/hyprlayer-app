@@ -80,3 +80,11 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_skills"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_prompts"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_prompt_run"
+required-features = ["gpui"]
