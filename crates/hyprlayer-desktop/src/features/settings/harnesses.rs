@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 
 use super::binaries::BinaryCard;
 use super::store::disconnected;
-use super::ui::{self, Click, Pick};
+use super::ui::{self, Click, Pick, Tone};
 use super::{Ctx, HarnessTab, Section, Tab};
 use crate::error::UiError;
 use crate::events::Topic;
@@ -143,8 +143,9 @@ impl Render for Harnesses {
                             el.child(
                                 div()
                                     .px(zpx(4.0))
-                                    .rounded(zpx(3.0))
-                                    .bg(t.accent_soft)
+                                    .py(zpx(2.0))
+                                    .rounded(zpx(4.0))
+                                    .bg(t.accent.opacity(0.15))
                                     .typed(Type::Tag)
                                     .text_color(t.accent)
                                     .child("NEW"),
@@ -162,7 +163,7 @@ impl Render for Harnesses {
         div()
             .flex()
             .flex_col()
-            .gap(zpx(14.0))
+            .gap(zpx(16.0))
             .child(strip)
             .child(body)
     }
@@ -335,21 +336,24 @@ fn primary(
         div()
             .id(ElementId::Name(id))
             .relative()
-            .h(zpx(28.0))
+            .h(zpx(32.0))
             .px(zpx(12.0))
             .flex()
             .flex_none()
             .items_center()
             .rounded(zpx(3.0))
-            .typed(Type::Ui)
+            .border_1()
+            .border_color(t.accent)
+            .bg(t.accent)
+            .typed(Type::Body)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(t.accent_ink)
             .child(label.into())
             .map(|el| {
                 if disabled {
-                    el.border_1().border_color(t.edge).text_color(t.ink_4)
+                    el.opacity(0.5)
                 } else {
-                    el.bg(t.accent)
-                        .text_color(t.accent_ink)
-                        .cursor_pointer()
+                    el.cursor_pointer()
                         .hover(move |s| s.bg(t.accent_hover))
                         .on_click(move |_, window, cx| on(window, cx))
                 }
@@ -379,8 +383,14 @@ fn link(
             .gap(zpx(4.0))
             .typed(Type::Ui)
             .text_color(if disabled { t.ink_4 } else { t.ink_dim })
+            // An external-link glyph trails its label; every other glyph leads.
+            .when_some(key.filter(|k| *k != Key::External), |el, k| {
+                el.child(icon(k, Size::Xs))
+            })
             .child(label.into())
-            .when_some(key, |el, k| el.child(icon(k, Size::Xs)))
+            .when(key == Some(Key::External), |el| {
+                el.child(icon(Key::External, Size::Xs))
+            })
             .when(!disabled, |el| {
                 el.cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
@@ -400,25 +410,68 @@ fn docs(id: impl Into<SharedString>, url: &'static str, cx: &App) -> Stateful<Di
     )
 }
 
-#[derive(Clone, Copy)]
-enum Tone {
-    Ok,
-    Warn,
-    Dim,
+/// The "cx"/"oc"/"ol" header card the Codex, OpenCode and Ollama tabs open with.
+fn intro(
+    mark: &'static str,
+    name: &'static str,
+    about: &'static str,
+    docs_id: impl Into<SharedString>,
+    url: &'static str,
+    cx: &App,
+) -> Div {
+    let t = tokens(cx);
+    ui::card(cx).child(
+        div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(12.0))
+                    .child(
+                        div()
+                            .size(zpx(36.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(zpx(6.0))
+                            .border_1()
+                            .border_color(t.edge)
+                            .bg(t.panel_2)
+                            .typed(Type::Body)
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.ink)
+                            .child(mark),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(ui::card_title(name, cx))
+                            .child(ui::card_desc(about, cx)),
+                    ),
+            )
+            .child(docs(docs_id, url, cx).text_color(t.accent)),
+    )
 }
 
-fn tone_badge(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
-    let t = tokens(cx);
-    let color = match tone {
-        Tone::Ok => t.ok,
-        Tone::Warn => t.warn_ink,
-        Tone::Dim => t.ink_dim,
-    };
-    ui::badge(text, cx).text_color(color)
+/// An in-flight read: a spinner glyph and its dim label.
+fn spinning(text: &'static str, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(zpx(6.0))
+        .typed(Type::Ui)
+        .text_color(tokens(cx).ink_dim)
+        .child(icon(Key::Loading, Size::Xs))
+        .child(text)
 }
 
 fn counted_title(title: &str, count: String, cx: &App) -> Div {
-    ui::card_title(title, cx).flex().gap(zpx(6.0)).child(
+    ui::card_title(title, cx).flex().gap(zpx(8.0)).child(
         div()
             .font_weight(gpui::FontWeight::NORMAL)
             .text_color(tokens(cx).ink_dim)
@@ -502,7 +555,13 @@ fn auth_card(
                     .text_color(t.ink)
                     .child(label),
             )
-            .child(div().typed(Type::Ui).text_color(t.ink_dim).child(sublabel))
+            .child(
+                div()
+                    .mt(zpx(2.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child(sublabel),
+            )
             .on_click(move |_, window, cx| on(window, cx)),
     )
 }
@@ -614,6 +673,7 @@ fn is_free_model(id: &str) -> bool {
 /// Until G5's embedded terminal: the sign-in command to run by hand.
 fn run_in_terminal(cmd: &'static str, cx: &App) -> Div {
     div()
+        .mt(zpx(12.0))
         .flex()
         .items_center()
         .gap(zpx(6.0))
@@ -643,8 +703,8 @@ fn install_badge(status: Option<&BinaryStatus>, cx: &App) -> Div {
             .and_then(|s| s.version.as_deref())
             .map(|v| format!(" v{v}"))
             .unwrap_or_default();
-        tone_badge(format!("Installed{version}"), Tone::Ok, cx)
+        ui::badge(format!("Installed{version}"), Tone::Ok, cx)
     } else {
-        tone_badge("Not installed", Tone::Warn, cx)
+        ui::badge("Not installed", Tone::Warn, cx)
     }
 }

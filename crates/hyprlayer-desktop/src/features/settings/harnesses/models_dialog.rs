@@ -231,7 +231,7 @@ impl Render for Picker {
                 .gap(zpx(8.0))
                 .child(tracked(
                     format!("{id}:custom"),
-                    div().relative().flex_1().child(Input::new(&input)),
+                    div().relative().flex_1().child(ui::input(&input, cx)),
                 ))
                 .child(ui::button(
                     format!("{id}:custom:add"),

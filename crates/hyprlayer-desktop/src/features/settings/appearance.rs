@@ -204,30 +204,44 @@ impl Render for AppearanceTab {
             .gap(zpx(14.0))
             .child(
                 ui::card(cx)
-                    .child(ui::card_title("Appearance", cx))
-                    .child(ui::copy(about, cx))
-                    .child(div().grid().grid_cols(2).gap(zpx(8.0)).children(themes)),
+                    .child(ui::card_title("Appearance", cx).mb(zpx(12.0)))
+                    .child(ui::card_desc(about, cx))
+                    .child(
+                        div()
+                            .mt(zpx(12.0))
+                            .grid()
+                            .grid_cols(3)
+                            .gap(zpx(8.0))
+                            .children(themes),
+                    ),
             )
             .child(
                 ui::card(cx)
-                    .gap(zpx(0.0))
                     .child(ui::card_title("Display", cx))
-                    .child(ui::row(
-                        "Zoom",
-                        Some("Scales everything in the window on this computer."),
-                        zoom,
-                        cx,
-                    ))
-                    .child(ui::row(
-                        "Text size",
-                        Some("Text only; spacing and the terminal keep their size."),
-                        text_size,
-                        cx,
-                    ))
-                    .child(ui::row(
-                        "Terminal font size",
-                        Some("Separate from zoom and text size."),
-                        terminal,
+                    .child(ui::rows(
+                        [
+                            ui::row(
+                                "Zoom",
+                                Some("Scales everything in the window on this computer."),
+                                zoom,
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Text size",
+                                Some("Text only; spacing and the terminal keep their size."),
+                                text_size,
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Terminal font size",
+                                Some("Separate from zoom and text size."),
+                                terminal,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ],
                         cx,
                     )),
             )

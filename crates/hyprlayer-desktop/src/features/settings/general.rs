@@ -3,13 +3,18 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Window,
+    div, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_ui::brand::{mark, Brand};
+use hyprlayer_ui::icon::Size;
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::bundle::HyprlayerCard;
@@ -73,9 +78,7 @@ impl Render for General {
         let harness = default_harness(&s).to_string();
         let harness_picker = {
             let (settings, current) = (settings.clone(), harness.clone());
-            ui::segmented(
-                "settings:general:default-harness",
-                &HARNESSES,
+            harness_picker(
                 &harness,
                 pick(move |v, _, cx| {
                     if loaded && v != current {
@@ -165,33 +168,43 @@ impl Render for General {
             .child(self.hyprlayer.clone())
             .child(
                 ui::card(cx)
-                    .child(ui::card_title("Default harness", cx))
-                    .child(ui::copy(
-                        "The harness new chats and the Commit & Ship actions start on. Set each harness's model on its own tab under Harnesses.",
+                    .child(ui::card_head(
+                        "Default harness",
+                        Some("The harness new chats and the Commit & Ship actions start on. Set each harness's model on its own tab under Harnesses."),
                         cx,
                     ))
-                    .child(div().flex().child(harness_picker)),
+                    .child(harness_picker),
             )
             .child(
                 ui::card(cx)
-                    .gap(zpx(0.0))
-                    .child(ui::card_title("Tab titles", cx))
-                    .child(ui::copy(
-                        "Names each agent tab from its first prompt. Manual renames stick.",
+                    .child(ui::card_head(
+                        "Tab titles",
+                        Some("Names each agent tab from its first prompt. Manual renames stick."),
                         cx,
                     ))
-                    .child(ui::row(
-                        "Auto-generate tab titles",
-                        Some("Off keeps the default “Agent N” name."),
-                        titles_switch,
-                        cx,
-                    ))
-                    .child(ui::row("Title model", Some(title_copy), title_model, cx)),
+                    .child(ui::divided(
+                        [
+                            ui::row(
+                                "Auto-generate tab titles",
+                                Some("Off keeps the default “Agent N” name."),
+                                titles_switch,
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Title model",
+                                Some(title_copy),
+                                title_model.w(zpx(190.0)),
+                                cx,
+                            )
+                            .into_any_element(),
+                        ],
+                        tokens(cx).edge_2,
+                    )),
             )
             .child(
                 ui::card(cx)
-                    .gap(zpx(0.0))
-                    .child(ui::card_title("Recaps", cx))
+                    .child(ui::card_head("Recaps", None, cx))
                     .child(ui::row(
                         "Recap turns that finish while you're away",
                         Some("Uses the title model."),
@@ -202,12 +215,59 @@ impl Render for General {
             // G11h: the Browser card.
             .child(
                 ui::card(cx)
-                    .gap(zpx(0.0))
-                    .child(ui::card_title("Quitting", cx))
+                    .child(ui::card_head("Quitting", None, cx))
                     .child(ui::row("Confirm before quitting", Some(quit_copy), quit, cx)),
             )
         // G11f: the Setup wizard card's "Re-run setup".
     }
+}
+
+/// `HarnessPicker`'s radio row: four bordered tiles, each `settings:general:default-harness:<key>`.
+fn harness_picker(value: &str, on: ui::Pick, cx: &App) -> impl IntoElement {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .gap(zpx(8.0))
+        .children(HARNESSES.iter().map(|(key, label)| {
+            let selected = *key == value;
+            let (on, key) = (on.clone(), key.to_string());
+            let id: SharedString = format!("settings:general:default-harness:{key}").into();
+            tracked(
+                id.clone(),
+                div()
+                    .id(ElementId::Name(id))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(zpx(38.0))
+                    .px(zpx(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(zpx(8.0))
+                    .rounded(zpx(3.0))
+                    .bg(t.panel)
+                    .typed(Type::Body)
+                    .cursor_pointer()
+                    .map(|el| {
+                        if selected {
+                            // `border-ink` plus `ring-1 ring-inset ring-ink`.
+                            el.border_2()
+                                .border_color(t.ink)
+                                .text_color(t.ink)
+                                .font_weight(gpui::FontWeight::BOLD)
+                        } else {
+                            el.border_1()
+                                .border_color(t.edge)
+                                .text_color(t.ink_2)
+                                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                        }
+                    })
+                    .child(mark(Brand::of_harness(&key), Size::Md))
+                    .child(div().truncate().child(*label))
+                    .on_click(move |_, window, cx| on(&key, window, cx)),
+            )
+        }))
 }
 
 impl Tab for General {

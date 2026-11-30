@@ -343,7 +343,7 @@ impl ProviderPicker {
             .child(ui::copy(format!("API key{env}"), cx))
             .child(tracked(
                 format!("{ID}:key"),
-                div().relative().child(Input::new(&self.key)),
+                div().relative().child(ui::input(&self.key, cx)),
             ))
             .child(ui::copy(
                 "Saved to OpenCode's auth.json (0600), and handed to Hyprlayer's OpenCode server.",

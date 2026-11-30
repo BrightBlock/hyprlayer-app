@@ -203,25 +203,23 @@ impl Render for Goals {
             cx,
         );
         let rows = self.fields.iter().map(|(limit, field)| {
-            let width = if matches!(limit, Limit::Tokens) {
-                140.0
-            } else {
-                96.0
-            };
-            let detail = matches!(limit, Limit::Tokens).then_some("Uncached input plus output");
+            let wide = matches!(limit, Limit::Tokens);
+            let detail = wide.then_some("Uncached input plus output");
             ui::row(
                 limit.title(),
                 detail,
-                ui::field(format!("settings:goals:{}", limit.id()), field, width),
+                ui::number(format!("settings:goals:{}", limit.id()), field, wide, cx),
                 cx,
             )
+            .into_any_element()
         });
+        let evaluator = ui::row("Evaluator model", None, evaluator.w(zpx(190.0)), cx);
         ui::card(cx)
-            .gap(zpx(0.0))
-            .child(ui::card_title("Goals", cx))
-            .when_some(error, |el, e| el.child(ui::note(e.message, true, cx)))
-            .child(div().flex().flex_col().children(rows))
-            .child(ui::row("Evaluator model", None, evaluator, cx))
+            .child(ui::card_title("Goals", cx).mb(zpx(12.0)))
+            .when_some(error, |el, e| {
+                el.child(div().mb(zpx(12.0)).child(ui::note(e.message, true, cx)))
+            })
+            .child(ui::rows(rows.chain([evaluator.into_any_element()]), cx))
     }
 }
 

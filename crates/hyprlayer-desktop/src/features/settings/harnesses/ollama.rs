@@ -7,7 +7,7 @@ use gpui::{
     div, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::providers::OllamaStatus;
 use hyprlayer_core::settings::DEFAULT_OLLAMA_ENDPOINT;
@@ -23,8 +23,8 @@ use super::super::store;
 use super::super::ui::{self, Choice};
 use super::super::Ctx;
 use super::{
-    binary, counted_title, docs, error_note, installed, link, on, on_pick, patch, primary,
-    providers, query, query_dump, refresh_settings, tone_badge, Op, Tone,
+    binary, counted_title, error_note, installed, intro, link, on, on_pick, patch, primary,
+    providers, query, query_dump, refresh_settings, Op,
 };
 use crate::query::Query;
 
@@ -196,27 +196,32 @@ impl OllamaTab {
         let status = q.last().cloned();
         let reachable = status.as_ref().is_some_and(|s| s.reachable);
         let badge = if fetching {
-            tone_badge("Checking…", Tone::Dim, cx)
+            ui::badge("Checking…", ui::Tone::Dim, cx)
         } else if let Some(s) = status.filter(|s| s.reachable) {
-            tone_badge(
+            ui::badge(
                 format!("Connected · {} models", s.models.len()),
-                Tone::Ok,
+                ui::Tone::Ok,
                 cx,
             )
         } else {
-            tone_badge("Not reachable", Tone::Warn, cx)
+            ui::badge("Not reachable", ui::Tone::Warn, cx)
         };
         let local = installed(binary(&self.ctx, BinaryKind::Ollama, cx).as_ref());
         ui::card(cx)
-            .child(ui::card_title("Server", cx))
-            .child(ui::copy("Server URL", cx))
+            .child(ui::card_title("Server", cx).mb(zpx(12.0)))
+            .child(
+                ui::copy("Server URL", cx)
+                    .mb(zpx(4.0))
+                    .font_weight(gpui::FontWeight::MEDIUM),
+            )
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap(zpx(8.0))
                     .child(tracked(
                         format!("{ID}:url"),
-                        div().relative().flex_1().child(Input::new(&self.url)),
+                        div().relative().flex_1().child(ui::input(&self.url, cx)),
                     ))
                     .child(primary(
                         format!("{ID}:url:save"),
@@ -226,18 +231,22 @@ impl OllamaTab {
                         cx,
                     )),
             )
-            .child(ui::copy(
-                format!("Default {DEFAULT_OLLAMA_ENDPOINT}. Point at any reachable host (e.g. http://nexus:11434)."),
-                cx,
-            ))
+            .child(
+                ui::copy(
+                    format!("Default {DEFAULT_OLLAMA_ENDPOINT}. Point at any reachable host (e.g. http://nexus:11434)."),
+                    cx,
+                )
+                .mt(zpx(4.0)),
+            )
             .child(
                 div()
+                    .mt(zpx(12.0))
                     .flex()
                     .items_center()
                     .gap(zpx(12.0))
                     .child(badge)
                     .when(local, |el| {
-                        el.child(tone_badge("Ollama CLI detected locally", Tone::Dim, cx))
+                        el.child(ui::badge("Ollama CLI detected locally", ui::Tone::Dim, cx))
                     })
                     .child(div().flex_1())
                     .child(link(
@@ -250,10 +259,13 @@ impl OllamaTab {
                     )),
             )
             .when(!reachable && !fetching, |el| {
-                el.child(ui::copy(
-                    "Can't reach Ollama. Make sure it's running (ollama serve).",
-                    cx,
-                ))
+                el.child(
+                    ui::copy(
+                        "Can't reach Ollama. Make sure it's running (ollama serve).",
+                        cx,
+                    )
+                    .mt(zpx(8.0)),
+                )
             })
             .children(error_note(q.error(), cx))
     }
@@ -269,11 +281,9 @@ impl OllamaTab {
             .last()
             .map(|s| s.models.clone())
             .unwrap_or_default();
-        let card = ui::card(cx).child(counted_title(
-            "Models",
-            format!("{} selected", selected.len()),
-            cx,
-        ));
+        let card = ui::card(cx).child(
+            counted_title("Models", format!("{} selected", selected.len()), cx).mb(zpx(12.0)),
+        );
         if installed_models.is_empty() {
             return card.child(ui::copy(
                 "No models installed on this server. Pull one first, e.g. ollama pull qwen2.5-coder, then Refresh.",
@@ -333,33 +343,41 @@ impl OllamaTab {
         };
         let default = ollama.default_model.clone();
         let ctx = self.ctx.clone();
-        card.child(div().flex().flex_col().gap(zpx(6.0)).children(rows))
-            .when(!selected.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .pt(zpx(6.0))
-                        .child(ui::row(
-                            "Default model",
-                            None,
-                            ui::select(
-                                format!("{ID}:default-model"),
-                                ollama.default_model.as_deref().unwrap_or(""),
-                                choices(),
-                                self.set_default.busy,
-                                &self.ctx.menus,
-                                on_pick(&this, move |t, v, _, cx| {
-                                    let v = (!v.is_empty()).then(|| v.to_string());
-                                    if v != default {
-                                        t.set_default_model(v, cx);
-                                    }
-                                }),
-                                cx,
-                            ),
+        card.child(
+            ui::card_desc("Choose which installed models appear in the composer.", cx)
+                .mb(zpx(12.0)),
+        )
+        .child(div().flex().flex_col().gap(zpx(6.0)).children(rows))
+        .when(!selected.is_empty(), |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .mt(zpx(16.0))
+                    .border_t_1()
+                    .border_color(t.edge.opacity(0.5))
+                    .child(ui::row(
+                        "Default model",
+                        None,
+                        ui::select(
+                            format!("{ID}:default-model"),
+                            ollama.default_model.as_deref().unwrap_or(""),
+                            choices(),
+                            self.set_default.busy,
+                            &self.ctx.menus,
+                            on_pick(&this, move |t, v, _, cx| {
+                                let v = (!v.is_empty()).then(|| v.to_string());
+                                if v != default {
+                                    t.set_default_model(v, cx);
+                                }
+                            }),
                             cx,
-                        ))
-                        .child(ui::row(
+                        )
+                        .w(zpx(224.0)),
+                        cx,
+                    ))
+                    .child(
+                        ui::row(
                             "Commit & Ship model",
                             None,
                             ui::select(
@@ -373,11 +391,15 @@ impl OllamaTab {
                                     patch(&ctx, cx, move |p| p.ollama.commit_model = v.clone());
                                 }),
                                 cx,
-                            ),
+                            )
+                            .w(zpx(224.0)),
                             cx,
-                        )),
-                )
-            })
+                        )
+                        .border_t_1()
+                        .border_color(t.edge.opacity(0.5)),
+                    ),
+            )
+        })
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -416,33 +438,34 @@ impl Render for OllamaTab {
         div()
             .flex()
             .flex_col()
-            .gap(zpx(14.0))
+            .gap(zpx(16.0))
             .children(error_note(self.ctx.settings.read(cx).error.as_ref(), cx))
             .children(error_note(self.set_endpoint.error.as_ref(), cx))
             .children(error_note(self.models.error.as_ref(), cx))
             .children(error_note(self.set_default.error.as_ref(), cx))
-            .child(
-                ui::card(cx).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(ui::card_title("Ollama", cx))
-                        .child(docs(format!("{ID}:docs"), DOCS_URL, cx)),
-                ),
-            )
+            .child(intro(
+                "ol",
+                "Ollama",
+                "Run local or self-hosted models through the OpenCode harness",
+                format!("{ID}:docs"),
+                DOCS_URL,
+                cx,
+            ))
             .when(!opencode, |el| {
                 el.child(
                     ui::card(cx)
                         .child(
                             div()
                                 .flex()
-                                .child(tone_badge("OpenCode required", Tone::Warn, cx)),
+                                .child(ui::badge("OpenCode required", ui::Tone::Warn, cx)),
                         )
-                        .child(ui::copy(
-                            "Ollama models require OpenCode. Install it from the OpenCode tab.",
-                            cx,
-                        )),
+                        .child(
+                            ui::copy(
+                                "Ollama models require OpenCode. Install it from the OpenCode tab.",
+                                cx,
+                            )
+                            .mt(zpx(8.0)),
+                        ),
                 )
             })
             .child(self.server_card(cx))
@@ -450,11 +473,14 @@ impl Render for OllamaTab {
             .when(local, |el| {
                 el.child(
                     ui::card(cx)
-                        .child(ui::card_title("Local install (optional)", cx))
-                        .child(ui::copy(
-                            "Only needed for local Ollama installs. Remote setups can ignore this.",
-                            cx,
-                        ))
+                        .child(ui::card_title("Local install (optional)", cx).mb(zpx(12.0)))
+                        .child(
+                            ui::card_desc(
+                                "Only needed for local Ollama installs. Remote setups can ignore this.",
+                                cx,
+                            )
+                            .mb(zpx(8.0)),
+                        )
                         .child(self.binary.clone()),
                 )
             })

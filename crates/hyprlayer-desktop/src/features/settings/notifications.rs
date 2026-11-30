@@ -49,22 +49,31 @@ impl Render for Notifications {
         let error = store.error.as_ref().map(|e| e.message.clone());
         div().child(
             ui::card(cx)
-                .gap(zpx(0.0))
-                .child(ui::card_title("Notifications", cx))
-                .child(ui::copy("Native OS toasts.", cx))
-                .children(error.map(|e| div().pt(zpx(8.0)).child(ui::note(e, true, cx))))
-                .child(ui::row(
-                    "Notify when an agent needs you",
-                    Some("Show a toast when a session pauses for permission or a question."),
-                    self.toggle("enabled", s.notifications.enabled, cx),
-                    cx,
-                ))
-                .child(ui::row(
-                    "Play sound",
-                    None,
-                    self.toggle("sound", s.notifications.sound, cx),
-                    cx,
-                )),
+                .child(ui::card_title("Notifications", cx).mb(zpx(12.0)))
+                .child(ui::card_desc("Native OS toasts.", cx))
+                .children(error.map(|e| div().mt(zpx(12.0)).child(ui::note(e, true, cx))))
+                .child(
+                    ui::rows(
+                        [
+                            ui::row(
+                                "Notify when an agent needs you",
+                                Some("Show a toast when a session pauses for permission or a question."),
+                                self.toggle("enabled", s.notifications.enabled, cx),
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Play sound",
+                                None,
+                                self.toggle("sound", s.notifications.sound, cx),
+                                cx,
+                            )
+                            .into_any_element(),
+                        ],
+                        cx,
+                    )
+                    .mt(zpx(12.0)),
+                ),
             // G11h: "Send test" needs the profile identifier `notify::send` takes, which Ctx lacks.
         )
     }

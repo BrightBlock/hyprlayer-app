@@ -9,7 +9,7 @@ use gpui::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::WindowExt as _;
 use hyprlayer_core::settings::{Engine, MultiplexerSettings, DEFAULT_ENGINE_ID};
 use hyprlayer_ui::button::{button, Variant};
@@ -158,7 +158,7 @@ impl Advanced {
                     .flex_col()
                     .gap(zpx(4.0))
                     .child(div().typed(Type::Label).text_color(t.ink_dim).child(name))
-                    .child(tracked(id, div().relative().child(Input::new(input))))
+                    .child(tracked(id, div().relative().child(ui::input(input, cx))))
             };
             let this = this.clone();
             sized(dialog, Size::Md, window)
@@ -368,6 +368,20 @@ impl Render for Advanced {
             .flex()
             .items_center()
             .gap(zpx(12.0))
+            .p(zpx(16.0))
+            .child(
+                div()
+                    .size(zpx(36.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(zpx(8.0))
+                    .bg(t.accent.opacity(0.15))
+                    .text_color(t.accent)
+                    // Lucide's layout-grid isn't embedded.
+                    .child(icon(Key::Home, IconSize::Md)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -381,17 +395,34 @@ impl Render for Advanced {
                             .items_center()
                             .gap(zpx(8.0))
                             .child(ui::card_title("Multiplexer mode", cx))
-                            .child(ui::badge("ADVANCED", cx)),
+                            .child(
+                                div()
+                                    .px(zpx(6.0))
+                                    .py(zpx(2.0))
+                                    .rounded(zpx(4.0))
+                                    .border_1()
+                                    .border_color(t.accent.opacity(0.3))
+                                    .typed(Type::Tag)
+                                    .text_color(t.accent)
+                                    .child("ADVANCED"),
+                            ),
                     )
-                    .child(ui::copy(
+                    .child(ui::card_desc(
                         "Run agents as native CLIs in their own persistent PTYs. With this on, a new agent tab launches a CLI instead of the native chat. The + on the agent tab strip lets you choose which.",
                         cx,
-                    )),
+                    )
+                    .max_w(zpx(576.0))),
             )
             .child(self.switch("multiplexer", m.enabled, |m, v| m.enabled = v, cx));
 
-        let mut mux = ui::card(cx)
+        let mut mux = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(zpx(8.0))
+            .border_1()
             .border_color(t.accent.opacity(0.4))
+            .bg(t.accent.opacity(0.05))
             .child(header);
         if m.enabled {
             let this = self.this.clone();
@@ -424,7 +455,7 @@ impl Render for Advanced {
                 .items_start()
                 .justify_between()
                 .gap(zpx(16.0))
-                .py(zpx(8.0))
+                .py(zpx(14.0))
                 .child(
                     div()
                         .flex()
@@ -440,7 +471,7 @@ impl Render for Advanced {
                 )
                 .child(
                     div()
-                        .max_w(zpx(400.0))
+                        .max_w(gpui::relative(0.6))
                         .flex()
                         .flex_wrap()
                         .justify_end()
@@ -495,37 +526,43 @@ impl Render for Advanced {
             );
             mux = mux.child(
                 div()
-                    .flex()
-                    .flex_col()
+                    .px(zpx(16.0))
                     .border_t_1()
                     .border_color(t.accent.opacity(0.2))
-                    .pt(zpx(4.0))
-                    .child(engines)
-                    .child(ui::row(
-                        "Default engine",
-                        Some(if mac {
-                            "What a new agent tab launches with (⌘T)."
-                        } else {
-                            "What a new agent tab launches with (Ctrl+T)."
-                        }),
-                        default_engine,
-                        cx,
-                    ))
-                    .child(ui::row(
-                        "Commit, Ship and other app actions open in",
-                        None,
-                        actions,
-                        cx,
-                    ))
-                    .child(ui::row(
-                        "Notify when an agent is blocked",
-                        Some("Badge the tab + system notification when a CLI needs your input."),
-                        self.switch(
-                            "notify-on-blocked",
-                            m.notify_on_blocked,
-                            |m, v| m.notify_on_blocked = v,
-                            cx,
-                        ),
+                    .child(ui::rows(
+                        [
+                            engines.into_any_element(),
+                            ui::row(
+                                "Default engine",
+                                Some(if mac {
+                                    "What a new agent tab launches with (⌘T)."
+                                } else {
+                                    "What a new agent tab launches with (Ctrl+T)."
+                                }),
+                                default_engine.min_w(zpx(176.0)),
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Commit, Ship and other app actions open in",
+                                None,
+                                actions.min_w(zpx(176.0)),
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Notify when an agent is blocked",
+                                Some("Badge the tab + system notification when a CLI needs your input."),
+                                self.switch(
+                                    "notify-on-blocked",
+                                    m.notify_on_blocked,
+                                    |m, v| m.notify_on_blocked = v,
+                                    cx,
+                                ),
+                                cx,
+                            )
+                            .into_any_element(),
+                        ],
                         cx,
                     )),
             );
@@ -540,35 +577,40 @@ impl Render for Advanced {
             .children(error.map(|e| ui::note(e, true, cx)))
             .child(mux)
             .child(
-                ui::card(cx)
-                    .gap(zpx(0.0))
-                    .child(ui::row(
-                        "Persist agents across restarts",
-                        None,
-                        self.switch(
-                            "persist-across-restarts",
-                            m.persist_across_restarts,
-                            |m, v| m.persist_across_restarts = v,
+                ui::card(cx).child(ui::rows(
+                    [
+                        ui::row(
+                            "Persist agents across restarts",
+                            None,
+                            self.switch(
+                                "persist-across-restarts",
+                                m.persist_across_restarts,
+                                |m, v| m.persist_across_restarts = v,
+                                cx,
+                            ),
                             cx,
-                        ),
-                        cx,
-                    ))
-                    .child(ui::row(
-                        "Developer tools",
-                        Some("Web inspector, PTY byte log, IPC trace."),
-                        ui::switch(
-                            "settings:advanced:dev-tools",
-                            dev_tools,
-                            false,
-                            click(move |_, cx| {
-                                settings_entity.update(cx, |s, cx| {
-                                    s.save(move |a| a.dev_tools = !dev_tools, cx)
-                                })
-                            }),
+                        )
+                        .into_any_element(),
+                        ui::row(
+                            "Developer tools",
+                            Some("Web inspector, PTY byte log, IPC trace."),
+                            ui::switch(
+                                "settings:advanced:dev-tools",
+                                dev_tools,
+                                false,
+                                click(move |_, cx| {
+                                    settings_entity.update(cx, |s, cx| {
+                                        s.save(move |a| a.dev_tools = !dev_tools, cx)
+                                    })
+                                }),
+                                cx,
+                            ),
                             cx,
-                        ),
-                        cx,
-                    )),
+                        )
+                        .into_any_element(),
+                    ],
+                    cx,
+                )),
                 // G11h: "Reveal logs" and "Copy diagnostics".
             )
     }

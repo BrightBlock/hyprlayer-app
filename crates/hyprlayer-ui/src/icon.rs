@@ -62,6 +62,7 @@ pub enum Key {
     Sliders,
     Hidden,
     Visible,
+    Stepper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +148,7 @@ impl Key {
             Self::Sliders => IconName::Settings2,
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
+            Self::Stepper => IconName::ChevronsUpDown,
         };
         Icon::new(name)
     }

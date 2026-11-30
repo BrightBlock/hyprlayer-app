@@ -28,8 +28,8 @@ use super::providers_dialog::{self, ProviderPicker};
 use super::sign_in::{self, Settles, SignIn};
 use super::{
     binary, binary_card, counted_title, disclosure, docs, error_note, install_badge, installed,
-    is_free_model, item_row, link, loading, on, on_pick, patch, primary, providers, query,
-    query_dump, refresh_settings, tone_badge, Op, Tone,
+    intro, is_free_model, item_row, link, loading, on, on_pick, patch, primary, providers, query,
+    query_dump, refresh_settings, Op,
 };
 use crate::query::Query;
 
@@ -395,13 +395,13 @@ impl OpenCodeTab {
             let remedy = e.remedy.clone().filter(|_| supported);
             let can_sign_in = remedy.is_some() && !self.methods_for(&e.provider, cx).is_empty();
             let badge = if !supported {
-                tone_badge("unsupported", Tone::Warn, cx)
+                ui::badge("unsupported", ui::Tone::Warn, cx)
             } else if remedy.is_some() {
-                tone_badge("not usable", Tone::Warn, cx)
+                ui::badge("not usable", ui::Tone::Warn, cx)
             } else if e.kind == "signIn" {
-                tone_badge("signed in", Tone::Dim, cx)
+                ui::badge("signed in", ui::Tone::Dim, cx)
             } else {
-                tone_badge("key set", Tone::Dim, cx)
+                ui::badge("key set", ui::Tone::Dim, cx)
             };
             let removing = self.removing.as_deref() == Some(e.provider.as_str());
             let (sign_in, remove) = (e.provider.clone(), e.provider.clone());
@@ -461,6 +461,7 @@ impl OpenCodeTab {
                 )
         });
         ui::card(cx)
+            .gap(zpx(12.0))
             .child(
                 div()
                     .flex()
@@ -471,8 +472,9 @@ impl OpenCodeTab {
                         format!("{} configured", configured.len()),
                         cx,
                     ))
-                    .child(ui::button(
+                    .child(ui::icon_label_button(
                         format!("{ID}:providers:add"),
+                        Some(Key::Add),
                         "Add provider",
                         false,
                         on(&this, |t, window, cx| t.open_providers(window, cx)),
@@ -502,14 +504,15 @@ impl OpenCodeTab {
                 format!("{} selected", selected.len()),
                 cx,
             ))
-            .child(ui::button(
+            .child(ui::icon_label_button(
                 format!("{ID}:models:add"),
+                Some(Key::Add),
                 "Add models",
                 loading(self.catalog.read(cx)),
                 on(&this, |t, window, cx| t.open_picker(window, cx)),
                 cx,
             ));
-        let card = ui::card(cx).child(header);
+        let card = ui::card(cx).gap(zpx(12.0)).child(header);
         if selected.is_empty() {
             return card.child(ui::copy(
                 "No models selected yet. Add the models you want available in the composer.",
@@ -588,6 +591,7 @@ impl OpenCodeTab {
         let open = self.advanced.unwrap_or(!installed);
         let status = binary(&self.ctx, BinaryKind::OpenCode, cx);
         ui::card(cx)
+            .gap(zpx(12.0))
             .child(disclosure(
                 format!("{ID}:advanced"),
                 if installed {
@@ -702,20 +706,18 @@ impl Render for OpenCodeTab {
         div()
             .flex()
             .flex_col()
-            .gap(zpx(14.0))
+            .gap(zpx(16.0))
             .children(error_note(self.ctx.settings.read(cx).error.as_ref(), cx))
             .children(error_note(self.set_default.error.as_ref(), cx))
             .children(error_note(self.auth.read(cx).error(), cx))
-            .child(
-                ui::card(cx).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(ui::card_title("OpenCode", cx))
-                        .child(docs(format!("{ID}:docs"), DOCS_URL, cx)),
-                ),
-            )
+            .child(intro(
+                "oc",
+                "OpenCode",
+                "The open source AI coding agent",
+                format!("{ID}:docs"),
+                DOCS_URL,
+                cx,
+            ))
             .when(!installed, |el| el.child(self.advanced_card(false, cx)))
             .child(self.providers_card(cx))
             .child(self.models_card(cx))

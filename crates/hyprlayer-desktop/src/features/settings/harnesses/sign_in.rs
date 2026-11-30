@@ -9,7 +9,7 @@ use gpui::{
     div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Task, WeakEntity, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{
@@ -349,7 +349,7 @@ impl Render for SignIn {
                                 .gap(zpx(8.0))
                                 .child(tracked(
                                     format!("{ID}:code"),
-                                    div().relative().flex_1().child(Input::new(&self.code)),
+                                    div().relative().flex_1().child(ui::input(&self.code, cx)),
                                 ))
                                 .child(primary(
                                     format!("{ID}:finish"),

@@ -213,7 +213,11 @@ impl Keyboard {
                         })
                         .child(tracked(
                             key("save"),
+                            // Tauri's primary `Button` is the ghost box, filled.
                             button(key("save"), "Save", Variant::Primary, cx)
+                                .h(zpx(32.0))
+                                .typed(Type::Body)
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(candidate.is_none(), |b| b.opacity(0.5).cursor_default())
                                 .when(candidate.is_some(), |b| {
                                     b.on_click(move |_, _, cx| {
@@ -303,7 +307,7 @@ impl Keyboard {
             .items_start()
             .justify_between()
             .gap(zpx(16.0))
-            .py(zpx(10.0))
+            .py(zpx(12.0))
             .child(
                 div()
                     .min_w_0()
@@ -362,22 +366,22 @@ impl Render for Keyboard {
             .track_focus(&self.focus)
             .flex()
             .flex_col()
-            .gap(zpx(14.0))
-            .child(ui::copy(
+            .gap(zpx(16.0))
+            .child(ui::card_desc(
                 "Customize keyboard shortcuts. Shortcuts only fire in the context shown beside each command, and never while you're typing in the composer or an editor. Reset restores the default; Unbind clears the shortcut.",
                 cx,
             ))
             .children(error.map(|e| ui::note(e, true, cx)))
             .children(CATEGORIES.iter().map(|(category, title)| {
                 ui::card(cx)
-                    .gap(zpx(0.0))
-                    .child(ui::card_title(*title, cx))
-                    .children(
+                    .child(ui::card_title(*title, cx).mb(zpx(12.0)))
+                    .child(ui::rows(
                         COMMANDS
                             .iter()
                             .filter(|c| c.category == *category)
-                            .map(|c| self.render_row(c, &overrides, cx)),
-                    )
+                            .map(|c| self.render_row(c, &overrides, cx).into_any_element()),
+                        cx,
+                    ))
             }))
     }
 }

@@ -228,9 +228,10 @@ fn text(s: impl Into<gpui::SharedString>, color: Hsla) -> Div {
     div().typed(Type::Body).text_color(color).child(s.into())
 }
 
-/// `CardRow`.
+/// `CardRow`; `center` is its `align="center"`.
 fn card_row(
     label: &'static str,
+    center: bool,
     body: impl IntoElement,
     actions: impl IntoElement,
     span: Vec<AnyElement>,
@@ -248,13 +249,19 @@ fn card_row(
         .child(
             div()
                 .flex()
-                .items_start()
+                .map(|el| {
+                    if center {
+                        el.items_center()
+                    } else {
+                        el.items_start()
+                    }
+                })
                 .gap(zpx(16.0))
                 .child(
                     div()
                         .w(zpx(104.0))
                         .flex_none()
-                        .pt(zpx(2.0))
+                        .when(!center, |el| el.pt(zpx(2.0)))
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .child(label),
@@ -616,7 +623,7 @@ impl HyprlayerCard {
                             .child(version.unwrap_or_else(|| "—".into())),
                     )
                     .when_some(latest, |el, l| {
-                        el.child(ui::badge(format!("{l} available"), cx).text_color(t.warn_ink))
+                        el.child(ui::badge(format!("{l} available"), ui::Tone::Warn, cx))
                     }),
             )
             .child(
@@ -626,19 +633,27 @@ impl HyprlayerCard {
                     .truncate()
                     .child(path),
             );
-        let update = ui::button(
+        let (key, tint) = match &self.cli {
+            _ if running => (Key::Loading, None),
+            Some(Ok(r)) if r.ok => (Key::Check, Some(t.ok)),
+            Some(_) => (Key::Warning, Some(t.bad)),
+            // Lucide's download isn't embedded; its arrow is.
+            None => (Key::Pull, None),
+        };
+        let update = ui::icon_button(
             "settings:general:cli-update",
-            if running { "Updating…" } else { "Update" },
+            key,
             self.running.is_some(),
             Self::act(Self::update_cli, cx),
             cx,
-        );
+        )
+        .when_some(tint, |el, c| el.text_color(c));
         let span = if running {
             Vec::new()
         } else {
             self.cli_outcome(check.hint.as_deref(), cx)
         };
-        card_row("CLI", body, update, span, cx)
+        card_row("CLI", false, body, update, span, cx)
     }
 
     fn cli_outcome(&self, hint: Option<&str>, cx: &App) -> Vec<AnyElement> {
@@ -740,25 +755,28 @@ impl HyprlayerCard {
             _ => None,
         };
         let running = self.running == Some(Op::Repair);
+        let (key, tint) = match &self.repair {
+            _ if running => (Key::Loading, None),
+            Some(Ok(r)) if r.ok => (Key::Check, Some(t.ok)),
+            Some(_) => (Key::Warning, Some(t.bad)),
+            // Nor is its wrench.
+            None => (Key::Sliders, None),
+        };
         let actions = div()
             .flex()
             .items_center()
             .gap(zpx(6.0))
-            .when(repaired.as_ref().is_some_and(|r| r.is_empty()), |el| {
-                el.child(div().text_color(t.ok).child(icon(Key::Check, Size::Sm)))
-            })
             .when(!loading, |el| {
-                el.child(ui::button(
-                    "settings:general:repair",
-                    if running {
-                        "Repairing…"
-                    } else {
-                        "Repair / reinstall"
-                    },
-                    self.running.is_some(),
-                    Self::act(Self::repair, cx),
-                    cx,
-                ))
+                el.child(
+                    ui::icon_button(
+                        "settings:general:repair",
+                        key,
+                        self.running.is_some(),
+                        Self::act(Self::repair, cx),
+                        cx,
+                    )
+                    .when_some(tint, |el, c| el.text_color(c)),
+                )
             });
 
         let mut span = Vec::new();
@@ -807,7 +825,7 @@ impl HyprlayerCard {
             ),
             _ => {}
         }
-        card_row("Agent targets", body, actions, span, cx)
+        card_row("Agent targets", false, body, actions, span, cx)
     }
 
     fn bundle_row(&self, status: &AiStatus, v: BundleView, cx: &mut Context<Self>) -> Div {
@@ -831,20 +849,27 @@ impl HyprlayerCard {
             .gap(zpx(8.0))
             .map(|el| match v.layout {
                 Some(Layout::Managed) => el
-                    .child(ui::select(
-                        VERSION_ID,
-                        &trigger,
-                        v.choices.clone(),
-                        busy,
-                        &self.ctx.menus,
-                        picker,
-                        cx,
-                    ))
+                    .child(
+                        ui::select_as(
+                            VERSION_ID,
+                            &trigger,
+                            trigger.clone(),
+                            v.choices.clone(),
+                            busy,
+                            &self.ctx.menus,
+                            picker,
+                            cx,
+                        )
+                        // `w-auto px-1.5 py-0.5 text-ui`.
+                        .h(zpx(21.0))
+                        .px(zpx(6.0))
+                        .typed(Type::Ui),
+                    )
                     .map(|el| match &v.behind {
                         Some(b) => {
-                            el.child(ui::badge(format!("{b} available"), cx).text_color(t.warn_ink))
+                            el.child(ui::badge(format!("{b} available"), ui::Tone::Warn, cx))
                         }
-                        None if !v.pending => el.child(ui::badge("Latest", cx).text_color(t.ok)),
+                        None if !v.pending => el.child(ui::badge("Latest", ui::Tone::Ok, cx)),
                         None => el,
                     })
                     .when_some(v.drift.clone(), |el, b| {
@@ -855,12 +880,8 @@ impl HyprlayerCard {
                                 .child(format!("this CLI ships {b}")),
                         )
                     }),
-                Some(Layout::Legacy) => {
-                    el.child(ui::badge("Legacy layout", cx).text_color(t.bad_ink))
-                }
-                Some(Layout::Unpaired) => {
-                    el.child(ui::badge("Unpaired", cx).text_color(t.warn_ink))
-                }
+                Some(Layout::Legacy) => el.child(ui::badge("Legacy layout", ui::Tone::Bad, cx)),
+                Some(Layout::Unpaired) => el.child(ui::badge("Unpaired", ui::Tone::Warn, cx)),
                 None => el,
             });
         let meta = [
@@ -963,7 +984,7 @@ impl HyprlayerCard {
                 });
             }
         }
-        card_row("Agent bundle", body, actions, span, cx)
+        card_row("Agent bundle", true, body, actions, span, cx).pb(zpx(16.0))
     }
 
     fn legacy_note(&self, status: &AiStatus, cx: &mut Context<Self>) -> Div {
@@ -1170,7 +1191,7 @@ fn header(config: Option<&ConfigSummary>, cx: &App) -> Div {
                     .text_color(t.ink_dim)
                     .child(backend)
                     .when(!configured, |el| {
-                        el.child(ui::badge("incomplete", cx).text_color(t.warn_ink))
+                        el.child(ui::badge("incomplete", ui::Tone::Warn, cx))
                     })
                     .child("·")
                     .child(div().truncate().child(if user.is_empty() {
@@ -1196,7 +1217,7 @@ fn config_row(config: &ConfigSummary, cx: &App) -> Div {
             .flex_col()
             .items_start()
             .gap(zpx(6.0))
-            .child(ui::badge("Not set up yet", cx).text_color(t.warn_ink))
+            .child(ui::badge("Not set up yet", ui::Tone::Warn, cx))
             .child(text(
                 format!("No config found at {path}. Add your first project from the dashboard."),
                 t.ink_dim,
@@ -1215,7 +1236,14 @@ fn config_row(config: &ConfigSummary, cx: &App) -> Div {
             cx,
         ),
     };
-    card_row("Config", body, div(), Vec::new(), cx)
+    card_row(
+        "Config",
+        matches!(config, ConfigSummary::Ready { .. }),
+        body,
+        div(),
+        Vec::new(),
+        cx,
+    )
 }
 
 impl Render for HyprlayerCard {

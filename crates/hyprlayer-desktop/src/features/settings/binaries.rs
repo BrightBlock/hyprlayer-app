@@ -168,9 +168,9 @@ impl Render for BinaryCard {
         };
         let t = tokens(cx);
         let tone = match status.state {
-            BinaryState::Ok => t.ok,
-            _ if status.optional => t.warn_ink,
-            _ => t.bad_ink,
+            BinaryState::Ok => ui::Tone::Ok,
+            _ if status.optional => ui::Tone::Warn,
+            _ => ui::Tone::Bad,
         };
         let too_old = match &status.state {
             BinaryState::TooOld { .. } if status.kind == BinaryKind::OpenCode => {
@@ -214,7 +214,7 @@ impl Render for BinaryCard {
                                     .text_color(t.ink)
                                     .child(status.name.clone()),
                             )
-                            .child(ui::badge(state_label(&status), cx).text_color(tone))
+                            .child(ui::badge(state_label(&status), tone, cx))
                             .when_some(status.version.clone(), |el, v| {
                                 el.child(
                                     div()
@@ -224,7 +224,7 @@ impl Render for BinaryCard {
                                 )
                             })
                             .when(status.overridden, |el| {
-                                el.child(ui::badge("manual path", cx).text_color(t.accent))
+                                el.child(ui::badge("manual path", ui::Tone::Accent, cx))
                             }),
                     )
                     .child(ui::copy(description(status.kind), cx))
@@ -356,15 +356,19 @@ impl Render for Binaries {
                         cx,
                     )),
             )
-            .child(ui::copy(
-                "The app searches your shell PATH plus common install locations. Set an explicit path if a tool isn't found.",
-                cx,
-            ))
+            .child(
+                ui::card_desc(
+                    "The app searches your shell PATH plus common install locations. Set an explicit path if a tool isn't found.",
+                    cx,
+                )
+                .mt(zpx(4.0)),
+            )
             .when_some(self.error.as_ref(), |el, e| {
-                el.child(ui::note(e.message.clone(), true, cx))
+                el.child(div().mt(zpx(12.0)).child(ui::note(e.message.clone(), true, cx)))
             })
             .child(
                 div()
+                    .mt(zpx(12.0))
                     .flex()
                     .flex_col()
                     .gap(zpx(8.0))

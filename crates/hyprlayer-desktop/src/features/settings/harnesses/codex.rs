@@ -9,7 +9,7 @@ use gpui::{
     div, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, WeakEntity, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::codex::{CodexModel, CodexProbe};
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::settings::CodexSettings;
@@ -26,8 +26,8 @@ use super::models::codex_efforts;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     auth_card, binary, binary_card, call_in, counted_title, detail_rows, disclosure, docs,
-    error_note, install_badge, installed, item_row, link, loading, on, patch, primary, providers,
-    query, query_dump, refresh_settings, run_in_terminal, tone_badge, Op, Tone,
+    error_note, install_badge, installed, intro, item_row, link, loading, on, patch, primary,
+    providers, query, query_dump, refresh_settings, run_in_terminal, spinning, Op,
 };
 use crate::query::Query;
 
@@ -219,11 +219,11 @@ impl CodexTab {
             .and_then(|q| q.last())
             .is_some_and(|p| p.auth.signed_in());
         let badge = if checking {
-            tone_badge("Checking…", Tone::Dim, cx)
+            spinning("Checking…", cx)
         } else if signed_in {
-            tone_badge("Connected", Tone::Ok, cx)
+            ui::badge("Connected", ui::Tone::Ok, cx)
         } else {
-            tone_badge("Not signed in", Tone::Warn, cx)
+            ui::badge("Not signed in", ui::Tone::Warn, cx)
         };
         div()
             .flex()
@@ -231,6 +231,7 @@ impl CodexTab {
             .gap(zpx(6.0))
             .child(
                 div()
+                    .mb(zpx(2.0))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -280,7 +281,6 @@ impl CodexTab {
             Mode::ChatGpt => div()
                 .flex()
                 .flex_col()
-                .gap(zpx(10.0))
                 .child(self.status_row(cx))
                 .when(auth.signed_in(), |el| {
                     el.child(detail_rows(
@@ -308,7 +308,7 @@ impl CodexTab {
                             .gap(zpx(8.0))
                             .child(tracked(
                                 "settings:harness:codex:api-key",
-                                div().relative().w(zpx(360.0)).child(Input::new(&self.key)),
+                                div().relative().w(zpx(360.0)).child(ui::input(&self.key, cx)),
                             ))
                             .child(primary(
                                 "settings:harness:codex:api-key:sign-in",
@@ -332,7 +332,7 @@ impl CodexTab {
             })
         };
         ui::card(cx)
-            .child(ui::card_title("Authentication", cx))
+            .child(ui::card_title("Authentication", cx).mb(zpx(12.0)))
             .child(
                 div()
                     .flex()
@@ -354,7 +354,7 @@ impl CodexTab {
                         cx,
                     )),
             )
-            .child(div().pt(zpx(6.0)).child(panel))
+            .child(div().mt(zpx(16.0)).child(panel))
     }
 
     fn models_card(&self, installed: bool, cx: &mut Context<Self>) -> Div {
@@ -393,20 +393,21 @@ impl CodexTab {
                             cx,
                         ))
                     })
-                    .child(ui::button(
+                    .child(ui::icon_label_button(
                         "settings:harness:codex:models:add",
+                        Some(Key::Add),
                         "Add models",
                         !installed || is_loading,
                         on(&this, |t, window, cx| t.open_picker(window, cx)),
                         cx,
                     )),
             );
-        let card = ui::card(cx).child(header);
+        let card = ui::card(cx).gap(zpx(12.0)).child(header);
         if !installed {
             return card.child(ui::copy("Install Codex to choose models.", cx));
         }
         if is_loading {
-            return card.child(ui::copy("Loading models from Codex…", cx));
+            return card.child(spinning("Loading models from Codex…", cx));
         }
         if let Some(e) = probe_error.filter(|_| available.is_empty()) {
             return card.child(ui::note(e.message, true, cx));
@@ -462,6 +463,7 @@ impl CodexTab {
                 set(&self.ctx, field),
                 cx,
             )
+            .w(zpx(224.0))
         };
         card.when(using_all, |el| {
             el.child(ui::copy(
@@ -471,42 +473,47 @@ impl CodexTab {
         })
         .child(div().flex().flex_col().gap(zpx(6.0)).children(rows))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .pt(zpx(6.0))
-                .child(ui::row(
-                    "Default model",
-                    None,
-                    select("default-model", &codex.default_model, &models, |c, v| {
-                        c.default_model = v
-                    }),
-                    cx,
-                ))
-                .child(ui::row(
-                    "Default reasoning effort",
-                    None,
-                    select("default-effort", &codex.default_effort, &efforts, |c, v| {
-                        c.default_effort = v
-                    }),
-                    cx,
-                ))
-                .child(ui::row(
-                    "Commit & Ship model",
-                    None,
-                    select("commit-model", &codex.commit_model, &models, |c, v| {
-                        c.commit_model = v
-                    }),
-                    cx,
-                ))
-                .child(ui::row(
-                    "Commit & Ship effort",
-                    Some("Git plumbing, so a low effort is enough."),
-                    select("commit-effort", &codex.commit_effort, &efforts, |c, v| {
-                        c.commit_effort = v
-                    }),
-                    cx,
-                )),
+            ui::rows(
+                [
+                    ui::row(
+                        "Default model",
+                        None,
+                        select("default-model", &codex.default_model, &models, |c, v| {
+                            c.default_model = v
+                        }),
+                        cx,
+                    ),
+                    ui::row(
+                        "Default reasoning effort",
+                        None,
+                        select("default-effort", &codex.default_effort, &efforts, |c, v| {
+                            c.default_effort = v
+                        }),
+                        cx,
+                    ),
+                    ui::row(
+                        "Commit & Ship model",
+                        None,
+                        select("commit-model", &codex.commit_model, &models, |c, v| {
+                            c.commit_model = v
+                        }),
+                        cx,
+                    ),
+                    ui::row(
+                        "Commit & Ship effort",
+                        Some("Git plumbing, so a low effort is enough."),
+                        select("commit-effort", &codex.commit_effort, &efforts, |c, v| {
+                            c.commit_effort = v
+                        }),
+                        cx,
+                    ),
+                ]
+                .map(IntoElement::into_any_element),
+                cx,
+            )
+            .mt(zpx(4.0))
+            .border_t_1()
+            .border_color(hyprlayer_ui::theme::tokens(cx).edge.opacity(0.5)),
         )
     }
 
@@ -515,6 +522,7 @@ impl CodexTab {
         let open = self.advanced.unwrap_or(!installed);
         let status = binary(&self.ctx, BinaryKind::Codex, cx);
         ui::card(cx)
+            .gap(zpx(12.0))
             .child(disclosure(
                 "settings:harness:codex:advanced",
                 if installed { "Advanced" } else { "Install Codex" },
@@ -603,18 +611,16 @@ impl Render for CodexTab {
         div()
             .flex()
             .flex_col()
-            .gap(zpx(14.0))
+            .gap(zpx(16.0))
             .children(error_note(self.ctx.settings.read(cx).error.as_ref(), cx))
-            .child(
-                ui::card(cx).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(ui::card_title("Codex", cx))
-                        .child(docs("settings:harness:codex:docs", DOCS_URL, cx)),
-                ),
-            )
+            .child(intro(
+                "cx",
+                "Codex",
+                "OpenAI's coding agent",
+                "settings:harness:codex:docs",
+                DOCS_URL,
+                cx,
+            ))
             .when(!installed, |el| el.child(self.advanced_card(false, cx)))
             .when(installed, |el| el.child(self.auth_card(cx)))
             .child(self.models_card(installed, cx))

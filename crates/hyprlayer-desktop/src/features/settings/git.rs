@@ -11,11 +11,11 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, WeakEntity, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::branch_prefix::{validate_prefix, BranchPrefix};
 use hyprlayer_core::settings::{AppSettings, GitSettings, DEFAULT_BRANCH_PREFIX};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -487,37 +487,6 @@ impl Git {
         )
     }
 
-    fn icon_button(
-        &self,
-        id: String,
-        key: Key,
-        disabled: bool,
-        on: Click,
-        cx: &App,
-    ) -> impl IntoElement {
-        let t = tokens(cx);
-        let id: SharedString = id.into();
-        tracked(
-            id.clone(),
-            div()
-                .id(ElementId::Name(id))
-                .relative()
-                .size(zpx(24.0))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(zpx(3.0))
-                .text_color(if disabled { t.ink_4 } else { t.ink_dim })
-                .child(icon(key, IconSize::Sm))
-                .when(!disabled, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                        .on_click(move |_, window, cx| on(window, cx))
-                }),
-        )
-    }
-
     fn act(&self, f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Click {
         let this = self.this.clone();
         click(move |window, cx| {
@@ -525,7 +494,7 @@ impl Git {
         })
     }
 
-    fn input(id: String, input: &Entity<InputState>, width: Option<f32>) -> Div {
+    fn input(id: String, input: &Entity<InputState>, width: Option<f32>, cx: &App) -> Div {
         tracked(
             id,
             div()
@@ -534,7 +503,7 @@ impl Git {
                     Some(w) => el.w(zpx(w)).flex_none(),
                     None => el.flex_1().min_w_0(),
                 })
-                .child(Input::new(input)),
+                .child(ui::input(input, cx)),
         )
     }
 
@@ -559,9 +528,19 @@ impl Git {
                     .flex_1()
                     .min_w_0()
                     .gap(zpx(8.0))
-                    .child(Self::input(key("label"), &inputs.fields[0], Some(128.0)))
-                    .child(Self::input(key("prefix"), &inputs.fields[1], Some(112.0)))
-                    .child(Self::input(key("keywords"), &inputs.fields[2], None))
+                    .child(Self::input(
+                        key("label"),
+                        &inputs.fields[0],
+                        Some(128.0),
+                        cx,
+                    ))
+                    .child(Self::input(
+                        key("prefix"),
+                        &inputs.fields[1],
+                        Some(112.0),
+                        cx,
+                    ))
+                    .child(Self::input(key("keywords"), &inputs.fields[2], None, cx))
                     .child(ui::button(
                         key("done"),
                         "Done",
@@ -624,21 +603,21 @@ impl Git {
                         .items_center()
                         .gap(zpx(4.0))
                         .child(fields)
-                        .child(self.icon_button(
+                        .child(ui::icon_button(
                             key("up"),
                             Key::ArrowUp,
                             disabled || i == 0,
                             self.act(swap(-1)),
                             cx,
                         ))
-                        .child(self.icon_button(
+                        .child(ui::icon_button(
                             key("down"),
                             Key::ArrowDown,
                             disabled || i == last,
                             self.act(swap(1)),
                             cx,
                         ))
-                        .child(self.icon_button(
+                        .child(ui::icon_button(
                             key("remove"),
                             Key::Close,
                             disabled,
@@ -672,10 +651,20 @@ impl Git {
                         .flex()
                         .items_center()
                         .gap(zpx(8.0))
-                        .child(Self::input(key("label"), &inputs.fields[0], Some(128.0)))
-                        .child(Self::input(key("prefix"), &inputs.fields[1], Some(112.0)))
-                        .child(Self::input(key("keywords"), &inputs.fields[2], None))
-                        .child(self.icon_button(
+                        .child(Self::input(
+                            key("label"),
+                            &inputs.fields[0],
+                            Some(128.0),
+                            cx,
+                        ))
+                        .child(Self::input(
+                            key("prefix"),
+                            &inputs.fields[1],
+                            Some(112.0),
+                            cx,
+                        ))
+                        .child(Self::input(key("keywords"), &inputs.fields[2], None, cx))
+                        .child(ui::icon_button(
                             key("cancel"),
                             Key::Close,
                             false,
@@ -685,7 +674,7 @@ impl Git {
                             }),
                             cx,
                         ))
-                        .child(self.icon_button(
+                        .child(ui::icon_button(
                             key("confirm"),
                             Key::Add,
                             !ready,
@@ -705,7 +694,7 @@ impl Git {
             .flex()
             .flex_col()
             .gap(zpx(6.0))
-            .py(zpx(8.0))
+            .py(zpx(14.0))
             .child(
                 div()
                     .flex()
@@ -740,20 +729,26 @@ impl Git {
                                         .child("Built-in types"),
                                 )
                             })
-                            .child(self.icon_button(
-                                "settings:git:types:add".into(),
-                                Key::Add,
-                                disabled || self.adding.is_some(),
-                                self.act(|this, window, cx| this.open_add(window, cx)),
-                                cx,
-                            )),
+                            .child(
+                                ui::icon_button(
+                                    "settings:git:types:add",
+                                    Key::Add,
+                                    disabled || self.adding.is_some(),
+                                    self.act(|this, window, cx| this.open_add(window, cx)),
+                                    cx,
+                                )
+                                .size(zpx(32.0)),
+                            ),
                     ),
             )
             .when(empty, |el| {
-                el.child(ui::copy(
-                    "Picking one replaces the prefix above for that workstream.",
-                    cx,
-                ))
+                el.child(
+                    ui::card_desc(
+                        "Picking one replaces the prefix above for that workstream.",
+                        cx,
+                    )
+                    .mb(zpx(12.0)),
+                )
             })
             .when(!empty, |el| {
                 el.child(
@@ -818,9 +813,10 @@ impl Render for Git {
             .flex()
             .flex_col()
             .gap(zpx(10.0))
-            .py(zpx(8.0))
+            .py(zpx(14.0))
             .child(
                 div()
+                    .mb(zpx(2.0))
                     .typed(Type::Body)
                     .text_color(t.ink)
                     .child("Branch name prefix"),
@@ -852,7 +848,7 @@ impl Render for Git {
                     .flex()
                     .flex_col()
                     .gap(zpx(6.0))
-                    .child(ui::field("settings:git:prefix-custom", &self.custom, 240.0))
+                    .child(ui::field("settings:git:prefix-custom", &self.custom, 320.0))
                     .child(
                         div()
                             .flex()
@@ -870,50 +866,60 @@ impl Render for Git {
             );
         div().child(
             ui::card(cx)
-                .gap(zpx(0.0))
-                .child(ui::card_title("Git", cx))
-                .children(error.map(|e| div().pt(zpx(8.0)).child(ui::note(e, true, cx))))
-                .child(prefix)
-                .child(self.render_types(disabled, cx))
-                .child(ui::row(
-                    "Delete branch on archive",
-                    Some("Only branches Hyprlayer created."),
-                    self.switch(
-                        "delete-branch-on-archive",
-                        git.delete_branch_on_archive,
-                        |g, v| g.delete_branch_on_archive = v,
+                .child(ui::card_title("Git", cx).mb(zpx(12.0)))
+                .children(error.map(|e| div().mb(zpx(12.0)).child(ui::note(e, true, cx))))
+                .child(
+                    ui::rows(
+                        [
+                            prefix.into_any_element(),
+                            self.render_types(disabled, cx).into_any_element(),
+                            ui::row(
+                                "Delete branch on archive",
+                                Some("Only branches Hyprlayer created."),
+                                self.switch(
+                                    "delete-branch-on-archive",
+                                    git.delete_branch_on_archive,
+                                    |g, v| g.delete_branch_on_archive = v,
+                                    cx,
+                                ),
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Archive on merge",
+                                Some("Triggered by the pull request merging, not a local merge."),
+                                self.switch(
+                                    "archive-on-merge",
+                                    git.archive_on_merge,
+                                    |g, v| g.archive_on_merge = v,
+                                    cx,
+                                ),
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Automerge",
+                                Some("Merges the pull request once required checks pass. The repo must allow auto-merge."),
+                                self.switch("automerge", git.automerge, |g, v| g.automerge = v, cx),
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Prune ignored files on archive",
+                                Some("Files in worktree.copy (e.g. .env) are kept."),
+                                self.switch(
+                                    "prune-ignored-on-archive",
+                                    git.prune_ignored_on_archive,
+                                    |g, v| g.prune_ignored_on_archive = v,
+                                    cx,
+                                ),
+                                cx,
+                            )
+                            .into_any_element(),
+                        ],
                         cx,
                     ),
-                    cx,
-                ))
-                .child(ui::row(
-                    "Archive on merge",
-                    Some("Triggered by the pull request merging, not a local merge."),
-                    self.switch(
-                        "archive-on-merge",
-                        git.archive_on_merge,
-                        |g, v| g.archive_on_merge = v,
-                        cx,
-                    ),
-                    cx,
-                ))
-                .child(ui::row(
-                    "Automerge",
-                    Some("Merges the pull request once required checks pass. The repo must allow auto-merge."),
-                    self.switch("automerge", git.automerge, |g, v| g.automerge = v, cx),
-                    cx,
-                ))
-                .child(ui::row(
-                    "Prune ignored files on archive",
-                    Some("Files in worktree.copy (e.g. .env) are kept."),
-                    self.switch(
-                        "prune-ignored-on-archive",
-                        git.prune_ignored_on_archive,
-                        |g, v| g.prune_ignored_on_archive = v,
-                        cx,
-                    ),
-                    cx,
-                )),
+                ),
         )
     }
 }

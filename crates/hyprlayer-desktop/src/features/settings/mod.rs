@@ -59,6 +59,15 @@ pub enum Section {
 }
 
 impl Section {
+    fn heading(self) -> Option<&'static str> {
+        match self {
+            Self::General => Some("General"),
+            Self::Harnesses => Some("Harnesses"),
+            Self::Advanced => Some("Advanced"),
+            _ => None,
+        }
+    }
+
     /// `SettingsNav`'s order. Workshop is G11c's page, so its link waits for it.
     pub const NAV: [(Self, &'static str, Key); 11] = [
         (Self::General, "General", Key::Sliders),
@@ -247,10 +256,20 @@ impl SettingsPage {
                         .rounded(zpx(4.0))
                         .typed(Type::Body)
                         .cursor_pointer()
+                        .overflow_hidden()
                         .when(selected, |el| {
-                            el.bg(t.accent_soft)
-                                .text_color(t.ink)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left_0()
+                                    .w(zpx(3.0))
+                                    .bg(t.accent),
+                            )
+                            .bg(t.accent_soft)
+                            .text_color(t.ink)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                         })
                         .when(!selected, |el| {
                             el.text_color(t.ink_2)
@@ -296,8 +315,30 @@ impl Render for SettingsPage {
                             .flex()
                             .flex_col()
                             .gap(zpx(14.0))
+                            .when_some(self.section.heading(), |el, title| {
+                                el.child(heading(title, self.section == Section::General, cx))
+                            })
                             .child(body),
                     ),
             )
     }
+}
+
+/// The page title Tauri's General, Harnesses and Advanced draw; General adds the app version.
+fn heading(title: &'static str, version: bool, cx: &App) -> impl IntoElement {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .items_baseline()
+        .justify_between()
+        .gap(zpx(16.0))
+        .child(div().typed(Type::H3).text_color(t.ink).child(title))
+        .when(version, |el| {
+            el.child(
+                div()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(concat!("Hyprlayer ", env!("CARGO_PKG_VERSION"))),
+            )
+        })
 }

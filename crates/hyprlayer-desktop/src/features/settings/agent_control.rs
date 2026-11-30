@@ -6,18 +6,17 @@ use std::collections::BTreeMap;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::settings::{
     AppSettings, GuardrailRule, LeadPermissionMode, LeadRuleScope, LeadSettings,
 };
 use hyprlayer_models::{AgentControlLevel, LeadView, PermissionMode};
 use hyprlayer_ui::button::{button, Variant};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -333,27 +332,6 @@ impl AgentControl {
         cx.notify();
     }
 
-    fn icon_button(&self, id: String, key: Key, on: ui::Click, cx: &App) -> impl IntoElement {
-        let t = tokens(cx);
-        let id: SharedString = id.into();
-        tracked(
-            id.clone(),
-            div()
-                .id(ElementId::Name(id))
-                .relative()
-                .size(zpx(24.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(zpx(3.0))
-                .text_color(t.ink_dim)
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.panel_2).text_color(t.bad_ink))
-                .child(icon(key, IconSize::Sm))
-                .on_click(move |_, window, cx| on(window, cx)),
-        )
-    }
-
     fn render_limits(&self, a: &AppSettings, error: Option<String>, cx: &App) -> gpui::Div {
         let current = a.agent_control.level;
         let this = self.this.clone();
@@ -376,26 +354,38 @@ impl AgentControl {
             }),
             cx,
         );
-        let number = |which: Limit| {
-            ui::field(
-                format!("settings:agent-control:{}", which.id()),
-                self.field(which),
-                72.0,
+        let number = |title: &'static str, which: Limit| {
+            ui::row(
+                title,
+                None,
+                ui::number(
+                    format!("settings:agent-control:{}", which.id()),
+                    self.field(which),
+                    false,
+                    cx,
+                ),
+                cx,
             )
+            .into_any_element()
         };
         ui::card(cx)
-            .gap(zpx(0.0))
-            .child(ui::card_title("Agent control", cx))
-            .children(error.map(|e| div().pt(zpx(8.0)).child(ui::note(e, true, cx))))
-            .child(ui::row(
-                "Access",
-                Some("Agents in bypass mode get Full unless this is Off."),
-                access,
+            .child(ui::card_title("Agent control", cx).mb(zpx(12.0)))
+            .children(error.map(|e| div().mb(zpx(12.0)).child(ui::note(e, true, cx))))
+            .child(ui::rows(
+                [
+                    ui::row(
+                        "Access",
+                        Some("Agents in bypass mode get Full unless this is Off."),
+                        access.w(zpx(120.0)),
+                        cx,
+                    )
+                    .into_any_element(),
+                    number("Max depth", Limit::Depth),
+                    number("Max live children", Limit::Live),
+                    number("Max agent hops", Limit::Hops),
+                ],
                 cx,
             ))
-            .child(ui::row("Max depth", None, number(Limit::Depth), cx))
-            .child(ui::row("Max live children", None, number(Limit::Live), cx))
-            .child(ui::row("Max agent hops", None, number(Limit::Hops), cx))
     }
 
     fn render_lead(&self, lead: &LeadSettings, every_agent: u32, cx: &App) -> gpui::Div {
@@ -495,51 +485,61 @@ impl AgentControl {
         );
         let (this, on) = (self.this.clone(), lead.enabled);
         ui::card(cx)
-            .gap(zpx(0.0))
-            .child(ui::card_title("Lead Engineer", cx))
-            .child(ui::copy(
-                "One per project, on its main checkout. It starts, checks and lands work in the project's workstreams, inside the guardrails below.",
+            .child(ui::card_head(
+                "Lead Engineer",
+                Some("One per project, on its main checkout. It starts, checks and lands work in the project's workstreams, inside the guardrails below."),
                 cx,
             ))
-            .child(ui::row(
-                "Start a Lead on every project",
-                Some("Off leaves main as a plain workstream."),
-                ui::switch(
-                    "settings:agent-control:lead:enabled",
-                    on,
-                    false,
-                    click(move |_, cx| {
-                        let _ = this.update(cx, |this, cx| this.lead(move |l| l.enabled = !on, cx));
-                    }),
-                    cx,
-                ),
-                cx,
-            ))
-            .child(ui::row(
-                "Model",
-                Some("The Lead plans and judges; its agents use their own stage's model."),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(8.0))
-                    .child(model)
-                    .children(effort),
-                cx,
-            ))
-            .child(ui::row(
-                "Permission mode",
-                Some("The Lead starts and resumes in this mode. If you change the mode on a running Lead, that Lead keeps your choice. Agents the Lead starts use the same mode unless the Lead asks for another."),
-                permission,
-                cx,
-            ))
-            .child(ui::row(
-                "Max live children",
-                Some(lead_limit.as_str()),
-                ui::field(
-                    "settings:agent-control:lead:max-live-children",
-                    self.field(Limit::LeadLive),
-                    72.0,
-                ),
+            .child(ui::rows(
+                [
+                    ui::row(
+                        "Start a Lead on every project",
+                        Some("Off leaves main as a plain workstream."),
+                        ui::switch(
+                            "settings:agent-control:lead:enabled",
+                            on,
+                            false,
+                            click(move |_, cx| {
+                                let _ = this
+                                    .update(cx, |this, cx| this.lead(move |l| l.enabled = !on, cx));
+                            }),
+                            cx,
+                        ),
+                        cx,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "Model",
+                        Some("The Lead plans and judges; its agents use their own stage's model."),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(8.0))
+                            .child(model.w(zpx(160.0)))
+                            .children(effort.map(|e| e.w(zpx(120.0)))),
+                        cx,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "Permission mode",
+                        Some("The Lead starts and resumes in this mode. If you change the mode on a running Lead, that Lead keeps your choice. Agents the Lead starts use the same mode unless the Lead asks for another."),
+                        permission.w(zpx(180.0)),
+                        cx,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "Max live children",
+                        Some(lead_limit.as_str()),
+                        ui::number(
+                            "settings:agent-control:lead:max-live-children",
+                            self.field(Limit::LeadLive),
+                            false,
+                            cx,
+                        ),
+                        cx,
+                    )
+                    .into_any_element(),
+                ],
                 cx,
             ))
     }
@@ -573,17 +573,21 @@ impl AgentControl {
                     }),
                     cx,
                 ))
-                .child(self.icon_button(
-                    format!("settings:agent-control:rules:{}:remove", rule.id),
-                    Key::Delete,
-                    click(move |_, cx| {
-                        let id = drop_id.clone();
-                        let _ = drop.update(cx, |this, cx| {
-                            this.lead(move |l| l.rules.retain(|r| r.id != id), cx)
-                        });
-                    }),
-                    cx,
-                )),
+                .child(
+                    ui::icon_button(
+                        format!("settings:agent-control:rules:{}:remove", rule.id),
+                        Key::Delete,
+                        false,
+                        click(move |_, cx| {
+                            let id = drop_id.clone();
+                            let _ = drop.update(cx, |this, cx| {
+                                this.lead(move |l| l.rules.retain(|r| r.id != id), cx)
+                            });
+                        }),
+                        cx,
+                    )
+                    .size(zpx(32.0)),
+                ),
             cx,
         )
     }
@@ -596,21 +600,21 @@ impl AgentControl {
             .flex()
             .flex_col()
             .gap(zpx(8.0))
-            .py(zpx(12.0))
+            .py(zpx(14.0))
             .child(tracked(
                 "settings:agent-control:rules:draft:title",
-                div().relative().child(Input::new(&draft.title)),
+                div().relative().child(ui::input(&draft.title, cx)),
             ))
             .child(tracked(
                 "settings:agent-control:rules:draft:text",
-                div().relative().child(Input::new(&draft.text)),
+                div().relative().child(ui::input(&draft.text, cx)),
             ))
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(zpx(8.0))
-                    .child(ui::button(
+                    .child(ui::small(ui::button(
                         "settings:agent-control:rules:draft:cancel",
                         "Cancel",
                         self.adding.is_some(),
@@ -621,7 +625,7 @@ impl AgentControl {
                             });
                         }),
                         cx,
-                    ))
+                    )))
                     .child(tracked(
                         "settings:agent-control:rules:draft:add",
                         button(
@@ -630,6 +634,9 @@ impl AgentControl {
                             Variant::Primary,
                             cx,
                         )
+                        .h(zpx(24.0))
+                        .px(zpx(8.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .when(!ready, |b| b.opacity(0.5).cursor_default())
                         .when(ready, |b| {
                             b.on_click(move |_, _, cx| {
@@ -685,7 +692,7 @@ impl AgentControl {
                 .items_center()
                 .gap(zpx(8.0))
                 .min_w_0()
-                .child(ui::badge("Project rules active", cx).text_color(t.warn_ink))
+                .child(ui::badge("Project rules active", ui::Tone::Warn, cx))
                 .child(
                     div()
                         .min_w_0()
@@ -695,35 +702,25 @@ impl AgentControl {
                         .child(shown),
                 )
         });
-        div()
+        let detail = div()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(zpx(16.0))
-            .py(zpx(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .gap(zpx(2.0))
-                    .child(
-                        div()
-                            .typed(Type::Body)
-                            .text_color(t.ink)
-                            .child(basename(&path)),
-                    )
-                    .child(ui::copy(
-                        if scope == LeadRuleScope::InheritOnly {
-                            "Follows these rules and ignores its own file."
-                        } else {
-                            "Follows these rules plus its own file, if it has one."
-                        },
-                        cx,
-                    ))
-                    .children(rules),
-            )
-            .child(div().flex_none().child(select))
+            .flex_col()
+            .gap(zpx(6.0))
+            .child(ui::copy(
+                if scope == LeadRuleScope::InheritOnly {
+                    "Follows these rules and ignores its own file."
+                } else {
+                    "Follows these rules plus its own file, if it has one."
+                },
+                cx,
+            ))
+            .children(rules);
+        ui::row_with(
+            basename(&path),
+            Some(detail.into_any_element()),
+            select.w(zpx(140.0)),
+            cx,
+        )
     }
 
     fn leads(&self, cx: &App) -> Vec<LeadView> {
@@ -751,11 +748,15 @@ impl Render for AgentControl {
             let this = self.this.clone();
             let header = div()
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_between()
-                .gap(zpx(12.0))
-                .child(ui::card_title("Guardrails", cx))
-                .child(ui::button(
+                .gap(zpx(16.0))
+                .child(ui::card_head(
+                    "Guardrails",
+                    Some("Rules the Lead follows and writes into every brief it gives an agent. A project can add its own in .claude/agents/lead-engineer.md."),
+                    cx,
+                ))
+                .child(ui::small(ui::button(
                     "settings:agent-control:rules:add",
                     "Add rule",
                     self.draft.is_some(),
@@ -763,26 +764,25 @@ impl Render for AgentControl {
                         let _ = this.update(cx, |this, cx| this.open_draft(window, cx));
                     }),
                     cx,
-                ));
+                )));
             let leads = self.leads(cx);
+            let rows = lead
+                .rules
+                .iter()
+                .map(|r| self.render_rule(r, cx).into_any_element())
+                .chain(
+                    self.draft
+                        .as_ref()
+                        .map(|d| self.render_draft(d, cx).into_any_element()),
+                )
+                .chain(leads.iter().map(|l| {
+                    self.render_project(l, &lead.projects, cx)
+                        .into_any_element()
+                }))
+                .collect::<Vec<_>>();
             page = page
                 .child(self.render_lead(lead, a.agent_control.max_live_children, cx))
-                .child(
-                    ui::card(cx)
-                        .gap(zpx(0.0))
-                        .child(header)
-                        .child(ui::copy(
-                            "Rules the Lead follows and writes into every brief it gives an agent. A project can add its own in .claude/agents/lead-engineer.md.",
-                            cx,
-                        ))
-                        .children(lead.rules.iter().map(|r| self.render_rule(r, cx)))
-                        .children(self.draft.as_ref().map(|d| self.render_draft(d, cx)))
-                        .children(
-                            leads
-                                .iter()
-                                .map(|l| self.render_project(l, &lead.projects, cx)),
-                        ),
-                );
+                .child(ui::card(cx).child(header).child(ui::rows(rows, cx)));
         }
         page
     }
