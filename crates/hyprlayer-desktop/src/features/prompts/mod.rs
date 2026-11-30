@@ -13,6 +13,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use crate::features::workshop::chrome::{frame, list_header};
+use crate::features::workshop::WorkshopRequest;
 use crate::services::Services;
 use crate::tabs::kinds::TabPlace;
 
@@ -46,6 +47,8 @@ pub fn custom_prompts(settings: &AppSettings) -> &[CustomPrompt] {
 pub struct PromptLibrary {
     pub services: Services,
 }
+
+impl EventEmitter<WorkshopRequest> for PromptLibrary {}
 
 impl PromptLibrary {
     pub fn new(services: Services, _window: &mut Window, _cx: &mut Context<Self>) -> Self {

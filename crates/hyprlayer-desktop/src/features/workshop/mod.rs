@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, px, AnyElement, App, AppContext as _, Context, Entity,
+    anchored, deferred, div, px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -112,10 +112,42 @@ impl Scope {
     }
 }
 
+/// What a section's view asks of the page: `WorkshopPage.tsx`'s `onSection` and `onOpenAgent`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkshopRequest {
+    Section(Section),
+    /// The agent at `path`, selected in Your agents or System agents.
+    OpenAgent {
+        path: String,
+        tab: AgentTab,
+    },
+}
+
+#[derive(Clone)]
 enum Shown {
     Agents(Entity<AgentLibrary>),
     Skills(Entity<SkillLibrary>),
     Prompts(Entity<PromptLibrary>),
+}
+
+/// The shown section's view, with the page's watch on it.
+struct Current {
+    shown: Shown,
+    _subscriptions: [Subscription; 2],
+}
+
+/// Re-renders the page for the view's nav slots, and takes its requests.
+fn follow<T: EventEmitter<WorkshopRequest>>(
+    view: &Entity<T>,
+    window: &mut Window,
+    cx: &mut Context<WorkshopPage>,
+) -> [Subscription; 2] {
+    [
+        cx.observe(view, |_, _, cx| cx.notify()),
+        cx.subscribe_in(view, window, |this, _, request, window, cx| {
+            this.request(request.clone(), window, cx)
+        }),
+    ]
 }
 
 pub struct WorkshopPage {
@@ -125,13 +157,11 @@ pub struct WorkshopPage {
     /// `workshopNavCollapsed`, which `view.toggleProjectSidebar` flips on this page.
     nav_collapsed: bool,
     scope_open: bool,
-    agents: Option<Entity<AgentLibrary>>,
-    system: Option<Entity<AgentLibrary>>,
-    skills: Option<Entity<SkillLibrary>>,
-    prompts: Option<Entity<PromptLibrary>>,
+    /// Leaving a section drops its view, as leaving it clears the webview's selection params.
+    view: Option<Current>,
     footer: Option<Entity<BundleFooter>>,
     _reads: [Subscription; 2],
-    _subscriptions: Vec<Subscription>,
+    _settings: Subscription,
 }
 
 fn observe_reads(scope: &Scope, cx: &mut Context<WorkshopPage>) -> [Subscription; 2] {
@@ -139,22 +169,6 @@ fn observe_reads(scope: &Scope, cx: &mut Context<WorkshopPage>) -> [Subscription
         cx.observe(&scope.agents, |_, _, cx| cx.notify()),
         cx.observe(&scope.skills, |_, _, cx| cx.notify()),
     ]
-}
-
-/// A section's view, built the first time it shows; the page re-renders with it for its nav slots.
-fn lazy<T: Render>(
-    slot: &mut Option<Entity<T>>,
-    subscriptions: &mut Vec<Subscription>,
-    cx: &mut Context<WorkshopPage>,
-    build: impl FnOnce(&mut Context<T>) -> T,
-) -> Entity<T> {
-    if let Some(view) = slot {
-        return view.clone();
-    }
-    let view = cx.new(build);
-    subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
-    *slot = Some(view.clone());
-    view
 }
 
 impl WorkshopPage {
@@ -168,13 +182,10 @@ impl WorkshopPage {
             scope,
             nav_collapsed: false,
             scope_open: false,
-            agents: None,
-            system: None,
-            skills: None,
-            prompts: None,
+            view: None,
             footer: None,
             _reads: reads,
-            _subscriptions: vec![settings],
+            _settings: settings,
         }
     }
 
@@ -192,6 +203,9 @@ impl WorkshopPage {
     }
 
     pub fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if section != self.section {
+            self.view = None;
+        }
         self.section = section;
         self.scope_open = false;
         cx.notify();
@@ -206,14 +220,34 @@ impl WorkshopPage {
         self.scope = Scope::read(&self.services, project, cx);
         self._reads = observe_reads(&self.scope, cx);
         let scope = self.scope.clone();
-        for view in [&self.agents, &self.system].into_iter().flatten() {
-            view.update(cx, |v, cx| v.set_scope(scope.clone(), cx));
-        }
-        if let Some(view) = &self.skills {
-            view.update(cx, |v, cx| v.set_scope(scope.clone(), cx));
+        match self.view.as_ref().map(|c| c.shown.clone()) {
+            Some(Shown::Agents(v)) => v.update(cx, |v, cx| v.set_scope(scope.clone(), cx)),
+            Some(Shown::Skills(v)) => v.update(cx, |v, cx| v.set_scope(scope.clone(), cx)),
+            Some(Shown::Prompts(_)) | None => {}
         }
         if let Some(view) = &self.footer {
             view.update(cx, |v, cx| v.set_scope(scope, cx));
+        }
+    }
+
+    pub fn request(
+        &mut self,
+        request: WorkshopRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            WorkshopRequest::Section(section) => self.set_section(section, cx),
+            WorkshopRequest::OpenAgent { path, tab } => {
+                let section = match tab {
+                    AgentTab::Yours => Section::Agents,
+                    AgentTab::System => Section::System,
+                };
+                self.set_section(section, cx);
+                if let Shown::Agents(view) = self.shown(window, cx) {
+                    view.update(cx, |v, cx| v.select(Some(path), cx));
+                }
+            }
         }
     }
 
@@ -266,30 +300,46 @@ impl WorkshopPage {
         ]
     }
 
+    /// The section's view, built when it first shows.
     fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Shown {
-        let (services, scope) = (self.services.clone(), self.scope.clone());
-        let subs = &mut self._subscriptions;
-        match self.section {
-            Section::Agents => Shown::Agents(lazy(&mut self.agents, subs, cx, |cx| {
-                AgentLibrary::new(services, scope, AgentTab::Yours, window, cx)
-            })),
-            Section::System => Shown::Agents(lazy(&mut self.system, subs, cx, |cx| {
-                AgentLibrary::new(services, scope, AgentTab::System, window, cx)
-            })),
-            Section::Skills => Shown::Skills(lazy(&mut self.skills, subs, cx, |cx| {
-                SkillLibrary::new(services, scope, window, cx)
-            })),
-            Section::Prompts => Shown::Prompts(lazy(&mut self.prompts, subs, cx, |cx| {
-                PromptLibrary::new(services, window, cx)
-            })),
+        if let Some(current) = &self.view {
+            return current.shown.clone();
         }
+        let (services, scope) = (self.services.clone(), self.scope.clone());
+        let agents = |tab, window: &mut Window, cx: &mut Context<Self>| {
+            let view = cx.new(|cx| AgentLibrary::new(services, scope, tab, window, cx));
+            (follow(&view, window, cx), Shown::Agents(view))
+        };
+        let (subscriptions, shown) = match self.section {
+            Section::Agents => agents(AgentTab::Yours, window, cx),
+            Section::System => agents(AgentTab::System, window, cx),
+            Section::Skills => {
+                let scope = self.scope.clone();
+                let services = self.services.clone();
+                let view = cx.new(|cx| SkillLibrary::new(services, scope, window, cx));
+                (follow(&view, window, cx), Shown::Skills(view))
+            }
+            Section::Prompts => {
+                let services = self.services.clone();
+                let view = cx.new(|cx| PromptLibrary::new(services, window, cx));
+                (follow(&view, window, cx), Shown::Prompts(view))
+            }
+        };
+        self.view = Some(Current {
+            shown: shown.clone(),
+            _subscriptions: subscriptions,
+        });
+        shown
     }
 
     fn footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<BundleFooter> {
+        if let Some(footer) = &self.footer {
+            return footer.clone();
+        }
         let (services, scope) = (self.services.clone(), self.scope.clone());
-        lazy(&mut self.footer, &mut self._subscriptions, cx, |cx| {
-            BundleFooter::new(services, scope, window, cx)
-        })
+        let footer = cx.new(|cx| BundleFooter::new(services, scope, window, cx));
+        self.footer = Some(footer.clone());
+        footer
     }
 
     fn render_section_row(
@@ -550,12 +600,11 @@ impl WorkshopPage {
     pub fn dump(&self, cx: &App) -> Value {
         let bootstrap = self.services.settings.read(cx).bootstrap.read(cx);
         let [agents, system, skills, prompts] = self.counts(cx);
-        let view = match self.section {
-            Section::Agents => self.agents.as_ref().map(|v| v.read(cx).dump(cx)),
-            Section::System => self.system.as_ref().map(|v| v.read(cx).dump(cx)),
-            Section::Skills => self.skills.as_ref().map(|v| v.read(cx).dump(cx)),
-            Section::Prompts => self.prompts.as_ref().map(|v| v.read(cx).dump(cx)),
-        };
+        let view = self.view.as_ref().map(|c| match &c.shown {
+            Shown::Agents(v) => v.read(cx).dump(cx),
+            Shown::Skills(v) => v.read(cx).dump(cx),
+            Shown::Prompts(v) => v.read(cx).dump(cx),
+        });
         json!({
             "section": self.section.key(),
             "project": self.scope.project,

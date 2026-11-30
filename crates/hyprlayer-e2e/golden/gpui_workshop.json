@@ -16,7 +16,8 @@
             "view": {
               "kind": "agents",
               "tab": "yours",
-              "project": null
+              "project": null,
+              "selected": null
             },
             "scopeShown": true
           }
@@ -66,7 +67,8 @@
               "view": {
                 "kind": "agents",
                 "tab": "system",
-                "project": null
+                "project": null,
+                "selected": null
               },
               "scope": true
             },
@@ -90,7 +92,8 @@
               "view": {
                 "kind": "agents",
                 "tab": "yours",
-                "project": null
+                "project": null,
+                "selected": null
               },
               "scope": true
             }
@@ -121,6 +124,24 @@
               "section": "agents",
               "project": null
             }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a library's request opens an agent in its section, and leaving the section drops it",
+      "guards": [
+        {
+          "guard": "OpenAgent from Skills selects the agent under Your agents, and coming back there starts fresh",
+          "ok": true,
+          "evidence": {
+            "view": {
+              "kind": "agents",
+              "tab": "yours",
+              "project": null,
+              "selected": null
+            },
+            "back": true
           }
         }
       ]

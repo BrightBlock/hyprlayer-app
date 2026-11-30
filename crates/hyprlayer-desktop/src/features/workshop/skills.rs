@@ -1,17 +1,21 @@
 //! The skill library (`SkillLibrary.tsx` and its install, detail and browse views).
 
-use gpui::{div, px, AnyElement, App, Context, IntoElement, Render, Styled as _, Window};
+use gpui::{
+    div, px, AnyElement, App, Context, EventEmitter, IntoElement, Render, Styled as _, Window,
+};
 use hyprlayer_ui::track::tracked;
 use serde_json::{json, Value};
 
 use super::chrome::{frame, list_header};
-use super::Scope;
+use super::{Scope, WorkshopRequest};
 use crate::services::Services;
 
 pub struct SkillLibrary {
     pub services: Services,
     pub scope: Scope,
 }
+
+impl EventEmitter<WorkshopRequest> for SkillLibrary {}
 
 impl SkillLibrary {
     pub fn new(
@@ -23,7 +27,7 @@ impl SkillLibrary {
         Self { services, scope }
     }
 
-    /// The Workshop's scope changed; `scope.skills` is the new scope's read.
+    /// The scope changed: `onProject` clears the selected skill and its tab.
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.scope = scope;
         cx.notify();

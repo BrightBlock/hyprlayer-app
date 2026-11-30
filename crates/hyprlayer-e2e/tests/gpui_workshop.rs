@@ -7,7 +7,8 @@ use std::time::Duration;
 use gpui::AssetSource as _;
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::{AppSettings, CustomPrompt};
-use hyprlayer_desktop::features::workshop::Section;
+use hyprlayer_desktop::features::agents::AgentTab;
+use hyprlayer_desktop::features::workshop::{Section, WorkshopRequest};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -270,6 +271,58 @@ fn gpui_workshop() {
         "Global shows the global counts again",
         unscoped && back(&d) == before,
         json!({ "route": d["shell"]["route"] }),
+    );
+
+    j.step("a library's request opens an agent in its section, and leaving the section drops it");
+    let seeded = io.handle().block_on(async {
+        let agents = j
+            .call(
+                &client,
+                Request::ListAgentFiles {
+                    project_path: Some(project.clone()),
+                },
+            )
+            .await
+            .expect("list_agent_files");
+        let agents: Vec<AgentFile> =
+            serde_json::from_value(agents).expect("decode the agent files");
+        agents
+            .into_iter()
+            .find(|a| a.source == "project")
+            .map(|a| a.path)
+    });
+    let path = seeded.clone().unwrap_or_default();
+    shell.click("workshop-section:skills");
+    shell.wait(SETTLE, |d| d["shell"]["route"]["section"] == "skills");
+    shell.nav(move |n, window, cx| {
+        if let Some(page) = n.workshop.clone() {
+            page.update(cx, |p, cx| {
+                p.request(
+                    WorkshopRequest::OpenAgent {
+                        path,
+                        tab: AgentTab::Yours,
+                    },
+                    window,
+                    cx,
+                )
+            });
+        }
+    });
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["section"] == "agents"
+            && workshop(d)["view"]["selected"].as_str() == seeded.as_deref()
+    });
+    let kept_back = back(&d) == before;
+    shell.click("workshop-section:skills");
+    shell.wait(SETTLE, |d| d["shell"]["route"]["section"] == "skills");
+    shell.click("workshop-section:agents");
+    let (dropped, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["section"] == "agents" && workshop(d)["view"]["selected"].is_null()
+    });
+    j.guard(
+        "OpenAgent from Skills selects the agent under Your agents, and coming back there starts fresh",
+        seeded.is_some() && opened && kept_back && dropped,
+        json!({ "view": workshop(&d)["view"], "back": kept_back }),
     );
 
     j.step("prompts.palette toggles the palette, and Manage prompts opens the Prompts section");

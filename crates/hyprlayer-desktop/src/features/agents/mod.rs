@@ -1,12 +1,14 @@
 //! The agent library (`src/features/agents/`): the Workshop's Your agents and System agents.
 
-use gpui::{div, px, AnyElement, App, Context, IntoElement, Render, Styled as _, Window};
+use gpui::{
+    div, px, AnyElement, App, Context, EventEmitter, IntoElement, Render, Styled as _, Window,
+};
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_ui::track::tracked;
 use serde_json::{json, Value};
 
 use crate::features::workshop::chrome::{frame, list_header};
-use crate::features::workshop::Scope;
+use crate::features::workshop::{Scope, WorkshopRequest};
 use crate::services::Services;
 
 /// `AgentTab`: the Agents section lists yours, the System section the plugin and managed ones.
@@ -54,7 +56,11 @@ pub struct AgentLibrary {
     pub services: Services,
     pub scope: Scope,
     pub tab: AgentTab,
+    /// The agent shown in the editor, by its file path.
+    pub selected: Option<String>,
 }
+
+impl EventEmitter<WorkshopRequest> for AgentLibrary {}
 
 impl AgentLibrary {
     pub fn new(
@@ -68,12 +74,20 @@ impl AgentLibrary {
             services,
             scope,
             tab,
+            selected: None,
         }
     }
 
-    /// The Workshop's scope changed; `scope.agents` is the new scope's read.
+    /// The scope changed: `onProject` clears the selected agent and its editor tab.
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.scope = scope;
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// `onSelect`; the page calls it for `WorkshopRequest::OpenAgent`.
+    pub fn select(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.selected = path;
         cx.notify();
     }
 
@@ -96,7 +110,12 @@ impl AgentLibrary {
     }
 
     pub fn dump(&self, _cx: &App) -> Value {
-        json!({ "kind": "agents", "tab": self.tab.key(), "project": self.scope.project })
+        json!({
+            "kind": "agents",
+            "tab": self.tab.key(),
+            "project": self.scope.project,
+            "selected": self.selected,
+        })
     }
 }
 
