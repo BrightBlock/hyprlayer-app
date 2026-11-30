@@ -55,8 +55,18 @@ pub fn mac() -> bool {
 
 impl Shell {
     pub fn open(io: &Io, sandbox: &Sandbox) -> Self {
+        proxy(io, &sandbox.root.join("proxy"), sandbox.socket());
+        Self::launch(io, sandbox)
+    }
+
+    /// Quits and starts the desktop again on the same profile, as a relaunch does.
+    pub fn reopen(self, io: &Io, sandbox: &Sandbox) -> Self {
+        self.quit();
+        Self::launch(io, sandbox)
+    }
+
+    fn launch(io: &Io, sandbox: &Sandbox) -> Self {
         let proxy_dir = sandbox.root.join("proxy");
-        proxy(io, &proxy_dir, sandbox.socket());
         let dir = sandbox.root.join("desktop");
         let paths = AppPaths {
             config: dir.join("config"),

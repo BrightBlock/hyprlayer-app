@@ -395,6 +395,29 @@ fn gpui_agent_tab() {
         json!({ "tabs": tabs(&d).len(), "listed": listed.len(), "after": after.len() }),
     );
 
+    j.step("a closed adopted tab stays closed after a relaunch");
+    // The tab state reaches disk on the io thread.
+    std::thread::sleep(Duration::from_secs(1));
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let shown = open(&mut shell, &busy);
+    let (seeded, d) = shell.wait(SETTLE, |d| painted(d, "pane:1"));
+    let readopted = tabs(&d)
+        .iter()
+        .any(|(_, key)| key.as_deref() == Some(live.as_str()));
+    let running = io
+        .handle()
+        .block_on(client.list_active_sessions())
+        .expect("list_active_sessions")
+        .iter()
+        .any(|a| a.session.id == live);
+    j.guard(
+        "the workstream opens without the session its closed tab held, which still runs",
+        shown && seeded && !readopted && running,
+        json!({ "seeded": seeded, "readopted": readopted, "running": running }),
+    );
+
     shell.quit();
     j.finish();
 }
