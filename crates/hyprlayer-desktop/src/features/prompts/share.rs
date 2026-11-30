@@ -237,8 +237,7 @@ impl PromptLibrary {
         suggested: String,
         entries: Vec<ExportEntry>,
         opts: ExportOptions,
-        title: &'static str,
-        done: impl FnOnce(&Path) -> String + 'static,
+        done: impl FnOnce(&Path) -> (&'static str, String) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -274,7 +273,8 @@ impl PromptLibrary {
                             if this.export.take().is_some() {
                                 window.close_dialog(cx);
                             }
-                            this.toast(title, done(&path), false, cx);
+                            let (title, message) = done(&path);
+                            this.toast(title, message, false, cx);
                         }
                         Err(e) => this.toast("Export failed", e.message, true, cx),
                     }
@@ -307,8 +307,10 @@ impl PromptLibrary {
             export_file_name(&entry.name),
             vec![entry],
             opts,
-            "Prompt exported",
-            move |path| format!("Exported “{name}” → {}.", file_name(path)),
+            move |path| {
+                let message = format!("Exported “{name}” → {}.", file_name(path));
+                ("Prompt exported", message)
+            },
             window,
             cx,
         );
@@ -468,8 +470,14 @@ impl PromptLibrary {
                             default_export_name(),
                             selected,
                             opts,
-                            "Prompts exported",
-                            move |path| format!("Exported {} → {}.", plural_prompts(n), file_name(path)),
+                            move |path| {
+                                let message = format!(
+                                    "Exported {} → {}.",
+                                    plural_prompts(n),
+                                    file_name(path)
+                                );
+                                ("Prompts exported", message)
+                            },
                             window,
                             cx,
                         )
