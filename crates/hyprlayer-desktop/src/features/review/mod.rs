@@ -1,0 +1,932 @@
+//! The `review` tab (`ReviewWorkspace`): the branch's changed files, a diff with the comment
+//! gutter and threads, and a submitted round delivered to the implement agent.
+
+mod model;
+mod slots;
+mod submit;
+mod view;
+
+use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyView, App, AppContext as _, Context, Entity, Subscription,
+    Window,
+};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_core::review::diff::{ReviewFile, ReviewFileSides};
+use hyprlayer_core::runtime::reviews::{AddReviewCommentRequest, ReviewView, SetReviewFileViewedRequest};
+use hyprlayer_models::review::ReviewSide;
+use hyprlayer_models::{Session, Stage, WorktreeMode};
+use hyprlayer_proto::WireError;
+use hyprlayer_ui::diff::{DiffView, Side};
+use serde_json::{json, Value};
+
+use crate::connection::Notice;
+use crate::error::UiError;
+use crate::features::session::transcript::harness_label;
+use crate::navigation::{Navigation, Services};
+use crate::query::{fetch, Query};
+use crate::state::DiffMode;
+use crate::tabs::kinds::{self, TabKind, TabPlace};
+use crate::tabs::tree::TabSpec;
+
+use model::{Compose, Item, Placement};
+use slots::Slot;
+use submit::Submit;
+
+pub const KIND: &str = "review";
+
+pub fn register(cx: &mut App) {
+    kinds::register(KIND, Kind, cx);
+}
+
+struct Kind;
+
+impl TabKind for Kind {
+    fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
+        let services = cx.global::<Services>().clone();
+        let place = place.clone();
+        cx.new(|cx| ReviewTab::new(place, services, window, cx))
+            .into()
+    }
+
+    fn dump(&self, view: &AnyView, cx: &App) -> Value {
+        view.clone()
+            .downcast::<ReviewTab>()
+            .map(|v| v.read(cx).dump(cx))
+            .unwrap_or(Value::Null)
+    }
+}
+
+/// `ws.review`: opens or focuses the shown workstream's review; a folder workstream has none.
+pub fn open(nav: &mut Navigation, cx: &mut Context<Navigation>) {
+    let Some(id) = nav.route.item().map(str::to_string) else {
+        return;
+    };
+    if nav
+        .workstream(&id, cx)
+        .is_none_or(|w| w.item.worktree_mode == WorktreeMode::Folder)
+    {
+        return;
+    }
+    nav.tabs(&id).open(TabSpec {
+        kind: KIND.into(),
+        key: Some(id.clone()),
+        title: "Review".into(),
+    });
+    nav.save();
+    cx.notify();
+}
+
+/// The file the diff pane shows, and the sides read for its `content_oid`.
+struct Pane {
+    path: String,
+    oid: String,
+    sides: Option<Result<ReviewFileSides, UiError>>,
+    diff: Option<Entity<DiffView>>,
+    /// One stable view per (side, line) with blocks: the diff remeasures a row whose view changes.
+    slots: BTreeMap<(Side, u32), Entity<Slot>>,
+}
+
+/// An open text box; it clears only once its send lands.
+struct Composer {
+    input: Entity<TextareaState>,
+    /// A new thread's line text, as the server re-anchors by it.
+    anchor: String,
+    sending: bool,
+    error: Option<UiError>,
+    _events: Subscription,
+}
+
+pub struct ReviewTab {
+    ws: String,
+    services: Services,
+    review: Entity<Query<String, ReviewView>>,
+    sessions: Entity<Query<String, Vec<Session>>>,
+    selected: Option<String>,
+    filter: Entity<InputState>,
+    pane: Option<Pane>,
+    placed: Placement,
+    composers: BTreeMap<Compose, Composer>,
+    /// Folded threads and notes the user opened, by root comment or note id.
+    shown: HashSet<String>,
+    /// Comment and note ids with a resolve or delete in flight.
+    busy: HashSet<String>,
+    submit: Option<Submit>,
+    marking_all: bool,
+    mode: DiffMode,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ReviewTab {
+    fn new(place: TabPlace, services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let ws = place.workstream.clone();
+        let (connection, io) = (services.connection.clone(), services.io.clone());
+        // Created on this explicit open: the first read makes the review row and its git exclude.
+        let review = cx.new(|cx| {
+            let read = fetch(|c: Arc<RpcClient>, ws: String| async move { c.get_review(ws).await });
+            Query::new(ws.clone(), &[], read, connection.clone(), io.clone(), cx)
+        });
+        let sessions = cx.new(|cx| {
+            let read =
+                fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await });
+            Query::new(ws.clone(), &[], read, connection.clone(), io.clone(), cx)
+        });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
+        let mut subscriptions = vec![
+            cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
+                let Notice::Runtime(event) = notice else {
+                    return;
+                };
+                match &**event {
+                    RuntimeEvent::ReviewChanged { workstream_id }
+                    | RuntimeEvent::WorktreeChanged { workstream_id }
+                        if *workstream_id == this.ws =>
+                    {
+                        this.review.update(cx, |q, cx| q.invalidate(cx));
+                    }
+                    RuntimeEvent::SessionLifecycle { workstream_id, .. }
+                        if *workstream_id == this.ws =>
+                    {
+                        this.sessions.update(cx, |q, cx| q.invalidate(cx));
+                    }
+                    _ => {}
+                }
+            }),
+            cx.observe(&review, |this, _, cx| this.follow(cx)),
+            cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+        ];
+        if let Some(nav) = services.nav.upgrade() {
+            subscriptions.push(cx.observe(&nav, |this, nav, cx| {
+                let mode = nav.read(cx).state.diff_mode;
+                this.set_mode(mode, cx);
+            }));
+        }
+        Self {
+            ws,
+            services,
+            review,
+            sessions,
+            selected: None,
+            filter,
+            pane: None,
+            placed: Placement::default(),
+            composers: BTreeMap::new(),
+            shown: HashSet::new(),
+            busy: HashSet::new(),
+            submit: None,
+            marking_all: false,
+            mode: DiffMode::default(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Runs `call` on the io thread with the live client, then `done` here.
+    fn call<T, Fut>(
+        &self,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, UiError>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
+        let Some(client) = self.services.connection.read(cx).client() else {
+            let error = UiError {
+                code: "server_disconnected".into(),
+                message: "Not connected to the Hyprlayer server.".into(),
+                remedy: None,
+            };
+            // Deferred, so a caller mid-update never sees `done` run inside it.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |this, cx| done(this, Err(error), cx));
+            })
+            .detach();
+            return;
+        };
+        let landed = self
+            .services
+            .io
+            .spawn(async move { call(client).await.map_err(UiError::from) });
+        cx.spawn(async move |this, cx| {
+            let result = landed.await.unwrap_or_else(|_| {
+                Err(UiError {
+                    code: "cancelled".into(),
+                    message: "The call was cancelled.".into(),
+                    remedy: None,
+                })
+            });
+            let _ = this.update(cx, |this, cx| done(this, result, cx));
+        })
+        .detach();
+    }
+
+    fn reread(&mut self, cx: &mut Context<Self>) {
+        self.review.update(cx, |q, cx| q.invalidate(cx));
+    }
+
+    fn fail(&self, error: &UiError, cx: &mut App) {
+        let _ = self.services.nav.update(cx, |n, cx| n.fail(error, cx));
+    }
+
+    fn note(&self, message: String, cx: &mut App) {
+        let _ = self.services.nav.update(cx, |n, cx| n.note(message, cx));
+    }
+
+    fn data<'a>(&self, cx: &'a App) -> Option<&'a ReviewView> {
+        self.review.read(cx).last()
+    }
+
+    /// The newest implement session that isn't archived (`newestImplementSession`).
+    fn implement<'a>(&self, cx: &'a App) -> Option<&'a Session> {
+        self.sessions
+            .read(cx)
+            .last()?
+            .iter()
+            .filter(|s| s.stage == Stage::Implement && s.archived_at.is_none())
+            .max_by(|a, b| a.started_at.total_cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)))
+    }
+
+    fn agent_label(&self, cx: &App) -> &'static str {
+        match self.implement(cx) {
+            Some(s) => harness_label(Some(s.harness)),
+            None => "the agent",
+        }
+    }
+
+    fn agent_working(&self, cx: &App) -> bool {
+        self.implement(cx)
+            .is_some_and(|s| s.working && !is_terminal(s.state))
+    }
+
+    /// The tree's walk order.
+    fn ordered<'a>(&self, cx: &'a App) -> Vec<&'a ReviewFile> {
+        self.data(cx)
+            .map(|r| {
+                model::folder_groups(&r.files.files)
+                    .into_iter()
+                    .flat_map(|g| g.files)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The selected file, falling back to the first.
+    fn current<'a>(&self, cx: &'a App) -> Option<(usize, &'a ReviewFile)> {
+        let ordered = self.ordered(cx);
+        let ix = self
+            .selected
+            .as_deref()
+            .and_then(|p| ordered.iter().position(|f| f.path == p))
+            .unwrap_or(0);
+        ordered.get(ix).map(|f| (ix, *f))
+    }
+
+    fn viewed<'a>(&self, cx: &'a App) -> HashSet<&'a str> {
+        self.data(cx)
+            .map(|r| r.viewed.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    /// Keeps the pane on the current file and its sides on the file's content.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some((_, file)) = self.current(cx) else {
+            self.pane = None;
+            self.place(cx);
+            return;
+        };
+        let (path, oid, binary) = (file.path.clone(), file.content_oid.clone(), file.binary);
+        let same = self.pane.as_ref().is_some_and(|p| p.path == path);
+        if !same {
+            self.composers
+                .retain(|c, _| !matches!(c, Compose::Line { .. } | Compose::Note(_)));
+            self.pane = Some(Pane {
+                path: path.clone(),
+                oid: String::new(),
+                sides: None,
+                diff: None,
+                slots: BTreeMap::new(),
+            });
+        }
+        let pane = self.pane.as_mut().expect("set above");
+        // Binary files are known from the list; their sides aren't read at all.
+        if !binary && pane.oid != oid {
+            pane.oid = oid.clone();
+            self.read_sides(path, oid, cx);
+        }
+        self.place(cx);
+    }
+
+    fn read_sides(&mut self, path: String, oid: String, cx: &mut Context<Self>) {
+        let (ws, asked) = (self.ws.clone(), path.clone());
+        self.call(
+            move |c| async move { c.review_file_sides(ws, asked).await },
+            move |this, result, cx| {
+                let Some(pane) = this.pane.as_mut().filter(|p| p.path == path && p.oid == oid)
+                else {
+                    return;
+                };
+                let shown = result.as_ref().ok().filter(|s| !s.binary && !s.too_large);
+                match (shown, &pane.diff) {
+                    (Some(sides), Some(diff)) => diff.update(cx, |d, cx| {
+                        d.set_sides(&sides.original, &sides.modified, cx)
+                    }),
+                    (Some(sides), None) => {
+                        let mode = this.mode.into();
+                        let diff = cx.new(|cx| {
+                            DiffView::new(&sides.original, &sides.modified, Some(&path), mode, cx)
+                        });
+                        let tab = cx.weak_entity();
+                        let on_add: hyprlayer_ui::diff::OnAdd =
+                            Rc::new(move |side, line, window, cx| {
+                                let _ = tab.update(cx, |t, cx| t.compose_line(side, line, window, cx));
+                            });
+                        diff.update(cx, |d, cx| d.set_on_add(Some(on_add), cx));
+                        pane.diff = Some(diff);
+                    }
+                    (None, _) => pane.diff = None,
+                }
+                pane.sides = Some(result);
+                this.place(cx);
+            },
+            cx,
+        );
+    }
+
+    /// Recomputes where every note, thread and line composer goes, and hands the diff its blocks.
+    fn place(&mut self, cx: &mut Context<Self>) {
+        let placed = match (self.data(cx), &self.pane) {
+            (Some(review), Some(pane)) => {
+                let threads = model::group_threads(&review.comments);
+                let threads: Vec<_> = threads
+                    .into_iter()
+                    .filter(|t| t.root.path == pane.path)
+                    .collect();
+                let notes: Vec<_> = review.notes.iter().filter(|n| n.path == pane.path).collect();
+                let lines = pane.diff.as_ref().map(|d| {
+                    let diff = d.read(cx).diff();
+                    [diff.line_count(Side::Original), diff.line_count(Side::Modified)]
+                });
+                let no_diff = pane.sides.as_ref().is_some_and(|s| {
+                    s.as_ref().map_or(true, |s| s.binary || s.too_large)
+                }) || review
+                    .files
+                    .files
+                    .iter()
+                    .any(|f| f.path == pane.path && f.binary);
+                let composer = self.composers.keys().find_map(|c| match c {
+                    Compose::Line { path, side, line } if *path == pane.path => {
+                        Some((*side, *line, c.clone()))
+                    }
+                    _ => None,
+                });
+                if lines.is_none() && !no_diff {
+                    // Still loading: nothing sits above a diff that is coming.
+                    Placement::default()
+                } else {
+                    model::place(&threads, &notes, lines, composer)
+                }
+            }
+            _ => Placement::default(),
+        };
+        self.placed = placed;
+        let tab = cx.weak_entity();
+        if let Some(pane) = self.pane.as_mut() {
+            let wanted: Vec<(Side, u32)> = self.placed.slots.keys().copied().collect();
+            let before: Vec<(Side, u32)> = pane.slots.keys().copied().collect();
+            if wanted != before {
+                pane.slots.retain(|k, _| wanted.contains(k));
+                for key in &wanted {
+                    pane.slots.entry(*key).or_insert_with(|| {
+                        let tab = tab.clone();
+                        cx.new(|_| Slot::new(tab, key.0, key.1))
+                    });
+                }
+                if let Some(diff) = &pane.diff {
+                    let blocks = pane
+                        .slots
+                        .iter()
+                        .map(|((side, line), slot)| (*side, *line, AnyView::from(slot.clone())))
+                        .collect();
+                    diff.update(cx, |d, cx| d.set_blocks(blocks, cx));
+                }
+            }
+            for slot in pane.slots.values() {
+                slot.update(cx, |_, cx| cx.notify());
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        if let Some(diff) = self.pane.as_ref().and_then(|p| p.diff.clone()) {
+            diff.update(cx, |d, cx| d.set_mode(mode.into(), cx));
+        }
+        cx.notify();
+    }
+
+    /// `useDiffMode`'s setter: the choice is the shell's, shared by every diff.
+    fn choose_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        self.set_mode(mode, cx);
+        let _ = self.services.nav.update(cx, |n, cx| {
+            n.state.diff_mode = mode;
+            n.save();
+            cx.notify();
+        });
+    }
+
+    fn select(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.selected = Some(path.to_string());
+        self.follow(cx);
+    }
+
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let ordered = self.ordered(cx);
+        let Some((ix, _)) = self.current(cx) else {
+            return;
+        };
+        let n = ordered.len();
+        let to = if forward { (ix + 1) % n } else { (ix + n - 1) % n };
+        let path = ordered[to].path.clone();
+        self.select(&path, cx);
+    }
+
+    fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
+        let Some(file) = self.data(cx).and_then(|r| r.files.files.iter().find(|f| f.path == path))
+        else {
+            return;
+        };
+        let req = SetReviewFileViewedRequest {
+            workstream_id: self.ws.clone(),
+            path: file.path.clone(),
+            content_oid: file.content_oid.clone(),
+            viewed,
+        };
+        self.call(
+            move |c| async move { c.set_review_file_viewed(req).await },
+            |this, result, cx| {
+                if let Err(e) = result {
+                    this.fail(&e, cx);
+                }
+                this.reread(cx);
+            },
+            cx,
+        );
+    }
+
+    fn mark_all_viewed(&mut self, cx: &mut Context<Self>) {
+        if self.marking_all {
+            return;
+        }
+        let viewed = self.viewed(cx);
+        let reqs: Vec<SetReviewFileViewedRequest> = self
+            .ordered(cx)
+            .into_iter()
+            .filter(|f| !viewed.contains(f.path.as_str()))
+            .map(|f| SetReviewFileViewedRequest {
+                workstream_id: self.ws.clone(),
+                path: f.path.clone(),
+                content_oid: f.content_oid.clone(),
+                viewed: true,
+            })
+            .collect();
+        self.marking_all = true;
+        cx.notify();
+        self.call(
+            move |c| async move {
+                for req in reqs {
+                    c.set_review_file_viewed(req).await?;
+                }
+                Ok(())
+            },
+            |this, result, cx| {
+                this.marking_all = false;
+                if let Err(e) = result {
+                    this.fail(&e, cx);
+                }
+                this.reread(cx);
+            },
+            cx,
+        );
+    }
+
+    /// "Mark viewed, next": marks the shown file, then moves to the next unviewed one.
+    fn viewed_next(&mut self, cx: &mut Context<Self>) {
+        let Some((ix, file)) = self.current(cx) else {
+            return;
+        };
+        let viewed = self.viewed(cx);
+        let ordered = self.ordered(cx);
+        let path = file.path.clone();
+        let next = model::next_unviewed(&ordered, ix, &viewed)
+            .or_else(|| (ordered.len() > 1).then(|| ordered[(ix + 1) % ordered.len()]))
+            .map(|f| f.path.clone());
+        if !viewed.contains(path.as_str()) {
+            self.set_viewed(&path, true, cx);
+        }
+        if let Some(next) = next {
+            self.select(&next, cx);
+        }
+    }
+
+    // Composers
+
+    fn open_composer(
+        &mut self,
+        compose: Compose,
+        anchor: String,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = self.agent_label(cx);
+        let text = text.to_string();
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 12)
+                .placeholder(format!("Leave a comment for {label}…"))
+                .default_value(text)
+        });
+        let key = compose.clone();
+        let events = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                this.send_composer(&key, cx);
+            } else if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.composers.insert(
+            compose,
+            Composer {
+                input,
+                anchor,
+                sending: false,
+                error: None,
+                _events: events,
+            },
+        );
+        self.place(cx);
+    }
+
+    /// The gutter's "+": one new-thread composer at a time, as the pane's `opened` is.
+    fn compose_line(&mut self, side: Side, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = &self.pane else {
+            return;
+        };
+        let anchor = pane
+            .diff
+            .as_ref()
+            .and_then(|d| d.read(cx).diff().text(side, line).map(str::to_string))
+            .unwrap_or_default();
+        let compose = Compose::Line {
+            path: pane.path.clone(),
+            side,
+            line,
+        };
+        if self.composers.contains_key(&compose) {
+            if let Some(c) = self.composers.get(&compose) {
+                c.input.update(cx, |s, cx| s.focus(window, cx));
+            }
+            return;
+        }
+        self.composers
+            .retain(|c, _| !matches!(c, Compose::Line { .. } | Compose::Note(_)));
+        self.open_composer(compose, anchor, "", window, cx);
+    }
+
+    fn compose_note_reply(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composers
+            .retain(|c, _| !matches!(c, Compose::Line { .. } | Compose::Note(_)));
+        self.shown.insert(note.to_string());
+        self.open_composer(Compose::Note(note.to_string()), String::new(), "", window, cx);
+    }
+
+    fn compose_reply(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_composer(Compose::Reply(root.to_string()), String::new(), "", window, cx);
+    }
+
+    fn compose_edit(&mut self, comment: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self
+            .data(cx)
+            .and_then(|r| r.comments.iter().find(|c| c.id == comment))
+            .map(|c| c.body.clone())
+            .unwrap_or_default();
+        self.open_composer(Compose::Edit(comment.to_string()), String::new(), &body, window, cx);
+    }
+
+    fn close_composer(&mut self, compose: &Compose, cx: &mut Context<Self>) {
+        self.composers.remove(compose);
+        self.place(cx);
+    }
+
+    /// Sends a composer's text; it closes, and its text clears, only once the send lands.
+    fn send_composer(&mut self, compose: &Compose, cx: &mut Context<Self>) {
+        let Some(composer) = self.composers.get(compose) else {
+            return;
+        };
+        let body = composer.input.read(cx).value().trim().to_string();
+        if body.is_empty() || composer.sending {
+            return;
+        }
+        let ws = self.ws.clone();
+        let request = match compose {
+            Compose::Line { path, side, line } => Some(AddReviewCommentRequest {
+                workstream_id: ws.clone(),
+                path: path.clone(),
+                side: model::review_side(*side),
+                line: *line,
+                anchor_text: composer.anchor.clone(),
+                body: body.clone(),
+                parent_id: None,
+                reply_to_note_id: None,
+            }),
+            Compose::Reply(root) => self
+                .data(cx)
+                .and_then(|r| r.comments.iter().find(|c| c.id == *root))
+                .map(|root| AddReviewCommentRequest {
+                    workstream_id: ws.clone(),
+                    path: root.path.clone(),
+                    side: root.side,
+                    line: root.line,
+                    anchor_text: root.anchor_text.clone(),
+                    body: body.clone(),
+                    parent_id: Some(root.id.clone()),
+                    reply_to_note_id: None,
+                }),
+            Compose::Note(id) => self
+                .data(cx)
+                .and_then(|r| r.notes.iter().find(|n| n.id == *id))
+                .map(|note| AddReviewCommentRequest {
+                    workstream_id: ws.clone(),
+                    path: note.path.clone(),
+                    side: ReviewSide::Modified,
+                    line: note.current_line.unwrap_or(note.line),
+                    anchor_text: String::new(),
+                    body: body.clone(),
+                    parent_id: None,
+                    reply_to_note_id: Some(note.id.clone()),
+                }),
+            Compose::Edit(_) => None,
+        };
+        if let Some(c) = self.composers.get_mut(compose) {
+            c.sending = true;
+            c.error = None;
+        }
+        cx.notify();
+        let key = compose.clone();
+        let done = move |this: &mut Self, result: Result<(), UiError>, cx: &mut Context<Self>| {
+            match result {
+                Ok(()) => {
+                    this.composers.remove(&key);
+                    this.reread(cx);
+                    this.place(cx);
+                }
+                Err(e) => {
+                    if let Some(c) = this.composers.get_mut(&key) {
+                        c.sending = false;
+                        c.error = Some(e);
+                    }
+                    cx.notify();
+                }
+            }
+        };
+        match (compose, request) {
+            (Compose::Edit(id), _) => {
+                let id = id.clone();
+                self.call(
+                    move |c| async move { c.edit_review_comment(ws, id, body).await },
+                    done,
+                    cx,
+                );
+            }
+            (_, Some(req)) => self.call(
+                move |c| async move { c.add_review_comment(req).await.map(|_| ()) },
+                done,
+                cx,
+            ),
+            (_, None) => done(
+                self,
+                Err(UiError {
+                    code: "review_comment_not_found".into(),
+                    message: "That comment is gone.".into(),
+                    remedy: None,
+                }),
+                cx,
+            ),
+        }
+    }
+
+    // Threads
+
+    fn resolve(&mut self, root: &str, resolved: bool, cx: &mut Context<Self>) {
+        if !self.busy.insert(root.to_string()) {
+            return;
+        }
+        cx.notify();
+        let (ws, id) = (self.ws.clone(), root.to_string());
+        self.call(
+            move |c| async move { c.resolve_review_comment(ws, id, resolved).await },
+            {
+                let root = root.to_string();
+                move |this, result, cx| {
+                    this.busy.remove(&root);
+                    match result {
+                        Ok(()) if resolved => {
+                            this.shown.remove(&root);
+                        }
+                        Ok(()) => {}
+                        Err(e) => this.fail(&e, cx),
+                    }
+                    this.reread(cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn resolve_note(&mut self, note: &str, resolved: bool, cx: &mut Context<Self>) {
+        if !self.busy.insert(note.to_string()) {
+            return;
+        }
+        cx.notify();
+        let (ws, id) = (self.ws.clone(), note.to_string());
+        self.call(
+            move |c| async move { c.resolve_review_note(ws, id, resolved).await },
+            {
+                let note = note.to_string();
+                move |this, result, cx| {
+                    this.busy.remove(&note);
+                    match result {
+                        Ok(()) if resolved => {
+                            this.shown.remove(&note);
+                        }
+                        Ok(()) => {}
+                        Err(e) => this.fail(&e, cx),
+                    }
+                    this.reread(cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn delete(&mut self, comment: &str, cx: &mut Context<Self>) {
+        if !self.busy.insert(comment.to_string()) {
+            return;
+        }
+        cx.notify();
+        let (ws, id) = (self.ws.clone(), comment.to_string());
+        self.call(
+            move |c| async move { c.delete_review_comment(ws, id).await },
+            {
+                let comment = comment.to_string();
+                move |this, result, cx| {
+                    this.busy.remove(&comment);
+                    if let Err(e) = result {
+                        this.fail(&e, cx);
+                    }
+                    this.composers.remove(&Compose::Edit(comment));
+                    this.reread(cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn toggle_shown(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.shown.remove(id) {
+            self.shown.insert(id.to_string());
+        }
+        self.place(cx);
+    }
+
+    fn open_session(&self, session: &str, title: &str, cx: &mut App) {
+        let (ws, session, title) = (self.ws.clone(), session.to_string(), title.to_string());
+        let _ = self
+            .services
+            .nav
+            .update(cx, |n, cx| n.select_agent_tab(&ws, &session, &title, cx));
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        let query = self.review.read(cx);
+        let Some(review) = query.last() else {
+            return json!({
+                "workstream": self.ws,
+                "loaded": false,
+                "error": query.error().map(|e| e.code.clone()),
+            });
+        };
+        let viewed = self.viewed(cx);
+        let threads = model::group_threads(&review.comments);
+        let counts = model::open_counts(&threads, &review.notes);
+        let current = self.current(cx);
+        let files: Vec<Value> = self
+            .ordered(cx)
+            .iter()
+            .map(|f| {
+                json!({
+                    "path": f.path,
+                    "viewed": viewed.contains(f.path.as_str()),
+                    "open": counts.get(&f.path).copied().unwrap_or(0),
+                })
+            })
+            .collect();
+        let item = |i: &Item| match i {
+            Item::Note { id, replies, outdated } => {
+                json!({ "note": id, "replies": replies, "outdated": outdated })
+            }
+            Item::Thread { root, outdated, context } => json!({
+                "thread": root,
+                "outdated": outdated,
+                "context": context,
+                "folded": self.folds(root, *outdated, cx),
+            }),
+            Item::Composer(c) => json!({ "composer": c.key() }),
+        };
+        let pane = self.pane.as_ref().map(|p| {
+            json!({
+                "path": p.path,
+                "diff": p.diff.as_ref().map(|d| d.read(cx).dump()),
+                "sides": match &p.sides {
+                    None => json!("loading"),
+                    Some(Ok(s)) if s.binary => json!("binary"),
+                    Some(Ok(s)) if s.too_large => json!("tooLarge"),
+                    Some(Ok(_)) => json!("shown"),
+                    Some(Err(e)) => json!({ "error": e.code }),
+                },
+                "above": self.placed.above.iter().map(item).collect::<Vec<_>>(),
+                "slots": self.placed.slots.iter().map(|((side, line), items)| json!({
+                    "side": model::side_tag(*side),
+                    "line": line,
+                    "items": items.iter().map(item).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            })
+        });
+        let composers: Vec<Value> = self
+            .composers
+            .iter()
+            .map(|(c, s)| {
+                json!({
+                    "key": c.key(),
+                    "text": s.input.read(cx).value().to_string(),
+                    "sending": s.sending,
+                    "error": s.error.as_ref().map(|e| e.code.clone()),
+                })
+            })
+            .collect();
+        json!({
+            "workstream": self.ws,
+            "loaded": true,
+            "status": self.chip(cx),
+            "unsent": model::unsent(review),
+            "baseResolved": review.files.base_resolved,
+            "files": files,
+            "selected": current.map(|(_, f)| f.path.clone()),
+            "mode": match self.mode { DiffMode::Unified => "unified", DiffMode::Split => "split" },
+            "pane": pane,
+            "composers": composers,
+            "submit": self.submit.as_ref().map(|s| s.dump(self, cx)),
+            "delivering": submit::delivering(&self.ws, cx),
+            "agent": self.agent_label(cx),
+        })
+    }
+
+    fn folds(&self, root: &str, outdated: bool, cx: &App) -> bool {
+        let resolved = self
+            .data(cx)
+            .and_then(|r| r.comments.iter().find(|c| c.id == root))
+            .is_some_and(|c| c.resolved);
+        (resolved || outdated) && !self.shown.contains(root)
+    }
+
+    fn chip(&self, cx: &App) -> Option<String> {
+        let review = self.data(cx)?;
+        let label = self.agent_label(cx);
+        model::chip(review, None, self.agent_working(cx)).map(|chip| match chip {
+            model::Chip::Undelivered => "Not delivered · Resend".to_string(),
+            model::Chip::Shipped(n) => format!("Shipped · PR #{n}"),
+            model::Chip::ChangesRequested { fixing: true } => {
+                format!("Changes requested · {label} is fixing")
+            }
+            model::Chip::ChangesRequested { fixing: false } => "Changes requested".to_string(),
+            model::Chip::Approved => "Approved".to_string(),
+        })
+    }
+}

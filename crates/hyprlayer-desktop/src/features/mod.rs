@@ -4,6 +4,7 @@ pub mod files;
 pub mod lead;
 pub mod library;
 pub mod projects;
+pub mod review;
 pub mod search;
 pub mod session;
 pub mod statusbar;

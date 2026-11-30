@@ -1,0 +1,641 @@
+//! What sits under a diff line or above the diff: `NoteConversation`, `CommentThread` and
+//! `CommentComposer`. A `Slot` is the diff's block view for one line; it reads the tab to paint.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Escape, Textarea};
+use gpui_component::{Disableable as _, Sizable as _, WindowExt as _};
+use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
+use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
+use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use super::model::{self, Compose, Item, Thread};
+use super::ReviewTab;
+use hyprlayer_ui::diff::Side;
+
+pub struct Slot {
+    tab: WeakEntity<ReviewTab>,
+    side: Side,
+    line: u32,
+}
+
+impl Slot {
+    pub fn new(tab: WeakEntity<ReviewTab>, side: Side, line: u32) -> Self {
+        Self { tab, side, line }
+    }
+}
+
+impl Render for Slot {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(tab) = self.tab.upgrade() else {
+            return div();
+        };
+        let this = tab.read(cx);
+        let items = this
+            .placed
+            .slots
+            .get(&(self.side, self.line))
+            .cloned()
+            .unwrap_or_default();
+        div()
+            .py(px(6.))
+            .pr(px(16.))
+            .max_w(px(680.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .children(items.iter().map(|i| item(this, &self.tab, i, cx)))
+    }
+}
+
+/// A click that runs `f` on the tab.
+pub fn act(
+    tab: &WeakEntity<ReviewTab>,
+    f: impl Fn(&mut ReviewTab, &mut Window, &mut Context<ReviewTab>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let tab = tab.clone();
+    move |_, window, cx| {
+        let _ = tab.update(cx, |t, cx| f(t, window, cx));
+    }
+}
+
+pub fn item(tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, item: &Item, cx: &App) -> AnyElement {
+    let Some(review) = tab.data(cx) else {
+        return div().into_any_element();
+    };
+    match item {
+        Item::Note {
+            id,
+            replies,
+            outdated,
+        } => match review.notes.iter().find(|n| n.id == *id) {
+            Some(note) => note_conversation(tab, weak, review, note, replies, *outdated, cx),
+            None => div().into_any_element(),
+        },
+        Item::Thread {
+            root,
+            outdated,
+            context,
+        } => {
+            let threads = model::group_threads(&review.comments);
+            match threads.iter().find(|t| t.root.id == *root) {
+                Some(thread) => thread_card(tab, weak, thread, *outdated, *context, false, cx),
+                None => div().into_any_element(),
+            }
+        }
+        Item::Composer(c) => composer(tab, weak, c, cx),
+    }
+}
+
+fn card(t: &Tokens) -> Div {
+    div()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+}
+
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Dim,
+    Accent,
+    Warn,
+    Ok,
+    Bad,
+}
+
+pub fn badge(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
+    let (bg, ink): (Hsla, Hsla) = match tone {
+        Tone::Dim => (t.panel_2, t.ink_dim),
+        Tone::Accent => (t.accent_soft, t.accent),
+        Tone::Warn => (t.warn.opacity(0.12), t.warn_ink),
+        Tone::Ok => (t.ok.opacity(0.12), t.ok),
+        Tone::Bad => (t.bad.opacity(0.12), t.bad_ink),
+    };
+    div()
+        .flex_none()
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(3.))
+        .bg(bg)
+        .text_color(ink)
+        .typed(Type::Tag)
+        .child(label.into())
+}
+
+fn state_badge(c: &ReviewComment, agent: &str) -> (String, Tone) {
+    match c.state {
+        ReviewCommentState::Pending => ("Pending".into(), Tone::Dim),
+        ReviewCommentState::Saved => ("Saved".into(), Tone::Accent),
+        ReviewCommentState::Sending => ("Sending".into(), Tone::Warn),
+        ReviewCommentState::Sent if c.addressed => ("Addressed".into(), Tone::Accent),
+        ReviewCommentState::Sent => (format!("Sent to {agent}"), Tone::Ok),
+    }
+}
+
+/// `formatRelativeTime`.
+fn ago(epoch_ms: f64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0., |d| d.as_millis() as f64);
+    let seconds = ((now - epoch_ms) / 1000.).max(0.).floor() as u64;
+    if seconds < 10 {
+        return "just now".into();
+    }
+    if seconds < 60 {
+        return format!("{seconds}s ago");
+    }
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    let token = if minutes < 60 {
+        format!("{minutes}m")
+    } else if hours < 24 {
+        format!("{hours}h")
+    } else if days < 7 {
+        format!("{days}d")
+    } else if days / 7 < 5 {
+        format!("{}w", days / 7)
+    } else if days < 365 {
+        format!("{}mo", days / 30)
+    } else {
+        format!("{}y", days / 365)
+    };
+    format!("{token} ago")
+}
+
+fn fold_label(resolved: bool, outdated: bool) -> String {
+    [resolved.then_some("Resolved"), outdated.then_some("Outdated")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A resolved or outdated conversation folded to one row, as GitHub does.
+fn folded_bar(
+    id: &str,
+    resolved: bool,
+    outdated: bool,
+    summary: String,
+    weak: &WeakEntity<ReviewTab>,
+    cx: &App,
+) -> AnyElement {
+    let t = tokens(cx);
+    let edge = t.edge;
+    let target = id.to_string();
+    tracked(
+        format!("review-show:{id}"),
+        card(&t)
+            .id(SharedString::from(format!("review-show:{id}")))
+            .relative()
+            .px(px(12.))
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .typed(Type::Ui)
+            .text_color(t.ink_dim)
+            .cursor_pointer()
+            .hover(move |s| s.bg(edge.opacity(0.5)))
+            .child(icon(if resolved { Key::Check } else { Key::Warning }, IconSize::Xs))
+            .child(format!("{} · {summary} ·", fold_label(resolved, outdated)))
+            .child(div().text_color(t.ink_2).child("Show"))
+            .on_click(act(weak, move |tab, _, cx| tab.toggle_shown(&target, cx))),
+    )
+    .into_any_element()
+}
+
+fn collapse(id: &str, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    let target = id.to_string();
+    let edge = t.edge;
+    tracked(
+        format!("review-hide:{id}"),
+        div()
+            .id(SharedString::from(format!("review-hide:{id}")))
+            .relative()
+            .size(px(24.))
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(edge.opacity(0.6)))
+            .child(icon(Key::ChevronDown, IconSize::Xs))
+            .on_click(act(weak, move |tab, _, cx| tab.toggle_shown(&target, cx))),
+    )
+    .into_any_element()
+}
+
+fn line_context(side: ReviewSide, line: u32, text: &str, t: &Tokens) -> Div {
+    let removed = side == ReviewSide::Original;
+    div()
+        .typed(Type::Meta)
+        .text_color(t.ink_dim)
+        .truncate()
+        .child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(if removed { t.bad } else { t.ink_4 })
+                        .child(format!("{}{line}", if removed { "−" } else { "" })),
+                )
+                .child(text.to_string()),
+        )
+}
+
+fn small(id: String, label: &'static str, cx: &App) -> gpui::Stateful<Div> {
+    button(SharedString::from(id), label, Variant::Subtle, cx)
+        .h(px(24.))
+        .px(px(10.))
+}
+
+/// `CommentThread`; `embedded` drops the card, for a thread answering a note inside its box.
+fn thread_card(
+    tab: &ReviewTab,
+    weak: &WeakEntity<ReviewTab>,
+    thread: &Thread,
+    outdated: bool,
+    context: bool,
+    embedded: bool,
+    cx: &App,
+) -> AnyElement {
+    let t = tokens(cx);
+    let root = thread.root;
+    let count = model::plural(thread.size(), "comment");
+    let folds = root.resolved || outdated;
+    if folds && !tab.shown.contains(&root.id) {
+        return folded_bar(&root.id, root.resolved, outdated, count, weak, cx);
+    }
+    let agent = tab.agent_label(cx);
+    let header = folds.then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .typed(Type::Ui)
+            .text_color(t.ink_dim)
+            .child(icon(if root.resolved { Key::Check } else { Key::Warning }, IconSize::Xs))
+            .child(
+                div()
+                    .flex_1()
+                    .child(format!("{} · {count}", fold_label(root.resolved, outdated))),
+            )
+            .child(collapse(&root.id, weak, cx))
+    });
+    let bodies = std::iter::once(root)
+        .chain(thread.replies.iter().copied())
+        .map(|c| comment_body(tab, weak, c, agent, cx));
+    let reply = Compose::Reply(root.id.clone());
+    let footer = if tab.composers.contains_key(&reply) {
+        composer(tab, weak, &reply, cx)
+    } else {
+        let (r1, r2) = (root.id.clone(), root.id.clone());
+        let resolved = root.resolved;
+        let busy = tab.busy.contains(&root.id);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(tracked(
+                format!("review-reply:{}", root.id),
+                small(format!("review-reply:{}", root.id), "Reply", cx)
+                    .on_click(act(weak, move |tab, window, cx| tab.compose_reply(&r1, window, cx))),
+            ))
+            .child(tracked(
+                format!("review-resolve:{}", root.id),
+                Button::new(SharedString::from(format!("review-resolve:{}", root.id)))
+                    .relative()
+                    .small()
+                    .outline()
+                    .icon(icon(Key::Check, IconSize::Xs))
+                    .label(if resolved { "Resolved" } else { "Resolve" })
+                    .loading(busy)
+                    .on_click(act(weak, move |tab, _, cx| tab.resolve(&r2, !resolved, cx))),
+            ))
+            .into_any_element()
+    };
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .when(!embedded, |d| d.px(px(12.)).py(px(10.)))
+        .when(embedded, |d| d.px(px(12.)).pb(px(10.)))
+        .children(header)
+        .when(context, |d| {
+            d.child(line_context(
+                root.side,
+                root.current_line.unwrap_or(root.line),
+                &root.anchor_text,
+                &t,
+            ))
+        })
+        .child(div().flex().flex_col().gap(px(10.)).children(bodies))
+        .child(footer);
+    let el = if embedded { body } else { card(&t).child(body) };
+    tracked(format!("review-thread:{}", root.id), el.relative()).into_any_element()
+}
+
+fn comment_body(
+    tab: &ReviewTab,
+    weak: &WeakEntity<ReviewTab>,
+    c: &ReviewComment,
+    agent: &str,
+    cx: &App,
+) -> AnyElement {
+    let t = tokens(cx);
+    let (label, tone) = state_badge(c, agent);
+    let edit = Compose::Edit(c.id.clone());
+    let editing = tab.composers.contains_key(&edit);
+    let editable = matches!(c.state, ReviewCommentState::Pending | ReviewCommentState::Saved);
+    let actions = (editable && !editing).then(|| {
+        let (e, d) = (c.id.clone(), c.id.clone());
+        let deleting = tab.busy.contains(&c.id);
+        div()
+            .flex()
+            .gap(px(4.))
+            .child(tracked(
+                format!("review-edit:{}", c.id),
+                small(format!("review-edit:{}", c.id), "Edit", cx)
+                    .on_click(act(weak, move |tab, window, cx| tab.compose_edit(&e, window, cx))),
+            ))
+            .child(tracked(
+                format!("review-delete:{}", c.id),
+                small(format!("review-delete:{}", c.id), "Delete", cx)
+                    .when(deleting, |b| b.opacity(0.5))
+                    .on_click({
+                        let weak = weak.clone();
+                        move |_, window, cx| confirm_delete(&weak, &d, window, cx)
+                    }),
+            ))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(badge(label, tone, &t))
+                .child(div().typed(Type::Meta).text_color(t.ink_4).child(ago(c.created_at)))
+                .child(div().flex_1())
+                .children(actions),
+        )
+        .child(if editing {
+            composer(tab, weak, &edit, cx)
+        } else {
+            div()
+                .typed(Type::Body)
+                .text_color(t.ink)
+                .child(c.body.clone())
+                .into_any_element()
+        })
+        .into_any_element()
+}
+
+/// Delete asks first; only a pending or saved comment offers it.
+fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx: &mut App) {
+    let (tab, id) = (tab.clone(), id.to_string());
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let confirm = {
+            let (tab, id) = (tab.clone(), id.clone());
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                window.close_dialog(cx);
+                let _ = tab.update(cx, |t, cx| t.delete(&id, cx));
+            }
+        };
+        sized(dialog, Size::Sm)
+            .title("Delete this comment?")
+            .child(
+                div()
+                    .typed(Type::Body)
+                    .text_color(tokens(cx).ink_dim)
+                    .child("It hasn't been sent, so nothing else has a copy."),
+            )
+            .footer(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        button("review-delete-cancel", "Cancel", Variant::Subtle, cx)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(tracked(
+                        "review-delete-confirm",
+                        button("review-delete-confirm", "Delete", Variant::Danger, cx)
+                            .on_click(confirm),
+                    )),
+            )
+    });
+}
+
+fn kind_tag(kind: ReviewNoteKind, t: &Tokens) -> Div {
+    match kind {
+        ReviewNoteKind::Note => badge("Note", Tone::Dim, t),
+        ReviewNoteKind::OutsidePlanScope => badge("Outside plan scope", Tone::Accent, t),
+    }
+}
+
+/// A note and its replies in one box, folded once the note is resolved or outdated. A reply
+/// resolves its note, so the box stays open while the reviewer writes in it.
+fn note_conversation(
+    tab: &ReviewTab,
+    weak: &WeakEntity<ReviewTab>,
+    review: &ReviewView,
+    note: &ReviewNote,
+    replies: &[String],
+    outdated: bool,
+    cx: &App,
+) -> AnyElement {
+    let t = tokens(cx);
+    let threads = model::group_threads(&review.comments);
+    let answers: Vec<&Thread> = threads
+        .iter()
+        .filter(|th| replies.contains(&th.root.id))
+        .collect();
+    let reply_count: usize = answers.iter().map(|th| th.size()).sum();
+    let compose = Compose::Note(note.id.clone());
+    let composing = tab.composers.contains_key(&compose);
+    let folds = note.resolved || outdated;
+    let kind = match note.kind {
+        ReviewNoteKind::Note => "Note",
+        ReviewNoteKind::OutsidePlanScope => "Outside plan scope",
+    };
+    if folds && !composing && !tab.shown.contains(&note.id) {
+        let summary = if reply_count > 0 {
+            format!("{kind} · {}", model::plural(reply_count, "comment"))
+        } else {
+            kind.to_string()
+        };
+        return folded_bar(&note.id, note.resolved, outdated, summary, weak, cx);
+    }
+    let (n1, n2) = (note.id.clone(), note.id.clone());
+    let resolved = note.resolved;
+    let can_reply = answers.is_empty() && !composing;
+    let header = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.))
+        .child(div().text_color(t.ink_dim).child(icon(Key::Doc, IconSize::Xs)))
+        .child(kind_tag(note.kind, &t))
+        .when(outdated, |d| d.child(badge("Outdated", Tone::Warn, &t)))
+        .child(div().typed(Type::Meta).text_color(t.ink_4).child(ago(note.created_at)))
+        .child(div().flex_1())
+        .when(can_reply, |d| {
+            d.child(tracked(
+                format!("review-note-reply:{}", note.id),
+                small(format!("review-note-reply:{}", note.id), "Reply", cx).on_click(act(
+                    weak,
+                    move |tab, window, cx| tab.compose_note_reply(&n1, window, cx),
+                )),
+            ))
+        })
+        .child(tracked(
+            format!("review-note-resolve:{}", note.id),
+            Button::new(SharedString::from(format!("review-note-resolve:{}", note.id)))
+                .relative()
+                .small()
+                .outline()
+                .icon(icon(Key::Check, IconSize::Xs))
+                .label(if resolved { "Resolved" } else { "Resolve" })
+                .loading(tab.busy.contains(&note.id))
+                .on_click(act(weak, move |tab, _, cx| tab.resolve_note(&n2, !resolved, cx))),
+        ))
+        .when(folds, |d| d.child(collapse(&note.id, weak, cx)));
+    let card_body = div()
+        .px(px(12.))
+        .py(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .when(note.resolved, |d| d.opacity(0.6))
+        .child(header)
+        .child(div().typed(Type::Body).text_color(t.ink).child(note.body.clone()))
+        .children(note.task.as_ref().map(|task| {
+            div()
+                .typed(Type::UiSm)
+                .text_color(t.ink_dim)
+                .truncate()
+                .child(format!("Plan task · {task}"))
+        }));
+    let embedded = answers
+        .iter()
+        .map(|th| thread_card(tab, weak, th, th.root.current_line.is_none(), false, true, cx));
+    tracked(
+        format!("review-note:{}", note.id),
+        card(&t)
+            .relative()
+            .flex()
+            .flex_col()
+            .child(card_body)
+            .children(embedded)
+            .when(composing, |d| {
+                d.child(div().px(px(12.)).pb(px(10.)).child(composer(tab, weak, &compose, cx)))
+            }),
+    )
+    .into_any_element()
+}
+
+/// `CommentComposer`: Cmd/Ctrl+Enter sends, Escape cancels, and the text clears only once sent.
+fn composer(tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, compose: &Compose, cx: &App) -> AnyElement {
+    let Some(c) = tab.composers.get(compose) else {
+        return div().into_any_element();
+    };
+    let t = tokens(cx);
+    let key = compose.key();
+    let empty = c.input.read(cx).value().trim().is_empty();
+    let editing = matches!(compose, Compose::Edit(_));
+    let (cancel, send, esc) = (compose.clone(), compose.clone(), compose.clone());
+    let cancel_id = format!("review-compose-cancel:{key}");
+    let send_id = format!("review-compose-send:{key}");
+    let esc_tab = weak.clone();
+    tracked(
+        format!("review-compose:{key}"),
+        div()
+            .id(SharedString::from(format!("review-compose:{key}")))
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .when(!editing, |d| {
+                d.p(px(10.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(t.edge)
+                    .bg(t.panel)
+            })
+            .on_action(move |_: &Escape, _, cx| {
+                let esc = esc.clone();
+                let _ = esc_tab.update(cx, |tab, cx| tab.close_composer(&esc, cx));
+            })
+            .child(
+                div()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(t.edge)
+                    .bg(t.surface)
+                    .px(px(10.))
+                    .py(px(6.))
+                    .typed(Type::Body)
+                    .child(Textarea::new(&c.input).appearance(false).bordered(false)),
+            )
+            .children(c.error.as_ref().map(|e| {
+                div()
+                    .typed(Type::UiSm)
+                    .text_color(t.bad_ink)
+                    .child(e.message.clone())
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .typed(Type::UiSm)
+                            .text_color(t.ink_dim)
+                            .when(!editing, |d| d.child("Held until you submit the review")),
+                    )
+                    .child(tracked(
+                        cancel_id.clone(),
+                        small(cancel_id, "Cancel", cx).on_click(act(weak, move |tab, _, cx| {
+                            tab.close_composer(&cancel, cx)
+                        })),
+                    ))
+                    .child(tracked(
+                        send_id.clone(),
+                        Button::new(SharedString::from(send_id))
+                            .relative()
+                            .small()
+                            .primary()
+                            .label(if editing { "Save" } else { "Add to review" })
+                            .disabled(empty || c.sending)
+                            .loading(c.sending)
+                            .on_click(act(weak, move |tab, _, cx| tab.send_composer(&send, cx))),
+                    )),
+            ),
+    )
+    .into_any_element()
+}

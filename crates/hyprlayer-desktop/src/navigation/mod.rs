@@ -209,6 +209,7 @@ impl Navigation {
         });
         crate::features::files::register(cx);
         crate::features::library::register(cx);
+        crate::features::review::register(cx);
         Self {
             connection,
             io,
@@ -871,6 +872,9 @@ impl Render for Navigation {
                         this.tab_command(cx, |t| t.select_last())
                     }))
                     .on_action(cx.listener(Self::on_cycle_stage))
+                    .on_action(cx.listener(|this, _: &WsReview, _, cx| {
+                        crate::features::review::open(this, cx)
+                    }))
             })
             .child(
                 div()

@@ -1,0 +1,667 @@
+//! The review tab's layout: `ReviewHeader`, `FileTree` and `DiffPane`.
+
+use std::collections::{HashMap, HashSet};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, relative, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::Input;
+use gpui_component::{Disableable as _, Sizable as _};
+use hyprlayer_core::review::diff::ReviewFile;
+use hyprlayer_core::runtime::reviews::ReviewView;
+use hyprlayer_models::FileChangeKind;
+use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use super::model::{self, basename, dirname, Chip};
+use super::slots::{act, badge, item, Tone};
+use super::ReviewTab;
+use crate::state::DiffMode;
+
+/// `CHANGE_GLYPH`.
+fn glyph(change: FileChangeKind, t: &Tokens) -> (&'static str, gpui::Hsla) {
+    match change {
+        FileChangeKind::Added => ("+", t.ok),
+        FileChangeKind::Modified => ("M", t.accent),
+        FileChangeKind::Deleted => ("−", t.bad),
+        FileChangeKind::Renamed => ("R", t.warn_ink),
+        FileChangeKind::Copied => ("C", t.warn_ink),
+        FileChangeKind::Typechange => ("T", t.warn_ink),
+        FileChangeKind::Other => ("?", t.ink_dim),
+    }
+}
+
+fn counts(file: &ReviewFile, t: &Tokens) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .gap(px(4.))
+        .typed(Type::Meta)
+        .child(div().text_color(t.ok).child(format!("+{}", file.additions)))
+        .child(div().text_color(t.bad).child(format!("−{}", file.deletions)))
+}
+
+fn centered(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
+    div()
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .typed(Type::Ui)
+        .text_color(t.ink_dim)
+        .child(text.into())
+        .into_any_element()
+}
+
+impl Render for ReviewTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.weak_entity();
+        let cx: &App = cx;
+        let t = tokens(cx);
+        let query = self.review.read(cx);
+        let body = match query.last() {
+            None => match query.error() {
+                Some(e) => div()
+                    .p(px(16.))
+                    .typed(Type::Ui)
+                    .text_color(t.bad_ink)
+                    .child(e.message.clone())
+                    .into_any_element(),
+                None => centered("Loading…", &t),
+            },
+            Some(review) if review.files.files.is_empty() => centered("No changes yet", &t),
+            Some(review) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(self.tree(review, &weak, cx))
+                .child(self.pane_view(review, &weak, cx))
+                .into_any_element(),
+        };
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(t.surface)
+            .child(self.header(&weak, cx))
+            .child(body)
+            .children(self.submit.as_ref().map(|s| s.render(self, &weak, cx)))
+    }
+}
+
+impl ReviewTab {
+    fn header(&self, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let review = self.data(cx);
+        let delivering = super::submit::delivering(&self.ws, cx);
+        let label = self.agent_label(cx);
+        let chip = review.and_then(|r| model::chip(r, None, self.agent_working(cx)));
+        let chip = chip.map(|chip| match chip {
+            Chip::Undelivered => tracked(
+                "review-resend",
+                div()
+                    .id("review-resend")
+                    .relative()
+                    .cursor_pointer()
+                    .when(delivering, |d| d.opacity(0.6))
+                    .child(badge("Not delivered · Resend", Tone::Bad, &t))
+                    .when(!delivering, |d| {
+                        d.on_click(act(weak, |tab, _, cx| tab.resend(cx)))
+                    }),
+            )
+            .into_any_element(),
+            Chip::Shipped(n) => badge(format!("Shipped · PR #{n}"), Tone::Ok, &t).into_any_element(),
+            Chip::ChangesRequested { fixing } => badge(
+                if fixing {
+                    format!("Changes requested · {label} is fixing")
+                } else {
+                    "Changes requested".into()
+                },
+                Tone::Warn,
+                &t,
+            )
+            .into_any_element(),
+            Chip::Approved => badge("Approved", Tone::Ok, &t).into_any_element(),
+        });
+        let viewed = self.viewed(cx);
+        let total = review.map_or(0, |r| r.files.files.len());
+        let seen = self
+            .ordered(cx)
+            .iter()
+            .filter(|f| viewed.contains(f.path.as_str()))
+            .count();
+        let unsent = review.map_or(0, model::unsent);
+        let blocked = review.is_none_or(model::undelivered);
+        let progress = (total > 0).then(|| {
+            let pct = seen as f32 / total as f32;
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(seen < total, |d| {
+                    d.child(tracked(
+                        "review-mark-all",
+                        Button::new("review-mark-all")
+                            .relative()
+                            .small()
+                            .ghost()
+                            .label("Mark all viewed")
+                            .loading(self.marking_all)
+                            .on_click(act(weak, |tab, _, cx| tab.mark_all_viewed(cx))),
+                    ))
+                })
+                .child(
+                    div()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child(format!("{seen} / {total} viewed")),
+                )
+                .child(
+                    div()
+                        .w(px(112.))
+                        .h(px(4.))
+                        .rounded(px(3.))
+                        .bg(t.panel_2)
+                        .child(div().h_full().w(relative(pct)).rounded(px(3.)).bg(t.ink)),
+                )
+        });
+        let submit = tracked(
+            "review-submit",
+            Button::new("review-submit")
+                .relative()
+                .small()
+                .outline()
+                .label("Submit review")
+                .when(unsent > 0, |b| b.child(badge(unsent.to_string(), Tone::Dim, &t)))
+                .disabled(blocked)
+                .on_click(act(weak, |tab, window, cx| tab.open_submit(window, cx))),
+        );
+        let ws = self
+            .services
+            .nav
+            .upgrade()
+            .and_then(|n| n.read(cx).workstream(&self.ws, cx));
+        let branch = ws.as_ref().map(|w| w.item.branch.clone()).unwrap_or_default();
+        let base = review
+            .map(|r| r.files.base.clone())
+            .or_else(|| ws.as_ref().map(|w| w.item.base_branch.clone()))
+            .unwrap_or_default();
+        let sep = || div().text_color(t.ink_4).child("·");
+        let sub = div()
+            .mt(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .typed(Type::Meta)
+            .text_color(t.ink_dim)
+            .child(div().truncate().child(format!("{branch} → {base}")))
+            .when(review.is_some_and(|r| !r.files.base_resolved), |d| {
+                d.child(sep()).child(
+                    tracked(
+                        "review-base-missing",
+                        div()
+                            .relative()
+                            .text_color(t.warn_ink)
+                            .child("base not found · diffing against HEAD"),
+                    ),
+                )
+            })
+            .when_some(review, |d, r| {
+                d.child(sep())
+                    .child(model::plural(total, "file"))
+                    .child(div().text_color(t.ok).child(format!("+{}", r.files.additions)))
+                    .child(div().text_color(t.bad).child(format!("−{}", r.files.deletions)))
+            });
+        div()
+            .flex_none()
+            .border_b_1()
+            .border_color(t.edge)
+            .bg(t.panel)
+            .px(px(16.))
+            .py(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(div().typed(Type::Title).text_color(t.ink).child("Review changes"))
+                    .children(chip)
+                    .child(div().flex_1())
+                    .children(progress)
+                    .child(submit),
+            )
+            .child(sub)
+            .into_any_element()
+    }
+
+    fn tree(&self, review: &ReviewView, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let viewed = self.viewed(cx);
+        let threads = model::group_threads(&review.comments);
+        let open = model::open_counts(&threads, &review.notes);
+        let selected = self.current(cx).map(|(_, f)| f.path.clone());
+        let needle = self.filter.read(cx).value().trim().to_lowercase();
+        let matches = |f: &&ReviewFile| needle.is_empty() || f.path.to_lowercase().contains(&needle);
+        let changed: HashSet<&str> = review.changed_since_round.iter().map(String::as_str).collect();
+        let changed: Vec<&ReviewFile> = review
+            .files
+            .files
+            .iter()
+            .filter(|f| changed.contains(f.path.as_str()))
+            .filter(matches)
+            .collect();
+        let mut sections: Vec<AnyElement> = Vec::new();
+        let ctx = RowCtx {
+            viewed: &viewed,
+            open: &open,
+            selected: selected.as_deref(),
+            weak,
+        };
+        if !changed.is_empty() {
+            sections.push(
+                div()
+                    .px(px(8.))
+                    .pt(px(10.))
+                    .pb(px(6.))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_2)
+                    .child("Changed since your review")
+                    .into_any_element(),
+            );
+            sections.extend(changed.iter().map(|f| file_row(f, "review-changed", &ctx, cx)));
+        }
+        for group in model::folder_groups(&review.files.files) {
+            let files: Vec<&ReviewFile> = group.files.into_iter().filter(matches).collect();
+            if files.is_empty() {
+                continue;
+            }
+            if let Some(title) = group.title {
+                sections.push(
+                    div()
+                        .px(px(8.))
+                        .pt(px(10.))
+                        .pb(px(4.))
+                        .typed(Type::Meta)
+                        .text_color(t.ink_4)
+                        .truncate()
+                        .child(title)
+                        .into_any_element(),
+                );
+            }
+            sections.extend(files.iter().map(|f| file_row(f, "review-file", &ctx, cx)));
+        }
+        if sections.is_empty() {
+            sections.push(
+                div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("No matching files")
+                    .into_any_element(),
+            );
+        }
+        div()
+            .w(px(288.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(t.edge)
+            .bg(t.panel)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(12.))
+                    .pt(px(10.))
+                    .pb(px(8.))
+                    .border_b_1()
+                    .border_color(t.edge_2)
+                    .child(tracked(
+                        "review-filter",
+                        div().relative().child(Input::new(&self.filter).small()),
+                    )),
+            )
+            .child(
+                div()
+                    .id("review-tree")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(4.))
+                    .pb(px(10.))
+                    .children(sections),
+            )
+            .into_any_element()
+    }
+
+    fn pane_view(&self, review: &ReviewView, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let Some(pane) = &self.pane else {
+            return div().into_any_element();
+        };
+        let Some((index, file)) = self.current(cx) else {
+            return div().into_any_element();
+        };
+        let ordered = self.ordered(cx);
+        let viewed = self.viewed(cx);
+        let total = ordered.len();
+        let is_viewed = viewed.contains(file.path.as_str());
+        let all_viewed = total > 0 && ordered.iter().all(|f| viewed.contains(f.path.as_str()));
+        let next = model::next_unviewed(&ordered, index, &viewed)
+            .or_else(|| (total > 1).then(|| ordered[(index + 1) % total]));
+        let sides = pane.sides.as_ref().and_then(|s| s.as_ref().ok());
+        let one_sided = sides.is_some_and(|s| !s.original_exists || !s.modified_exists);
+        let mode = if one_sided { DiffMode::Unified } else { self.mode };
+        let open_notes = review
+            .notes
+            .iter()
+            .filter(|n| n.path == file.path && !n.resolved)
+            .collect::<Vec<_>>();
+        let out_of_scope = open_notes
+            .iter()
+            .any(|n| n.kind == hyprlayer_models::review::ReviewNoteKind::OutsidePlanScope);
+        let (ch, color) = glyph(file.change, &t);
+        let dir = dirname(&file.path);
+        let name = match &file.old_path {
+            Some(old) => div().text_color(t.ink).child(format!("{old} → {}", file.path)),
+            None => div()
+                .flex()
+                .when(!dir.is_empty(), |d| d.child(div().text_color(t.ink_4).child(format!("{dir}/"))))
+                .child(div().text_color(t.ink).font_weight(gpui::FontWeight::SEMIBOLD).child(basename(&file.path).to_string())),
+        };
+        let path = file.path.clone();
+        let mode_button = |m: DiffMode, label: &'static str| {
+            let id = match m {
+                DiffMode::Unified => "review-mode:unified",
+                DiffMode::Split => "review-mode:split",
+            };
+            let on = mode == m;
+            let (panel, ink, dim) = (t.panel_2, t.ink, t.ink_dim);
+            tracked(
+                id,
+                div()
+                    .id(id)
+                    .relative()
+                    .h(px(22.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(3.))
+                    .typed(Type::Ui)
+                    .text_color(if on { ink } else { dim })
+                    .when(on, |d| d.bg(panel))
+                    .when(one_sided, |d| d.opacity(0.5))
+                    .when(!one_sided, |d| {
+                        d.cursor_pointer()
+                            .on_click(act(weak, move |tab, _, cx| tab.choose_mode(m, cx)))
+                    })
+                    .child(label),
+            )
+        };
+        let step = |id: &'static str, forward: bool, key: Key| {
+            let edge = t.edge;
+            tracked(
+                id,
+                div()
+                    .id(id)
+                    .relative()
+                    .size(px(24.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(total < 2, |d| d.opacity(0.4))
+                    .when(total >= 2, |d| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(edge.opacity(0.6)))
+                            .on_click(act(weak, move |tab, _, cx| tab.step(forward, cx)))
+                    })
+                    .child(icon(key, IconSize::Sm)),
+            )
+        };
+        let header = div()
+            .h(px(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(16.))
+            .border_b_1()
+            .border_color(t.edge)
+            .child(div().w(px(12.)).flex_none().typed(Type::Meta).text_color(color).child(ch))
+            .child(div().flex_1().min_w_0().truncate().typed(Type::Meta).child(name))
+            .when(!file.binary, |d| d.child(counts(file, &t)))
+            .when(!open_notes.is_empty(), |d| {
+                d.child(badge(model::plural(open_notes.len(), "note"), Tone::Dim, &t))
+            })
+            .when(out_of_scope, |d| d.child(badge("Outside plan scope", Tone::Accent, &t)))
+            .child(
+                div()
+                    .flex_none()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_4)
+                    .child(format!("{} of {total}", index + 1)),
+            )
+            .child(step("review-prev-file", false, Key::ArrowUp))
+            .child(step("review-next-file", true, Key::ArrowDown))
+            .child(tracked(
+                "review-file-viewed",
+                div()
+                    .id("review-file-viewed")
+                    .relative()
+                    .h(px(24.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(t.edge)
+                    .cursor_pointer()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_2)
+                    .child(check(is_viewed, &t))
+                    .child("Viewed")
+                    .on_click(act(weak, move |tab, _, cx| tab.set_viewed(&path, !is_viewed, cx))),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(t.edge)
+                    .child(mode_button(DiffMode::Unified, "Unified"))
+                    .child(mode_button(DiffMode::Split, "Side by side")),
+            );
+        let above = (!self.placed.above.is_empty()).then(|| {
+            div()
+                .id("review-above")
+                .flex_none()
+                .max_h(relative(0.4))
+                .overflow_y_scroll()
+                .border_b_1()
+                .border_color(t.edge)
+                .bg(t.panel_2.opacity(0.4))
+                .px(px(16.))
+                .pt(px(10.))
+                .pb(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(
+                    self.placed
+                        .above
+                        .iter()
+                        .map(|i| div().max_w(px(520.)).child(item(self, weak, i, cx))),
+                )
+        });
+        let content = if file.binary {
+            centered("Binary file", &t)
+        } else {
+            match &pane.sides {
+                None => centered("Loading…", &t),
+                Some(Err(e)) => div()
+                    .p(px(16.))
+                    .typed(Type::Ui)
+                    .text_color(t.bad_ink)
+                    .child(e.message.clone())
+                    .into_any_element(),
+                Some(Ok(s)) if s.binary => centered("Binary file", &t),
+                Some(Ok(s)) if s.too_large => centered("File too large to diff", &t),
+                Some(Ok(_)) => match &pane.diff {
+                    Some(diff) => div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(diff.clone())
+                        .into_any_element(),
+                    None => centered("Loading…", &t),
+                },
+            }
+        };
+        let footer = div()
+            .h(px(48.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .px(px(16.))
+            .border_t_1()
+            .border_color(t.edge)
+            .map(|d| {
+                if all_viewed {
+                    d.child(
+                        div()
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .child(format!("All {} viewed.", model::plural(total, "file"))),
+                    )
+                } else if let Some(next) = next {
+                    d.child(tracked(
+                        "review-next",
+                        Button::new("review-next")
+                            .relative()
+                            .primary()
+                            .label(format!("Mark viewed, next: {}", basename(&next.path)))
+                            .on_click(act(weak, |tab, _, cx| tab.viewed_next(cx))),
+                    ))
+                } else {
+                    d
+                }
+            });
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(above)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(content))
+            .child(footer)
+            .into_any_element()
+    }
+}
+
+fn check(on: bool, t: &Tokens) -> Div {
+    div()
+        .size(px(14.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if on { t.accent } else { t.ink_4 })
+        .when(on, |d| d.bg(t.accent))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(t.accent_ink)
+        .when(on, |d| d.child(icon(Key::Check, IconSize::Xs)))
+}
+
+struct RowCtx<'a> {
+    viewed: &'a HashSet<&'a str>,
+    open: &'a HashMap<String, usize>,
+    selected: Option<&'a str>,
+    weak: &'a WeakEntity<ReviewTab>,
+}
+
+fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    let viewed = ctx.viewed.contains(file.path.as_str());
+    let selected = ctx.selected == Some(file.path.as_str());
+    let count = ctx.open.get(&file.path).copied().unwrap_or(0);
+    let (ch, color) = glyph(file.change, &t);
+    let name = match &file.old_path {
+        Some(old) => format!("{} → {}", basename(old), basename(&file.path)),
+        None => basename(&file.path).to_string(),
+    };
+    let id = format!("{prefix}:{}", file.path);
+    let (pick, toggle) = (file.path.clone(), file.path.clone());
+    let edge = t.edge;
+    let ring = tracked(
+        format!("review-viewed:{}", file.path),
+        div()
+            .id(SharedString::from(format!("{prefix}-ring:{}", file.path)))
+            .relative()
+            .flex_none()
+            .size(px(20.))
+            .rounded(px(3.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(edge.opacity(0.7)))
+            .child(
+                div()
+                    .size(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if viewed { t.ok } else { t.ink_4 })
+                    .when(viewed, |d| d.bg(t.ok)),
+            )
+            .on_click({
+                let weak = ctx.weak.clone();
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = weak.update(cx, |tab, cx| tab.set_viewed(&toggle, !viewed, cx));
+                }
+            }),
+    );
+    tracked(
+        id.clone(),
+        row(SharedString::from(id), Tier::Compact, cx)
+            .gap(px(8.))
+            .pl(px(8.))
+            .pr(px(6.))
+            .when(selected, |r| r.bg(t.accent_soft))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(viewed, |d| d.opacity(0.55))
+                    .child(div().w(px(12.)).flex_none().typed(Type::Meta).text_color(color).child(ch))
+                    .child(div().flex_1().min_w_0().truncate().typed(Type::Meta).text_color(t.ink).child(name))
+                    .when(!file.binary, |d| d.child(counts(file, &t))),
+            )
+            .when(count > 0, |r| {
+                r.child(badge(count.to_string(), Tone::Dim, &t))
+            })
+            .child(ring)
+            .on_click(act(ctx.weak, move |tab, _, cx| tab.select(&pick, cx))),
+    )
+    .into_any_element()
+}
