@@ -12,8 +12,8 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Task, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
@@ -143,6 +143,8 @@ pub struct Navigation {
     focus: FocusHandle,
     /// A route change takes focus back: a hidden page's field would swallow the shell's keys.
     refocus: bool,
+    /// The key going down is the OS repeating a held one; keystroke observers can't see that.
+    key_held: bool,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -234,6 +236,7 @@ impl Navigation {
             stage_write: None,
             focus: cx.focus_handle(),
             refocus: false,
+            key_held: false,
             _tick: None,
             _subscriptions: subscriptions,
         }
@@ -824,6 +827,7 @@ impl Render for Navigation {
             .id("shell")
             .key_context(self.scopes().as_str())
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| this.key_held = e.is_held))
             .size_full()
             .relative()
             .flex()

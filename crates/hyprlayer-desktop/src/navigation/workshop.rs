@@ -57,9 +57,14 @@ impl Navigation {
         }
     }
 
-    /// A custom prompt's own chord runs it; keystrokes reach this after every binding had its turn.
+    /// A custom prompt's own chord runs it, once per press (`usePromptHotkeys`' `e.repeat`);
+    /// keystrokes reach this after every binding had its turn.
     pub(super) fn watch_prompt_chords(cx: &mut Context<Self>) -> Subscription {
-        cx.observe_keystrokes(|this, event, window, cx| this.on_prompt_chord(event, window, cx))
+        cx.observe_keystrokes(|this, event, window, cx| {
+            if !std::mem::take(&mut this.key_held) {
+                this.on_prompt_chord(event, window, cx)
+            }
+        })
     }
 
     pub(super) fn on_prompts(
