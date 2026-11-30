@@ -625,6 +625,7 @@ impl PlanView {
             (None, _) => GoalSource::PlanPhase,
         };
         StartRequest {
+            text: None,
             source,
             plan: Some(self.path.clone()),
             phases,

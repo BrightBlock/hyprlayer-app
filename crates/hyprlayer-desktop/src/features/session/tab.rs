@@ -12,29 +12,33 @@ use gpui::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::SessionOrigin;
+use hyprlayer_models::{SessionOrigin, Stage};
 use hyprlayer_server::client::RpcClient;
-use serde_json::Value;
+use hyprlayer_server::rpc::WorkstreamView;
+use serde_json::{json, Value};
 
+use super::composer::{Composer, ComposerEvent};
 use super::drafts::{self, Drafts};
 use super::model::{SessionModel, SessionNotice, Watch};
-use super::start::{Start, Started};
 use super::store::{self, Unsent};
 use super::view::SessionView;
 use crate::connection::Connection;
+use crate::features::goals::GoalRequest;
 use crate::io::Io;
 use crate::keymap::{SessionStop, When};
 use crate::navigation::Navigation;
 use crate::notify;
 use crate::query::Query;
-use crate::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
+use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
 
 type Sessions = Entity<Query<(), Vec<ActiveSession>>>;
+type Workstreams = Entity<Query<(), Vec<WorkstreamView>>>;
 
 struct Shared {
     connection: Entity<Connection>,
     io: Io,
     sessions: Sessions,
+    workstreams: Workstreams,
     watch: Entity<Watch>,
     drafts: Entity<Drafts>,
     navigation: WeakEntity<Navigation>,
@@ -49,6 +53,7 @@ impl SessionTabs {
         connection: Entity<Connection>,
         io: Io,
         sessions: Sessions,
+        workstreams: Workstreams,
         watch: Entity<Watch>,
         drafts: Entity<Drafts>,
         navigation: WeakEntity<Navigation>,
@@ -57,6 +62,7 @@ impl SessionTabs {
             connection,
             io,
             sessions,
+            workstreams,
             watch,
             drafts,
             navigation,
@@ -108,38 +114,23 @@ impl TabKind for SessionTabs {
         })
     }
 
-    /// An unstarted tab's start composer, or the session's; while a started session's model is
-    /// built the shell keeps focus, and `build` focuses the composer after.
+    /// While a started session's model is built the shell keeps focus; `build` focuses after.
     fn focus(&self, view: &AnyView, window: &mut Window, cx: &mut App) -> bool {
-        let Some(tab) = SessionTab::of(view) else {
+        let Some(composer) = SessionTab::of(view).and_then(|tab| tab.read(cx).composer(cx)) else {
             return false;
         };
-        let tab = tab.read(cx);
-        match (tab.view.as_ref(), tab.start.clone()) {
-            (Some(view), _) => {
-                let composer = view.read(cx).composer.clone();
-                window.defer(cx, move |window, cx| {
-                    composer.update(cx, |c, cx| c.focus(window, cx))
-                });
-                true
-            }
-            (None, Some(start)) => {
-                window.defer(cx, move |window, cx| {
-                    start.update(cx, |s, cx| s.focus(window, cx))
-                });
-                true
-            }
-            (None, None) => false,
-        }
+        window.defer(cx, move |window, cx| {
+            composer.update(cx, |c, cx| c.focus(window, cx))
+        });
+        true
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
-        let Some(tab) = SessionTab::of(view) else {
+        let Some(tab) = SessionTab::of(view).map(|tab| tab.read(cx)) else {
             return Value::Null;
         };
-        let tab = tab.read(cx);
-        match &tab.start {
-            Some(start) => start.read(cx).dump(cx),
+        match &tab.pending {
+            Some(composer) => json!({ "unstarted": true, "composer": composer.read(cx).dump(cx) }),
             None => tab.dump(cx),
         }
     }
@@ -235,8 +226,10 @@ pub struct SessionTab {
     origin: Option<SessionOrigin>,
     model: Option<Entity<SessionModel>>,
     pub view: Option<Entity<SessionView>>,
-    /// A tab with no session yet; its first send starts one.
-    start: Option<Entity<Start>>,
+    /// A tab with no session yet: its composer, whose first send starts one and which the
+    /// session's view then keeps.
+    pending: Option<Entity<Composer>>,
+    _composer: Option<Subscription>,
     _sessions: Subscription,
     _model: Vec<Subscription>,
 }
@@ -252,21 +245,9 @@ impl SessionTab {
         let sessions = cx.observe_in(&shared.sessions, window, |this, _, window, cx| {
             this.build(window, cx)
         });
-        let start = place.spec.key.is_none().then(|| {
-            let (ws, connection, io) = (
-                place.workstream.clone(),
-                shared.connection.clone(),
-                shared.io.clone(),
-            );
-            cx.new(|cx| Start::new(ws, connection, io, window, cx))
+        let workstreams = cx.observe_in(&shared.workstreams, window, |this, _, window, cx| {
+            this.build(window, cx)
         });
-        let model = (start.iter())
-            .map(|start| {
-                cx.subscribe_in(start, window, |this, _, started: &Started, window, cx| {
-                    this.started(started.0.clone(), window, cx)
-                })
-            })
-            .collect();
         let mut this = Self {
             shared,
             place,
@@ -275,9 +256,10 @@ impl SessionTab {
             origin: None,
             model: None,
             view: None,
-            start,
+            pending: None,
+            _composer: None,
             _sessions: sessions,
-            _model: model,
+            _model: vec![workstreams],
         };
         this.build(window, cx);
         this
@@ -289,6 +271,58 @@ impl SessionTab {
 
     pub fn model(&self) -> Option<&Entity<SessionModel>> {
         self.model.as_ref()
+    }
+
+    /// The session's composer, or an unstarted tab's.
+    pub fn composer(&self, cx: &App) -> Option<Entity<Composer>> {
+        (self.view.as_ref())
+            .map(|v| v.read(cx).composer.clone())
+            .or_else(|| self.pending.clone())
+    }
+
+    fn follow(&mut self, composer: &Entity<Composer>, window: &mut Window, cx: &mut Context<Self>) {
+        self._composer = Some(
+            cx.subscribe_in(composer, window, |this, _, event, window, cx| match event {
+                ComposerEvent::Started(id) => this.started(id.clone(), window, cx),
+                ComposerEvent::Goal(start) => {
+                    let spec = GoalRequest::Start(start.clone()).tab();
+                    kinds::request(&this.place, Change::Open(spec), cx);
+                }
+                ComposerEvent::Sent => {}
+            }),
+        );
+    }
+
+    /// An unstarted tab's composer, once its workstream is listed.
+    fn pend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() || self.view.is_some() {
+            return;
+        }
+        let Some(workstream) = (self.shared.workstreams.read(cx).current(cx))
+            .and_then(|list| list.iter().find(|w| w.item.id == self.place.workstream))
+            .map(|w| w.item.clone())
+        else {
+            return;
+        };
+        let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
+        let s = &self.shared;
+        let (connection, io, drafts) = (s.connection.clone(), s.io.clone(), s.drafts.clone());
+        let composer = cx.new(|cx| {
+            Composer::new(
+                None,
+                Stage::General,
+                &draft,
+                workstream,
+                connection,
+                io,
+                drafts,
+                window,
+                cx,
+            )
+        });
+        self.follow(&composer, window, cx);
+        self.pending = Some(composer);
+        cx.notify();
     }
 
     /// The tab holds the session it started, and opens it once the row is listed.
@@ -314,7 +348,7 @@ impl SessionTab {
             return;
         }
         let Some(id) = self.place.spec.key.clone() else {
-            return;
+            return self.pend(window, cx);
         };
         let Some(row) = self
             .shared
@@ -342,8 +376,21 @@ impl SessionTab {
             .new(|cx| SessionModel::open(&row, unsent, connection.clone(), io.clone(), watch, cx));
         s.watch.update(cx, |w, _| w.track(&model));
         let drafts = s.drafts.clone();
-        let view =
-            cx.new(|cx| SessionView::new(&row, model.clone(), connection, io, drafts, window, cx));
+        let pending = self.pending.take();
+        let view = cx.new(|cx| {
+            SessionView::new(
+                &row,
+                model.clone(),
+                connection,
+                io,
+                drafts,
+                pending,
+                window,
+                cx,
+            )
+        });
+        let composer = view.read(cx).composer.clone();
+        self.follow(&composer, window, cx);
         self._model = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe_in(&model, window, move |this, _, notice, window, cx| {
@@ -359,13 +406,11 @@ impl SessionTab {
             }),
         ];
         // Built while the shell renders, so the focus waits for the frame.
-        let composer = view.read(cx).composer.clone();
         window.defer(cx, move |window, cx| {
             composer.update(cx, |c, cx| c.focus(window, cx))
         });
         self.model = Some(model);
         self.view = Some(view);
-        self.start = None;
         cx.notify();
     }
 
@@ -410,9 +455,15 @@ impl Render for SessionTab {
             .as_ref()
             .and_then(|m| m.read(cx).entry())
             .is_some_and(|e| store::is_busy(&e.view));
-        let body = match (&self.view, &self.start) {
+        let body = match (&self.view, &self.pending) {
             (Some(view), _) => view.clone().into_any_element(),
-            (None, Some(start)) => start.clone().into_any_element(),
+            (None, Some(composer)) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0())
+                .child(composer.clone())
+                .into_any_element(),
             (None, None) => self.fallback.clone().into_any_element(),
         };
         div()

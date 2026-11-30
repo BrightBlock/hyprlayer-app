@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use gpui::{rgb, Hsla};
 use hyprlayer_core::omarchy::{self, OmarchyMode, OmarchyStatus, OmarchyTheme};
 use hyprlayer_models::{Rgb, TerminalTheme};
-use hyprlayer_ui::theme::{Mode, Tokens};
+use hyprlayer_ui::theme::{Mode, Stages, Tokens};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use crate::io::Io;
@@ -165,6 +165,11 @@ pub fn tokens(theme: &OmarchyTheme) -> Tokens {
         bad_ink: hsla(bad_ink),
         brand: hsla(brand),
         brand_soft: hsla(brand_soft),
+        stages: if light {
+            Stages::light()
+        } else {
+            Stages::dark()
+        },
     }
 }
 

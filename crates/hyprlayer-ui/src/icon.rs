@@ -1,5 +1,6 @@
 //! Semantic icon keys and size tiers (ADR-0006 "Icons"); keys and glyphs follow `Icon.tsx`.
-//! Only gpui-component's bundled Lucide subset is embedded, so a new key must name one of those.
+//! Only gpui-component's bundled Lucide subset is embedded; other Lucide glyphs are vendored in
+//! `assets/icons`.
 
 use gpui::{px, Pixels, Styled};
 use gpui_component::{Icon, IconName};
@@ -15,10 +16,12 @@ pub enum Key {
     ArrowUp,
     Attachment,
     Branch,
+    Chat,
     Check,
     ChevronDown,
     ChevronRight,
     Close,
+    Code,
     Console,
     Copy,
     Delete,
@@ -28,6 +31,7 @@ pub enum Key {
     Folder,
     Goal,
     Home,
+    Image,
     Info,
     Lead,
     Library,
@@ -50,6 +54,8 @@ pub enum Key {
     Settings,
     Sidebar,
     Stop,
+    Tasks,
+    Validate,
     Warning,
 }
 
@@ -74,8 +80,14 @@ impl Size {
     }
 }
 
-/// Lucide's lock, which the embedded subset lacks.
+/// Lucide glyphs the embedded subset lacks.
 const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
+const TARGET: &[u8] = include_bytes!("../assets/icons/target.svg");
+const MESSAGE_SQUARE: &[u8] = include_bytes!("../assets/icons/message-square.svg");
+const LIST_CHECKS: &[u8] = include_bytes!("../assets/icons/list-checks.svg");
+const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
+const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
+const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -88,10 +100,12 @@ impl Key {
             // Lucide's Paperclip isn't in the embedded subset.
             Self::Attachment => IconName::File,
             Self::Branch => IconName::Network,
+            Self::Chat => return Icon::default().data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
             Self::ChevronRight => IconName::ChevronRight,
             Self::Close => IconName::Close,
+            Self::Code => return Icon::default().data(CODE),
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
@@ -100,9 +114,9 @@ impl Key {
             // The bundled subset has no pen; `edit` opens a check's settings.
             Self::Edit => IconName::Settings2,
             Self::Folder => IconName::Folder,
-            // No target glyph either; a goal loops until its checks pass.
-            Self::Goal => IconName::RefreshCw,
+            Self::Goal => return Icon::default().data(TARGET),
             Self::Home => IconName::LayoutDashboard,
+            Self::Image => return Icon::default().data(IMAGE),
             Self::Info => IconName::Info,
             Self::Lead => IconName::CircleUser,
             Self::Library => IconName::BookOpen,
@@ -125,6 +139,8 @@ impl Key {
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
             Self::Stop => IconName::Square,
+            Self::Tasks => return Icon::default().data(LIST_CHECKS),
+            Self::Validate => return Icon::default().data(CIRCLE_CHECK),
             Self::Warning => IconName::TriangleAlert,
         };
         Icon::new(name)

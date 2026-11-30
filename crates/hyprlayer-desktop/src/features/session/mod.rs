@@ -8,7 +8,6 @@ pub mod model;
 pub mod question;
 pub mod ready;
 pub mod rows;
-pub mod start;
 pub mod store;
 pub mod sync;
 pub mod tab;

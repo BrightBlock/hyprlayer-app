@@ -134,6 +134,7 @@ impl Desktop {
             connection.clone(),
             io.clone(),
             sessions.clone(),
+            workstreams.clone(),
             watch.clone(),
             drafts,
             navigation.downgrade(),

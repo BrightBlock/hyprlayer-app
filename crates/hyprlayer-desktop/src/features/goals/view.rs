@@ -246,7 +246,7 @@ impl GoalView {
                 workstream_id: self.place.workstream.clone(),
                 source: start.source,
                 harness,
-                text: None,
+                text: start.text.clone(),
                 plan_path: start.plan.clone(),
                 phases: start.phases.clone(),
                 research_path: None,

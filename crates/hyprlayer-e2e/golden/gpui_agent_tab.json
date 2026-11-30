@@ -59,6 +59,32 @@
       ]
     },
     {
+      "step": "an unstarted tab's mode tile picks the stage its first send starts in, and its goal button opens the goal sheet with the draft",
+      "guards": [
+        {
+          "guard": "the goal tab carries the draft and a new research session as its target",
+          "ok": true,
+          "evidence": {
+            "source": "composer",
+            "text": "Map the auth flow",
+            "target": {
+              "kind": "new_session",
+              "stage": "research",
+              "attached": []
+            }
+          }
+        },
+        {
+          "guard": "Enter starts the session in the picked stage",
+          "ok": true,
+          "evidence": {
+            "picked": true,
+            "stage": "research"
+          }
+        }
+      ]
+    },
+    {
       "step": "with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent",
       "guards": [
         {
