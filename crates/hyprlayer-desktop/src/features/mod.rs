@@ -2,6 +2,7 @@ pub mod archive;
 pub mod board;
 pub mod goals;
 pub mod lead;
+pub mod onboarding;
 pub mod plan;
 pub mod projects;
 pub mod search;

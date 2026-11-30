@@ -1,13 +1,14 @@
 //! The root view: the navigation shell, the recovery screen while the first connect fails, and
 //! the state dump the drive bridge and the E2E tier read.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
-use hyprlayer_core::runtime::projects::{BootstrapResult, ProjectView};
+use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::TerminalTheme;
 use hyprlayer_server::rpc::WorkstreamView;
@@ -19,15 +20,23 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::onboarding::{self, Onboarding};
 use crate::features::terminal;
 use crate::features::tour::Tour;
 use crate::io::Io;
 use crate::keymap::{Dismiss, HelpResumeTour, HelpTour, HelpWhatsNew};
-use crate::navigation::Navigation;
+use crate::navigation::{NavEvent, Navigation};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::recovery::Recovery;
+use crate::services::Services;
 use crate::terminal_theme;
+
+/// Setup is state, not derived: it opens on a missing CLI config and stays up until closed.
+pub enum Setup {
+    Hidden,
+    Shown(Entity<Onboarding>, Subscription),
+}
 
 pub struct Desktop {
     pub connection: Entity<Connection>,
@@ -38,6 +47,11 @@ pub struct Desktop {
     /// The whole bootstrap: the CLI config's state, the binaries, the projects.
     pub bootstrap: Entity<Query<(), BootstrapResult>>,
     pub tour: Entity<Tour>,
+    pub setup: Setup,
+    /// Closed once this launch, it doesn't open on its own again (`onboardingState.ts`).
+    setup_dismissed: bool,
+    setup_gate: bool,
+    services: Services,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
@@ -86,6 +100,7 @@ impl Desktop {
         let (mode, t, terminal) = look(appearance, omarchy.as_ref());
         theme::install(mode, t, cx);
         let config_dir = config.paths.config.clone();
+        let setup_gate = config.setup_gate;
         let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -115,7 +130,7 @@ impl Desktop {
             sessions: sessions.clone(),
         };
         crate::features::plan::register(services.clone(), cx);
-        crate::features::goals::register(services, cx);
+        crate::features::goals::register(services.clone(), cx);
         let navigation = cx.new(|cx| {
             let (c, p, w, s) = (
                 connection.clone(),
@@ -143,6 +158,18 @@ impl Desktop {
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |_, _, cx| cx.notify()),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.observe_in(&bootstrap, window, |this, _, window, cx| {
+                this.follow_bootstrap(window, cx)
+            }),
+            cx.subscribe_in(
+                &navigation,
+                window,
+                |this, _, event: &NavEvent, window, cx| {
+                    if matches!(event, NavEvent::OpenSetup) {
+                        this.open_setup(window, cx);
+                    }
+                },
+            ),
             cx.observe_window_appearance(window, |this, window, cx| {
                 let appearance = Mode::from_appearance(window.appearance());
                 if appearance != this.appearance {
@@ -180,11 +207,57 @@ impl Desktop {
             navigation,
             bootstrap,
             tour,
+            setup: Setup::Hidden,
+            setup_dismissed: false,
+            setup_gate,
+            services,
             appearance,
             omarchy,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
+    }
+
+    /// A live read of a missing CLI config opens setup, unless it was closed this launch.
+    fn follow_bootstrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let config = self.bootstrap.read(cx).current(cx).map(|b| &b.config);
+        let ready = matches!(config, Some(ConfigSummary::Ready { .. }));
+        let missing = matches!(config, Some(ConfigSummary::Missing { .. }));
+        if config.is_some() {
+            self.navigation.update(cx, |n, cx| {
+                if n.setup_required == ready {
+                    n.setup_required = !ready;
+                    cx.notify();
+                }
+            });
+        }
+        if missing
+            && self.setup_gate
+            && !self.setup_dismissed
+            && matches!(self.setup, Setup::Hidden)
+        {
+            self.open_setup(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Always from step 1, as the webview's route mounts it fresh.
+    pub fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (services, bootstrap) = (self.services.clone(), self.bootstrap.clone());
+        let wizard = cx.new(|cx| Onboarding::new(services, bootstrap, window, cx));
+        let closed = cx.subscribe(&wizard, |this, _, _: &onboarding::Close, cx| {
+            this.close_setup(cx)
+        });
+        self.setup = Setup::Shown(wizard, closed);
+        self.tour.update(cx, |t, cx| t.set_suspended(true, cx));
+        cx.notify();
+    }
+
+    fn close_setup(&mut self, cx: &mut Context<Self>) {
+        self.setup = Setup::Hidden;
+        self.setup_dismissed = true;
+        self.tour.update(cx, |t, cx| t.set_suspended(false, cx));
+        cx.notify();
     }
 
     fn restyle(&mut self, cx: &mut Context<Self>) {
@@ -283,6 +356,10 @@ impl Desktop {
             "painted": painted,
             "shell": self.navigation.read(cx).dump(cx),
             "tour": self.tour.read(cx).dump(cx),
+            "setup": match &self.setup {
+                Setup::Shown(wizard, _) => wizard.read(cx).dump(cx),
+                Setup::Hidden => Value::Null,
+            },
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.omarchy.as_ref().map(|t| &t.name),
@@ -311,9 +388,14 @@ impl Render for Desktop {
                 };
                 recovery.render(attempting, retry, cx).into_any_element()
             }
-            None => self.navigation.clone().into_any_element(),
+            None => match &self.setup {
+                Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
+                Setup::Hidden => self.navigation.clone().into_any_element(),
+            },
         };
-        let tour = (!blocked).then(|| self.tour.clone());
+        // Setup replaces the shell: none of its commands, and no tour, while it shows.
+        let shell = !blocked && matches!(self.setup, Setup::Hidden);
+        let tour = shell.then(|| self.tour.clone());
         div()
             .size_full()
             .relative()
@@ -321,21 +403,23 @@ impl Render for Desktop {
             .flex_col()
             .bg(t.surface)
             // Esc pauses a running step before the shell's Dismiss sees it.
-            .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                if this.tour.read(cx).active_step() {
-                    this.tour.update(cx, |t, cx| t.pause(cx));
-                    cx.stop_propagation();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &HelpTour, _, cx| {
-                this.tour.update(cx, |t, cx| t.take_the_tour(cx))
-            }))
-            .on_action(cx.listener(|this, _: &HelpWhatsNew, _, cx| {
-                this.tour.update(cx, |t, cx| t.show_whats_new(cx))
-            }))
-            .on_action(cx.listener(|this, _: &HelpResumeTour, _, cx| {
-                this.tour.update(cx, |t, cx| t.resume(cx))
-            }))
+            .when(shell, |el| {
+                el.capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                    if this.tour.read(cx).active_step() {
+                        this.tour.update(cx, |t, cx| t.pause(cx));
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &HelpTour, _, cx| {
+                    this.tour.update(cx, |t, cx| t.take_the_tour(cx))
+                }))
+                .on_action(cx.listener(|this, _: &HelpWhatsNew, _, cx| {
+                    this.tour.update(cx, |t, cx| t.show_whats_new(cx))
+                }))
+                .on_action(cx.listener(|this, _: &HelpResumeTour, _, cx| {
+                    this.tour.update(cx, |t, cx| t.resume(cx))
+                }))
+            })
             .text_color(t.ink)
             .typed(Type::Body)
             .child(

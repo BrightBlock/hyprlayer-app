@@ -26,6 +26,7 @@ pub enum Key {
     Doc,
     Edit,
     Folder,
+    Github,
     Goal,
     History,
     Home,
@@ -89,6 +90,7 @@ impl Key {
             // The bundled subset has no pen; `edit` opens a check's settings.
             Self::Edit => IconName::Settings2,
             Self::Folder => IconName::Folder,
+            Self::Github => IconName::Github,
             // No target glyph either; a goal loops until its checks pass.
             Self::Goal => IconName::RefreshCw,
             // No history glyph in the subset; undo is the closest turn-back arrow.

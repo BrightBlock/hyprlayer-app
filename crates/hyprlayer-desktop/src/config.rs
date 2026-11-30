@@ -70,6 +70,8 @@ pub struct Config {
     pub ssh: Ssh,
     /// The Omarchy state dir to follow; `main` sets it, so a test never reads the user's.
     pub omarchy: Option<PathBuf>,
+    /// Setup opens on its own when the CLI has no config; a test of something else turns it off.
+    pub setup_gate: bool,
 }
 
 impl Config {
@@ -87,6 +89,7 @@ impl Config {
             target: target.unwrap_or_else(|| hosts::target(&paths.config)),
             ssh: Ssh::new(SshSetup::for_app(&paths.data)).batch(),
             omarchy: None,
+            setup_gate: true,
             identifier,
             paths,
         })

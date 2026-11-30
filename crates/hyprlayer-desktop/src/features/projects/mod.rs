@@ -237,6 +237,9 @@ impl Navigation {
             .flex_col();
         match projects {
             None => body = body.child(self.empty(t, "Loading…")),
+            Some(p) if p.is_empty() && self.setup_required => {
+                body = body.child(self.setup_link(t, cx))
+            }
             Some(p) if p.is_empty() => body = body.child(self.empty(t, "No projects mapped yet.")),
             Some(projects) => {
                 body = body.children(self.render_pins(&all, &projects, cx));
@@ -270,6 +273,28 @@ impl Navigation {
             .typed(Type::Ui)
             .text_color(t.ink_4)
             .child(text)
+            .into_any_element()
+    }
+
+    /// The CLI isn't configured, so the empty list leads back to setup.
+    fn setup_link(&self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .px(px(8.0))
+            .py(px(6.0))
+            .flex()
+            .child(tracked(
+                "setup-required",
+                div()
+                    .id("setup-required")
+                    .relative()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_4)
+                    .underline()
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NavEvent::OpenSetup)))
+                    .child("Setup required."),
+            ))
             .into_any_element()
     }
 
