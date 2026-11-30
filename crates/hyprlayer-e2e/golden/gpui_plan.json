@@ -527,6 +527,21 @@
       ]
     },
     {
+      "step": "a second plan with the same file name gets its own chip and opens its own tab",
+      "guards": [
+        {
+          "guard": "two chips, and the second opens a tab for its own path beside the first",
+          "ok": true,
+          "evidence": {
+            "planTabs": [
+              "$PLAN",
+              "$OTHER_PLAN"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "with the server gone, a check-off writes nothing and says why",
       "guards": [
         {

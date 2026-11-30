@@ -111,6 +111,7 @@ fn gpui_plan() {
             },
         ))
         .expect("attach_workstream_doc");
+    let chip_id = format!("plan-chip:{plan_path}");
     let mut shell = Shell::open(&io, &sandbox);
 
     j.step("the workstream header shows the plan's chip");
@@ -120,7 +121,7 @@ fn gpui_plan() {
     let ws_row = format!("workstreams:{ws}");
     let (_, _) = shell.wait(SETTLE, |d| painted(d, &ws_row));
     shell.click(&ws_row);
-    let (chip, d) = shell.wait(SETTLE, |d| painted(d, "plan-chip:counter.md"));
+    let (chip, d) = shell.wait(SETTLE, |d| painted(d, &chip_id));
     j.guard(
         "the plan attached as the workstream's plan has a header chip",
         listed && chip,
@@ -129,7 +130,7 @@ fn gpui_plan() {
 
     j.step("the chip opens the plan in draft, and opening it writes nothing");
     let before = on_disk(&plan);
-    shell.click("plan-chip:counter.md");
+    shell.click(&chip_id);
     let (ready, d) = shell.wait(SETTLE, |d| {
         let v = view(d, "plan");
         v["mode"] == "draft" && v["approve"]["blocked"].is_null() && v["approve"]["shown"] == true
@@ -515,10 +516,49 @@ fn gpui_plan() {
         reopened && pressed && sole && fresh && left == [json!(["session", null, "Agent 4"])],
         json!({ "tabs": left }),
     );
-    shell.click("plan-chip:counter.md");
+    shell.click(&chip_id);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["openManual"] == json!(["P2.3", "P3.4"])
     });
+
+    j.step("a second plan with the same file name gets its own chip and opens its own tab");
+    let other = shared.join("archive").join("plans").join("counter.md");
+    std::fs::create_dir_all(other.parent().expect("a plans dir"))
+        .expect("create the second plans dir");
+    std::fs::write(&other, PLAN.replace("status: active", "status: draft"))
+        .expect("write the second plan");
+    let other_path = other.display().to_string();
+    j.alias(&other_path, "$OTHER_PLAN");
+    // Whole paths, so the evidence reads the same with either separator.
+    j.alias(&plan_path, "$PLAN");
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::AttachWorkstreamDoc {
+                id: ws.clone(),
+                doc_path: other_path.clone(),
+                role: "plan".into(),
+            },
+        ))
+        .expect("attach_workstream_doc");
+    let other_chip = format!("plan-chip:{other_path}");
+    let (both, _) = shell.wait(SETTLE, |d| painted(d, &chip_id) && painted(d, &other_chip));
+    shell.click(&other_chip);
+    let plan_keys = |d: &Value| -> Vec<Value> {
+        tabs(d)
+            .iter()
+            .filter(|t| t["kind"] == "plan")
+            .map(|t| t["key"].clone())
+            .collect()
+    };
+    let (opened, d) = shell.wait(SETTLE, |d| plan_keys(d).len() == 2);
+    j.guard(
+        "two chips, and the second opens a tab for its own path beside the first",
+        both && opened && plan_keys(&d) == [json!(plan_path), json!(other_path)],
+        json!({ "planTabs": plan_keys(&d) }),
+    );
+    shell.click(&chip_id);
+    shell.wait(SETTLE, |d| painted(d, "plan-check:P2.3"));
 
     j.step("with the server gone, a check-off writes nothing and says why");
     let killed = io.handle().block_on(server.kill());

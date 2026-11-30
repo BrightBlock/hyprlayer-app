@@ -367,7 +367,7 @@ impl Navigation {
                         || plan::stem(&path).to_string(),
                         |tab| tab.spec.title.clone(),
                     );
-                let chip_id = format!("plan-chip:{}", plan::doc::basename(&path));
+                let chip_id = format!("plan-chip:{path}");
                 let ws = id.to_string();
                 tracked(
                     chip_id.clone(),
