@@ -328,7 +328,7 @@ impl Onboarding {
         self.step = step;
         match step {
             Step::Agents => self.read_agents(cx),
-            Step::Thoughts => self.enter_thoughts(window, cx),
+            Step::Thoughts => self.enter_thoughts(cx),
             Step::Name | Step::Cli => {}
         }
         let focus = match step {
@@ -353,8 +353,6 @@ impl Onboarding {
     pub fn exit(&mut self, cx: &mut Context<Self>) {
         cx.emit(Close);
     }
-
-    // The CLI step
 
     pub fn install(
         &mut self,
@@ -518,8 +516,6 @@ impl Onboarding {
         }
     }
 
-    // The agents step
-
     fn read_agents(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.agents.phase, Phase::Checking) {
             self.agents.status = None;
@@ -550,13 +546,10 @@ impl Onboarding {
         cx.notify();
     }
 
-    // The thoughts step
-
-    fn enter_thoughts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn enter_thoughts(&mut self, cx: &mut Context<Self>) {
         self.thoughts.probe = None;
         self.thoughts.mode = None;
         self.thoughts.error = None;
-        let _ = window;
         self.services.call(
             |c| async move { c.probe_default_thoughts().await },
             |this: &mut Self, result, cx| {
