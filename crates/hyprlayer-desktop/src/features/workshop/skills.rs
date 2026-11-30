@@ -475,20 +475,20 @@ pub(super) fn call_in<V: 'static, T: Send + 'static, Fut>(
     .detach();
 }
 
-/// `useToast().show(title, detail)` through the window's notification layer.
-pub(super) fn toast(title: &str, detail: &str, window: &mut Window, cx: &mut App) {
-    window.push_notification(
-        gpui_component::notification::Notification::new()
-            .title(title.to_string())
-            .message(detail.to_string()),
-        cx,
-    );
-}
-
 pub type Locks = Entity<Query<Option<String>, Vec<SkillLockStatus>>>;
 
 /// Ticks after every skill write, for views that drop what a write made stale.
 pub struct Written;
+
+/// `useToast`'s title and detail, shown at the section's bottom right as the webview's toast is,
+/// clear of the header actions a top-right notification would cover.
+#[derive(Default)]
+pub struct Toast {
+    shown: Option<(String, String)>,
+    generation: u64,
+}
+
+const TOAST_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// `invalidateSkills`: no runtime event names a skill write, so the writer re-reads these.
 #[derive(Clone)]
@@ -496,6 +496,7 @@ pub struct Refresh {
     pub skills: SkillFiles,
     pub locks: Locks,
     pub written: Entity<Written>,
+    pub toast: Entity<Toast>,
 }
 
 impl Refresh {
@@ -503,6 +504,15 @@ impl Refresh {
         self.skills.update(cx, |q, cx| q.invalidate(cx));
         self.locks.update(cx, |q, cx| q.invalidate(cx));
         self.written.update(cx, |_, cx| cx.notify());
+    }
+
+    pub fn toast(&self, title: &str, detail: &str, cx: &mut App) {
+        let shown = Some((title.to_string(), detail.to_string()));
+        self.toast.update(cx, |t, cx| {
+            t.shown = shown;
+            t.generation += 1;
+            cx.notify();
+        });
     }
 }
 
@@ -586,6 +596,7 @@ pub struct SkillLibrary {
     restore: Option<Restore>,
     /// `skillDetailWide`, shared by every detail; not persisted.
     wide: Entity<bool>,
+    _toast_timer: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -614,10 +625,12 @@ impl SkillLibrary {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
         let locks = read_locks(&services, scope.project.clone(), cx);
         let written = cx.new(|_| Written);
+        let toast = cx.new(|_| Toast::default());
         let refresh = Refresh {
             skills: scope.skills.clone(),
             locks: locks.clone(),
             written: written.clone(),
+            toast: toast.clone(),
         };
         let wide = cx.new(|_| false);
         let subscriptions = vec![
@@ -631,6 +644,7 @@ impl SkillLibrary {
                 this.updates = Updates::Unchecked;
                 cx.notify();
             }),
+            cx.observe(&toast, |this, toast, cx| this.time_toast(toast, cx)),
             cx.observe(&scope.skills, |this, _, cx| this.select_added(cx)),
             cx.observe(&locks, |_, _, cx| cx.notify()),
             cx.observe(&scope.agents, |_, _, cx| cx.notify()),
@@ -656,8 +670,123 @@ impl SkillLibrary {
             review: None,
             restore: None,
             wide,
+            _toast_timer: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Hides the shown toast after `TOAST_FOR`, unless a newer one replaced it.
+    fn time_toast(&mut self, toast: Entity<Toast>, cx: &mut Context<Self>) {
+        let generation = toast.read(cx).generation;
+        if toast.read(cx).shown.is_some() {
+            self._toast_timer = Some(cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(TOAST_FOR).await;
+                let _ = toast.update(cx, |t, cx| {
+                    if t.generation == generation {
+                        t.shown = None;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn render_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = tokens(cx);
+        let (title, detail) = self.refresh.toast.read(cx).shown.clone()?;
+        let toast = self.refresh.toast.clone();
+        Some(
+            div()
+                .absolute()
+                .right(px(24.0))
+                .bottom(px(24.0))
+                .flex()
+                .items_start()
+                .child(tracked(
+                    "skills-toast-dismiss",
+                    div()
+                        .id("skills-toast-dismiss")
+                        .relative()
+                        .mr(px(-16.0))
+                        .mt(px(8.0))
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel_2)
+                        .text_color(t.ink_dim)
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(t.ink))
+                        .on_click(move |_, _, cx| {
+                            toast.update(cx, |t, cx| {
+                                t.shown = None;
+                                cx.notify();
+                            })
+                        })
+                        .child(hyprlayer_ui::icon::icon(
+                            hyprlayer_ui::icon::Key::Close,
+                            hyprlayer_ui::icon::Size::Xs,
+                        )),
+                ))
+                .child(tracked(
+                    "skills-toast",
+                    div()
+                        .relative()
+                        .min_w(px(288.0))
+                        .max_w(px(384.0))
+                        .flex()
+                        .items_start()
+                        .gap(px(12.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel)
+                        .px(px(16.0))
+                        .py(px(14.0))
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .size(px(24.0))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(t.ok)
+                                .text_color(t.surface)
+                                .child(hyprlayer_ui::icon::icon(
+                                    hyprlayer_ui::icon::Key::Check,
+                                    hyprlayer_ui::icon::Size::Xs,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .typed(Type::Body)
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.ink)
+                                        .child(title),
+                                )
+                                .when(!detail.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .mt(px(2.0))
+                                            .typed(Type::Ui)
+                                            .text_color(t.ink_dim)
+                                            .child(detail),
+                                    )
+                                }),
+                        ),
+                ))
+                .into_any_element(),
+        )
     }
 
     /// The scope changed: `onProject` clears the selected skill and its tab.
@@ -666,7 +795,7 @@ impl SkillLibrary {
         self.refresh.skills = scope.skills.clone();
         self.refresh.locks = self.locks.clone();
         self.place = place(&self.services, scope.project.clone(), cx);
-        self._subscriptions.truncate(2);
+        self._subscriptions.truncate(3);
         self._subscriptions.extend([
             cx.observe(&scope.skills, |this, _, cx| this.select_added(cx)),
             cx.observe(&self.locks, |_, _, cx| cx.notify()),
@@ -1360,6 +1489,7 @@ impl SkillLibrary {
             "review": self.review.as_ref().map(|r| r.flow.read(cx).dump(cx)),
             "restore": restore,
             "browse": self.browse.as_ref().map(|b| b.read(cx).dump(cx)),
+            "toast": self.refresh.toast.read(cx).shown.as_ref().map(|(title, detail)| json!({ "title": title, "detail": detail })),
         })
     }
 }
@@ -1505,10 +1635,15 @@ fn open_restore_dialog(library: Entity<SkillLibrary>, window: &mut Window, cx: &
 
 impl Render for SkillLibrary {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let toast = self.render_toast(cx);
         if let Some(browse) = &self.browse {
             return tracked(
                 "skill-library",
-                div().relative().size_full().child(browse.clone()),
+                div()
+                    .relative()
+                    .size_full()
+                    .child(browse.clone())
+                    .children(toast),
             );
         }
         let all = self.skills(cx).cloned();
@@ -1549,6 +1684,13 @@ impl Render for SkillLibrary {
             }
             None => empty_state("Select a skill", cx).into_any_element(),
         };
-        tracked("skill-library", frame(list, detail, cx).relative())
+        tracked(
+            "skill-library",
+            div()
+                .relative()
+                .size_full()
+                .child(frame(list, detail, cx))
+                .children(toast),
+        )
     }
 }

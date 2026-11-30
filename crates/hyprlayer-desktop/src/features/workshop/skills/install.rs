@@ -31,7 +31,7 @@ use super::widgets::{
     toggle_row, warn_callout, Btn, Segment, Tone,
 };
 use super::{
-    call_in, format_elapsed, plural, scope_key, source_line, target_label, toast, Place, Refresh,
+    call_in, format_elapsed, plural, scope_key, source_line, target_label, Place, Refresh,
     SkillLibrary, TARGETS,
 };
 use crate::error::UiError;
@@ -283,7 +283,7 @@ impl InstallFlow {
             move |c: Arc<RpcClient>| async move {
                 c.install_skill(project, token, scope, targets).await
             },
-            |this: &mut Self, result, window, cx| {
+            |this: &mut Self, result, _, cx| {
                 match result {
                     Ok(report) => {
                         this.refresh.after_write(cx);
@@ -294,7 +294,7 @@ impl InstallFlow {
                             } => "Skill restored",
                             Mode::Replace { .. } => "Skill updated",
                         };
-                        toast(title, &this.preview.name, window, cx);
+                        this.refresh.toast(title, &this.preview.name, cx);
                         this.run = Run::Done(report);
                         cx.emit(FlowEvent::Installed);
                     }

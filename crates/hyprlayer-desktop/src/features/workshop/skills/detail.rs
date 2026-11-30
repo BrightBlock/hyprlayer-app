@@ -26,8 +26,8 @@ use serde_json::{json, Value};
 use super::widgets::{badge, error_note, spinner, tab, Btn, Tone};
 use super::{
     call_in, file_rows, format_bytes, frontmatter_value, location, plural, preapproved_tools,
-    short_sha, skill_body, skill_folder, skill_scope, source_label, target_badge, toast,
-    token_line, Place, Refresh, SkillTab, MAX_SKILL_ASSETS,
+    short_sha, skill_body, skill_folder, skill_scope, source_label, target_badge, token_line,
+    Place, Refresh, SkillTab, MAX_SKILL_ASSETS,
 };
 use crate::error::UiError;
 use crate::features::agents::AgentTab;
@@ -420,10 +420,10 @@ impl SkillDetail {
         );
     }
 
-    fn copy_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy_path(&mut self, cx: &mut Context<Self>) {
         self.menu_open = false;
         cx.write_to_clipboard(ClipboardItem::new_string(self.skill.dir.clone()));
-        toast("Path copied", &self.skill.dir, window, cx);
+        self.refresh.toast("Path copied", &self.skill.dir, cx);
         cx.notify();
     }
 
@@ -471,7 +471,7 @@ impl SkillDetail {
                         this.refresh.after_write(cx);
                         this.removing = None;
                         window.close_dialog(cx);
-                        toast("Skill removed", &this.skill.name, window, cx);
+                        this.refresh.toast("Skill removed", &this.skill.name, cx);
                         cx.emit(DetailEvent::Removed);
                     }
                     Err(e) => {
@@ -622,7 +622,7 @@ impl SkillDetail {
         let dir = self.skill.dir.clone();
         let mut items: Vec<AnyElement> = vec![
             item("skill-menu:copy", "Copy path", false, true)
-                .on_click(cx.listener(|this, _, window, cx| this.copy_path(window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.copy_path(cx)))
                 .into_any_element(),
             item("skill-menu:reveal", reveal_label, false, remote.is_none())
                 .when(remote.is_none(), |el| {
