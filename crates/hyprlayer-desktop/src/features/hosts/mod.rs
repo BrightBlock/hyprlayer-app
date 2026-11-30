@@ -1,0 +1,753 @@
+//! Hosts (`features/hosts`): the server dialog, the ssh prompt, the status-bar server menu, the
+//! Servers page, provisioning and server updates. `Hosts` is the one model they all read; ssh,
+//! provisioning and `hosts.json` go through `hyprlayer-client`.
+
+pub mod domain;
+mod layer;
+mod list;
+pub mod menu;
+mod servers;
+mod update;
+mod widgets;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
+use hyprlayer_client::hosts::{self, Host, HostsFile, Target};
+use hyprlayer_client::provision::{self, HostProvisioning, ProvisionStep};
+use hyprlayer_client::ssh::SshPrompt;
+use hyprlayer_client::supervisor::{self, LocalServer};
+use serde_json::{json, Value};
+use tokio::sync::mpsc::unbounded_channel;
+
+use crate::connection::{Connection, Halt, Notice, Status};
+use crate::error::UiError;
+use crate::io::Io;
+use domain::{Check, Link, LinkState, NO_SERVER};
+
+pub use layer::HostsLayer;
+pub use servers::ServersPage;
+pub use update::AutoUpdate;
+
+/// A destructive or switching action waiting on the user.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Confirm {
+    /// The file a confirmed switch writes before relaunching.
+    Switch(HostsFile),
+    Remove(String),
+    /// The dialog's update or restart.
+    Update,
+    /// The status bar's update, which then runs in the bar.
+    BarUpdate,
+}
+
+/// The dialog's install offer (`ServerInstall`), alive while the host lacks a server.
+#[derive(Default)]
+pub struct Install {
+    pub info: Option<Result<HostProvisioning, UiError>>,
+    pub running: bool,
+    pub done: bool,
+    pub error: Option<UiError>,
+    started: bool,
+    reading: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Restart {
+    Requested,
+    Dropped,
+}
+
+pub enum HostsEvent {
+    Toast { message: String, bad: bool },
+}
+
+impl EventEmitter<HostsEvent> for Hosts {}
+
+pub struct Hosts {
+    pub connection: Entity<Connection>,
+    io: Io,
+    config_dir: PathBuf,
+    data_dir: PathBuf,
+    pub file: HostsFile,
+    pub save_error: Option<UiError>,
+    pub checks: HashMap<String, Check>,
+    pub testing: Option<String>,
+    pub testing_all: bool,
+    pub installing: Option<(String, ProvisionStep)>,
+    pub local_servers: Vec<LocalServer>,
+    pub prompts: Vec<SshPrompt>,
+    /// The prompt answered and waiting to leave the queue.
+    pub answered: Option<String>,
+    pub dialog_open: bool,
+    pub menu_open: bool,
+    pub confirm: Option<Confirm>,
+    pub install: Install,
+    install_host: Option<String>,
+    /// The dialog's install or update step.
+    pub work: Option<String>,
+    restart: Option<Restart>,
+    pub updating: bool,
+    pub update_error: Option<UiError>,
+    /// Set before this app stops a server, so its drop reads as planned.
+    pub planned_restart: bool,
+    /// Whom "Server updated" names once the reconnect lands.
+    announce: Option<String>,
+    settle: Option<Settle>,
+    pub auto: AutoUpdate,
+    _tasks: Vec<Task<()>>,
+}
+
+/// An update waiting for its drop to reconnect, or for `update::SETTLE`.
+struct Settle {
+    dropped: bool,
+}
+
+impl Hosts {
+    pub fn new(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
+        let (config_dir, data_dir, mut prompts) = {
+            let c = connection.read(cx);
+            let paths = &c.config().paths;
+            (paths.config.clone(), paths.data.clone(), c.ssh().prompts())
+        };
+        let (tx, mut rx) = unbounded_channel();
+        io.handle().spawn(async move {
+            let _ = tx.send(prompts.borrow_and_update().clone());
+            while prompts.changed().await.is_ok() {
+                if tx.send(prompts.borrow_and_update().clone()).is_err() {
+                    return;
+                }
+            }
+        });
+        let watch = cx.spawn(async move |this, cx| {
+            while let Some(list) = rx.recv().await {
+                let landed = this.update(cx, |this, cx| {
+                    if !list.iter().any(|p| Some(&p.id) == this.answered.as_ref()) {
+                        this.answered = None;
+                    }
+                    this.prompts = list;
+                    cx.notify();
+                });
+                if landed.is_err() {
+                    return;
+                }
+            }
+        });
+        cx.observe(&connection, |this, _, cx| this.follow(cx))
+            .detach();
+        cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
+            if matches!(notice, Notice::Connected) {
+                this.reconnected(cx);
+            }
+        })
+        .detach();
+        let ticker = update::start(cx);
+        Self {
+            connection,
+            io,
+            file: hosts::load(&config_dir),
+            config_dir,
+            data_dir,
+            save_error: None,
+            checks: HashMap::new(),
+            testing: None,
+            testing_all: false,
+            installing: None,
+            local_servers: Vec::new(),
+            prompts: Vec::new(),
+            answered: None,
+            dialog_open: false,
+            menu_open: false,
+            confirm: None,
+            install: Install::default(),
+            install_host: None,
+            work: None,
+            restart: None,
+            updating: false,
+            update_error: None,
+            planned_restart: false,
+            announce: None,
+            settle: None,
+            auto: AutoUpdate::default(),
+            _tasks: vec![watch, ticker],
+        }
+    }
+
+    /// `None` until the launch attempt reports, as `connection_status` has no data yet.
+    pub fn link(&self, cx: &App) -> Option<Link> {
+        let c = self.connection.read(cx);
+        let (host, local_name) = match c.target() {
+            Target::Own => (None, None),
+            Target::LocalProfile(dir) => (None, Some(hosts::server_name(dir))),
+            Target::Remote(host) => (Some(host.clone()), None),
+        };
+        let mut key_changed = None;
+        let (state, outdated, error) = match c.status() {
+            Status::Connecting => return None,
+            Status::Connected { outdated } => (LinkState::Connected, *outdated, None),
+            // `server_disconnected` is what a drop can promise; the retry's own failure is shown
+            // only when it is a changed key, which only the user can clear.
+            Status::Lost { error } => {
+                key_changed = error.clone().filter(|e| e.code == domain::HOST_KEY_CHANGED);
+                (
+                    LinkState::Lost,
+                    false,
+                    Some(UiError::from(hyprlayer_proto::WireError::disconnected())),
+                )
+            }
+            Status::Blocked { error, .. } => (LinkState::Failed, false, Some(error.clone())),
+        };
+        Some(Link {
+            state,
+            host,
+            local_name,
+            release: c
+                .client()
+                .and_then(|client| client.server_semver().map(str::to_string)),
+            outdated,
+            error,
+            key_changed,
+        })
+    }
+
+    /// A launch that never connected blocks behind the dialog; a drop is left to the toast.
+    pub fn blocking(&self, cx: &App) -> bool {
+        self.link(cx).is_some_and(|l| l.state == LinkState::Failed)
+    }
+
+    pub fn dialog_visible(&self, cx: &App) -> bool {
+        self.dialog_open || self.blocking(cx)
+    }
+
+    /// The dialog's install or restart step, if one runs.
+    pub fn work_label(&self) -> Option<String> {
+        self.work
+            .clone()
+            .or_else(|| self.restart.map(|_| "Restarting".to_string()))
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let link = self.link(cx);
+        let connected = link
+            .as_ref()
+            .is_some_and(|l| l.state == LinkState::Connected);
+        self.restart = match (self.restart, connected) {
+            (Some(Restart::Requested), false) => Some(Restart::Dropped),
+            (Some(Restart::Dropped), true) => None,
+            (r, _) => r,
+        };
+        if self.menu_open && !connected {
+            self.menu_open = false;
+        }
+        let outdated = link.as_ref().is_some_and(|l| l.outdated);
+        if self.confirm == Some(Confirm::BarUpdate) && !(connected && outdated) {
+            self.confirm = None;
+        }
+        if let Some(settle) = &mut self.settle {
+            let c = self.connection.read(cx);
+            if c.client().is_none() {
+                settle.dropped = true;
+            } else if settle.dropped {
+                self.settled(cx);
+            }
+            if self.settle.is_some() && self.connection.read(cx).halted().is_some() {
+                self.settled(cx);
+            }
+        }
+        if !self.show_install(cx) && self.install_host.is_some() {
+            self.install = Install::default();
+            self.install_host = None;
+        }
+        self.read_install(cx);
+        cx.notify();
+    }
+
+    fn reconnected(&mut self, cx: &mut Context<Self>) {
+        self.planned_restart = false;
+        if let Some(where_) = self.announce.take() {
+            cx.emit(HostsEvent::Toast {
+                message: format!("Server updated. Updated the server on {where_}."),
+                bad: false,
+            });
+        }
+        cx.notify();
+    }
+
+    // hosts.json
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.file = hosts::load(&self.config_dir);
+        cx.notify();
+    }
+
+    /// Merges into the file on disk: another desktop client may share it.
+    pub fn save(&mut self, file: HostsFile, cx: &mut Context<Self>) -> bool {
+        match hosts::save(&self.config_dir, &file) {
+            Ok(()) => {
+                log::info!(
+                    "saved {} host(s); active: {}",
+                    file.hosts.len(),
+                    file.active.as_deref().unwrap_or("this machine")
+                );
+                self.file = file;
+                self.save_error = None;
+                cx.notify();
+                true
+            }
+            Err(e) => {
+                self.save_error = Some(UiError {
+                    code: "internal".into(),
+                    message: format!("could not write hosts.json: {e}"),
+                    remedy: None,
+                });
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    pub fn request_switch(&mut self, file: HostsFile, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        self.confirm = Some(Confirm::Switch(file));
+        cx.notify();
+    }
+
+    /// Writes the switch, then restarts onto it; a failed write keeps the window.
+    pub fn confirm_switch(&mut self, cx: &mut Context<Self>) {
+        let Some(Confirm::Switch(file)) = self.confirm.take() else {
+            return;
+        };
+        if self.save(file, cx) {
+            crate::relaunch::relaunch(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn open_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog_open = true;
+        self.menu_open = false;
+        self.reload(cx);
+        self.refresh_local_servers(cx);
+    }
+
+    pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog_open = false;
+        cx.notify();
+    }
+
+    pub fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_open = !self.menu_open;
+        if self.menu_open {
+            self.reload(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn refresh_local_servers(&mut self, cx: &mut Context<Self>) {
+        let data = self.data_dir.clone();
+        let read = self
+            .io
+            .spawn(async move { supervisor::list_local_servers(&data).await });
+        cx.spawn(async move |this, cx| {
+            let servers = read.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.local_servers = servers;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // Tests and installs, one at a time each: an install pushes 16 MB over ssh.
+
+    pub fn test(&mut self, host: Host, cx: &mut Context<Self>) -> Task<()> {
+        self.testing = Some(host.destination.clone());
+        cx.notify();
+        let (data, ssh) = (
+            self.data_dir.clone(),
+            self.connection.read(cx).ssh().clone(),
+        );
+        let probing = host.clone();
+        let probe = self
+            .io
+            .spawn(async move { supervisor::probe_remote(&probing, &data, &ssh).await });
+        cx.spawn(async move |this, cx| {
+            let probe = probe.await;
+            let _ = this.update(cx, |this, cx| {
+                this.testing = None;
+                let check = match probe {
+                    Ok(p) if p.ok => Check::passed(p.server_release),
+                    Ok(p) => Check::failed(p.error.map(UiError::from).as_ref()),
+                    Err(_) => Check::failed(Some(&UiError::cancelled())),
+                };
+                log::info!(
+                    "connection test to {}: {}",
+                    host.destination,
+                    if check.ok { "passed" } else { &check.short }
+                );
+                let passed = check.ok;
+                this.checks.insert(host.destination.clone(), check);
+                // The dialog still reports the failure this test just disproved.
+                if passed && domain::active(&this.file) == Some(host.destination.as_str()) {
+                    this.connection.update(cx, |c, cx| c.retry(cx));
+                }
+                cx.notify();
+            });
+        })
+    }
+
+    pub fn test_all(&mut self, hosts: Vec<Host>, cx: &mut Context<Self>) {
+        self.testing_all = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            for host in hosts {
+                let Ok(run) = this.update(cx, |this, cx| this.test(host, cx)) else {
+                    return;
+                };
+                run.await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.testing_all = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Provisions a host it has not switched to yet; the row's own test then says it worked.
+    pub fn install_on(&mut self, host: Host, cx: &mut Context<Self>) {
+        if self.installing.is_some() {
+            return;
+        }
+        let destination = host.destination.clone();
+        self.installing = Some((destination.clone(), ProvisionStep::Probe));
+        cx.notify();
+        let run = self.provision(host.clone(), false, cx);
+        cx.spawn(async move |this, cx| {
+            let result = run.await;
+            let _ = this.update(cx, |this, cx| {
+                this.installing = None;
+                match result {
+                    Ok(()) => this.test(host, cx).detach(),
+                    Err(e) => {
+                        // Still the code that offers Install, so a retry stays one click.
+                        let mut check = Check::failed(Some(&e));
+                        check.code = Some(NO_SERVER.into());
+                        check.short = "Install failed".into();
+                        this.checks.insert(destination, check);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `provision_host` or `update_host_server`, with each step reported as it lands.
+    fn provision(
+        &mut self,
+        host: Host,
+        update: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), UiError>> {
+        let (data, ssh) = (
+            self.data_dir.clone(),
+            self.connection.read(cx).ssh().clone(),
+        );
+        let (tx, mut rx) = unbounded_channel();
+        let run = self.io.spawn(async move {
+            let on_step = |step| {
+                let _ = tx.send(step);
+            };
+            if update {
+                provision::update(&host, &data, on_step, &ssh).await
+            } else {
+                provision::provision(&host, &data, on_step, &ssh).await
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(step) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some((_, current)) = &mut this.installing {
+                        *current = step;
+                    }
+                    if this.work.is_some() {
+                        this.work = Some(domain::step_label(step).to_string());
+                    }
+                    cx.notify();
+                });
+            }
+            match run.await {
+                Ok(result) => result.map_err(UiError::from),
+                Err(_) => Err(UiError::cancelled()),
+            }
+        })
+    }
+
+    /// `remote_cli_missing` on the connected host is the one failure provisioning answers.
+    pub fn show_install(&self, cx: &App) -> bool {
+        self.link(cx)
+            .is_some_and(|l| l.host.is_some() && l.code() == Some(NO_SERVER))
+            && self.dialog_visible(cx)
+    }
+
+    fn read_install(&mut self, cx: &mut Context<Self>) {
+        if !self.show_install(cx) || self.install.reading || self.install.info.is_some() {
+            return;
+        }
+        let Some(host) = self.link(cx).and_then(|l| l.host) else {
+            return;
+        };
+        self.install_host = Some(host.destination.clone());
+        self.install.reading = true;
+        let (data, ssh) = (
+            self.data_dir.clone(),
+            self.connection.read(cx).ssh().batch(),
+        );
+        let read = self
+            .io
+            .spawn(async move { provision::readiness(&host, &data, &ssh).await });
+        cx.spawn(async move |this, cx| {
+            let info = match read.await {
+                Ok(r) => r.map_err(UiError::from),
+                Err(_) => Err(UiError::cancelled()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.install.reading = false;
+                // The first install is a trust decision; a host already carrying one of ours proceeds.
+                let proceed = matches!(&info, Ok(i) if i.state != provision::HostServerState::Ready
+                    && !i.installed_versions.is_empty());
+                this.install.info = Some(info);
+                if proceed && !this.install.started {
+                    this.start_install(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The dialog's install: then a reconnect adopts the host, not a relaunch.
+    pub fn start_install(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.link(cx).and_then(|l| l.host) else {
+            return;
+        };
+        self.install.started = true;
+        self.install.error = None;
+        self.install.running = true;
+        self.work = Some(domain::step_label(ProvisionStep::Probe).into());
+        cx.notify();
+        let run = self.provision(host, false, cx);
+        cx.spawn(async move |this, cx| {
+            let result = run.await;
+            let _ = this.update(cx, |this, cx| {
+                this.install.running = false;
+                this.work = None;
+                match result {
+                    Ok(()) => {
+                        this.install.done = true;
+                        this.connection.update(cx, |c, cx| c.retry(cx));
+                    }
+                    Err(e) => this.install.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // Updates
+
+    pub fn request_update(&mut self, bar: bool, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        self.confirm = Some(if bar {
+            Confirm::BarUpdate
+        } else {
+            Confirm::Update
+        });
+        cx.notify();
+    }
+
+    /// Replaces the server with this app's build: locally a restart, a host may install first.
+    /// `updating` holds through the reconnect, so the bar reads the drop as planned.
+    pub fn update_server(&mut self, from_dialog: bool, cx: &mut Context<Self>) {
+        if self.updating {
+            return;
+        }
+        let Some(link) = self.link(cx) else {
+            return;
+        };
+        let connected = link.state == LinkState::Connected;
+        let where_ = link.where_();
+        log::info!(
+            "updating the server on {where_} from {}",
+            link.release.as_deref().unwrap_or("unknown")
+        );
+        self.updating = true;
+        self.update_error = None;
+        self.planned_restart = true;
+        self.announce = Some(where_);
+        self.auto.retry_after = Some(Instant::now() + update::RETRY);
+        if from_dialog && link.host.is_some() {
+            self.work = Some(domain::step_label(ProvisionStep::Probe).into());
+        }
+        cx.notify();
+        let run: Task<Result<(), UiError>> = match link.host {
+            Some(host) => self.provision(host, true, cx),
+            None => {
+                let client = self.connection.read(cx).client();
+                let stop = self.io.spawn(async move {
+                    match client {
+                        Some(c) => c.request_shutdown().await.map_err(UiError::from),
+                        None => Err(UiError::disconnected()),
+                    }
+                });
+                cx.background_spawn(async move {
+                    stop.await.unwrap_or_else(|_| Err(UiError::cancelled()))
+                })
+            }
+        };
+        cx.spawn(async move |this, cx| {
+            let result = run.await;
+            let _ = this.update(cx, |this, cx| {
+                this.work = None;
+                match result {
+                    Ok(()) => {
+                        if from_dialog {
+                            this.restart = Some(Restart::Requested);
+                        }
+                        if connected {
+                            this.settle = Some(Settle {
+                                dropped: this.connection.read(cx).client().is_none(),
+                            });
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(update::SETTLE).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.settle.is_some() {
+                                        this.settled(cx);
+                                    }
+                                });
+                            })
+                            .detach();
+                        } else {
+                            this.settled(cx);
+                            this.connection.update(cx, |c, cx| c.retry(cx));
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("server update failed: {}", e.message);
+                        this.announce = None;
+                        this.planned_restart = false;
+                        this.updating = false;
+                        if from_dialog {
+                            this.update_error = Some(e);
+                        } else {
+                            cx.emit(HostsEvent::Toast {
+                                message: format!("Server update failed. {}", e.message),
+                                bad: true,
+                            });
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn settled(&mut self, cx: &mut Context<Self>) {
+        self.settle = None;
+        self.updating = false;
+        self.auto.idle_since = None;
+        // A server not back by then is an outage; the bar and toast say so.
+        if self.connection.read(cx).client().is_none() {
+            self.planned_restart = false;
+        }
+        cx.notify();
+    }
+
+    // ssh prompts
+
+    /// `None` cancels, which stops that ssh run. The question leaves the queue at once.
+    pub fn answer(&mut self, id: &str, answer: Option<String>, cx: &mut Context<Self>) {
+        if self.answered.as_deref() == Some(id) {
+            return;
+        }
+        self.answered = Some(id.to_string());
+        if !self.connection.read(cx).ssh().answer(id, answer) {
+            log::info!("ssh prompt {id} was already gone when it was answered");
+        }
+        cx.notify();
+    }
+
+    /// The first question still waiting, oldest first.
+    pub fn prompt(&self) -> Option<&SshPrompt> {
+        self.prompts
+            .iter()
+            .find(|p| Some(&p.id) != self.answered.as_ref())
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        let link = self.link(cx);
+        json!({
+            "file": {
+                "hosts": self.file.hosts.iter().map(|h| json!({ "destination": h.destination, "label": h.label })).collect::<Vec<_>>(),
+                "active": self.file.active,
+                "localProfile": self.file.local_profile,
+            },
+            "saveError": self.save_error.as_ref().map(|e| &e.message),
+            "checks": self.checks.iter().map(|(k, c)| (k.clone(), json!({
+                "ok": c.ok, "code": c.code, "short": c.short, "release": c.release,
+            }))).collect::<serde_json::Map<_, _>>(),
+            "testing": self.testing,
+            "installing": self.installing.as_ref().map(|(d, s)| json!({ "destination": d, "step": domain::step_label(*s) })),
+            "localServers": self.local_servers.iter().map(|s| json!({ "name": s.name, "error": s.error.as_ref().map(|e| &e.code) })).collect::<Vec<_>>(),
+            "prompts": self.prompts.iter().map(|p| json!({
+                "kind": p.kind, "host": p.host.destination, "retry": p.retry,
+                "fingerprint": p.fingerprint, "keyType": p.key_type,
+            })).collect::<Vec<_>>(),
+            "dialog": self.dialog_visible(cx),
+            "blocking": self.blocking(cx),
+            "menu": self.menu_open,
+            "confirm": self.confirm.as_ref().map(|c| match c {
+                Confirm::Switch(f) => json!({ "kind": "switch", "active": f.active, "localProfile": f.local_profile }),
+                Confirm::Remove(d) => json!({ "kind": "remove", "destination": d }),
+                Confirm::Update => json!({ "kind": "update" }),
+                Confirm::BarUpdate => json!({ "kind": "barUpdate" }),
+            }),
+            "install": {
+                "shown": self.show_install(cx),
+                "state": self.install.info.as_ref().map(|i| match i {
+                    Ok(i) => json!({ "state": i.state, "version": i.version, "installed": i.installed_versions }),
+                    Err(e) => json!({ "error": e.code }),
+                }),
+                "running": self.install.running,
+                "done": self.install.done,
+                "error": self.install.error.as_ref().map(|e| &e.code),
+            },
+            "work": self.work_label(),
+            "updating": self.updating,
+            "updateError": self.update_error.as_ref().map(|e| &e.code),
+            "plannedRestart": self.planned_restart,
+            "relaunched": crate::relaunch::requested(cx),
+            "link": link.map(|l| json!({
+                "state": format!("{:?}", l.state).to_lowercase(),
+                "host": l.host.as_ref().map(|h| &h.destination),
+                "outdated": l.outdated,
+                "code": l.error.as_ref().map(|e| &e.code),
+            })),
+            "halted": self.connection.read(cx).halted().map(|h| match h {
+                Halt::Protocol => "protocol",
+                Halt::SignIn => "signIn",
+            }),
+        })
+    }
+}
+
+/// The handle every hosts surface reads, made once per window.
+pub fn new(connection: &Entity<Connection>, io: &Io, cx: &mut App) -> Entity<Hosts> {
+    let (connection, io) = (connection.clone(), io.clone());
+    cx.new(|cx| Hosts::new(connection, io, cx))
+}

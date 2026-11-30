@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
+use gpui::StatefulInteractiveElement as _;
 use gpui::{
     div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
@@ -27,6 +28,7 @@ use crate::connection::{Connection, Notice, Status};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
+use crate::features::hosts::{Hosts, HostsEvent, ServersPage};
 use crate::features::search::SearchPalette;
 use crate::io::Io;
 use crate::keymap::*;
@@ -105,6 +107,9 @@ pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
 pub struct Navigation {
     pub connection: Entity<Connection>,
+    pub hosts: Entity<Hosts>,
+    /// Settings' Servers section, made on first visit.
+    servers: Option<Entity<ServersPage>>,
     pub io: Io,
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
@@ -158,11 +163,14 @@ impl Navigation {
         projects: Entity<Query<(), Vec<ProjectView>>>,
         workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
-        config_dir: &std::path::Path,
+        hosts: Entity<Hosts>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let host = connection.read(cx).target().profile_id();
-        let store = ClientState::load(config_dir, &host, io.clone());
+        let (host, config_dir) = {
+            let c = connection.read(cx);
+            (c.target().profile_id(), c.config().paths.config.clone())
+        };
+        let store = ClientState::load(&config_dir, &host, io.clone());
         let state = store.get();
         let archived = list(
             &[Topic::Workstreams],
@@ -185,6 +193,21 @@ impl Navigation {
             cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.observe(&archived, |_, _, cx| cx.notify()),
             cx.observe(&leads, |_, _, cx| cx.notify()),
+            cx.observe(&hosts, |this, hosts, cx| {
+                if hosts.read(cx).confirm.is_some() {
+                    this.status_open = false;
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| match event {
+                HostsEvent::Toast { message, bad } => {
+                    this.toast = Some(Toast {
+                        message: message.clone().into(),
+                        bad: *bad,
+                    });
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
                 if matches!(notice, Notice::Connected) {
                     this.lost_at = None;
@@ -195,6 +218,8 @@ impl Navigation {
         ];
         Self {
             connection,
+            hosts,
+            servers: None,
             io,
             projects,
             workstreams,
@@ -223,6 +248,9 @@ impl Navigation {
     }
 
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
+        if self.connection.read(cx).client().is_none() {
+            self.status_open = false;
+        }
         let lost = matches!(self.connection.read(cx).status(), Status::Lost { .. });
         if lost && self.lost_at.is_none() {
             self.lost_at = Some(Instant::now());
@@ -741,6 +769,7 @@ impl Navigation {
             "board": self.board_dump(cx),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
+            "servers": self.servers_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
@@ -754,14 +783,67 @@ impl Navigation {
         match self.route.clone() {
             Route::Home => self.render_home(cx),
             Route::Library => placeholder("Library", cx),
-            Route::Settings => placeholder("Settings", cx),
+            Route::Settings => self.render_servers(window, cx),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
             Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),
         }
     }
 }
 
-/// Library and Settings are G11's pages.
+impl Navigation {
+    /// Workstreams whose worktree the app owns, as `worktreeCount` counts them.
+    pub fn worktree_count(
+        workstreams: &Entity<Query<(), Vec<WorkstreamView>>>,
+        cx: &App,
+    ) -> Option<usize> {
+        workstreams
+            .read(cx)
+            .current(cx)
+            .map(|list| list.iter().filter(|w| w.item.app_owns_worktree()).count())
+    }
+
+    /// Settings' Servers section until the settings page (G11d) hosts it.
+    fn render_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let page = match &self.servers {
+            Some(page) => page.clone(),
+            None => {
+                let (hosts, workstreams) = (self.hosts.clone(), self.workstreams.clone());
+                let page = cx.new(|cx| {
+                    ServersPage::new(
+                        hosts,
+                        move |cx| Self::worktree_count(&workstreams, cx),
+                        window,
+                        cx,
+                    )
+                });
+                self.servers = Some(page.clone());
+                page
+            }
+        };
+        div()
+            .id("settings-body")
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .mx_auto()
+                    .max_w(gpui::px(720.0))
+                    .px(gpui::px(32.0))
+                    .py(gpui::px(24.0))
+                    .child(page),
+            )
+            .into_any_element()
+    }
+
+    pub fn servers_dump(&self, cx: &App) -> Value {
+        self.servers
+            .as_ref()
+            .filter(|_| self.route == Route::Settings)
+            .map_or(Value::Null, |p| p.read(cx).dump(cx))
+    }
+}
+
+/// Library is G11's page.
 fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
     let t = tokens(cx);
     div()

@@ -1,5 +1,5 @@
-//! The root view: the navigation shell, the recovery screen while the first connect fails, and
-//! the state dump the drive bridge and the E2E tier read.
+//! The root view: the navigation shell, the hosts layer above it (which blocks while the first
+//! connect fails), and the state dump the drive bridge and the E2E tier read.
 
 use gpui::{
     div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
@@ -19,11 +19,11 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::hosts::{self, Hosts, HostsLayer};
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
-use crate::recovery::Recovery;
 use crate::terminal_theme;
 
 pub struct Desktop {
@@ -32,6 +32,8 @@ pub struct Desktop {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub navigation: Entity<Navigation>,
+    pub hosts: Entity<Hosts>,
+    hosts_layer: Entity<HostsLayer>,
     appearance: Mode,
     /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
     omarchy: Option<OmarchyTheme>,
@@ -79,7 +81,6 @@ impl Desktop {
             .and_then(|dir| omarchy::read(dir).theme);
         let (mode, t, terminal) = look(appearance, omarchy.as_ref());
         theme::install(mode, t, cx);
-        let config_dir = config.paths.config.clone();
         let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -110,14 +111,17 @@ impl Desktop {
         };
         crate::features::plan::register(services.clone(), cx);
         crate::features::goals::register(services, cx);
+        let hosts = hosts::new(&connection, &io, cx);
+        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), cx));
         let navigation = cx.new(|cx| {
-            let (c, p, w, s) = (
+            let (c, p, w, s, h) = (
                 connection.clone(),
                 projects.clone(),
                 workstreams.clone(),
                 sessions.clone(),
+                hosts.clone(),
             );
-            Navigation::new(c, io.clone(), p, w, s, &config_dir, cx)
+            Navigation::new(c, io.clone(), p, w, s, h, cx)
         });
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
@@ -159,6 +163,8 @@ impl Desktop {
             workstreams,
             sessions,
             navigation,
+            hosts,
+            hosts_layer,
             appearance,
             omarchy,
             _subscriptions: subscriptions,
@@ -261,6 +267,10 @@ impl Desktop {
             },
             "painted": painted,
             "shell": self.navigation.read(cx).dump(cx),
+            "hosts": {
+                "model": self.hosts.read(cx).dump(cx),
+                "layer": self.hosts_layer.read(cx).dump(cx),
+            },
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.omarchy.as_ref().map(|t| &t.name),
@@ -275,24 +285,9 @@ impl Render for Desktop {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         Tracker::clear(cx);
         let t = tokens(cx);
-        let (status, target, attempting) = {
-            let c = self.connection.read(cx);
-            (c.status().clone(), c.target().name(), c.attempting())
-        };
-        // Only a launch that never connected blocks; a dropped link keeps the shell.
-        let blocked = matches!(status, Status::Blocked { .. });
-        let body = match Recovery::for_status(&status, &target).filter(|_| blocked) {
-            Some(recovery) => {
-                let connection = self.connection.clone();
-                let retry = move |_: &mut Window, cx: &mut App| {
-                    connection.update(cx, |c, cx| c.connect(cx))
-                };
-                recovery.render(attempting, retry, cx).into_any_element()
-            }
-            None => self.navigation.clone().into_any_element(),
-        };
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(t.surface)
@@ -306,6 +301,14 @@ impl Render for Desktop {
                         .child("Hyprlayer"),
                 ),
             )
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.navigation.clone()),
+            )
+            .child(self.hosts_layer.clone())
     }
 }

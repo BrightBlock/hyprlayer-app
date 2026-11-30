@@ -37,6 +37,15 @@ vt100 = "0.16"
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
+[[bin]]
+name = "e2e-askpass"
+path = "src/bin/e2e_askpass.rs"
+required-features = ["gpui"]
+
+[[bin]]
+name = "fake-ssh"
+path = "src/bin/fake_ssh.rs"
+
 [[test]]
 name = "gpui_skeleton"
 required-features = ["gpui"]
@@ -63,4 +72,12 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_goal_start"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_hosts"
+required-features = ["gpui"]
+
+[[test]]
+name = "remote_gpui_hosts"
 required-features = ["gpui"]

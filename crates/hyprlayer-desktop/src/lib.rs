@@ -16,7 +16,7 @@ pub mod navigation;
 pub mod notify;
 pub mod omarchy;
 pub mod query;
-pub mod recovery;
+pub mod relaunch;
 pub mod services;
 pub mod shell;
 pub mod single_instance;

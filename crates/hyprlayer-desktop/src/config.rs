@@ -44,6 +44,18 @@ impl Launch {
         Ok(launch)
     }
 
+    /// The profile flags a relaunch keeps. Not `--attach`, which would override the switch.
+    pub fn relaunch_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if let Some(id) = &self.identifier {
+            args.extend(["--identifier".to_string(), id.clone()]);
+        }
+        if let Some(dir) = &self.profile_dir {
+            args.extend(["--profile-dir".to_string(), dir.display().to_string()]);
+        }
+        args
+    }
+
     pub fn identifier(&self) -> String {
         self.identifier.clone().unwrap_or_else(default_identifier)
     }
@@ -66,14 +78,14 @@ pub struct Config {
     pub paths: AppPaths,
     pub identity: ClientIdentity,
     pub target: Target,
-    /// Batch only: nothing here can answer an ssh prompt yet.
+    /// May ask the user; a run nobody pressed a button for takes `ssh.batch()`.
     pub ssh: Ssh,
     /// The Omarchy state dir to follow; `main` sets it, so a test never reads the user's.
     pub omarchy: Option<PathBuf>,
 }
 
 impl Config {
-    /// `target` overrides `hosts.json`, which is read once: a later host switch needs a relaunch.
+    /// `target` overrides `hosts.json`, which is read once: a host switch relaunches.
     pub fn new(
         identifier: String,
         paths: AppPaths,
@@ -85,7 +97,7 @@ impl Config {
         Ok(Self {
             identity: client_identity::load_or_create(&paths.config),
             target: target.unwrap_or_else(|| hosts::target(&paths.config)),
-            ssh: Ssh::new(SshSetup::for_app(&paths.data)).batch(),
+            ssh: Ssh::new(SshSetup::for_app(&paths.data)),
             omarchy: None,
             identifier,
             paths,

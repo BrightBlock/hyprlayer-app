@@ -1,10 +1,32 @@
 //! Semantic icon keys and size tiers (ADR-0006 "Icons"); keys and glyphs follow `Icon.tsx`.
-//! Only gpui-component's bundled Lucide subset is embedded, so a new key must name one of those.
+//! gpui-component's bundled Lucide subset is embedded; a glyph outside it is vendored in
+//! `assets/icons` and served by `Assets`.
 
-use gpui::{px, Pixels, Styled};
+use std::borrow::Cow;
+
+use gpui::{px, AssetSource, Pixels, SharedString, Styled};
 use gpui_component::{Icon, IconName};
 
-pub use gpui_kit_assets::Assets;
+/// Lucide glyphs the bundled subset lacks.
+const VENDORED: [(&str, &[u8]); 2] = [
+    ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
+    ("icons/zap.svg", include_bytes!("../assets/icons/zap.svg")),
+];
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        match VENDORED.iter().find(|(p, _)| *p == path) {
+            Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
+            None => gpui_kit_assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        gpui_kit_assets::Assets.list(path)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -30,14 +52,17 @@ pub enum Key {
     Lead,
     Library,
     Loading,
+    Lock,
     More,
     Pin,
+    Prompt,
     Restore,
     Retry,
     Run,
     Search,
     Server,
     Settings,
+    Star,
     Sidebar,
     Stop,
     Warning,
@@ -65,8 +90,17 @@ impl Size {
 }
 
 impl Key {
+    fn vendored(self) -> Option<&'static str> {
+        match self {
+            Self::Lock => Some("icons/lock.svg"),
+            Self::Prompt => Some("icons/zap.svg"),
+            _ => None,
+        }
+    }
+
     fn glyph(self) -> IconName {
         match self {
+            Self::Lock | Self::Prompt => IconName::Info,
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
             Self::Archive => IconName::Inbox,
@@ -99,6 +133,7 @@ impl Key {
             Self::Search => IconName::Search,
             Self::Server => IconName::HardDrive,
             Self::Settings => IconName::Settings,
+            Self::Star => IconName::Star,
             Self::Sidebar => IconName::PanelLeft,
             Self::Stop => IconName::Square,
             Self::Warning => IconName::TriangleAlert,
@@ -108,5 +143,9 @@ impl Key {
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
-    Icon::new(key.glyph()).size(size.px())
+    let icon = match key.vendored() {
+        Some(path) => Icon::empty().path(path),
+        None => Icon::new(key.glyph()),
+    };
+    icon.size(size.px())
 }

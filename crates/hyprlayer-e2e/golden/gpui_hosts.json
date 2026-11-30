@@ -1,0 +1,182 @@
+{
+  "scenario": "gpui_hosts",
+  "steps": [
+    {
+      "step": "open the Servers page",
+      "guards": [
+        {
+          "guard": "nav.settings opens the page with this machine as the connected default",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              {
+                "key": "local",
+                "name": "This machine",
+                "default": true,
+                "connected": true,
+                "state": "ok",
+                "detail": "this machine · v$SERVER_VERSION · 0 worktrees",
+                "actions": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a destination ssh would misread is refused before it is saved",
+      "guards": [
+        {
+          "guard": "each names its problem, and Add server writes nothing",
+          "ok": true,
+          "evidence": {
+            "refused": [
+              {
+                "typed": "-oProxyCommand=sh",
+                "error": "Destination cannot start with \"-\" — ssh would read it as an option."
+              },
+              {
+                "typed": "local",
+                "error": "Destination cannot be \"local\" — that name is this machine."
+              },
+              {
+                "typed": "https://devbox",
+                "error": "Destination must be an SSH destination like user@host, not a URL."
+              },
+              {
+                "typed": "two words",
+                "error": "Destination cannot contain spaces."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "add a host; its test runs and reports it unreachable",
+      "guards": [
+        {
+          "guard": "hosts.json holds it, and its row offers Retry",
+          "ok": true,
+          "evidence": {
+            "row": {
+              "key": "e2e-down",
+              "name": "Down box",
+              "default": false,
+              "connected": false,
+              "state": "unreachable",
+              "detail": "e2e-down · Unreachable",
+              "actions": [
+                "retry",
+                "edit",
+                "remove"
+              ]
+            },
+            "hosts": [
+              "e2e-down"
+            ]
+          }
+        },
+        {
+          "guard": "a host added twice is refused",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "a blank label takes the destination",
+          "ok": true,
+          "evidence": {
+            "hosts": [
+              "e2e-down",
+              "e2e-two"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "edit a host, refusing a destination another host has",
+      "guards": [
+        {
+          "guard": "the duplicate is refused in place; a fresh destination saves",
+          "ok": true,
+          "evidence": {
+            "error": "Another server already uses this destination.",
+            "hosts": [
+              "e2e-down",
+              "e2e-three"
+            ],
+            "editing": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "remove a host behind a confirm",
+      "guards": [
+        {
+          "guard": "Remove asks first, then forgets it",
+          "ok": true,
+          "evidence": {
+            "rows": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "switch servers from the status-bar menu",
+      "guards": [
+        {
+          "guard": "the menu lists the new host; confirming writes it active and relaunches",
+          "ok": true,
+          "evidence": {
+            "active": "e2e-later",
+            "relaunched": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed write keeps what was typed",
+      "guards": [
+        {
+          "guard": "the page shows the error, keeps the draft, and does not list the host",
+          "ok": true,
+          "evidence": {
+            "error": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a launch that never connects blocks behind the server dialog",
+      "guards": [
+        {
+          "guard": "it names the host and why, offers Relaunch, and nothing to sign in to",
+          "ok": true,
+          "evidence": {
+            "link": {
+              "state": "failed",
+              "host": "e2e-gone",
+              "outdated": false,
+              "code": "remote_unreachable"
+            },
+            "blocking": true
+          }
+        },
+        {
+          "guard": "the shell behind it takes no clicks",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "Relaunch restarts the client",
+          "ok": true,
+          "evidence": {
+            "relaunched": true
+          }
+        }
+      ]
+    }
+  ]
+}
