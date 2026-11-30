@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use hyprlayer_core::models::PtyLaunchSession;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
@@ -124,7 +125,9 @@ fn gpui_agent_tab() {
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
 
-    j.step("a fresh workstream's Agent tab takes typing and Enter with no click, and starts a chat");
+    j.step(
+        "a fresh workstream's Agent tab takes typing and Enter with no click, and starts a chat",
+    );
     let shown = open(&mut shell, &fresh);
     let (composer, _) = shell.wait(SETTLE, |d| painted(d, "composer:input"));
     shell.type_text("E2E_FIRST hello");
@@ -192,7 +195,10 @@ fn gpui_agent_tab() {
         let t = tabs(d);
         t.len() == n
             && t.iter().all(|(kind, key)| {
-                kind == "terminal" && key.as_deref().is_some_and(|k| k.starts_with("agent:claude-code"))
+                kind == "terminal"
+                    && key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("agent:claude-code"))
             })
     };
     let (seeded, _) = shell.wait(SETTLE, |d| agent(d, 1));
@@ -202,6 +208,40 @@ fn gpui_agent_tab() {
         "both tabs are claude-code terminal agents",
         shown && seeded && handled && added,
         json!({ "tabs": tabs(&d).iter().map(|(k, _)| k.clone()).collect::<Vec<_>>() }),
+    );
+
+    j.step("a workstream with a running PTY agent attaches it, and does not launch another");
+    let running = created(&mut j, "Running CLI", "$WS_PTY");
+    let (launched, stream, _events) = io
+        .handle()
+        .block_on(client.pty_launch_stream(
+            running.clone(),
+            "claude-code".into(),
+            PtyLaunchSession::default(),
+            80,
+            24,
+        ))
+        .expect("pty_launch");
+    let _ = io.handle().block_on(client.cancel_stream(stream));
+    let terminal = launched.terminal_id;
+    j.alias(&terminal, "$PTY_AGENT");
+    let listed = io
+        .handle()
+        .block_on(client.list_pty_agents(Some(running.clone())))
+        .expect("list_pty_agents");
+    let shown = open(&mut shell, &running);
+    let attach = format!("attach@{terminal}");
+    let (attached, d) = shell.wait(SETTLE, |d| {
+        tabs(d) == [("terminal".to_string(), Some(attach.clone()))]
+    });
+    let after = io
+        .handle()
+        .block_on(client.list_pty_agents(Some(running.clone())))
+        .expect("list_pty_agents");
+    j.guard(
+        "its one tab attaches the running PTY, which stays the workstream's only one",
+        shown && attached && listed.len() == 1 && after.len() == 1,
+        json!({ "tabs": tabs(&d).len(), "listed": listed.len(), "after": after.len() }),
     );
 
     shell.quit();
