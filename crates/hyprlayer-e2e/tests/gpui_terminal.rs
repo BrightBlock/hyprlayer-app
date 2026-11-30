@@ -5,11 +5,13 @@
 
 use std::time::{Duration, Instant};
 
+use gpui::Focusable as _;
 use gpui::{
     point, px, size, AnyWindowHandle, AppContext as _, ClipboardItem, Entity,
     EntityInputHandler as _, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, TestAppContext,
 };
+use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_core::models::TerminalEvent;
@@ -18,9 +20,9 @@ use hyprlayer_core::settings::DEFAULT_ENGINE_ID;
 use hyprlayer_core::ScriptKind;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
-use hyprlayer_desktop::features::terminal::Kind;
+use hyprlayer_desktop::features::terminal::{self, Kind};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_desktop::shell;
+use hyprlayer_desktop::{keymap, shell};
 use hyprlayer_e2e::agent_stub::{install, set_engine, SCREEN_TUI};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
@@ -85,11 +87,41 @@ fn wait(
             return (false, dump);
         }
         std::thread::sleep(Duration::from_millis(50));
+        cx.executor().advance_clock(Duration::from_millis(50));
     }
 }
 
+/// The shown workstream's `n`th terminal tab, in the order they opened.
 fn tab(dump: &Value, n: usize) -> &Value {
-    &dump["terminals"]["tabs"][n]
+    dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|pane| pane["tabs"].as_array().into_iter().flatten())
+        .filter(|t| t["kind"] == json!(terminal::TERMINAL))
+        .nth(n)
+        .map_or(&Value::Null, |t| &t["view"])
+}
+
+fn open(cx: &mut TestAppContext, desktop: &Entity<Desktop>, workstream: &str, kind: Kind) {
+    let nav = cx.read(|cx| desktop.read(cx).navigation.clone());
+    let opened = cx.update(|cx| nav.update(cx, |nav, cx| nav.open_terminal(workstream, kind, cx)));
+    assert!(opened, "the workstream is listed, so its tab opens");
+    cx.run_until_parked();
+}
+
+/// A `commands.ts` command's default chord here, pressed.
+fn chord(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let mac = cfg!(target_os = "macos");
+    let cmd = keymap::command(id).expect("a command id");
+    let chord = keymap::chords(cmd, mac)[0];
+    let os = if mac {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    let k = Keystroke::parse_with_os(&keymap::keystroke(chord, mac), os).expect("a keystroke");
+    cx.dispatch_keystroke(window, k);
 }
 
 fn lines(tab: &Value, key: &str) -> Vec<String> {
@@ -132,19 +164,18 @@ fn event(cx: &mut TestAppContext, window: AnyWindowHandle, input: PlatformInput)
     .expect("the window");
 }
 
-/// The grid's cell at `(col, row)`, from its painted bounds and size.
+/// The grid's cell at `(col, row)`, from its painted origin and the view's cell size.
 fn cell(cx: &TestAppContext, tab: &Value, col: f32, row: f32) -> gpui::Point<gpui::Pixels> {
     let bounds = cx
         .read(|cx| Tracker::find(cx, "terminal-grid"))
         .expect("the grid is painted");
-    let (cols, rows) = (
-        tab["size"][0].as_f64().unwrap_or(1.0) as f32,
-        tab["size"][1].as_f64().unwrap_or(1.0) as f32,
+    let (w, h) = (
+        tab["cell"][0].as_f64().unwrap_or(1.0) as f32,
+        tab["cell"][1].as_f64().unwrap_or(1.0) as f32,
     );
-    let (w, h) = (bounds.size.width / cols, bounds.size.height / rows);
     point(
-        bounds.origin.x + w * (col + 0.5),
-        bounds.origin.y + h * (row + 0.5),
+        bounds.origin.x + px(w * (col + 0.5)),
+        bounds.origin.y + px(h * (row + 0.5)),
     )
 }
 
@@ -198,27 +229,30 @@ fn gpui_terminal() {
     let mut cx = TestAppContext::single();
     cx.executor().allow_parking();
     cx.update(shell::init);
-    let window = cx.add_window(|window, cx| Desktop::new(config, io.clone(), window, cx));
-    let desktop = window.root(&mut cx).expect("the window's root view");
+    let mut desktop = None;
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| Desktop::new(config, io.clone(), window, cx));
+        desktop = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let desktop = desktop.expect("the window builds its root view");
     let any: AnyWindowHandle = window.into();
     j.step("the desktop connects to the sandbox's server");
     let (connected, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         d["connection"]["state"] == json!("connected")
+            && d["lists"]["workstreams"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|w| w["key"] == json!(workstream)))
     });
     j.guard("the desktop attaches", connected, json!({}));
+    // Narrow enough that the link step's URL wraps.
+    cx.simulate_window_resize(any, size(px(1400.0), px(900.0)));
 
     j.step("a tab attaches to the PTY running claude's /effort capture");
-    window
-        .update(&mut cx, |desktop, window, cx| {
-            desktop.open_terminal(
-                Kind::Attach {
-                    terminal: terminal.clone(),
-                },
-                window,
-                cx,
-            )
-        })
-        .expect("open the tab");
+    let attach = Kind::Attach {
+        terminal: terminal.clone(),
+    };
+    open(&mut cx, &desktop, &workstream, attach);
     let (drawn, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         let t = tab(d, 0);
         agrees(t) && shows(t, "Effort ·") && t["size"] == t["fit"]
@@ -270,7 +304,7 @@ fn gpui_terminal() {
     );
 
     j.step("a click opens a URL that wraps across rows");
-    key(&mut cx, any, "shift-u");
+    key(&mut cx, any, "u");
     let (printed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         let t = tab(d, 0);
         agrees(t) && shows(t, "see https://example.com/")
@@ -280,7 +314,11 @@ fn gpui_terminal() {
         .iter()
         .position(|l| l.starts_with("see https://"))
         .unwrap_or(0) as f32;
-    let at = cell(&cx, &t, 10.0, row);
+    let wrapped = lines(&t, "painted")
+        .get(row as usize + 1)
+        .is_some_and(|l| l.starts_with("aaaa"));
+    // On the row the URL wrapped onto.
+    let at = cell(&cx, &t, 10.0, row + 1.0);
     // The capture tracks the mouse, so Shift keeps the click ours.
     let modifiers = Modifiers {
         shift: true,
@@ -308,8 +346,8 @@ fn gpui_terminal() {
     let opened = cx.opened_url();
     j.guard(
         "the whole URL opens, both rows of it",
-        printed && opened.as_deref() == Some(url.as_str()),
-        json!({ "printed": printed, "opened_whole_url": opened.as_deref() == Some(url.as_str()) }),
+        printed && wrapped && opened.as_deref() == Some(url.as_str()),
+        json!({ "printed": printed, "wrapped": wrapped, "opened_whole_url": opened.as_deref() == Some(url.as_str()) }),
     );
 
     j.step("the window narrows, and the PTY follows the new fit");
@@ -509,17 +547,10 @@ fn gpui_terminal() {
     );
 
     j.step("a shell tab on the workstream runs pasted text");
-    window
-        .update(&mut cx, |desktop, window, cx| {
-            desktop.open_terminal(
-                Kind::Shell {
-                    workstream: workstream.clone(),
-                },
-                window,
-                cx,
-            )
-        })
-        .expect("open a shell");
+    let shell = Kind::Shell {
+        workstream: workstream.clone(),
+    };
+    open(&mut cx, &desktop, &workstream, shell);
     let (_, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         tab(d, 1)["frames"].as_u64().unwrap_or(0) > 0
     });
@@ -547,7 +578,7 @@ fn gpui_terminal() {
 
     j.step("IME: a composition paints as preedit, and its commit reaches the shell");
     let shell = cx
-        .read(|cx| desktop.read(cx).terminals.read(cx).active())
+        .read(|cx| terminal::active(desktop.read(cx).navigation.read(cx)))
         .expect("the shell tab");
     for k in ["e", "c", "h", "o", "space"] {
         key(&mut cx, any, k);
@@ -724,19 +755,11 @@ printf '\033[?2004l'; stty sane
     );
     io.handle()
         .block_on(set_engine(&mut j, &client, DEFAULT_ENGINE_ID, &engine, &[]));
-    window
-        .update(&mut cx, |desktop, window, cx| {
-            let workstream = workstream.clone();
-            desktop.open_terminal(
-                Kind::Agent {
-                    workstream,
-                    engine: DEFAULT_ENGINE_ID.into(),
-                },
-                window,
-                cx,
-            )
-        })
-        .expect("open an agent tab");
+    let agent = Kind::Agent {
+        workstream: workstream.clone(),
+        engine: DEFAULT_ENGINE_ID.into(),
+    };
+    open(&mut cx, &desktop, &workstream, agent);
     let (agent, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         let t = tab(d, 2);
         agrees(t) && shows(t, "G5_AGENT_PTY") && t["size"] == t["fit"]
@@ -762,21 +785,13 @@ printf '\033[?2004l'; stty sane
         workstream: workstream.clone(),
         kind: ScriptKind::Run,
     };
-    window
-        .update(&mut cx, |desktop, window, cx| {
-            desktop.open_terminal(script(), window, cx)
-        })
-        .expect("open a script tab");
+    open(&mut cx, &desktop, &workstream, script());
     let (ran, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         let t = tab(d, 3);
         agrees(t) && shows(t, "G5_SCRIPT_READY")
     });
     let first = tab(&dump, 3)["terminalId"].clone();
-    window
-        .update(&mut cx, |desktop, window, cx| {
-            desktop.open_terminal(script(), window, cx)
-        })
-        .expect("open a second script tab");
+    open(&mut cx, &desktop, &workstream, script());
     let (again, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         let t = tab(d, 4);
         agrees(t) && shows(t, "G5_SCRIPT_READY")
@@ -786,6 +801,55 @@ printf '\033[?2004l'; stty sane
         "the script's output paints, and the second tab shows the same run",
         ran && again && same,
         json!({ "ran": ran, "again": again, "same_terminal": same }),
+    );
+
+    j.step("terminal chords go through the shell's keymap, from inside a terminal tab");
+    let before = tab(&dump, 4).clone();
+    chord(&mut cx, any, "terminal.zoomIn");
+    let (bigger, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 4);
+        t["fontSize"] == json!(14.0) && t["size"] == t["fit"] && t["size"] != before["size"]
+    });
+    chord(&mut cx, any, "terminal.zoomReset");
+    let (reset, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 4);
+        t["fontSize"] == json!(13.0) && t["size"] == before["size"]
+    });
+    chord(&mut cx, any, "terminal.open");
+    let (opened, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 5)["kind"] == json!("shell") && tab(d, 5)["frames"].as_u64().unwrap_or(0) > 0
+    });
+    for k in [
+        "e", "c", "h", "o", "space", "shift-c", "h", "o", "r", "d", "enter",
+    ] {
+        key(&mut cx, any, k);
+    }
+    let (focused, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        lines(tab(d, 5), "painted")
+            .iter()
+            .any(|l| l.trim() == "Chord")
+    });
+    j.guard(
+        "zoom steps every terminal's font and refits it; terminal.open opens a focused shell",
+        bigger && reset && opened && focused,
+        json!({ "zoomed": bigger, "reset": reset, "opened": opened, "focused": focused }),
+    );
+
+    j.step("scripts.run stops the running Run script, from the shell's own focus");
+    let nav = cx.read(|cx| desktop.read(cx).navigation.clone());
+    cx.update_window(any, |_, window, cx| {
+        let focus = nav.read(cx).focus_handle(cx);
+        window.focus(&focus, cx)
+    })
+    .expect("the window");
+    chord(&mut cx, any, "scripts.run");
+    let (stopped, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        !tab(d, 3)["exited"].is_null()
+    });
+    j.guard(
+        "the Run tab's script exits",
+        stopped,
+        json!({ "stopped": stopped }),
     );
 
     cx.update(|cx| cx.quit());

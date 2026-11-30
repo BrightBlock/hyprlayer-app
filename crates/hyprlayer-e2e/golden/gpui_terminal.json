@@ -84,6 +84,7 @@
           "ok": true,
           "evidence": {
             "printed": true,
+            "wrapped": true,
             "opened_whole_url": true
           }
         }
@@ -286,6 +287,33 @@
             "ran": true,
             "again": true,
             "same_terminal": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "terminal chords go through the shell's keymap, from inside a terminal tab",
+      "guards": [
+        {
+          "guard": "zoom steps every terminal's font and refits it; terminal.open opens a focused shell",
+          "ok": true,
+          "evidence": {
+            "zoomed": true,
+            "reset": true,
+            "opened": true,
+            "focused": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "scripts.run stops the running Run script, from the shell's own focus",
+      "guards": [
+        {
+          "guard": "the Run tab's script exits",
+          "ok": true,
+          "evidence": {
+            "stopped": true
           }
         }
       ]

@@ -92,17 +92,18 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
-| `terminal-open {kind, workstream?, terminal?, engine?}` | a tab: `shell`, `agent`, `script` on the selected or given workstream, or `attach` to an id |
+| `terminal-open {kind, workstream?, terminal?, engine?}` | a `terminal` tab on the shown or given workstream's page: `shell`, `agent`, `script`, or `attach` to an id |
 | `terminal-type {text}` | bytes to the active tab's PTY, bypassing the key path |
 | `drag {from, to, shift?}` and `scroll {from, lines, shift?}` | pointer events in window coordinates |
 | `resize {width, height}` | the window's size; on macOS also the way to force a frame from a covered window |
 | `clipboard {text?}` | writes the text if given, answers the clipboard's |
 | `quit` | quits after answering |
 
-`state.terminals.tabs[n]` puts the grid's painted text (`painted`, recorded at the paint call)
-beside the `FrameScreen` it painted from (`screen`), with `size`, `fit`, `owner`, `selection`,
-`viewportTop`, `history`, `frames` and `resumes`. The terminal's tracked ids are `terminal-grid`,
-`terminal-take-size`, `terminal-tab:<n>`, `terminal-tab-close:<n>` and `terminal-new-{shell,agent,script}`.
+A terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` puts the grid's painted text
+(`painted`, recorded at the paint call) beside the `FrameScreen` it painted from (`screen`), with
+`size`, `fit`, `cell` (its pixel size), `fontSize`, `owner`, `selection`, `viewportTop`, `history`,
+`frames` and `resumes`. The terminal's own tracked ids are `terminal-grid` and `terminal-take-size`;
+its tab is the shell's `tab:<pane>:<id>`.
 
 Tracked ids are cleared at the top of each root render and recorded in prepaint, clipped to the
 content mask, so `ids` lists what the last frame painted. On Wayland a synthetic in-app key has
@@ -185,6 +186,14 @@ renders at the size `resized` gives; it asks for the size only with "Use this wi
 ghostty from the client terminal's modes; plain text goes through the platform input handler so
 IME composes. Frames carry the program's kitty keyboard flags and modifyOtherKeys, so keys go out
 in the encoding the program asked for.
+
+Tabs are the `terminal` kind of G9's `tabs::kinds`. The spec's key is what the tab runs (`shell`,
+`agent:<engine>`, `script:<kind>`), then `@<terminal id>` once started, so a relaunch reattaches.
+GPUI runs a matching binding before the view's key handler, so the focused terminal takes any bound
+chord it encodes, as xterm does in the Tauri app: ctrl+r, ctrl+w and Escape reach the program on
+Linux and Windows. `terminal.*` stays the app's, so zoom works from a terminal. `terminal.open`
+opens a shell tab and `scripts.run` starts or stops the Run script; `terminal.toggleFullscreen` has
+no dock to act on.
 
 ## Open items
 

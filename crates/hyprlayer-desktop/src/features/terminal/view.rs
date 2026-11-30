@@ -10,10 +10,10 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ghostty_vt::{ActiveScreen, FocusEvent};
 use gpui::{
     div, px, App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollDelta,
-    ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UTF16Selection,
-    Window,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UTF16Selection, Window,
 };
 use hyprlayer_client::terminal::FrameScreen;
 use hyprlayer_core::models::TerminalEvent;
@@ -30,8 +30,9 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use crate::connection::{Connection, Notice};
 use crate::io::Io;
+use crate::keymap::COMMANDS;
+use crate::tabs::kinds::{self, TabPlace, TabUpdate};
 
-const FONT_SIZE: f32 = 13.0;
 /// The browsers' transient-activation window `terminalEngine.ts` gates a program's copy by.
 const USER_GESTURE: Duration = Duration::from_secs(5);
 const ALTERNATE_SCROLL: u16 = 1007;
@@ -101,6 +102,7 @@ struct Link {
 
 pub struct TerminalView {
     kind: Kind,
+    place: TabPlace,
     connection: Entity<Connection>,
     io: Io,
     terminal: Option<String>,
@@ -113,6 +115,8 @@ pub struct TerminalView {
     started: bool,
     focus: FocusHandle,
     metrics: Option<Metrics>,
+    /// The font size `metrics` was measured at.
+    font: f32,
     /// The grid that fits the pane, which the PTY takes while this view owns its size.
     fit: Option<(u16, u16)>,
     bounds: Option<Bounds<Pixels>>,
@@ -172,6 +176,8 @@ fn url_range(token: &str, at: usize) -> Option<Range<usize>> {
 impl TerminalView {
     pub fn new(
         kind: Kind,
+        terminal: Option<String>,
+        place: TabPlace,
         connection: Entity<Connection>,
         io: Io,
         window: &mut Window,
@@ -182,8 +188,9 @@ impl TerminalView {
         let focus = cx.focus_handle();
         let terminal = match &kind {
             Kind::Attach { terminal } => Some(terminal.clone()),
-            _ => None,
+            _ => terminal,
         };
+        let view = cx.entity().downgrade();
         let subscriptions = vec![
             cx.subscribe(&connection, |this, _, notice, cx| {
                 if matches!(notice, Notice::Connected) {
@@ -198,9 +205,19 @@ impl TerminalView {
             cx.on_blur(&focus, window, |this, _, _| {
                 this.report_focus(FocusEvent::Lost)
             }),
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let Some(view) = view.upgrade() else { return };
+                if view.read(cx).focus.is_focused(window)
+                    && program_wins(&event.keystroke, &event.context_stack, cx)
+                    && view.update(cx, |v, cx| v.key(&event.keystroke, false, cx))
+                {
+                    cx.stop_propagation();
+                }
+            }),
         ];
         Self {
             kind,
+            place,
             connection,
             io,
             terminal,
@@ -213,6 +230,7 @@ impl TerminalView {
             started: false,
             focus,
             metrics: None,
+            font: 0.0,
             fit: None,
             bounds: None,
             selection: None,
@@ -336,6 +354,18 @@ impl TerminalView {
                 self.attaches += 1;
                 self.resumes += u64::from(resumed);
                 self.error = None;
+                let key = super::key(&self.kind, Some(&terminal));
+                if self.place.spec.key.as_deref() != Some(key.as_str()) {
+                    self.place.spec.key = Some(key.clone());
+                    kinds::update(
+                        &self.place,
+                        TabUpdate {
+                            key: Some(key),
+                            title: None,
+                        },
+                        cx,
+                    );
+                }
                 self.terminal = Some(terminal);
                 // A reattach comes on a new connection, so the old writer's client is gone.
                 self.link.writer = self.writer(cx);
@@ -609,7 +639,14 @@ impl TerminalView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
+        if self.key(&event.keystroke, event.is_held, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Whether the view took the key; plain text is left to the input handler, and an unencoded
+    /// chord to the app's keymap.
+    fn key(&mut self, k: &Keystroke, held: bool, cx: &mut Context<Self>) -> bool {
         let m = &k.modifiers;
         let chord = if cfg!(target_os = "macos") {
             m.platform && !m.control && !m.alt && !m.shift
@@ -617,14 +654,13 @@ impl TerminalView {
             m.control && m.shift && !m.alt && !m.platform
         };
         if chord && (k.key == "c" || k.key == "v") {
-            cx.stop_propagation();
             self.acted();
             if k.key == "c" {
                 self.copy(cx);
             } else {
                 self.paste(cx);
             }
-            return;
+            return true;
         }
         let alt = self.screen.terminal().active_screen().ok() == Some(ActiveScreen::Alternate);
         if m.shift && !alt && !m.control && !m.platform {
@@ -643,25 +679,24 @@ impl TerminalView {
                 _ => None,
             };
             if let Some(delta) = delta {
-                cx.stop_propagation();
                 self.scroll(delta as isize, cx);
-                return;
+                return true;
             }
         }
-        // A chord this view doesn't take stays with the app's keymap.
         if m.platform {
-            return;
+            return false;
         }
         self.acted();
         if keys::types_text(self.screen.terminal(), k) {
-            return;
+            return false;
         }
-        if let Some(bytes) = keys::encode_key(self.screen.terminal(), k, event.is_held) {
-            cx.stop_propagation();
-            self.follow_output();
-            self.send(bytes, cx);
-            cx.notify();
-        }
+        let Some(bytes) = keys::encode_key(self.screen.terminal(), k, held) else {
+            return false;
+        };
+        self.follow_output();
+        self.send(bytes, cx);
+        cx.notify();
+        true
     }
 
     /// Input goes to the program: the view returns to its output and drops a selection the output
@@ -892,6 +927,8 @@ impl TerminalView {
             "terminalId": self.terminal,
             "size": [cols, rows],
             "fit": self.fit.map(|(c, r)| [c, r]),
+            "fontSize": self.font,
+            "cell": self.metrics.as_ref().map(|m| [f32::from(m.cell.width), f32::from(m.cell.height)]),
             "owner": self.owner,
             "exited": self.exited.map(|code| json!({ "code": code })),
             "error": self.error,
@@ -919,6 +956,20 @@ impl TerminalView {
         self.acted();
         self.send(text.as_bytes().to_vec(), cx);
     }
+}
+
+/// A bound chord the focused terminal takes before the keymap, as xterm consumes the keys it
+/// encodes in the Tauri app; `terminal.*` stays the app's, so zoom works from inside a terminal.
+fn program_wins(keystroke: &Keystroke, context: &[gpui::KeyContext], cx: &App) -> bool {
+    let (bindings, _) = cx
+        .key_bindings()
+        .borrow()
+        .bindings_for_input(std::slice::from_ref(keystroke), context);
+    bindings.first().is_some_and(|binding| {
+        !COMMANDS
+            .iter()
+            .any(|c| c.id.starts_with("terminal.") && (c.action)().partial_eq(binding.action()))
+    })
 }
 
 async fn open(
@@ -1109,10 +1160,12 @@ impl EntityInputHandler for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let metrics = self
-            .metrics
-            .get_or_insert_with(|| Metrics::new(px(FONT_SIZE), window))
-            .clone();
+        let font = super::font_size(cx);
+        if self.font != font {
+            self.font = font;
+            self.metrics = Some(Metrics::new(px(font), window));
+        }
+        let metrics = self.metrics.clone().expect("measured above");
         let theme = self.connection.read(cx).terminal_theme();
         let colors = colors(&theme);
         let focused = self.focus.is_focused(window);

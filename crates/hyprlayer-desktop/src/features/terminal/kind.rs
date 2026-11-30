@@ -1,0 +1,195 @@
+//! The `terminal` tab kind, and the shell's terminal commands: `terminal.open`, `scripts.run`
+//! and the font zoom.
+
+use std::collections::HashSet;
+
+use gpui::{AnyView, App, AppContext as _, Context, Entity, Focusable as _, Global, Window};
+use hyprlayer_models::ScriptKind;
+use serde_json::Value;
+
+use super::view::{Kind, TerminalView};
+use crate::connection::Connection;
+use crate::io::Io;
+use crate::keymap::{ScriptsRun, TerminalOpen};
+use crate::navigation::Navigation;
+use crate::tabs::kinds::{self, TabKind, TabPlace};
+use crate::tabs::tree::TabSpec;
+
+pub const TERMINAL: &str = "terminal";
+
+pub const FONT_DEFAULT: f32 = 13.0;
+const FONT_MIN: f32 = 8.0;
+const FONT_MAX: f32 = 32.0;
+
+/// Every terminal's font size, stepped by `terminal.zoom*` as `terminalFontSize.ts` does.
+struct Font(f32);
+
+impl Global for Font {}
+
+pub fn font_size(cx: &App) -> f32 {
+    cx.try_global::<Font>().map_or(FONT_DEFAULT, |f| f.0)
+}
+
+fn zoom(size: f32, cx: &mut App) {
+    cx.set_global(Font(size.clamp(FONT_MIN, FONT_MAX)));
+    cx.refresh_windows();
+}
+
+/// Tabs opened here that take focus once their view exists.
+#[derive(Default)]
+struct Focus(HashSet<(String, u32)>);
+
+impl Global for Focus {}
+
+/// A tab's `TabSpec::key`: what it runs, then `@` and its PTY's id once started, so a relaunch
+/// reattaches rather than starting another.
+pub fn key(kind: &Kind, terminal: Option<&str>) -> String {
+    let what = match kind {
+        Kind::Shell { .. } => "shell".to_string(),
+        Kind::Agent { engine, .. } => format!("agent:{engine}"),
+        Kind::Script { kind, .. } => format!("script:{}", kind.as_str()),
+        Kind::Attach { terminal } => return format!("attach@{terminal}"),
+    };
+    match terminal {
+        Some(terminal) => format!("{what}@{terminal}"),
+        None => what,
+    }
+}
+
+fn parse(workstream: &str, key: &str) -> Option<(Kind, Option<String>)> {
+    let (what, terminal) = match key.split_once('@') {
+        Some((what, terminal)) => (what, Some(terminal.to_string())),
+        None => (key, None),
+    };
+    let workstream = workstream.to_string();
+    let kind = match what.split_once(':') {
+        None if what == "shell" => Kind::Shell { workstream },
+        None if what == "attach" => Kind::Attach {
+            terminal: terminal.clone()?,
+        },
+        Some(("agent", engine)) => Kind::Agent {
+            workstream,
+            engine: engine.to_string(),
+        },
+        Some(("script", script)) => Kind::Script {
+            workstream,
+            kind: serde_json::from_value::<ScriptKind>(Value::from(script)).ok()?,
+        },
+        _ => return None,
+    };
+    Some((kind, terminal))
+}
+
+struct TerminalKind {
+    connection: Entity<Connection>,
+    io: Io,
+}
+
+impl TabKind for TerminalKind {
+    fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
+        let (kind, terminal) = place
+            .spec
+            .key
+            .as_deref()
+            .and_then(|key| parse(&place.workstream, key))
+            .unwrap_or_else(|| {
+                let workstream = place.workstream.clone();
+                (Kind::Shell { workstream }, None)
+            });
+        let (connection, io, at) = (self.connection.clone(), self.io.clone(), place.clone());
+        let view = cx.new(|cx| TerminalView::new(kind, terminal, at, connection, io, window, cx));
+        let opened = (place.workstream.clone(), place.tab);
+        if cx.default_global::<Focus>().0.remove(&opened) {
+            let focus = view.focus_handle(cx);
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+        view.into()
+    }
+
+    fn close(&self, _: &TabPlace, view: &AnyView, _: bool, cx: &mut App) {
+        if let Ok(view) = view.clone().downcast::<TerminalView>() {
+            view.update(cx, |view, cx| view.close(cx));
+        }
+    }
+
+    fn dump(&self, view: &AnyView, cx: &App) -> Value {
+        view.clone()
+            .downcast::<TerminalView>()
+            .map_or(Value::Null, |view| view.read(cx).dump())
+    }
+}
+
+pub fn register(connection: Entity<Connection>, io: Io, cx: &mut App) {
+    kinds::register(TERMINAL, TerminalKind { connection, io }, cx);
+}
+
+/// The shown tab's terminal, if it is one.
+pub fn active(nav: &Navigation) -> Option<Entity<TerminalView>> {
+    nav.active_view()?.downcast::<TerminalView>().ok()
+}
+
+impl Navigation {
+    /// A new terminal tab on `workstream`'s page, focused once it opens.
+    pub fn open_terminal(&mut self, workstream: &str, kind: Kind, cx: &mut Context<Self>) -> bool {
+        let spec = TabSpec {
+            kind: TERMINAL.into(),
+            key: Some(key(&kind, None)),
+            title: kind.label(),
+        };
+        let Some(tab) = self.open_tab(workstream, spec, cx) else {
+            return false;
+        };
+        cx.default_global::<Focus>()
+            .0
+            .insert((workstream.to_string(), tab));
+        true
+    }
+
+    /// `terminal.open`: a shell tab, as the tabbed shell has no dock to toggle.
+    pub fn on_terminal_open(&mut self, _: &TerminalOpen, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(workstream) = self.route.item().map(str::to_string) {
+            let shell = Kind::Shell {
+                workstream: workstream.clone(),
+            };
+            self.open_terminal(&workstream, shell, cx);
+        }
+    }
+
+    /// `scripts.run`: stops the workstream's Run script while it runs, else opens its tab.
+    pub fn on_scripts_run(&mut self, _: &ScriptsRun, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workstream) = self.route.item().map(str::to_string) else {
+            return;
+        };
+        let id = workstream.clone();
+        self.rpc(
+            move |client| async move { client.get_script_runtime(id).await },
+            move |this, runtime, window, cx| match runtime {
+                Ok(runtime) if runtime.run_terminal_id.is_some() => this.rpc(
+                    move |client| async move { client.script_stop(workstream).await },
+                    |this, stopped, _, cx| {
+                        if let Err(e) = stopped {
+                            this.fail(&e, cx);
+                        }
+                    },
+                    window,
+                    cx,
+                ),
+                Ok(_) => {
+                    let run = Kind::Script {
+                        workstream: workstream.clone(),
+                        kind: ScriptKind::Run,
+                    };
+                    this.open_terminal(&workstream, run, cx);
+                }
+                Err(e) => this.fail(&e, cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub fn on_terminal_zoom(&mut self, step: Option<f32>, cx: &mut Context<Self>) {
+        let size = step.map_or(FONT_DEFAULT, |step| font_size(cx) + step);
+        zoom(size, cx);
+    }
+}

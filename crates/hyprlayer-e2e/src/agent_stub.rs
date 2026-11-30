@@ -667,6 +667,12 @@ url() {
   printf 'see https://example.com/%s end\r\n' "$(printf '%0150d' 0 | tr 0 a)"
   paint
 }
+# A row higher, so a URL wider than the screen keeps the row it wraps onto.
+wide_url() {
+  printf '\033[%s;1H\033[J' $((rows - 7))
+  printf 'see https://example.com/%s end\r\n' "$(printf '%0150d' 0 | tr 0 a)"
+  paint
+}
 # On the main screen, where scrolled lines go into history; the fixture left the alternate one.
 lines() {
   printf '\033[?1049l\033[%s;1H\033[J' $((rows - 6))
@@ -699,6 +705,7 @@ while :; do
     R) repaints ;;
     E) emoji ;;
     U) url ;;
+    u) wide_url ;;
     L) lines ;;
     C) copy ;;
     K) keys ;;

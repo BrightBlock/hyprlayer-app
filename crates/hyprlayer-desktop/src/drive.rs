@@ -20,8 +20,9 @@ use tokio::sync::oneshot;
 use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
-use crate::features::terminal::Kind;
+use crate::features::terminal::{self, Kind};
 use crate::io::Io;
+use crate::navigation::Navigation;
 
 /// Holds the endpoint's path, for a script that knows only the profile.
 pub const POINTER: &str = "native-drive-socket";
@@ -197,15 +198,16 @@ fn answer(
             }));
         }
         "terminal-open" => {
-            let Some(kind) = terminal_kind(request, desktop, cx) else {
-                return Answer::Now(failed("terminal-open needs a kind and a workstream or terminal"));
-            };
-            let opened = window
-                .update(cx, |_, window, cx| {
-                    desktop.update(cx, |d, cx| d.open_terminal(kind, window, cx))
-                })
-                .is_ok();
-            json!({ "ok": opened })
+            let navigation = desktop.read(cx).navigation.clone();
+            let opened = terminal_kind(request, &navigation, cx).is_some_and(|(workstream, kind)| {
+                navigation.update(cx, |nav, cx| nav.open_terminal(&workstream, kind, cx))
+            });
+            if !opened {
+                return Answer::Now(failed(
+                    "terminal-open needs a kind, and a workstream that is shown or named",
+                ));
+            }
+            json!({ "ok": true })
         }
         // A PTY running `command`, for a check with no workstream; attach it with terminal-open.
         "terminal-spawn" => {
@@ -226,7 +228,7 @@ fn answer(
         // Bytes straight to the active tab's PTY, for checks that aren't about the key path.
         "terminal-type" => {
             let text = text(request, "text").unwrap_or_default().to_string();
-            let active = desktop.read(cx).terminals.read(cx).active();
+            let active = terminal::active(desktop.read(cx).navigation.read(cx));
             match active {
                 Some(view) => {
                     view.update(cx, |v, cx| v.type_text(&text, cx));
@@ -382,29 +384,35 @@ fn drag(
     );
 }
 
-fn terminal_kind(request: &Value, desktop: &Entity<Desktop>, cx: &App) -> Option<Kind> {
+/// The tab's workstream is the one named, or the one shown.
+fn terminal_kind(
+    request: &Value,
+    navigation: &Entity<Navigation>,
+    cx: &App,
+) -> Option<(String, Kind)> {
     let workstream = text(request, "workstream")
-        .map(str::to_string)
-        .or_else(|| desktop.read(cx).selected().map(str::to_string));
-    Some(match text(request, "kind")? {
+        .or_else(|| navigation.read(cx).route.item())?
+        .to_string();
+    let kind = match text(request, "kind")? {
         "attach" => Kind::Attach {
             terminal: text(request, "terminal")?.to_string(),
         },
         "shell" => Kind::Shell {
-            workstream: workstream?,
+            workstream: workstream.clone(),
         },
         "agent" => Kind::Agent {
-            workstream: workstream?,
+            workstream: workstream.clone(),
             engine: text(request, "engine")
                 .unwrap_or(hyprlayer_core::settings::DEFAULT_ENGINE_ID)
                 .to_string(),
         },
         "script" => Kind::Script {
-            workstream: workstream?,
+            workstream: workstream.clone(),
             kind: hyprlayer_models::ScriptKind::Run,
         },
         _ => return None,
-    })
+    };
+    Some((workstream, kind))
 }
 
 async fn run(program: &str, args: &[String]) -> Value {

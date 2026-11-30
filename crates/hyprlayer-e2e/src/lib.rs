@@ -4,6 +4,8 @@
 pub mod agent_stub;
 mod cli_assets;
 pub mod containers;
+#[cfg(feature = "gpui")]
+pub mod desktop;
 pub mod fake_gh;
 pub mod flows;
 pub mod goal_stub;

@@ -1,0 +1,618 @@
+//! The project page's board (`ProjectPipeline`): the pipeline columns, triage and table views.
+
+use std::collections::BTreeMap;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+};
+use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::runtime::workstreams::ArchivedPr;
+use hyprlayer_models::workstream::PrState;
+use hyprlayer_models::{SessionState, Stage, WorkstreamStatus};
+use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
+use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use crate::features::projects::git_chip;
+use crate::navigation::Navigation;
+use crate::state::BoardView;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Column {
+    Planning,
+    Implementing,
+    Waiting,
+    Review,
+    Merged,
+}
+
+impl Column {
+    pub const ALL: [Column; 5] = [
+        Self::Planning,
+        Self::Implementing,
+        Self::Waiting,
+        Self::Review,
+        Self::Merged,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Planning => "Planning",
+            Self::Implementing => "Implementing",
+            Self::Waiting => "Waiting",
+            Self::Review => "Review",
+            Self::Merged => "Merged",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Planning => "planning",
+            Self::Implementing => "implementing",
+            Self::Waiting => "waiting",
+            Self::Review => "review",
+            Self::Merged => "merged",
+        }
+    }
+
+    fn dot(self, t: Tokens) -> Hsla {
+        match self {
+            Self::Planning => t.ink_4,
+            Self::Implementing => t.accent,
+            Self::Waiting => t.warn,
+            Self::Review => t.info,
+            Self::Merged => t.ok,
+        }
+    }
+}
+
+/// `pipelineColumnOf`: a live question, then the PR, then the stage; a closed PR didn't ship.
+pub fn column_of(view: &WorkstreamView, waiting: bool) -> Column {
+    if waiting {
+        return Column::Waiting;
+    }
+    match view.item.observed_pr.map(|p| p.state) {
+        Some(PrState::Merged) => return Column::Merged,
+        Some(PrState::Closed) => return Column::Implementing,
+        Some(PrState::Open) => return Column::Review,
+        None if view.item.pr_number.is_some() => return Column::Review,
+        None => {}
+    }
+    match view.item.stage {
+        Stage::Implement => Column::Implementing,
+        Stage::Validate | Stage::Commit | Stage::Ship | Stage::Revise => Column::Review,
+        // Untracked files don't count: a worktree's .envrc and thoughts/ would mark every one as started.
+        Stage::General if view.git.dirty > 0 || view.git.base.ahead > 0 => Column::Implementing,
+        _ => Column::Planning,
+    }
+}
+
+const MERGED_VISIBLE: usize = 2;
+
+/// Its parent links loop back to it, so no ancestor can host its card.
+fn in_cycle(w: &WorkstreamView, list: &[WorkstreamView]) -> bool {
+    let mut seen = vec![w.item.id.as_str()];
+    let mut next = w.item.parent_workstream_id.as_deref();
+    while let Some(id) = next {
+        if seen.contains(&id) {
+            return true;
+        }
+        seen.push(id);
+        next = list
+            .iter()
+            .find(|o| o.item.id == id)
+            .and_then(|o| o.item.parent_workstream_id.as_deref());
+    }
+    false
+}
+
+/// `triageKeyOf` over the workstream's live sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Triage {
+    NeedsYou,
+    Failed,
+    Finished,
+    Running,
+    Idle,
+}
+
+impl Triage {
+    const ALL: [Triage; 5] = [
+        Self::NeedsYou,
+        Self::Failed,
+        Self::Finished,
+        Self::Running,
+        Self::Idle,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "Needs you",
+            Self::Failed => "Failed",
+            Self::Finished => "Finished a turn",
+            Self::Running => "Running",
+            Self::Idle => "Idle",
+        }
+    }
+
+    fn of(sessions: &[&ActiveSession]) -> Self {
+        sessions
+            .iter()
+            .map(|a| match a.session.state {
+                SessionState::AwaitingPermission | SessionState::AwaitingQuestion => Self::NeedsYou,
+                SessionState::SpawnFailed | SessionState::Crashed => Self::Failed,
+                _ if a.session.working => Self::Running,
+                SessionState::Running | SessionState::Starting => Self::Finished,
+                _ => Self::Idle,
+            })
+            .min()
+            .unwrap_or(Self::Idle)
+    }
+}
+
+fn merged_today(archived: &[ArchivedWorkstreamView], project: &str) -> Vec<ArchivedWorkstreamView> {
+    use chrono::{Local, TimeZone as _};
+    let midnight = Local::now().date_naive().and_hms_opt(0, 0, 0);
+    let start = midnight
+        .and_then(|m| Local.from_local_datetime(&m).earliest())
+        .map_or(0.0, |m| m.timestamp_millis() as f64);
+    let mut out: Vec<ArchivedWorkstreamView> = archived
+        .iter()
+        .filter(|a| a.item.project_path == project)
+        .filter(|a| matches!(a.info.pr, ArchivedPr::Merged { .. }))
+        .filter(|a| a.item.archived_at.unwrap_or_default() >= start)
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        b.item
+            .archived_at
+            .unwrap_or_default()
+            .total_cmp(&a.item.archived_at.unwrap_or_default())
+    });
+    out
+}
+
+impl Navigation {
+    fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
+        let mut list: Vec<WorkstreamView> = self
+            .workstreams
+            .read(cx)
+            .last()
+            .map(|l| {
+                l.iter()
+                    .filter(|w| {
+                        w.item.project_path == project && w.item.status == WorkstreamStatus::Active
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        list.sort_by(|a, b| b.item.updated_at.total_cmp(&a.item.updated_at));
+        list
+    }
+
+    /// Cards by column; a child folds under its parent when both sit in one column.
+    fn columns(&self, project: &str, cx: &App) -> BTreeMap<Column, Vec<WorkstreamView>> {
+        let list = self.project_workstreams(project, cx);
+        let col = |w: &WorkstreamView| column_of(w, self.needs_you(&w.item.id, cx));
+        let mut out: BTreeMap<Column, Vec<WorkstreamView>> =
+            Column::ALL.iter().map(|c| (*c, Vec::new())).collect();
+        for w in &list {
+            let parent = w
+                .item
+                .parent_workstream_id
+                .as_ref()
+                .filter(|p| **p != w.item.id && !in_cycle(w, &list))
+                .and_then(|p| list.iter().find(|o| &o.item.id == p));
+            if parent.is_some_and(|p| col(p) == col(w)) {
+                continue;
+            }
+            out.entry(col(w)).or_default().push(w.clone());
+        }
+        out
+    }
+
+    fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.open_workstream(id, cx);
+        let live = self.sessions.read(cx).last().and_then(|l| {
+            l.iter()
+                .filter(|a| a.workstream.id == id)
+                .max_by(|a, b| a.session.started_at.total_cmp(&b.session.started_at))
+                .map(|a| (a.session.id.clone(), a.session.stage.as_str().to_string()))
+        });
+        if let Some((session, stage)) = live {
+            self.select_agent_tab(id, &session, &stage, cx);
+        }
+    }
+
+    fn card(&self, w: &WorkstreamView, column: Column, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let id = w.item.id.clone();
+        let key = format!("card:{id}");
+        let children = self
+            .project_workstreams(&w.item.project_path, cx)
+            .into_iter()
+            .filter(|c| c.item.parent_workstream_id.as_deref() == Some(id.as_str()))
+            .count();
+        // `prNumberOf`: a closed PR's number gives way to the attached one.
+        let pr = w
+            .item
+            .observed_pr
+            .filter(|p| p.state != PrState::Closed)
+            .map(|p| p.number)
+            .or(w.item.pr_number);
+        tracked(
+            key.clone(),
+            div()
+                .id(SharedString::from(key))
+                .relative()
+                .p(px(10.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel)
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.panel_2))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().size(px(6.0)).rounded_full().bg(column.dot(t)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .typed(Type::Ui)
+                                .text_color(t.ink)
+                                .child(w.item.title.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child(div().min_w_0().truncate().child(w.item.branch.clone()))
+                        .children(git_chip(w))
+                        .children(pr.map(|n| format!("#{n}")))
+                        .when(children > 0, |el| el.child(format!("+{children}"))),
+                ),
+        )
+        .into_any_element()
+    }
+
+    pub fn render_board(
+        &mut self,
+        project: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let name = self
+            .project(project, cx)
+            .map(|p| p.mapped_name)
+            .unwrap_or_default();
+        let view = self.state.board_view;
+        let segment =
+            |id: &'static str, label: &'static str, this: BoardView, cx: &mut Context<Self>| {
+                let on = view == this;
+                tracked(
+                    id,
+                    div()
+                        .id(id)
+                        .relative()
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .rounded(px(3.0))
+                        .cursor_pointer()
+                        .typed(Type::Ui)
+                        .text_color(if on { t.ink } else { t.ink_dim })
+                        .when(on, |el| el.bg(t.panel_2))
+                        .on_click(cx.listener(move |nav, _, _, cx| {
+                            nav.state.board_view = this;
+                            nav.save();
+                            cx.notify();
+                        }))
+                        .child(label),
+                )
+            };
+        let active = self.project_workstreams(project, cx).len();
+        let header = div()
+            .h(px(48.0))
+            .px(px(16.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.0))
+            .border_b_1()
+            .border_color(t.edge)
+            .child(tracked(
+                "board-title",
+                div()
+                    .relative()
+                    .typed(Type::Title)
+                    .text_color(t.ink)
+                    .child(name),
+            ))
+            .children(self.render_lead_chip(project, cx))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.0))
+                    .p(px(2.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(t.edge)
+                    .child(segment(
+                        "board-view-triage",
+                        "Triage",
+                        BoardView::Triage,
+                        cx,
+                    ))
+                    .child(segment("board-view-board", "Board", BoardView::Board, cx))
+                    .child(segment("board-view-table", "Table", BoardView::Table, cx)),
+            )
+            .child(tracked(
+                "board-archived",
+                button("board-archived", "Archived", Variant::Subtle, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_archive(window, cx))),
+            ))
+            .child(tracked(
+                "board-new",
+                button("board-new", "New worktree", Variant::Primary, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_workstream(window, cx))),
+            ));
+        let body = if active == 0 {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .typed(Type::Body)
+                .text_color(t.ink_4)
+                .child("No workstreams yet.")
+                .into_any_element()
+        } else {
+            match view {
+                BoardView::Board => self.render_columns(project, cx),
+                BoardView::Triage => self.render_triage(project, cx),
+                BoardView::Table => self.render_table(project, cx),
+            }
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(div().flex_1().min_w_0().flex().flex_col().child(body))
+                    .children(self.render_lead_panel(project, cx)),
+            )
+            .children(self.render_lead_dock(project, window, cx))
+            .child(
+                div()
+                    .h(px(28.0))
+                    .px(px(16.0))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(t.edge)
+                    .typed(Type::Meta)
+                    .text_color(t.ink_4)
+                    .child(format!("{active} branches active")),
+            )
+            .into_any_element()
+    }
+
+    fn render_columns(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let columns = self.columns(project, cx);
+        let merged = self
+            .archived
+            .read(cx)
+            .last()
+            .map(|a| merged_today(a, project))
+            .unwrap_or_default();
+        let mut row = div()
+            .id("board")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .gap(px(12.0))
+            .p(px(16.0))
+            .overflow_x_scroll();
+        for column in Column::ALL {
+            let cards = columns.get(&column).cloned().unwrap_or_default();
+            let extra = if column == Column::Merged {
+                merged.len()
+            } else {
+                0
+            };
+            let mut col = div()
+                .w(px(240.0))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .typed(Type::Label)
+                        .text_color(t.ink_dim)
+                        .child(div().size(px(6.0)).rounded_full().bg(column.dot(t)))
+                        .child(column.label().to_uppercase())
+                        .child(
+                            div()
+                                .text_color(column.dot(t))
+                                .child((cards.len() + extra).to_string()),
+                        ),
+                );
+            for w in &cards {
+                col = col.child(self.card(w, column, cx));
+            }
+            if column == Column::Merged {
+                for a in merged.iter().take(MERGED_VISIBLE) {
+                    col = col.child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(t.edge)
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .child(a.item.title.clone()),
+                    );
+                }
+                if merged.len() > MERGED_VISIBLE {
+                    col = col.child(
+                        div()
+                            .typed(Type::Meta)
+                            .text_color(t.ink_4)
+                            .child(format!("+{} more today", merged.len() - MERGED_VISIBLE)),
+                    );
+                }
+            }
+            row = row.child(tracked(format!("column:{}", column.key()), col.relative()));
+        }
+        row.into_any_element()
+    }
+
+    fn render_triage(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let list = self.project_workstreams(project, cx);
+        let sessions = self.sessions.read(cx).last().cloned().unwrap_or_default();
+        let mut body = div()
+            .id("triage")
+            .flex_1()
+            .overflow_y_scroll()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0));
+        for group in Triage::ALL {
+            let members: Vec<&WorkstreamView> = list
+                .iter()
+                .filter(|w| {
+                    let mine: Vec<&ActiveSession> = sessions
+                        .iter()
+                        .filter(|a| a.workstream.id == w.item.id)
+                        .collect();
+                    Triage::of(&mine) == group
+                })
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            body = body.child(
+                div()
+                    .typed(Type::Label)
+                    .text_color(t.ink_dim)
+                    .child(group.label().to_uppercase()),
+            );
+            for w in members {
+                let column = column_of(w, self.needs_you(&w.item.id, cx));
+                body = body.child(self.card(w, column, cx));
+            }
+        }
+        body.into_any_element()
+    }
+
+    fn render_table(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let list = self.project_workstreams(project, cx);
+        let cell = |w: f32, text: String| div().w(px(w)).flex_none().truncate().child(text);
+        let mut body = div()
+            .id("table")
+            .flex_1()
+            .overflow_y_scroll()
+            .p(px(16.0))
+            .flex()
+            .flex_col();
+        body = body.child(
+            div()
+                .h(px(28.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .typed(Type::Label)
+                .text_color(t.ink_dim)
+                .child(cell(220.0, "WORKSTREAM".into()))
+                .child(cell(180.0, "BRANCH".into()))
+                .child(cell(110.0, "PIPELINE".into()))
+                .child(cell(90.0, "STAGE".into()))
+                .child(cell(90.0, "DIFF".into()))
+                .child(cell(60.0, "PR".into())),
+        );
+        for w in list {
+            let id = w.item.id.clone();
+            let column = column_of(&w, self.needs_you(&id, cx));
+            let key = format!("card:{id}");
+            body = body.child(tracked(
+                key.clone(),
+                hyprlayer_ui::rows::row(
+                    SharedString::from(key),
+                    hyprlayer_ui::rows::Tier::Standard,
+                    cx,
+                )
+                .gap(px(8.0))
+                .typed(Type::Ui)
+                .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
+                .child(cell(220.0, w.item.title.clone()))
+                .child(cell(180.0, w.item.branch.clone()))
+                .child(cell(110.0, column.label().into()))
+                .child(cell(90.0, w.item.stage.as_str().into()))
+                .child(cell(90.0, git_chip(&w).unwrap_or_default()))
+                .child(cell(
+                    60.0,
+                    w.item
+                        .pr_number
+                        .map(|n| format!("#{n}"))
+                        .unwrap_or_default(),
+                )),
+            ));
+        }
+        body.into_any_element()
+    }
+
+    pub fn board_dump(&self, cx: &App) -> Value {
+        let Some(project) = self.route.project_path() else {
+            return Value::Null;
+        };
+        if self.route.item().is_some() {
+            return Value::Null;
+        }
+        let columns: serde_json::Map<String, Value> = self
+            .columns(project, cx)
+            .into_iter()
+            .map(|(c, ws)| {
+                (
+                    c.key().to_string(),
+                    json!(ws.iter().map(|w| w.item.id.clone()).collect::<Vec<_>>()),
+                )
+            })
+            .collect();
+        json!({ "view": self.state.board_view, "columns": columns })
+    }
+}

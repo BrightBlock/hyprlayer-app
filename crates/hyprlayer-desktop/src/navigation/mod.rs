@@ -1,0 +1,911 @@
+//! The navigation shell (`routes/Root.tsx` and `routes/ProjectPage.tsx`): the route and its back
+//! stack, the sidebar, the page, the overlays and the status bar. One key context on the root
+//! names every scope the route has, so a chord works wherever focus sits, as `runCommand` does.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Instant;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Task, Window,
+};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::runtime::projects::ProjectView;
+use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_models::{LeadQueueItem, LeadView};
+use hyprlayer_proto::WireError;
+use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use serde_json::{json, Value};
+
+use crate::connection::{Connection, Notice, Status};
+use crate::error::UiError;
+use crate::events::Topic;
+use crate::features::archive::ArchivePanel;
+use crate::features::search::SearchPalette;
+use crate::io::Io;
+use crate::keymap::*;
+use crate::query::{fetch, Query};
+use crate::state::{ClientState, HostState};
+use crate::tabs::kinds::{self, TabPlace};
+use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    Home,
+    Library,
+    Settings,
+    Project {
+        path: String,
+        /// The workstream shown; `None` shows the board.
+        item: Option<String>,
+    },
+}
+
+impl Route {
+    pub fn project(path: &str) -> Self {
+        Self::Project {
+            path: path.to_string(),
+            item: None,
+        }
+    }
+
+    pub fn workstream(path: &str, id: &str) -> Self {
+        Self::Project {
+            path: path.to_string(),
+            item: Some(id.to_string()),
+        }
+    }
+
+    pub fn project_path(&self) -> Option<&str> {
+        match self {
+            Self::Project { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+
+    pub fn item(&self) -> Option<&str> {
+        match self {
+            Self::Project { item, .. } => item.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn dump(&self) -> Value {
+        match self {
+            Self::Home => json!({ "page": "home" }),
+            Self::Library => json!({ "page": "library" }),
+            Self::Settings => json!({ "page": "settings" }),
+            Self::Project { path, item } => {
+                json!({ "page": if item.is_some() { "workstream" } else { "board" }, "project": path, "workstream": item })
+            }
+        }
+    }
+}
+
+pub enum Overlay {
+    Search(Entity<SearchPalette>),
+    Archive(Entity<ArchivePanel>),
+}
+
+/// A status line from the last action, shown as a toast until replaced or dismissed.
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub message: SharedString,
+    pub bad: bool,
+}
+
+pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
+
+pub struct Navigation {
+    pub connection: Entity<Connection>,
+    pub io: Io,
+    pub projects: Entity<Query<(), Vec<ProjectView>>>,
+    pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
+    pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
+    pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
+    pub leads: Entity<Query<(), Vec<LeadView>>>,
+    pub lead_queue: Option<(String, LeadQueue)>,
+    pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    pub route: Route,
+    back: Vec<Route>,
+    pub state: HostState,
+    store: ClientState,
+    /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
+    views: HashMap<(String, u32), AnyView>,
+    pub overlay: Option<Overlay>,
+    pub status_open: bool,
+    pub sessions_open: bool,
+    pub toast: Option<Toast>,
+    /// When the link dropped, for the bar's "offline · Ns".
+    pub lost_at: Option<Instant>,
+    pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
+    pub stage_write: Option<Task<()>>,
+    focus: FocusHandle,
+    _tick: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for Navigation {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+fn list<T: Send + 'static>(
+    topics: &'static [Topic],
+    read: crate::query::Fetch<(), T>,
+    connection: &Entity<Connection>,
+    io: &Io,
+    cx: &mut Context<Navigation>,
+) -> Entity<Query<(), T>> {
+    let (connection, io) = (connection.clone(), io.clone());
+    cx.new(|cx| Query::new((), topics, read, connection, io, cx))
+}
+
+impl Navigation {
+    pub fn new(
+        connection: Entity<Connection>,
+        io: Io,
+        projects: Entity<Query<(), Vec<ProjectView>>>,
+        workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
+        sessions: Entity<Query<(), Vec<ActiveSession>>>,
+        config_dir: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let host = connection.read(cx).target().profile_id();
+        let store = ClientState::load(config_dir, &host, io.clone());
+        let state = store.get();
+        let archived = list(
+            &[Topic::Workstreams],
+            fetch(|c: Arc<RpcClient>, ()| async move { c.list_archived_workstreams().await }),
+            &connection,
+            &io,
+            cx,
+        );
+        let leads = list(
+            &[Topic::Workstreams, Topic::ActiveSessions],
+            fetch(|c: Arc<RpcClient>, ()| async move { c.list_leads().await }),
+            &connection,
+            &io,
+            cx,
+        );
+        let subscriptions = vec![
+            cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
+            cx.observe(&projects, |_, _, cx| cx.notify()),
+            cx.observe(&workstreams, |this, _, cx| this.drop_gone_item(cx)),
+            cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.observe(&archived, |_, _, cx| cx.notify()),
+            cx.observe(&leads, |_, _, cx| cx.notify()),
+            cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
+                if matches!(notice, Notice::Connected) {
+                    this.lost_at = None;
+                    this._tick = None;
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            connection,
+            io,
+            projects,
+            workstreams,
+            sessions,
+            archived,
+            leads,
+            lead_queue: None,
+            lead_ask: None,
+            route: Route::Home,
+            back: Vec::new(),
+            state,
+            store,
+            views: HashMap::new(),
+            overlay: None,
+            status_open: false,
+            sessions_open: false,
+            toast: None,
+            lost_at: None,
+            pending_stage: None,
+            stage_write: None,
+            focus: cx.focus_handle(),
+            _tick: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn follow_connection(&mut self, cx: &mut Context<Self>) {
+        let lost = matches!(self.connection.read(cx).status(), Status::Lost { .. });
+        if lost && self.lost_at.is_none() {
+            self.lost_at = Some(Instant::now());
+            // The bar's seconds count ticks while the link is down.
+            self._tick = Some(cx.spawn(async move |this, cx| loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    /// An item that is no longer an active workstream is cleared once the list is read.
+    fn drop_gone_item(&mut self, cx: &mut Context<Self>) {
+        if let Route::Project {
+            item: Some(id),
+            path,
+        } = &self.route
+        {
+            // A read that started before a create can land without it; only a settled list counts.
+            let query = self.workstreams.read(cx);
+            if let Some(list) = query.current(cx).filter(|_| query.settled()) {
+                if !list.iter().any(|w| &w.item.id == id) {
+                    self.route = Route::project(&path.clone());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn save(&mut self) {
+        self.store.save(&self.state);
+    }
+
+    pub fn workstream(&self, id: &str, cx: &App) -> Option<WorkstreamView> {
+        self.workstreams
+            .read(cx)
+            .last()
+            .and_then(|list| list.iter().find(|w| w.item.id == id).cloned())
+    }
+
+    pub fn project(&self, path: &str, cx: &App) -> Option<ProjectView> {
+        self.projects
+            .read(cx)
+            .last()
+            .and_then(|list| list.iter().find(|p| p.path == path).cloned())
+    }
+
+    pub fn lead_for(&self, project: &str, cx: &App) -> Option<LeadView> {
+        self.leads
+            .read(cx)
+            .last()
+            .and_then(|l| l.iter().find(|l| l.project_path == project).cloned())
+    }
+
+    // Routing
+
+    pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
+        if route == self.route {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.route, route);
+        self.back.push(previous);
+        self.overlay = None;
+        self.status_open = false;
+        self.sessions_open = false;
+        self.follow_project(cx);
+        cx.notify();
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut route) = self.back.pop() {
+            // A workstream archived since shows its board instead.
+            if let Route::Project {
+                path,
+                item: Some(id),
+            } = &route
+            {
+                if self.workstream(id, cx).is_none() {
+                    route = Route::project(path);
+                }
+            }
+            self.route = route;
+            self.follow_project(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn open_workstream(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(w) = self.workstream(id, cx) {
+            self.go(Route::workstream(&w.item.project_path, id), cx);
+        }
+    }
+
+    /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.
+    fn follow_project(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.route.project_path().map(str::to_string) else {
+            self.lead_queue = None;
+            return;
+        };
+        if self.lead_queue.as_ref().is_some_and(|(p, _)| *p == path) {
+            return;
+        }
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let read =
+            fetch(|c: Arc<RpcClient>, path: String| async move { c.list_lead_queue(path).await });
+        let queue =
+            cx.new(|cx| Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx));
+        let observed = cx.observe(&queue, |_, _, cx| cx.notify());
+        self._subscriptions.push(observed);
+        self.lead_queue = Some((path, queue));
+    }
+
+    // Tabs
+
+    /// The shown workstream's tabs, seeded on first sight as `seedWorkstreamTabs` does.
+    pub fn tabs(&mut self, workstream: &str) -> &mut WsTabs {
+        self.state.tabs.entry(workstream.to_string()).or_default()
+    }
+
+    pub fn current_tabs(&self) -> Option<(&str, &WsTabs)> {
+        let id = self.route.item()?;
+        Some((id, self.state.tabs.get(id)?))
+    }
+
+    fn with_tabs(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut WsTabs, &mut Vec<crate::tabs::tree::Tab>) -> bool,
+    ) -> bool {
+        let Some(id) = self.route.item().map(str::to_string) else {
+            return false;
+        };
+        if self.workstream(&id, cx).is_none() {
+            return false;
+        }
+        let mut closed = Vec::new();
+        let changed = f(self.tabs(&id), &mut closed);
+        for tab in closed {
+            self.drop_view(&id, tab, cx);
+        }
+        if changed {
+            self.save();
+            cx.notify();
+        }
+        changed
+    }
+
+    fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
+        let archived = self
+            .state
+            .tabs
+            .get(workstream)
+            .is_some_and(|t| t.archived.iter().any(|a| a.id == tab.id));
+        let Some(view) = self.views.remove(&(workstream.to_string(), tab.id)) else {
+            return;
+        };
+        let project = self
+            .workstream(workstream, cx)
+            .map(|w| w.item.project_path)
+            .unwrap_or_default();
+        if let Some(kind) = kinds::get(&tab.spec.kind, cx) {
+            let place = TabPlace {
+                workstream: workstream.to_string(),
+                project,
+                tab: tab.id,
+                spec: tab.spec,
+            };
+            kind.close(&place, &view, archived, cx);
+        }
+    }
+
+    /// Focuses the tab showing `session`, or opens one, as `selectAgentTab` does.
+    pub fn select_agent_tab(
+        &mut self,
+        workstream: &str,
+        session: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.tabs(workstream).open(TabSpec {
+            kind: crate::tabs::tree::SESSION.into(),
+            key: Some(session.to_string()),
+            title: title.to_string(),
+        });
+        self.save();
+        cx.notify();
+    }
+
+    /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.
+    pub fn open_tab(
+        &mut self,
+        workstream: &str,
+        spec: TabSpec,
+        cx: &mut Context<Self>,
+    ) -> Option<u32> {
+        let project = self.workstream(workstream, cx)?.item.project_path;
+        let tab = self.tabs(workstream).append(spec);
+        self.go(Route::workstream(&project, workstream), cx);
+        self.save();
+        cx.notify();
+        Some(tab)
+    }
+
+    /// The shown workstream's focused tab's view, once it has rendered.
+    pub fn active_view(&self) -> Option<AnyView> {
+        let (workstream, tabs) = self.current_tabs()?;
+        let tab = tabs.active_tab()?;
+        self.views.get(&(workstream.to_string(), tab.id)).cloned()
+    }
+
+    fn apply_tab_updates(&mut self, cx: &mut Context<Self>) {
+        let updates = kinds::take_updates(cx);
+        if updates.is_empty() {
+            return;
+        }
+        for (place, update) in updates {
+            let tab = self
+                .state
+                .tabs
+                .get_mut(&place.workstream)
+                .and_then(|t| t.tabs.iter_mut().find(|t| t.id == place.tab));
+            if let Some(tab) = tab {
+                tab.spec.key = update.key.or(tab.spec.key.take());
+                if let Some(title) = update.title {
+                    tab.spec.title = title;
+                }
+            }
+        }
+        self.save();
+    }
+
+    pub fn tab_view(
+        &mut self,
+        workstream: &str,
+        tab: &crate::tabs::tree::Tab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyView {
+        let key = (workstream.to_string(), tab.id);
+        if let Some(view) = self.views.get(&key) {
+            return view.clone();
+        }
+        let project = self
+            .workstream(workstream, cx)
+            .map(|w| w.item.project_path)
+            .unwrap_or_default();
+        let place = TabPlace {
+            workstream: workstream.to_string(),
+            project,
+            tab: tab.id,
+            spec: tab.spec.clone(),
+        };
+        let view = kinds::open(&place, window, cx);
+        self.views.insert(key, view.clone());
+        view
+    }
+
+    // Async calls
+
+    /// Runs `call` on the io thread with the live client, then `done` on the foreground.
+    pub fn rpc<T, Fut>(
+        &mut self,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, UiError>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
+        let Some(client) = self.connection.read(cx).client() else {
+            let error = UiError {
+                code: "server_disconnected".into(),
+                message: "Not connected to the Hyprlayer server.".into(),
+                remedy: None,
+            };
+            done(self, Err(error), window, cx);
+            return;
+        };
+        let landed = self
+            .io
+            .spawn(async move { call(client).await.map_err(UiError::from) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = landed.await.unwrap_or_else(|_| {
+                Err(UiError {
+                    code: "cancelled".into(),
+                    message: "The call was cancelled.".into(),
+                    remedy: None,
+                })
+            });
+            let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
+        })
+        .detach();
+    }
+
+    pub fn fail(&mut self, error: &UiError, cx: &mut Context<Self>) {
+        log::warn!("{}: {}", error.code, error.message);
+        self.toast = Some(Toast {
+            message: error.message.clone().into(),
+            bad: true,
+        });
+        cx.notify();
+    }
+
+    pub fn note(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.toast = Some(Toast {
+            message: message.into(),
+            bad: false,
+        });
+        cx.notify();
+    }
+
+    pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = None;
+        self.status_open = false;
+        self.sessions_open = false;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn scopes(&self) -> String {
+        let mut scopes = vec![When::Always.context()];
+        if let Route::Project { item, .. } = &self.route {
+            scopes.push(When::Project.context());
+            if item.is_some() {
+                scopes.push(When::Workstream.context());
+            }
+        }
+        scopes.join(" ")
+    }
+
+    // Commands
+
+    fn on_search(&mut self, _: &SearchOpen, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.overlay, Some(Overlay::Search(_))) {
+            self.close_overlay(window, cx);
+            return;
+        }
+        let nav = cx.entity().downgrade();
+        let palette = cx.new(|cx| SearchPalette::new(nav, window, cx));
+        self.status_open = false;
+        self.sessions_open = false;
+        self.overlay = Some(Overlay::Search(palette));
+        cx.notify();
+    }
+
+    pub fn open_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let nav = cx.entity().downgrade();
+        let panel = cx.new(|cx| ArchivePanel::new(nav, window, cx));
+        self.overlay = Some(Overlay::Archive(panel));
+        // The list re-reads only when the sweep changed something.
+        self.refresh_archive(window, cx);
+        cx.notify();
+    }
+
+    fn tab_command(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut WsTabs) -> bool) {
+        self.with_tabs(cx, |tabs, _| f(tabs));
+    }
+
+    fn on_new_tab(&mut self, _: &TabNew, _: &mut Window, cx: &mut Context<Self>) {
+        self.tab_command(cx, |t| {
+            let title = t.new_agent_title();
+            t.append(TabSpec::agent(title));
+            true
+        });
+    }
+
+    fn on_archive_tab(&mut self, _: &TabArchive, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_tabs(cx, |t, closed| {
+            let Some(id) = t.active_tab().map(|tab| tab.id) else {
+                return false;
+            };
+            // Viewer and terminal tabs close; only agent tabs are kept to reopen.
+            let agent = t
+                .active_tab()
+                .is_some_and(|tab| tab.spec.kind == crate::tabs::tree::SESSION);
+            let taken = if agent { t.archive(id) } else { t.close(id) };
+            closed.extend(taken.clone());
+            taken.is_some()
+        });
+    }
+
+    fn on_close_tab(&mut self, _: &TabClose, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_tabs(cx, |t, closed| {
+            let Some(id) = t.active_tab().map(|tab| tab.id) else {
+                return false;
+            };
+            let taken = t.close(id);
+            closed.extend(taken.clone());
+            taken.is_some()
+        });
+    }
+
+    fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
+        self.tab_command(cx, |t| {
+            let title = t.new_agent_title();
+            t.split(dir, TabSpec::agent(title));
+            true
+        });
+    }
+
+    fn on_focus_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.tab_command(cx, |t| t.focus_side(side));
+    }
+
+    fn on_select(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.tab_command(cx, |t| t.select(index));
+    }
+
+    fn on_cycle_stage(&mut self, _: &WsCycleStage, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.route.item().map(str::to_string) else {
+            return;
+        };
+        // Only an agent tab with no session yet picks its stage.
+        let fresh = self
+            .current_tabs()
+            .and_then(|(_, t)| t.active_tab())
+            .is_some_and(|tab| {
+                tab.spec.kind == crate::tabs::tree::SESSION && tab.spec.key.is_none()
+            });
+        if fresh {
+            self.cycle_stage(&id, window, cx);
+        }
+    }
+
+    fn on_toggle_sidebar(
+        &mut self,
+        _: &ToggleProjectSidebar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
+        self.save();
+        cx.notify();
+    }
+
+    fn on_toggle_lead_panel(
+        &mut self,
+        _: &ToggleLeadPanel,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.lead_panel_hidden = !self.state.lead_panel_hidden;
+        self.save();
+        cx.notify();
+    }
+
+    fn on_lead_open(&mut self, _: &LeadOpen, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.route.project_path().map(str::to_string) else {
+            return;
+        };
+        let Some(lead) = self.lead_for(&path, cx) else {
+            return;
+        };
+        if let (Some(ws), Some(session)) = (lead.workstream_id, lead.session_id) {
+            self.go(Route::workstream(&path, &ws), cx);
+            self.select_agent_tab(&ws, &session, "Lead Engineer", cx);
+        }
+    }
+
+    fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(window, cx);
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        let tabs = self.current_tabs().map(|(ws, t)| {
+            let panes: Vec<Value> = t
+                .layout
+                .leaves()
+                .into_iter()
+                .map(|pane| {
+                    json!({
+                        "id": pane,
+                        "active": t.active.get(&pane),
+                        "tabs": t.in_pane(pane).iter().map(|tab| json!({
+                            "id": tab.id,
+                            "title": tab.spec.title,
+                            "kind": tab.spec.kind,
+                            "key": tab.spec.key,
+                            "view": self.views.get(&(ws.to_string(), tab.id)).and_then(|v| {
+                                kinds::get(&tab.spec.kind, cx).map(|k| k.dump(v, cx))
+                            }),
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            json!({
+                "workstream": ws,
+                "focused": t.focused,
+                "panes": panes,
+                "archived": t.archived.iter().map(|a| a.id).collect::<Vec<_>>(),
+            })
+        });
+        json!({
+            "route": self.route.dump(),
+            "back": self.back.len(),
+            "sidebarCollapsed": self.state.sidebar_collapsed,
+            "pins": self.state.pins,
+            "tabs": tabs,
+            "workstream": self.route.item().and_then(|id| self.workstream(id, cx)).map(|w| json!({
+                "id": w.item.id,
+                "title": w.item.title,
+                "stage": w.item.stage.as_str(),
+            })),
+            "overlay": match &self.overlay {
+                Some(Overlay::Search(p)) => p.read(cx).dump(cx),
+                Some(Overlay::Archive(p)) => p.read(cx).dump(self, cx),
+                None => Value::Null,
+            },
+            "board": self.board_dump(cx),
+            "lead": self.lead_dump(cx),
+            "status": self.status_dump(cx),
+            "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
+            "archived": self.archived.read(cx).current(cx).map(|list| {
+                list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
+            }),
+        })
+    }
+}
+
+impl Navigation {
+    fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match self.route.clone() {
+            Route::Home => self.render_home(cx),
+            Route::Library => placeholder("Library", cx),
+            Route::Settings => placeholder("Settings", cx),
+            Route::Project { path, item: None } => self.render_board(&path, window, cx),
+            Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),
+        }
+    }
+}
+
+/// Library and Settings are G11's pages.
+fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
+    let t = tokens(cx);
+    div()
+        .size_full()
+        .p_6()
+        .child(div().text_color(t.ink).child(title))
+        .into_any_element()
+}
+
+impl Render for Navigation {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.apply_tab_updates(cx);
+        if window.focused(cx).is_none() {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+        let t = tokens(cx);
+        let page = self.render_page(window, cx).into_any_element();
+        let overlay = match &self.overlay {
+            Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
+            Some(Overlay::Archive(p)) => Some(p.clone().into_any_element()),
+            None => None,
+        };
+        div()
+            .id("shell")
+            .key_context(self.scopes().as_str())
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(t.surface)
+            .on_action(cx.listener(Self::on_search))
+            .on_action(cx.listener(|this, _: &NavDashboard, _, cx| this.go(Route::Home, cx)))
+            .on_action(cx.listener(|this, _: &NavLibrary, _, cx| {
+                let to = if this.route == Route::Library {
+                    Route::Home
+                } else {
+                    Route::Library
+                };
+                this.go(to, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NavSettings, _, cx| {
+                let to = if this.route == Route::Settings {
+                    Route::Home
+                } else {
+                    Route::Settings
+                };
+                this.go(to, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_lead_panel))
+            .on_action(cx.listener(Self::on_lead_open))
+            .on_action(
+                cx.listener(|this, _: &ProjectOpen, window, cx| this.open_project(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
+            .on_action(cx.listener(Self::on_dismiss))
+            .when(self.route.project_path().is_some(), |el| {
+                el.on_action(cx.listener(Self::on_new_tab))
+                    .on_action(cx.listener(Self::on_archive_tab))
+                    .on_action(cx.listener(Self::on_close_tab))
+                    .on_action(cx.listener(|this, _: &TabReopen, _, cx| {
+                        this.tab_command(cx, |t| t.reopen().is_some())
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &TabToggleSplit, _, cx| this.on_split(Dir::Row, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &PaneSplitDown, _, cx| this.on_split(Dir::Col, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &PaneClose, _, cx| {
+                        this.tab_command(cx, |t| {
+                            let pane = t.focused;
+                            t.layout.leaves().len() > 1 && t.merge_pane(pane)
+                        })
+                    }))
+                    .on_action(cx.listener(|this, _: &PaneFocusLeft, _, cx| {
+                        this.on_focus_side(Side::Left, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PaneFocusRight, _, cx| {
+                        this.on_focus_side(Side::Right, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &PaneFocusUp, _, cx| {
+                            this.on_focus_side(Side::Up, cx)
+                        }),
+                    )
+                    .on_action(cx.listener(|this, _: &PaneFocusDown, _, cx| {
+                        this.on_focus_side(Side::Down, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TabNext, _, cx| {
+                        this.tab_command(cx, |t| t.cycle(true))
+                    }))
+                    .on_action(cx.listener(|this, _: &TabPrev, _, cx| {
+                        this.tab_command(cx, |t| t.cycle(false))
+                    }))
+                    .on_action(cx.listener(|this, _: &TabSelect1, _, cx| this.on_select(0, cx)))
+                    .on_action(cx.listener(|this, _: &TabSelect2, _, cx| this.on_select(1, cx)))
+                    .on_action(cx.listener(|this, _: &TabSelect3, _, cx| this.on_select(2, cx)))
+                    .on_action(cx.listener(|this, _: &TabSelect4, _, cx| this.on_select(3, cx)))
+                    .on_action(cx.listener(|this, _: &TabSelect5, _, cx| this.on_select(4, cx)))
+                    .on_action(cx.listener(|this, _: &TabSelect6, _, cx| this.on_select(5, cx)))
+                    .on_action(cx.listener(|this, _: &TabSelect7, _, cx| this.on_select(6, cx)))
+                    .on_action(cx.listener(|this, _: &TabSelect8, _, cx| this.on_select(7, cx)))
+                    .on_action(cx.listener(|this, _: &TabSelectLast, _, cx| {
+                        this.tab_command(cx, |t| t.select_last())
+                    }))
+                    .on_action(cx.listener(Self::on_cycle_stage))
+                    .on_action(cx.listener(Self::on_terminal_open))
+                    .on_action(cx.listener(Self::on_scripts_run))
+                    .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
+                        this.on_terminal_zoom(Some(1.0), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomOut, _, cx| {
+                        this.on_terminal_zoom(Some(-1.0), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomReset, _, cx| {
+                        this.on_terminal_zoom(None, cx)
+                    }))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(page),
+                    ),
+            )
+            .child(self.render_status_bar(window, cx))
+            .children(self.render_toast(cx))
+            .when_some(overlay, |el, overlay| {
+                el.child(tracked(
+                    "overlay",
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .key_context("Overlay")
+                        .child(overlay),
+                ))
+            })
+    }
+}
