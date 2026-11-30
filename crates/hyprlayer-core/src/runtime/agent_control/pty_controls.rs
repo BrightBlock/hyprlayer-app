@@ -801,6 +801,39 @@ fn painted(rows: &[String], check: impl Fn(&[String]) -> bool) -> Option<bool> {
     (ready(rows) || covered(rows)).then(|| check(rows))
 }
 
+const TRUST_YES: &str = "Yes, I trust this folder";
+
+/// claude's folder-trust prompt naming `folder` on a row of its own.
+pub(super) fn folder_trust(rows: &[String], folder: &str) -> bool {
+    rows.iter().any(|r| r.contains("Accessing workspace:"))
+        && rows.iter().any(|r| r.trim() == folder)
+        && rows.iter().any(|r| r.contains(TRUST_YES))
+}
+
+/// Moves claude's trust prompt to "Yes" and confirms it; `false` when it never highlighted "Yes".
+/// "No, exit" is the default, so Enter goes only on a screen that shows "Yes" highlighted.
+pub(super) async fn accept_folder_trust(screen: &Screen, pty: &PtySession) -> Result<bool> {
+    let yes = |rows: &[String]| {
+        rows.iter().any(|r| {
+            let r = r.trim_start();
+            r.starts_with('❯') && r.contains(TRUST_YES)
+        })
+    };
+    let shows_yes = || yes(&screen.rows().unwrap_or_default());
+    for _ in 0..MAX_PRESSES {
+        if shows_yes() {
+            pty.write_input(ENTER)?;
+            return Ok(true);
+        }
+        pty.write_input(DOWN)?;
+        let deadline = Instant::now() + SCREEN_WAIT;
+        while !shows_yes() && Instant::now() < deadline {
+            tokio::time::sleep(POLL).await;
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn covered(rows: &[String]) -> bool {
     rows.iter().any(|r| r.contains("Enter to confirm"))
         || rfind_wrapped(rows, "Esc to cancel").is_some()

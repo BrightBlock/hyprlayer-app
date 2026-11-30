@@ -63,6 +63,18 @@
       "guards": [
         {
           "evidence": {
+            "typed": "trust"
+          },
+          "guard": "hyprlayer answers yes for its own worktree, then the prompt arrives",
+          "ok": true
+        }
+      ],
+      "step": "a spawn into a worktree hyprlayer made gets past claude's folder-trust prompt"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "nothingTypedWhileAsked": true,
             "promptAfterTrust": true,
             "state": "awaiting_permission",
@@ -73,7 +85,7 @@
           "ok": true
         }
       ],
-      "step": "a spawn into a folder claude has yet to trust waits on the person, then sends its prompt"
+      "step": "a spawn into a folder hyprlayer didn't make waits on the person, then sends its prompt"
     },
     {
       "guards": [
