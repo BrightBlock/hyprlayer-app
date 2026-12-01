@@ -17,6 +17,8 @@ path = "src/main.rs"
 [features]
 # The drive bridge in a release build, for a live check on a release exe (ADR-0013).
 drive-bridge = []
+# Lets an E2E test hold Stop's escalation check and run it itself (`HOLD_STOP_CHECKS`).
+test-support = []
 
 [dependencies]
 # Pinned with hyprlayer-ui's gpui-component (ADR-0013).
