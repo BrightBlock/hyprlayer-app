@@ -15,25 +15,29 @@ Run all of these before pushing. There is no CI (releases are built locally), so
 unformatted code or a drifted `bindings.ts` stays in the tree until someone trips on
 it. The release gate, `scripts/release.sh`, runs the Rust tests as one `cargo nextest
 run --run-ignored all`, which adds the container tier and the desktop's ssh sign-in. On macOS that Rust half,
-`scripts/gate-tests.sh`, runs on nexus-dev and brings `bindings.ts` back; `GATE_HOST=local` runs it here, which
+`scripts/gate-tests.sh`, runs on the Linux test host and brings `bindings.ts` back; `GATE_HOST=local` runs it here, which
 needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
 
-**Lean testing** (the Mac and nexus are shared). Implementers run `scripts/e2e.sh affected`: it runs only
+**Lean testing** (the Mac and the test hosts are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
 change outside that map runs the full tier. Validators run `scripts/e2e.sh full` once: on macOS it runs everything but the gpui half on
-nexus-dev (Linux's gpui leg included), with that half here at the same time, fetches the reports into
-`target/e2e/nexus-dev/` and compares them with the goldens (`E2E_HOST=local` runs it all here). `scripts/e2e.sh list` prints the choice without running it. Both reuse a server built once per main
+the Linux test host (Linux's gpui leg included), with that half here at the same time, fetches the reports into
+`target/e2e/remote/` and compares them with the goldens (`E2E_HOST=local` runs it all here). `scripts/e2e.sh list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 A new scenario, or one that starts covering a new area, adds its lines to `affected.toml`.
 
-**Docker runs on nexus-dev.** The Mac has no Docker. `eval "$(scripts/nexus-dev.sh env)"` points `docker` at
-nexus-dev (x86_64, Tailscale) for the shell; the verify skill's `container.sh` and `verify.sh` do it themselves.
-A `-v` bind mount names a path on nexus-dev, so `scripts/nexus-dev.sh sync` copies the tree there first.
-`scripts/nexus-dev.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
-`scripts/smoke.sh codex|opencode [test filter]` runs core's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
-here). nexus-dev's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
+**The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
+`~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).
+`pnpm lint` runs `scripts/check-private.mjs`, which rejects private host, user and path names in tracked files.
 
-TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on nexus-dev
+**Docker runs on the Linux test host.** The Mac has no Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at
+it (x86_64) for the shell; the verify skill's `container.sh` and `verify.sh` do it themselves.
+A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first.
+`scripts/remote-host.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
+`scripts/smoke.sh codex|opencode [test filter]` runs core's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
+here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
+
+TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on the Linux test host
 (`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides).
 
 Every Rust build compiles `crates/ghostty-vt`, whose build script needs Zig 0.16.0:

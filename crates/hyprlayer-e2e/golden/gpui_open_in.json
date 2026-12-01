@@ -1,0 +1,269 @@
+{
+  "scenario": "gpui_open_in",
+  "steps": [
+    {
+      "step": "with no project shown there is no trigger",
+      "guards": [
+        {
+          "guard": "Home shows the gear but no Open trigger",
+          "ok": true,
+          "evidence": {
+            "page": "home",
+            "trigger": false,
+            "openIn": {
+              "shown": false,
+              "dir": null,
+              "title": null,
+              "default": "cursor",
+              "face": "image"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the board's trigger shows the default app and the project path",
+      "guards": [
+        {
+          "guard": "the first editor is the default, drawn from its icon, and the menu would open the project",
+          "ok": true,
+          "evidence": {
+            "shown": true,
+            "dir": "$SANDBOX/home/code/demo",
+            "title": "Open demo in…",
+            "default": "cursor",
+            "face": "image"
+          }
+        },
+        {
+          "guard": "it sits just before the gear, 26 tall",
+          "ok": true,
+          "evidence": {
+            "height": 26.0,
+            "gap": 8.0
+          }
+        }
+      ]
+    },
+    {
+      "step": "opening lists the default, the rest in order, then Copy path, numbered",
+      "guards": [
+        {
+          "guard": "five rows under the header, each with its icon and number",
+          "ok": true,
+          "evidence": {
+            "items": [
+              {
+                "key": "cursor",
+                "label": "Cursor",
+                "number": 1,
+                "icon": "image"
+              },
+              {
+                "key": "files",
+                "label": "Finder",
+                "number": 2,
+                "icon": "folder"
+              },
+              {
+                "key": "terminal",
+                "label": "Terminal",
+                "number": 3,
+                "icon": "terminal"
+              },
+              {
+                "key": "zed",
+                "label": "Zed",
+                "number": 4,
+                "icon": "code"
+              },
+              {
+                "key": "copy-path",
+                "label": "Copy path",
+                "number": 5,
+                "icon": "copy"
+              }
+            ],
+            "header": true
+          }
+        },
+        {
+          "guard": "the menu hangs end-aligned 4 under the trigger, 240 to 320 wide",
+          "ok": true,
+          "evidence": {
+            "placed": {
+              "right": 0.0,
+              "below": 4.0,
+              "widthInRange": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a click runs its app and closes the menu",
+      "guards": [
+        {
+          "guard": "Cursor records an open of the project with its app",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openPath",
+              "path": "$SANDBOX/home/code/demo",
+              "app": "Cursor"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a number key runs its row while the menu is open",
+      "guards": [
+        {
+          "guard": "2 runs Finder, the system's own open, and closes the menu",
+          "ok": true,
+          "evidence": {
+            "handled": true,
+            "effect": {
+              "op": "openPath",
+              "path": "$SANDBOX/home/code/demo",
+              "app": null
+            }
+          }
+        },
+        {
+          "guard": "closed, a number key does nothing",
+          "ok": true,
+          "evidence": {
+            "open": false,
+            "effects": 2
+          }
+        },
+        {
+          "guard": "open, a number past the last row does nothing and leaves it open",
+          "ok": true,
+          "evidence": {
+            "open": true,
+            "effects": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "Copy path records the path and leaves the clipboard alone",
+      "guards": [
+        {
+          "guard": "the recorder holds a copy of the project path and the clipboard is unchanged",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "copy",
+              "text": "$SANDBOX/home/code/demo"
+            },
+            "clipboard": "before"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Escape, the trigger and a press outside each close it",
+      "guards": [
+        {
+          "guard": "each closes it without running anything",
+          "ok": true,
+          "evidence": {
+            "escape": true,
+            "trigger": true,
+            "outside": true,
+            "effects": 3
+          }
+        }
+      ]
+    },
+    {
+      "step": "a workstream's page opens its worktree",
+      "guards": [
+        {
+          "guard": "the trigger names the worktree",
+          "ok": true,
+          "evidence": {
+            "shown": true,
+            "dir": "$SANDBOX/home/hyprlayer/worktrees/demo/open-me-$SUFFIX",
+            "title": "Open open-me-$SUFFIX in…",
+            "default": "cursor",
+            "face": "image"
+          }
+        },
+        {
+          "guard": "1 opens the worktree in Cursor",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openPath",
+              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/open-me-$SUFFIX",
+              "app": "Cursor"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed open still closes the menu",
+      "guards": [
+        {
+          "guard": "the open is attempted, the menu closes and the failure is logged",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openPath",
+              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/open-me-$SUFFIX",
+              "app": "Zed"
+            },
+            "failed": "opening in Zed failed: the recorder failed this open"
+          }
+        },
+        {
+          "guard": "the menu opens and closes again afterwards",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "closed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "number keys run rows whatever has focus, as on a fresh workstream's first visit",
+      "guards": [
+        {
+          "guard": "1 opens the worktree in Cursor and types nothing into the composer",
+          "ok": true,
+          "evidence": {
+            "focused": true,
+            "effect": {
+              "op": "openPath",
+              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/fresh-$SUFFIX",
+              "app": "Cursor"
+            },
+            "composers": [
+              ""
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "on a local server the apps come from detection",
+      "guards": [
+        {
+          "guard": "the list holds the file manager and ends in Copy path",
+          "ok": true,
+          "evidence": {
+            "files": true,
+            "copyPathLast": true
+          }
+        }
+      ]
+    }
+  ]
+}

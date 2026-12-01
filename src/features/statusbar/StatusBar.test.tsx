@@ -37,7 +37,7 @@ vi.mock("@/lib/bindings", async (importOriginal) => {
 });
 
 const NOW = Date.UTC(2026, 8, 24, 12, 0, 0);
-const NEXUS: Host = { destination: "nexus", label: "Nexus" };
+const BUILDBOX: Host = { destination: "buildbox", label: "Buildbox" };
 const CONNECTED: ConnectionStatus = {
   state: "connected",
   host: null,
@@ -50,15 +50,15 @@ const CONNECTED: ConnectionStatus = {
 const LOST: ConnectionStatus = {
   ...CONNECTED,
   state: "lost",
-  host: NEXUS,
+  host: BUILDBOX,
   error: { code: "server_disconnected", message: "The server connection ended.", remedy: null },
 };
 const FAILED: ConnectionStatus = {
   ...CONNECTED,
   state: "failed",
-  host: NEXUS,
+  host: BUILDBOX,
   serverVersion: null,
-  error: { code: "remote_unreachable", message: "Could not reach nexus.", remedy: null },
+  error: { code: "remote_unreachable", message: "Could not reach buildbox.", remedy: null },
 };
 
 function mockStatus(data: ConnectionStatus | undefined) {
@@ -214,7 +214,7 @@ describe("StatusBar sync status", () => {
   it("opens the server dialog, not the menu, while the connection is down", () => {
     mockStatus(LOST);
     renderBar();
-    fireEvent.click(screen.getByRole("button", { name: "Connection to Nexus lost" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connection to Buildbox lost" }));
     expect(useHostsUiStore.getState()).toMatchObject({ open: true, menu: false });
   });
 
@@ -227,20 +227,20 @@ describe("StatusBar sync status", () => {
   });
 
   it("names the host with a green dot when remote and connected", () => {
-    mockStatus({ ...CONNECTED, host: NEXUS });
+    mockStatus({ ...CONNECTED, host: BUILDBOX });
     renderBar();
-    const button = screen.getByRole("button", { name: "Server: Nexus" });
-    expect(button.textContent).toContain("connected · Nexus");
+    const button = screen.getByRole("button", { name: "Server: Buildbox" });
+    expect(button.textContent).toContain("connected · Buildbox");
     expect(dot(button)?.className).toContain("bg-ok");
   });
 
   it("warns when the server is outdated, and offers its update", () => {
-    mockStatus({ ...CONNECTED, host: NEXUS, serverRelease: "0.8.10", serverOutdated: true });
+    mockStatus({ ...CONNECTED, host: BUILDBOX, serverRelease: "0.8.10", serverOutdated: true });
     renderBar();
-    const button = screen.getByRole("button", { name: "Server update available on Nexus" });
+    const button = screen.getByRole("button", { name: "Server update available on Buildbox" });
     expect(dot(button)?.className).toContain("bg-warn");
     expect(screen.getByRole("button", { name: "Update server" }).title).toBe(
-      "Update the server on Nexus",
+      "Update the server on Buildbox",
     );
   });
 
@@ -292,7 +292,7 @@ describe("StatusBar sync status", () => {
   it("names the host and shows a bad dot when never connected", () => {
     mockStatus(FAILED);
     renderBar();
-    const button = screen.getByRole("button", { name: "Not connected to Nexus" });
+    const button = screen.getByRole("button", { name: "Not connected to Buildbox" });
     expect(button.textContent).toContain("offline");
     expect(dot(button)?.className).toContain("bg-bad");
   });
@@ -300,7 +300,7 @@ describe("StatusBar sync status", () => {
   it("names the host and shows a warn dot when lost", () => {
     mockStatus(LOST);
     renderBar();
-    const button = screen.getByRole("button", { name: "Connection to Nexus lost" });
+    const button = screen.getByRole("button", { name: "Connection to Buildbox lost" });
     expect(dot(button)?.className).toContain("bg-warn");
   });
 
@@ -316,17 +316,17 @@ describe("StatusBar sync status", () => {
     mockStatus(LOST);
     useReconnectStore.setState({ lostAt: NOW - 9_000 });
     const { rerender } = renderBar();
-    const button = screen.getByRole("button", { name: "Connection to Nexus lost" });
+    const button = screen.getByRole("button", { name: "Connection to Buildbox lost" });
     expect(button.textContent).toContain("offline · 9s");
 
     act(() => vi.advanceTimersByTime(1_000));
     expect(button.textContent).toContain("offline · 10s");
 
-    mockStatus({ ...CONNECTED, host: NEXUS });
+    mockStatus({ ...CONNECTED, host: BUILDBOX });
     rerender(
       <StatusBar workstreamId="w1" workstream={makeView()} />,
     );
-    expect(screen.getByRole("button", { name: "Server: Nexus" }).textContent).toContain("connected · Nexus");
+    expect(screen.getByRole("button", { name: "Server: Buildbox" }).textContent).toContain("connected · Buildbox");
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -602,7 +602,7 @@ describe("StatusBar at compact width", () => {
     renderBar(makeView({ additions: 12, deletions: 3 }));
     expect(screen.queryByTitle("Uncommitted changes vs HEAD")).toBeNull();
     expect(screen.getByRole("meter", { name: "Context 24k / 200k" })).toBeTruthy();
-    const sync = screen.getByRole("button", { name: "Connection to Nexus lost" });
+    const sync = screen.getByRole("button", { name: "Connection to Buildbox lost" });
     expect(sync.textContent).toBe("");
     expect(dot(sync)).not.toBeNull();
     expect(screen.getByText("feat/status-bar")).toBeTruthy();
@@ -638,7 +638,7 @@ describe("StatusBar server stats", () => {
     useServerStatsShown.setState({ enabled: true });
     mockStatus(LOST);
     renderBar();
-    const button = screen.getByRole("button", { name: "Connection to Nexus lost" });
+    const button = screen.getByRole("button", { name: "Connection to Buildbox lost" });
     expect(button.textContent).toContain("offline");
     expect(screen.queryByTestId("stats-memory")).toBeNull();
     expect(b.useHostStats).toHaveBeenLastCalledWith(false);
