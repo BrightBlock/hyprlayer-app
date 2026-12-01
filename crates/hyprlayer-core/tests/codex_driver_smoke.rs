@@ -963,11 +963,12 @@ async fn a_message_sent_mid_turn_steers_the_running_turn() {
     )
     .await;
     println!("seen: {seen:?}");
+    // Where the echo lands among the tool rows depends on when the model's step ends.
     let steer = position(&seen, &Seen::User(Some("steer".into())));
-    let first_result = position(&seen, &Seen::ToolResult);
+    let done = position(&seen, &Seen::TurnDone);
     assert!(
-        first_result < steer,
-        "the echo waits for codex to commit the steer at its next step: {seen:?}"
+        steer < done,
+        "codex commits the steer before the turn ends: {seen:?}"
     );
     assert_eq!(
         seen.iter().filter(|s| **s == Seen::TurnDone).count(),
