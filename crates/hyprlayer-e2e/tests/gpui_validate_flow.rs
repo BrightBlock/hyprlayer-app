@@ -226,7 +226,9 @@ fn gpui_validate_flow() {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
+    // A tab carrying the plan, as approving one seeds its stage tab; its chip opens the plan.
     let chip = format!("plan-chip:{plan_path}");
+    shell.seed_plan_tab(&ws, &plan_path);
     shell.wait(SETTLE, |d| painted(d, &chip));
     shell.click(&chip);
 

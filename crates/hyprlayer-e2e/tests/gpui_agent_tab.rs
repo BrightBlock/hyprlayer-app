@@ -5,8 +5,8 @@
 
 use std::time::{Duration, Instant};
 
-use hyprlayer_core::models::PtyLaunchSession;
-use hyprlayer_core::{Harness, Stage};
+use hyprlayer_core::models::{LogCursor, PtyLaunchSession};
+use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_e2e::desktop::{painted, Shell};
@@ -77,12 +77,42 @@ fn tabs(dump: &Value) -> Vec<(String, Option<String>)> {
 }
 
 /// The unstarted session tab's start composer text.
-fn start_text(dump: &Value) -> Option<String> {
+/// The unstarted composer's docs as their role, a `?` marking a suggestion; paths stay out of the
+/// journey's evidence, which a sandbox path would make unstable.
+fn start_docs(dump: &Value) -> Vec<String> {
+    start_view(dump)
+        .map(|view| {
+            (view["composer"]["docs"].as_array().into_iter().flatten())
+                .map(|doc| match doc["suggested"] == true {
+                    true => format!("{}?", doc["role"].as_str().unwrap_or_default()),
+                    false => doc["role"].as_str().unwrap_or_default().to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How many attachments the unstarted composer stages.
+fn start_attachments(dump: &Value) -> usize {
+    start_view(dump).map_or(0, |view| {
+        view["composer"]["attachments"]
+            .as_array()
+            .map_or(0, Vec::len)
+    })
+}
+
+/// The shown unstarted tab's view dump.
+fn start_view(dump: &Value) -> Option<&Value> {
     dump["shell"]["tabs"]["panes"]
         .as_array()?
         .iter()
         .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
-        .find(|t| t["view"]["unstarted"] == true)?["view"]["composer"]["text"]
+        .find(|t| t["view"]["unstarted"] == true)
+        .map(|t| &t["view"])
+}
+
+fn start_text(dump: &Value) -> Option<String> {
+    start_view(dump)?["composer"]["text"]
         .as_str()
         .map(str::to_string)
 }
@@ -146,6 +176,55 @@ fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) ->
 fn open(shell: &mut Shell, ws: &str) -> bool {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
+}
+
+/// A turn that writes `path`, the signal `useMostRecentDoc` reads a suggestion from.
+fn wrote(path: &str) -> String {
+    [
+        json!({
+            "type": "assistant",
+            "message": { "role": "assistant", "content": [{
+                "type": "tool_use", "id": "toolu-doc", "name": "Write",
+                "input": { "file_path": path, "content": "# notes\n" },
+            }]},
+            "session_id": "{sid}",
+        }),
+        json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "toolu-doc", "content": "written",
+            }]},
+            "session_id": "{sid}",
+        }),
+    ]
+    .map(|line| line.to_string())
+    .join("\n")
+}
+
+/// Picks `mode` from the composer's mode tile.
+fn pick_mode(shell: &mut Shell, mode: &str) -> bool {
+    let row = format!("composer:mode:{mode}");
+    shell.click("composer:mode") && shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
+}
+
+/// The paths a session's first user message named under "Relevant documents", in order.
+fn relevant_docs(io: &Io, client: &RpcClient, session: &str) -> Vec<String> {
+    io.handle()
+        .block_on(client.list_session_turns(session.to_string(), LogCursor::Tail, 200))
+        .map(|page| page.entries)
+        .unwrap_or_default()
+        .iter()
+        .find_map(|row| match &row.event {
+            SessionEvent::UserMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+        .split("\n\nRelevant documents:\n")
+        .nth(1)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix("- ").map(str::to_string))
+        .collect()
 }
 
 #[test]
@@ -514,6 +593,113 @@ fn gpui_agent_tab() {
         "a shell tab whose key names that PTY draws no engine glyph and takes no dot",
         added && glyphs.is_empty() && dots.is_empty(),
         json!({ "glyphs": glyphs, "dots": dots }),
+    );
+
+    j.step("a tab's mode suggests the newest doc of the kind the workstream's sessions wrote");
+    let docs_ws = created(&mut j, "Doc chips", "$WS_DOCS");
+    let research_doc = sandbox
+        .root
+        .join("thoughts/shared/research/2026-01-01-auth.md")
+        .display()
+        .to_string();
+    let chip = format!("doc-chip:{research_doc}");
+    let tag = format!("doc-suggested:{research_doc}");
+    goal_stub::control(&sandbox, "script", &wrote(&research_doc));
+    let writer = start(&io, &mut j, &client, &docs_ws, "E2E_WROTE_RESEARCH");
+    j.alias(&writer, "$WRITER_SESSION");
+    goal_stub::clear(&sandbox, "script");
+    // The writing session's own tab, so its transcript is read and the write is seen.
+    let adopted = open(&mut shell, &docs_ws)
+        && shell
+            .wait(START, |d| {
+                tabs(d)
+                    .iter()
+                    .any(|(kind, key)| kind == "session" && key.as_deref() == Some(&writer))
+            })
+            .0;
+    let fresh_tab = shell.chord("tab.new").1;
+    let (general, d) = shell.wait(SETTLE, |d| start_text(d).is_some());
+    j.guard(
+        "a general tab suggests nothing, whatever the workstream wrote",
+        adopted && fresh_tab && general && !painted(&d, &chip),
+        json!({ "chip": painted(&d, &chip), "docs": start_docs(&d) }),
+    );
+    let planning = pick_mode(&mut shell, "plan");
+    let (suggested, d) = shell.wait(SETTLE, |d| painted(d, &chip));
+    j.guard(
+        "plan mode suggests the research doc, marked Suggested",
+        planning && suggested && painted(&d, &tag),
+        json!({ "tag": painted(&d, &tag), "docs": start_docs(&d) }),
+    );
+
+    j.step("a dismissed suggestion stays dismissed on that tab alone, across a relaunch");
+    let dismissed = shell.click(&format!("doc-detach:{research_doc}"));
+    let (gone, _) = shell.wait(SETTLE, |d| !painted(d, &chip));
+    // The tab state reaches disk on the io thread.
+    std::thread::sleep(Duration::from_secs(1));
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let reopened = open(&mut shell, &docs_ws);
+    // A view is built for the shown tab only, so the writer's tab is selected once to read it.
+    let writer_tab = tabs(&shell.dump())
+        .iter()
+        .position(|(kind, key)| kind == "session" && key.as_deref() == Some(&writer))
+        .map(|i| shell.chord(&format!("tab.select{}", i + 1)).1)
+        .unwrap_or_default();
+    shell.wait(START, |d| d["session"]["id"] == writer.as_str());
+    let back = shell.chord("tab.select2").1;
+    let (still_gone, d) = shell.wait(SETTLE, |d| start_text(d).is_some() && !painted(d, &chip));
+    let another = shell.chord("tab.new").1 && pick_mode(&mut shell, "plan");
+    let (offered, d2) = shell.wait(SETTLE, |d| painted(d, &chip));
+    j.guard(
+        "the tab that dismissed it never shows it again, while a new plan tab is offered it",
+        dismissed && gone && reopened && writer_tab && back && still_gone && another && offered,
+        json!({
+            "dismissed": painted(&d, &chip),
+            "offered": painted(&d2, &chip),
+            "docs": start_docs(&d2),
+        }),
+    );
+
+    j.step("the tab's docs go out ahead of the user's own attachments, and its chips then stop");
+    let picked = sandbox.root.join("thoughts/notes.txt");
+    std::fs::create_dir_all(picked.parent().expect("a parent")).expect("create the notes dir");
+    std::fs::write(&picked, "notes\n").expect("write the notes");
+    shell.pick_paths(vec![picked.clone()]);
+    let attached = shell.click("composer:attach")
+        && shell
+            .wait(SETTLE, |d| painted(d, "composer:attach:files"))
+            .0
+        && shell.click("composer:attach:files");
+    let (staged, d) = shell.wait(SETTLE, |d| start_attachments(d) == 1);
+    let order_before = start_docs(&d);
+    shell.type_text("E2E_WITH_DOCS");
+    shell.key("enter");
+    let (started, d) = shell.wait(START, |d| {
+        tabs(d).iter().any(|(kind, key)| {
+            kind == "session" && key.is_some() && key.as_deref() != Some(&writer)
+        })
+    });
+    let sent = tabs(&d)
+        .into_iter()
+        .find_map(|(kind, key)| key.filter(|k| kind == "session" && k != &writer))
+        .unwrap_or_default();
+    j.alias(&sent, "$SENT_SESSION");
+    let listed = poll(START, || {
+        Some(relevant_docs(&io, &client, &sent)).filter(|docs| !docs.is_empty())
+    })
+    .unwrap_or_default();
+    let (hidden, d) = shell.wait(SETTLE, |d| !painted(d, &chip));
+    j.guard(
+        "the suggested doc goes first, the picked file after it, and the chips leave the composer",
+        attached
+            && staged
+            && started
+            && hidden
+            && listed == [research_doc.clone(), picked.display().to_string()]
+            && order_before == ["research?"],
+        json!({ "sent": listed.len(), "docsBeforeStart": order_before, "chip": painted(&d, &chip) }),
     );
 
     j.step("a closed adopted tab stays closed after a relaunch");

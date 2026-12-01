@@ -298,6 +298,21 @@ impl Shell {
             .sum()
     }
 
+    /// An unstarted agent tab carrying `plan`, as `openPlanStageTab` seeds a stage tab with the
+    /// plan it was started for; its chip is `plan-chip:<plan>`.
+    pub fn seed_plan_tab(&mut self, workstream: &str, plan: &str) -> Option<u32> {
+        let (ws, spec) = (
+            workstream.to_string(),
+            hyprlayer_desktop::tabs::tree::TabSpec::agent("Agent").with_doc(plan, "plan"),
+        );
+        self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))
+    }
+
+    /// Answers the next "Open" dialog with `paths`, for the composer's Add files.
+    pub fn pick_paths(&mut self, paths: Vec<PathBuf>) {
+        self.cx.simulate_path_prompt_response(move |_| Some(paths));
+    }
+
     /// The test platform's clipboard text.
     pub fn clipboard_text(&mut self) -> Option<String> {
         self.cx.read_from_clipboard().and_then(|c| c.text())

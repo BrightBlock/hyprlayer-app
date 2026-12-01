@@ -133,40 +133,49 @@ fn gpui_plan() {
     let chip_id = format!("plan-chip:{plan_path}");
     let mut shell = Shell::open(&io, &sandbox);
 
-    j.step("the unstarted agent tab's composer shows the plan's chip");
+    j.step("a tab's composer shows the docs that tab carries, not the workstream's");
     let project_row = format!("projects:{project}");
     let (listed, _) = shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     let ws_row = format!("workstreams:{ws}");
     let (_, _) = shell.wait(SETTLE, |d| painted(d, &ws_row));
     shell.click(&ws_row);
-    let (chip, d) = shell.wait(SETTLE, |d| painted(d, &chip_id));
+    let (opened, d) = shell.wait(SETTLE, |d| painted(d, "composer:send"));
     j.guard(
-        "the plan attached as the workstream's plan has a composer chip",
-        listed && chip,
-        json!({ "page": d["shell"]["route"]["page"], "chip": chip }),
+        "the workstream's attached plan is no chip until a tab carries it",
+        listed && opened && !painted(&d, &chip_id),
+        json!({ "page": d["shell"]["route"]["page"], "chip": painted(&d, &chip_id) }),
+    );
+    let seeded = shell.seed_plan_tab(&ws, &plan_path).is_some();
+    let (chip, d) = shell.wait(SETTLE, |d| painted(d, &chip_id));
+    let bare = shell.chord("tab.select1").1;
+    let (unseeded, d2) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
+    j.guard(
+        "a tab seeded with a plan, as approving one seeds its stage tab, shows that plan alone",
+        seeded && chip && bare && unseeded,
+        json!({ "seeded": painted(&d, &chip_id), "other": painted(&d2, &chip_id) }),
     );
 
     j.step("the chip's ✕ detaches it from one tab, and only that tab");
-    // On a second tab, so the first keeps its chip for the steps that follow.
-    let second = shell.chord("tab.new").1;
+    // A second tab carrying the plan, so the first keeps its chip for the steps that follow.
+    let second = shell.seed_plan_tab(&ws, &plan_path).is_some();
     let (offered, _) = shell.wait(SETTLE, |d| painted(d, &chip_id));
     let detached = shell.click(&format!("doc-detach:{plan_path}"));
     let (dropped, _) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
-    let first = shell.chord("tab.select1").1;
+    let first = shell.chord("tab.select2").1;
     let (kept, _) = shell.wait(SETTLE, |d| painted(d, &chip_id));
-    let back = shell.chord("tab.select2").1;
+    let back = shell.chord("tab.select3").1;
     let (still_gone, d) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
     j.guard(
         "the chip goes from the tab that detached it and stays, while the other keeps its own",
         second && offered && detached && dropped && first && kept && back && still_gone,
         json!({ "chip": painted(&d, &chip_id) }),
     );
-    // Back to one tab, so the plan steps below read the first tab's composer.
+    // Back to the tab that kept it, so the plan steps below read its composer.
     let closed = shell.chord("tab.close").1;
     let (alone, d) = shell.wait(SETTLE, |d| painted(d, &chip_id));
     j.guard(
-        "closing the detached tab leaves the first with its chip",
+        "closing the detached tab leaves the other with its chip",
         closed && alone,
         json!({ "chip": painted(&d, &chip_id) }),
     );
