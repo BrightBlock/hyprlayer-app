@@ -83,39 +83,36 @@ pub(super) fn frontmatter_card(meta: &DocMeta, cx: &App) -> AnyElement {
                 ))
         }));
     let rows = rows(meta);
-    // `grid-cols-[auto_minmax(0,1fr)]`: the labels' column takes the widest label.
+    // `grid-cols-[auto_minmax(0,1fr)]`: each label cell also holds every label at zero height, so all are as
+    // wide as the widest, and a wrapped value moves the rows below it with their labels.
     let fields = (!rows.is_empty()).then(|| {
-        let (labels, values): (Vec<_>, Vec<_>) = rows
-            .into_iter()
-            .map(|(label, value)| {
-                (
-                    div().text_color(t.ink_dim).child(label),
-                    div().min_w_0().text_color(t.ink).child(value),
+        let labels: Vec<String> = rows.iter().map(|(label, _)| label.clone()).collect();
+        let cell = |label: String| {
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .text_color(t.ink_dim)
+                .child(label)
+                .children(
+                    labels
+                        .iter()
+                        .map(|l| div().h_0().overflow_hidden().child(l.clone())),
                 )
-            })
-            .unzip();
+        };
         div()
             .mt(zpx(12.0))
             .flex()
-            .gap(zpx(16.0))
+            .flex_col()
+            .gap(zpx(8.0))
             .typed(Type::Ui)
-            .child(
+            .children(rows.into_iter().map(|(label, value)| {
                 div()
-                    .flex_none()
                     .flex()
-                    .flex_col()
-                    .gap(zpx(8.0))
-                    .children(labels),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(8.0))
-                    .children(values),
-            )
+                    .gap(zpx(16.0))
+                    .child(cell(label))
+                    .child(div().flex_1().min_w_0().text_color(t.ink).child(value))
+            }))
     });
     let tags = (!fm.tags.is_empty()).then(|| {
         div()
