@@ -172,6 +172,8 @@ pub struct Navigation {
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     /// The shown workstream's docs, for its unstarted composer's plan chips.
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
+    /// The shown workstream's newest written docs, for a tab's suggested chip.
+    pub written: Option<crate::features::workstreams::Written>,
     /// The shown workstream's PTY agents, for its terminal tabs' dots and glyphs.
     pub pty_agents: Option<(String, PtyAgents, Subscription)>,
     /// The shown workstream's changes sidebar.
@@ -405,6 +407,7 @@ impl Navigation {
             lead_queue: None,
             lead_ask: None,
             docs: None,
+            written: None,
             pty_agents: None,
             changes: None,
             aside_width: AsideWidth::default(),

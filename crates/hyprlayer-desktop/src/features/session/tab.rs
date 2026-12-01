@@ -297,9 +297,9 @@ impl SessionTab {
         );
         let tab = self.place.tab;
         composer.update(cx, |c, _| {
-            c.set_docs(Rc::new(move |cx: &App| {
+            c.set_docs(Rc::new(move |stage: Stage, cx: &App| {
                 (nav.upgrade())
-                    .map(|n| n.read(cx).tab_doc_chips(&ws, tab, cx))
+                    .map(|n| n.read(cx).tab_docs(&ws, tab, stage))
                     .unwrap_or_default()
             }))
         });

@@ -6,6 +6,8 @@ mod attach_pr;
 pub use attach_pr::attach_pr_dialog;
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 
 use gpui::Focusable as _;
@@ -24,10 +26,31 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
+
 use crate::features::plan;
-use crate::features::session::composer::DocChip;
+use crate::features::session::composer::{suggested_doc_kind, DocChip};
+use crate::features::session::{live, tools};
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::WsTabs;
+
+/// The newest doc of each kind the workstream's open sessions wrote, by the transcript stamp it
+/// was read from (`useWrittenDocs`' store, which the client keeps per workstream).
+pub struct Written {
+    workstream: String,
+    stamp: u64,
+    newest: BTreeMap<&'static str, String>,
+}
+
+impl Written {
+    fn is(&self, workstream: &str, stamp: u64) -> bool {
+        self.workstream == workstream && self.stamp == stamp
+    }
+
+    fn newest(&self, workstream: &str, kind: &str) -> Option<&String> {
+        (self.workstream == workstream).then(|| self.newest.get(kind))?
+    }
+}
 
 const STAGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -427,8 +450,10 @@ impl Navigation {
         }
     }
 
-    /// A tab's chips: the workstream's plans, less the ones detached from it; titled by its tab.
-    pub fn tab_doc_chips(&self, id: &str, tab: u32, cx: &gpui::App) -> Vec<DocChip> {
+    /// A tab's chips: its own attached docs, then the mode's suggestion unless this tab already
+    /// carries or dismissed it (`WorkstreamDocChips` over `shell.docs`). The suggestion comes from
+    /// the memo `render_workstream` refreshes just before the tabs render.
+    pub fn tab_docs(&self, id: &str, tab: u32, stage: Stage) -> Vec<DocChip> {
         let Some(tabs) = self.state.tabs.get(id) else {
             return Vec::new();
         };
@@ -443,19 +468,72 @@ impl Navigation {
                     |t| t.spec.title.clone(),
                 )
         };
-        (self.docs.as_ref())
-            .filter(|(ws, _, _)| ws == id)
-            .and_then(|(_, docs, _)| docs.read(cx).last().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(plan::is_plan)
-            .filter(|d| !spec.dismissed_docs.contains(&d.doc_path))
+        let suggestion = suggested_doc_kind(stage)
+            .and_then(|kind| self.written.as_ref()?.newest(id, kind))
+            .filter(|path| {
+                !spec.docs.iter().any(|d| &d.path == *path)
+                    && !spec.dismissed_docs.iter().any(|p| p == *path)
+            });
+        (spec.docs.iter())
             .map(|d| DocChip {
-                title: title(&d.doc_path),
-                path: d.doc_path,
-                role: d.role,
+                title: title(&d.path),
+                path: d.path.clone(),
+                role: d.role.clone(),
+                suggested: false,
             })
+            .chain(suggestion.map(|path| DocChip {
+                title: title(path),
+                path: path.clone(),
+                role: suggested_doc_kind(stage).unwrap_or("other").to_string(),
+                suggested: true,
+            }))
             .collect()
+    }
+
+    /// `useMostRecentDoc`'s scan, kept off the render path: the newest doc of each kind written by
+    /// a session of this workstream that the client has open, rescanned only when a transcript
+    /// grows. Called where `follow_docs` is, so the shown workstream's is always current.
+    pub fn follow_written(&mut self, id: &str, cx: &gpui::App) {
+        let models = live::all(cx);
+        let mine = || {
+            (models.iter())
+                .filter_map(|m| m.read(cx).entry())
+                .filter(|e| e.workstream_id == id)
+        };
+        // Order-insensitive, since `live::all` is a map's values, whose order is its own.
+        let stamp = mine().fold(0u64, |stamp, e| {
+            let mut hasher = DefaultHasher::new();
+            (e.id.as_str(), e.view.items.len()).hash(&mut hasher);
+            stamp.wrapping_add(hasher.finish())
+        });
+        if self.written.as_ref().is_some_and(|w| w.is(id, stamp)) {
+            return;
+        }
+        let rows = self.sessions.read(cx).last();
+        let started = |session: &str| {
+            (rows.iter().flat_map(|r| r.iter()))
+                .find(|r| r.session.id == session)
+                .map_or(0., |r| r.session.started_at)
+        };
+        let mut open: Vec<(f64, &str, &[TranscriptItem])> = mine()
+            .map(|e| (started(&e.id), e.id.as_str(), e.view.items.as_slice()))
+            .collect();
+        open.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        let newest = (open.iter())
+            .flat_map(|(_, _, items)| items.iter())
+            .filter_map(|item| match &item.kind {
+                ItemKind::Tool { name, input, .. } => tools::written_doc(name, input),
+                _ => None,
+            })
+            .fold(BTreeMap::new(), |mut found, (path, kind)| {
+                found.insert(kind, path);
+                found
+            });
+        self.written = Some(Written {
+            workstream: id.to_string(),
+            stamp,
+            newest,
+        });
     }
 
     pub fn render_workstream(
@@ -469,6 +547,7 @@ impl Navigation {
         }
         self.tabs(id);
         self.follow_docs(id, cx);
+        self.follow_written(id, cx);
         self.follow_pty_agents(id, cx);
         // The review and the panes replace each other, dropping whichever held focus; the page's
         // chords need it back.

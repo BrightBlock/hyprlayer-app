@@ -204,10 +204,22 @@ pub struct DocChip {
     pub path: String,
     pub title: String,
     pub role: String,
+    /// Derived from what the workstream's sessions wrote, not attached by hand.
+    pub suggested: bool,
 }
 
-/// The tab's docs, read at render; an unstarted composer shows them.
-pub type DocSource = Rc<dyn Fn(&App) -> Vec<DocChip>>;
+/// The tab's docs, read at render; an unstarted composer shows them. The stage it is handed is the
+/// composer's live mode, which gates the suggestion (`suggestedDocKind`).
+pub type DocSource = Rc<dyn Fn(Stage, &App) -> Vec<DocChip>>;
+
+/// `suggestedDocKind`: the doc kind a mode suggests the last of, or `None` for no suggestion.
+pub fn suggested_doc_kind(stage: Stage) -> Option<&'static str> {
+    match stage {
+        Stage::Plan => Some("research"),
+        Stage::Implement | Stage::Validate => Some("plan"),
+        _ => None,
+    }
+}
 
 impl EventEmitter<ComposerEvent> for Composer {}
 
@@ -441,7 +453,7 @@ impl Composer {
     /// `WorkstreamDocChips`' docs, less any the composer already stages (`suggestDocToShell`).
     fn chips(&self, cx: &App) -> Vec<DocChip> {
         match (&self.session, &self.docs) {
-            (None, Some(source)) => source(cx)
+            (None, Some(source)) => source(self.stage, cx)
                 .into_iter()
                 .filter(|c| !self.attachments.iter().any(|a| a.path == c.path))
                 .collect(),
@@ -1016,9 +1028,11 @@ impl Composer {
         self.starting = true;
         let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
-        // The chips are the workstream's plans, not the tab's docs, so they stay out until a
-        // per-tab doc source exists.
-        let docs = self.attachments.iter().map(|a| a.path.clone()).collect();
+        // The tab's chips go ahead of the user's own attachments, as `handleStart` orders them.
+        let docs = (self.chips(cx).iter().map(|c| &c.path))
+            .chain(self.attachments.iter().map(|a| &a.path))
+            .cloned()
+            .collect();
         let reply = (self.io).spawn(start(
             client,
             workstream,
@@ -1391,9 +1405,15 @@ impl Composer {
                 .as_ref()
                 .and_then(|s| notice(s, terminal, self.dismissed))
         });
+        let docs = self.chips(cx);
         json!({
             "text": self.text(cx),
             "attachments": self.attachments,
+            "docs": (!docs.is_empty()).then(|| docs.iter().map(|c| json!({
+                "path": c.path,
+                "role": c.role,
+                "suggested": c.suggested,
+            })).collect::<Vec<_>>()),
             "menu": menu.map(|(trigger, rows)| json!({
                 "kind": format!("{:?}", trigger.kind),
                 "query": trigger.query,
@@ -2035,7 +2055,12 @@ fn role_icon(role: &str) -> Key {
 
 /// `WorkstreamDocChips`' chip. Tests click a plan's by `plan-chip:<path>`.
 fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoElement {
-    let DocChip { path, title, role } = chip;
+    let DocChip {
+        path,
+        title,
+        role,
+        suggested,
+    } = chip;
     let id = match role.as_str() {
         "plan" => format!("plan-chip:{path}"),
         _ => format!("doc-chip:{path}"),
@@ -2043,6 +2068,10 @@ fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoE
     let (ink, ink_dim) = (t.ink, t.ink_dim);
     let open = path.clone();
     let detach_id = format!("doc-detach:{path}");
+    let tip = match suggested {
+        true => "Dismiss suggestion",
+        false => "Detach from this tab",
+    };
     let detach = tracked(
         detach_id.clone(),
         div()
@@ -2055,13 +2084,29 @@ fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoE
             .justify_center()
             .rounded(zpx(4.))
             .hover(move |s| s.bg(t.edge).text_color(ink))
-            .tooltip(|window, cx| Tooltip::new("Detach from this tab").build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
                 cx.emit(ComposerEvent::DetachDoc(path.clone()))
             }))
             .child(icon(Key::Close, Size::Xs)),
     );
+    let tag = suggested.then(|| {
+        let tag_id = format!("doc-suggested:{open}");
+        tracked(
+            tag_id.clone(),
+            div()
+                .id(SharedString::from(tag_id))
+                .relative()
+                .flex_none()
+                .px(zpx(4.))
+                .py(zpx(2.))
+                .rounded(zpx(4.))
+                .typed(Type::UiSm)
+                .text_color(t.ink_dim.opacity(0.6))
+                .child("Suggested"),
+        )
+    });
     tracked(
         id.clone(),
         div()
@@ -2077,7 +2122,11 @@ fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoE
             .max_w(zpx(224.))
             .rounded(zpx(6.))
             .border_1()
-            .border_color(t.edge)
+            .when(suggested, |el| el.border_dashed())
+            .border_color(match suggested {
+                true => t.edge.opacity(0.7),
+                false => t.edge,
+            })
             .bg(t.panel_2)
             .cursor_pointer()
             .typed(Type::Ui)
@@ -2091,6 +2140,7 @@ fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoE
                     .child(icon(role_icon(&role), Size::Xs)),
             )
             .child(div().min_w_0().truncate().child(title))
+            .children(tag)
             .child(detach),
     )
 }

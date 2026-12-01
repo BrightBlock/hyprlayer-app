@@ -479,13 +479,9 @@ impl PlanView {
         kinds::request(&self.place, Change::Open(spec), cx);
     }
 
+    /// `openPlanStageTab`: the implement tab carries the plan it was approved from.
     fn open_session(&self, session: String, cx: &mut App) {
-        let spec = TabSpec {
-            kind: SESSION.into(),
-            key: Some(session),
-            title: "Implement".into(),
-            ..Default::default()
-        };
+        let spec = TabSpec::keyed(SESSION, session, "Implement").with_doc(&self.path, "plan");
         self.open_tab(spec, cx);
     }
 
