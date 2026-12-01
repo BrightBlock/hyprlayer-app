@@ -226,6 +226,8 @@ fn gpui_validate_flow() {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
+    // The plan chips sit in an unstarted composer, and the implement session's tab has started.
+    shell.chord("tab.new");
     let chip = format!("plan-chip:{plan_path}");
     shell.wait(SETTLE, |d| painted(d, &chip));
     shell.click(&chip);
