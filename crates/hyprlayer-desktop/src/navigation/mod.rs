@@ -30,6 +30,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::{Hosts, HostsEvent};
+use crate::features::lead::phase::{DockEvent, DockPhase};
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
 use crate::features::settings::store::Settings;
@@ -126,6 +127,7 @@ pub struct Navigation {
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    pub lead: crate::features::lead::LeadDock,
     pub scripts: Entity<Scripts>,
     /// The shown workstream's docs, for its header's plan chips.
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
@@ -253,12 +255,14 @@ impl Navigation {
                     rebind(&s.keybindings.overrides, cx);
                 }
             }),
-            cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
-                if matches!(notice, Notice::Connected) {
+            cx.subscribe(&connection, |this, _, notice: &Notice, cx| match notice {
+                Notice::Connected => {
                     this.lost_at = None;
                     this._tick = None;
                     cx.notify();
                 }
+                Notice::Runtime(event) => this.follow_lead_note(event, cx),
+                Notice::Lost | Notice::EventsMissed => {}
             }),
         ];
         Self {
@@ -274,6 +278,7 @@ impl Navigation {
             seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
+            lead: Default::default(),
             scripts,
             docs: None,
             route: Route::Home,
@@ -445,6 +450,7 @@ impl Navigation {
 
     /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.
     fn follow_project(&mut self, cx: &mut Context<Self>) {
+        self.lead.stop_host();
         let Some(path) = self.route.project_path().map(str::to_string) else {
             self.lead_queue = None;
             return;
@@ -581,6 +587,11 @@ impl Navigation {
         self.save();
         cx.notify();
         Some(tab)
+    }
+
+    /// A tab's view if one was built, without building it.
+    pub fn built_view(&self, workstream: &str, tab: u32) -> Option<AnyView> {
+        self.views.get(&(workstream.to_string(), tab)).cloned()
     }
 
     /// The shown workstream's focused tab's view, once it has rendered.
@@ -907,6 +918,11 @@ impl Navigation {
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        let on_board = matches!(self.route, Route::Project { item: None, .. });
+        let lead_open = matches!(self.lead.phase, DockPhase::Open | DockPhase::Growing);
+        if self.overlay.is_none() && on_board && lead_open {
+            return self.lead_go(DockEvent::Minimize, window, cx);
+        }
         self.close_overlay(window, cx);
     }
 

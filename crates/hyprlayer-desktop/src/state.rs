@@ -33,6 +33,7 @@ pub struct HostState {
     pub pins_collapsed: bool,
     pub board_view: BoardView,
     pub lead_panel_hidden: bool,
+    pub lead: crate::features::lead::state::Dock,
     pub tabs: BTreeMap<String, WsTabs>,
     pub scripts: crate::features::scripts::state::Dock,
 }
