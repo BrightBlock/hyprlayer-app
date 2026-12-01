@@ -177,6 +177,8 @@ fn remote_gpui_hosts() {
     j.step("adding a host asks to trust its key; declining stops there");
     shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
     shell.chord("nav.settings");
+    shell.wait(SETTLE, |d| painted(d, "settings-nav:servers"));
+    shell.click("settings-nav:servers");
     shell.fill("servers-add-destination", "e2e-pw");
     shell.fill("servers-add-label", "Password host");
     shell.click("servers-add");

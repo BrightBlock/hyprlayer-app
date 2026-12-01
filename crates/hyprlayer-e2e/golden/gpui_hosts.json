@@ -5,7 +5,7 @@
       "step": "open the Servers page",
       "guards": [
         {
-          "guard": "nav.settings opens the page with this machine as the connected default",
+          "guard": "nav.settings and its Servers section show this machine as the connected default",
           "ok": true,
           "evidence": {
             "rows": [

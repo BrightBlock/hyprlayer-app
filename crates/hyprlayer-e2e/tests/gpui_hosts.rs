@@ -57,9 +57,11 @@ fn gpui_hosts() {
     j.step("open the Servers page");
     let (up, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
     let (_, handled) = shell.chord("nav.settings");
+    shell.wait(SETTLE, |d| painted(d, "settings-nav:servers"));
+    shell.click("settings-nav:servers");
     let (shown, d) = shell.wait(SETTLE, |d| painted(d, "servers-page"));
     j.guard(
-        "nav.settings opens the page with this machine as the connected default",
+        "nav.settings and its Servers section show this machine as the connected default",
         up && handled
             && shown
             && page(&d) == "settings"
