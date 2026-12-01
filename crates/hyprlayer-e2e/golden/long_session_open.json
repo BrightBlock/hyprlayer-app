@@ -105,18 +105,21 @@
             "logged": [
               {
                 "allow": false,
+                "by": null,
                 "kind": "permissionResolved",
                 "requestId": "req-gone",
                 "withdrawn": true
               },
               {
                 "allow": true,
+                "by": null,
                 "kind": "permissionResolved",
                 "requestId": "req-gone",
                 "withdrawn": false
               },
               {
                 "allow": true,
+                "by": null,
                 "kind": "permissionResolved",
                 "requestId": "req-ask",
                 "withdrawn": false

@@ -323,11 +323,11 @@ async fn opencode_resume() {
         "each ask has one closing row, with how it closed",
         closed
             == [
-                json!({ "kind": "permissionResolved", "requestId": "denied", "allow": false, "withdrawn": false }),
-                json!({ "kind": "permissionResolved", "requestId": "subagent", "allow": true, "withdrawn": false }),
-                json!({ "kind": "questionAnswered", "requestId": "question" }),
-                json!({ "kind": "permissionResolved", "requestId": "permission", "allow": true, "withdrawn": false }),
-                json!({ "kind": "permissionResolved", "requestId": "cancelled", "allow": false, "withdrawn": false }),
+                json!({ "kind": "permissionResolved", "requestId": "denied", "allow": false, "withdrawn": false, "by": null }),
+                json!({ "kind": "permissionResolved", "requestId": "subagent", "allow": true, "withdrawn": false, "by": null }),
+                json!({ "kind": "questionAnswered", "requestId": "question", "by": null }),
+                json!({ "kind": "permissionResolved", "requestId": "permission", "allow": true, "withdrawn": false, "by": null }),
+                json!({ "kind": "permissionResolved", "requestId": "cancelled", "allow": false, "withdrawn": false, "by": null }),
             ],
         json!({ "closed": closed }),
     );
