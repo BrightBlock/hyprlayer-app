@@ -34,7 +34,7 @@ impl System {
             .body(BODY)
             .action("Open Settings…", |_, cx| {
                 let url = PANE.to_string();
-                if let Err(e) = effects::try_run(Effect::OpenUrl { url }, cx) {
+                if let Err(e) = effects::try_run(Effect::OpenUrl { url, browser: None }, cx) {
                     log::error!("open System Settings failed: {e}");
                 }
             })

@@ -75,20 +75,21 @@ impl Launch {
     }
 }
 
-/// Where the Open in menu's apps come from (`detect_editors`).
+/// Where a list of apps comes from: the Open in menu's (`detect_editors`) or the Browser card's
+/// (`detect_browsers`).
 #[derive(Clone, Debug)]
 pub enum Editors {
-    /// This machine's, read off the foreground; none for a remote server's paths.
+    /// This machine's, read off the foreground; no editors for a remote server's paths.
     Detect,
     Fixed(Vec<EditorTarget>),
 }
 
 impl Editors {
-    /// A drive build takes `HYPRLAYER_EDITORS=<json file>` instead, so a parity run shows one list
-    /// on both clients.
-    pub fn for_launch() -> Self {
+    /// A drive build takes `<var>=<json file>` (`HYPRLAYER_EDITORS`, `HYPRLAYER_BROWSERS`)
+    /// instead, so a parity run shows one list on both clients.
+    pub fn for_launch(var: &str) -> Self {
         let file = cfg!(any(debug_assertions, feature = "drive-bridge"))
-            .then(|| std::env::var_os("HYPRLAYER_EDITORS"))
+            .then(|| std::env::var_os(var))
             .flatten();
         let Some(file) = file else {
             return Self::Detect;
@@ -98,10 +99,7 @@ impl Editors {
             .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
             .map(Self::Fixed)
             .unwrap_or_else(|e| {
-                log::warn!(
-                    "HYPRLAYER_EDITORS {}: {e}; detecting instead",
-                    file.display()
-                );
+                log::warn!("{var} {}: {e}; detecting instead", file.display());
                 Self::Detect
             })
     }
@@ -155,6 +153,9 @@ pub struct Config {
     pub loopback_ports: Vec<u16>,
     /// `main` sets it, so a test never probes the machine's apps.
     pub editors: Editors,
+    pub browsers: Editors,
+    /// This machine's home, where Claude's `settings.json` opens from; `main` sets it.
+    pub home: Option<PathBuf>,
     /// `main` sets it, so a test never reads the machine's privacy database.
     pub disk_access: DiskAccess,
 }
@@ -179,6 +180,8 @@ impl Config {
             omarchy: None,
             loopback_ports: hyprlayer_client::account::LOOPBACK_PORTS.to_vec(),
             editors: Editors::Fixed(Vec::new()),
+            browsers: Editors::Fixed(Vec::new()),
+            home: None,
             disk_access: DiskAccess::Fixed(FullDiskAccess::Unknown),
             identifier,
             paths,

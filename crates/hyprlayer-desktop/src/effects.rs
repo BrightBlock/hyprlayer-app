@@ -26,6 +26,9 @@ pub enum Effect {
     },
     OpenUrl {
         url: String,
+        /// The Browser card's app (`openExternalUrl`); `None` is the system default.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        browser: Option<String>,
     },
     /// Tauri's `play_sound`.
     Sound,
@@ -122,6 +125,33 @@ pub fn run(effect: Effect, cx: &mut App) {
     }
 }
 
+/// The Browser card's choice, an `EditorTarget`'s `open_with`, for `open_link`.
+#[derive(Default)]
+pub struct LinkBrowser(pub Option<String>);
+
+impl Global for LinkBrowser {}
+
+/// `openExternalUrl`: in the chosen browser, falling back to the system default.
+pub fn open_link(url: String, cx: &mut App) {
+    let browser = cx.try_global::<LinkBrowser>().and_then(|b| b.0.clone());
+    if let Some(browser) = browser {
+        let tried = try_run(
+            Effect::OpenUrl {
+                url: url.clone(),
+                browser: Some(browser.clone()),
+            },
+            cx,
+        );
+        match tried {
+            Ok(()) => return,
+            Err(e) => {
+                log::warn!("opening a link in {browser} failed, using the system default: {e}")
+            }
+        }
+    }
+    run(Effect::OpenUrl { url, browser: None }, cx);
+}
+
 /// `run`, answering whether the effect started.
 pub fn try_run(effect: Effect, cx: &mut App) -> Result<(), String> {
     match cx.default_global::<Effects>() {
@@ -189,7 +219,11 @@ fn perform(effect: Effect, identifier: &str, cx: &mut App) -> Result<(), String>
             return spawn(&what, open_with(&path, &app));
         }
         Effect::Reveal { path } => cx.reveal_path(&path),
-        Effect::OpenUrl { url } => cx.open_url(&url),
+        Effect::OpenUrl { url, browser: None } => cx.open_url(&url),
+        Effect::OpenUrl {
+            url,
+            browser: Some(browser),
+        } => return in_browser(&url, &browser),
         Effect::Sound => return sound(),
         Effect::Notify { title, body } => post(identifier.to_string(), title, body, cx).detach(),
         Effect::Quit => cx.quit(),
@@ -216,6 +250,25 @@ fn open_with(path: &Path, app: &str) -> Command {
     };
     command.arg(path);
     command
+}
+
+/// `open -a` starts even for a missing app and then fails, so macOS falls back from its exit.
+fn in_browser(url: &str, browser: &str) -> Result<(), String> {
+    let what = format!("opening {url} in {browser}");
+    let mut child = open_with(Path::new(url), browser)
+        .spawn()
+        .map_err(|e| format!("{what} failed: {e}"))?;
+    let url = url.to_string();
+    drop(std::thread::spawn(move || match child.wait() {
+        Ok(status) if status.success() => {}
+        failed => {
+            log::warn!("{what} failed ({failed:?}), using the system default");
+            if cfg!(target_os = "macos") {
+                let _ = Command::new("/usr/bin/open").arg(&url).status();
+            }
+        }
+    }));
+    Ok(())
 }
 
 fn sound() -> Result<(), String> {

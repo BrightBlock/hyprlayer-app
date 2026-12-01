@@ -32,7 +32,9 @@ fn main() {
             std::process::exit(1);
         });
     config.omarchy = hyprlayer_desktop::omarchy::current_dir();
-    config.editors = Editors::for_launch();
+    config.editors = Editors::for_launch("HYPRLAYER_EDITORS");
+    config.browsers = Editors::for_launch("HYPRLAYER_BROWSERS");
+    config.home = dirs::home_dir();
     config.disk_access = DiskAccess::for_launch();
     log::info!(
         "hyprlayer-native starting: pid {}, {}, {} build, {}/{}, protocol {}, server: {}, data {}, logs {}",

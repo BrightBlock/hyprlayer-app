@@ -277,7 +277,7 @@ impl AccountButton {
         // The browser opens here, on the foreground, through the effects seam.
         let task = cx.spawn(async move |this, cx| {
             if let Ok(url) = url_rx.await {
-                cx.update(|cx| effects::run(Effect::OpenUrl { url }, cx));
+                cx.update(|cx| effects::run(Effect::OpenUrl { url, browser: None }, cx));
             }
             let outcome = leg.await;
             let _ = this.update(cx, |this, cx| {

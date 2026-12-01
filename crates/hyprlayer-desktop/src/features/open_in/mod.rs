@@ -205,10 +205,8 @@ impl OpenIn {
                     };
                     let _ = this.update(cx, |this, cx| {
                         this.apps = found.into_iter().map(Opener::new).collect();
-                        // With no project it shows nothing, and an idle window draws no frame.
-                        if this.dir(cx).is_some() {
-                            cx.notify();
-                        }
+                        // Settings' pickers observe it too.
+                        cx.notify();
                     });
                 });
                 (Vec::new(), Some(task))
@@ -237,6 +235,15 @@ impl OpenIn {
                 .and_then(|id| nav.workstream(id, cx))
                 .map_or(project.path, |w| w.item.worktree_path),
         )
+    }
+
+    /// The detected apps that name what opens a path, in detected order, for Settings' pickers.
+    pub fn openers(&self) -> Vec<EditorTarget> {
+        self.apps
+            .iter()
+            .filter(|a| a.target.open_with.is_some())
+            .map(|a| a.target.clone())
+            .collect()
     }
 
     /// The first editor, else the first app that isn't the file manager.

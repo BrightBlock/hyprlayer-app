@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 
 use crate::appearance::{self, Appearance};
 use crate::connection::{Connection, Notice, Status};
+use crate::effects;
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::account::AccountButton;
@@ -198,6 +199,7 @@ impl Navigation {
         let hosts = crate::features::hosts::new(&connection, &io, cx);
         let state = store.get();
         let appearance = store.appearance();
+        cx.set_global(effects::LinkBrowser(store.browser()));
         let settings_store = {
             let (connection, io) = (connection.clone(), io.clone());
             cx.new(|cx| Settings::new(connection, io, cx))
@@ -372,6 +374,17 @@ impl Navigation {
         self.appearance = next;
         self.store.save_appearance(&self.appearance);
         cx.emit(AppearanceChanged);
+        cx.notify();
+    }
+
+    pub fn browser(&self) -> Option<String> {
+        self.store.browser()
+    }
+
+    /// `useBrowser.setBrowser`: saved, and links open there from now on.
+    pub fn set_browser(&mut self, browser: Option<String>, cx: &mut Context<Self>) {
+        cx.set_global(effects::LinkBrowser(browser.clone()));
+        self.store.save_browser(browser);
         cx.notify();
     }
 
