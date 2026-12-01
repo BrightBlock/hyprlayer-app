@@ -207,19 +207,19 @@ fn gpui_open_in() {
         json!({ "items": oi(&d)["items"], "header": painted(&d, "open-in:header") }),
     );
     let (trigger, panel) = (shell.bounds_of(TRIGGER), shell.bounds_of(PANEL));
+    // The width follows the platform's text metrics, so only its range is pinned.
     let placed = trigger.zip(panel).map(|(t, p)| {
         let (t, p) = (outer(t), outer(p));
         json!({
             "right": f32::from(p.right() - t.right()),
             "below": f32::from(p.top() - t.bottom()),
-            "width": f32::from(p.size.width),
+            "widthInRange": (240.0..=320.0).contains(&f32::from(p.size.width)),
         })
     });
     j.guard(
         "the menu hangs end-aligned 4 under the trigger, 240 to 320 wide",
         placed.as_ref().is_some_and(|p| {
-            let n = |k: &str| p[k].as_f64().unwrap_or(f64::NAN);
-            n("right") == 0.0 && n("below") == 4.0 && (240.0..=320.0).contains(&n("width"))
+            p["right"] == json!(0.0) && p["below"] == json!(4.0) && p["widthInRange"] == json!(true)
         }),
         json!({ "placed": placed }),
     );

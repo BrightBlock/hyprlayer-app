@@ -94,7 +94,7 @@
             "placed": {
               "right": 0.0,
               "below": 4.0,
-              "width": 320.0
+              "widthInRange": true
             }
           }
         }
