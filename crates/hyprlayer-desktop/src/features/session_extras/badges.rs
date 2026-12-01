@@ -56,7 +56,10 @@ fn stage(stage: Stage) -> &'static str {
         Stage::Plan => "Plan",
         Stage::Implement => "Implement",
         Stage::Validate => "Validate",
-        _ => "General",
+        Stage::Commit => "Commit",
+        Stage::Ship => "Ship",
+        Stage::Revise => "Revise",
+        Stage::General => "General",
     }
 }
 

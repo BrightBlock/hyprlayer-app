@@ -138,7 +138,10 @@ fn stage_label(stage: Stage) -> &'static str {
         Stage::Plan => "Plan",
         Stage::Implement => "Implement",
         Stage::Validate => "Validate",
-        _ => "General",
+        Stage::Commit => "Commit",
+        Stage::Ship => "Ship",
+        Stage::Revise => "Revise",
+        Stage::General => "General",
     }
 }
 
@@ -266,11 +269,14 @@ impl AgentSessions {
     }
 
     fn set_open(&mut self, open: bool, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        // `follow` and `close` shut it without a window, so the filter clears on the next open too.
+        let opening = open && !self.open;
         self.open = open;
         self.view = view;
-        if !open {
+        if !open || opening {
             self.clear_filter(window, cx);
-        } else if let Some(filter) = &self.filter {
+        }
+        if let (true, Some(filter)) = (open, &self.filter) {
             filter.read(cx).focus_handle(cx).focus(window, cx);
         }
         if open {
@@ -912,7 +918,7 @@ impl AgentSessions {
         });
         div()
             .id("sessions-list")
-            .max_h(window.viewport_size().height - px(CHROME))
+            .max_h(window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size()))
             .overflow_y_scroll()
             .children(items.collect::<Vec<_>>())
             .into_any_element()
@@ -978,7 +984,7 @@ impl AgentSessions {
         });
         div()
             .id("archived-list")
-            .max_h(window.viewport_size().height - px(CHROME))
+            .max_h(window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size()))
             .overflow_y_scroll()
             .children(items.collect::<Vec<_>>())
             .into_any_element()

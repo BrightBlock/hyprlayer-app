@@ -150,6 +150,8 @@ struct Snapshot {
     permission: Option<String>,
     choices: Vec<&'static str>,
     interactive: bool,
+    /// `controls.interactive`: the bar can drive it and it isn't asking anything.
+    drivable: bool,
     planning: bool,
     toggle: String,
     model: Option<String>,
@@ -175,6 +177,14 @@ fn snapshot(f: &Focused) -> Snapshot {
         _ => "default".to_string(),
     };
     let reports = harness(&f.engine).is_some() && status.is_some_and(|s| s.model.is_some());
+    // A blocked agent is asking its user something, which a keystroke from the bar would answer.
+    let drivable = controllable
+        && f.agent.as_ref().is_some_and(|a| {
+            !matches!(
+                a.state,
+                PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
+            )
+        });
     Snapshot {
         permission: match (driven, toggles) {
             (true, _) => reported,
@@ -186,15 +196,8 @@ fn snapshot(f: &Focused) -> Snapshot {
         } else {
             MODES.iter().map(|m| m.0).collect()
         },
-        // A blocked agent is asking its user something, which a keystroke from the bar would answer.
-        interactive: toggles
-            || (controllable
-                && f.agent.as_ref().is_some_and(|a| {
-                    !matches!(
-                        a.state,
-                        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
-                    )
-                })),
+        interactive: toggles || drivable,
+        drivable,
         planning: status.is_some_and(|s| s.planning),
         toggle,
         model: status.and_then(|s| s.model.clone()).filter(|_| reports),
@@ -345,17 +348,22 @@ impl PtyControls {
         let io = extras(cx).map(|e| e.io.clone());
         let Some(io) = io else { return };
         let (engine, session) = (launch.engine.clone(), launch.session.clone());
+        // `resolveResume`: with no answer from disk, resume when the agent had started.
+        let started = f
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.state != PtyAgentState::Starting);
         let resume = io.spawn(async move {
             match session.filter(|_| checks_disk(&engine)) {
                 Some(sid) => client
                     .agent_session_exists(ws, engine, sid)
                     .await
-                    .unwrap_or(false),
-                None => false,
+                    .unwrap_or(started),
+                None => started,
             }
         });
         cx.spawn(async move |_, cx| {
-            let resume = resume.await.unwrap_or(false);
+            let resume = resume.await.unwrap_or(started);
             view.update(cx, |v, cx| {
                 v.relaunch(
                     PtyLaunchSession {
@@ -698,6 +706,9 @@ pub fn controls(nav: &Navigation, cx: &mut App) -> Option<AnyElement> {
                     .text_color(t.ink_4)
                     .child(icon(Key::ChevronDown, Size::Xs)),
             );
+        if !s.drivable {
+            return trigger.opacity(0.5).into_any_element();
+        }
         let pick = picker(&f)(|this, f, key, cx| this.pick_model(f, key, cx));
         menu(
             Menu::Model,
@@ -735,6 +746,9 @@ pub fn controls(nav: &Navigation, cx: &mut App) -> Option<AnyElement> {
             .iter()
             .map(|(k, l)| (k.to_string(), l.to_string(), false))
             .collect();
+        if !s.drivable {
+            return trigger.opacity(0.5).into_any_element();
+        }
         let pick = picker(&f)(|this, f, key, cx| this.pick_effort(f, key, cx));
         menu(
             Menu::Effort,
