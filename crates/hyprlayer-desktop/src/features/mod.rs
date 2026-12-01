@@ -15,12 +15,14 @@ pub mod projects;
 pub mod prompts;
 pub mod quick_settings;
 pub mod review;
+pub mod scripts;
 pub mod search;
 pub mod session;
 pub mod settings;
 pub mod statusbar;
 pub mod system;
 pub mod terminal;
+pub mod web;
 pub mod workshop;
 pub mod workstreams;
 

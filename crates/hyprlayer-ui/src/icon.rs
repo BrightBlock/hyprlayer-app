@@ -106,6 +106,7 @@ pub enum Key {
     Worktree,
     Sessions,
     SplitDown,
+    PanelBottom,
     Download,
     Export,
     Import,
@@ -185,6 +186,7 @@ const REPEAT: &[u8] = include_bytes!("../assets/icons/repeat.svg");
 const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
 const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const PANEL_BOTTOM: &[u8] = include_bytes!("../assets/icons/panel-bottom.svg");
 const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
 const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
 const PUZZLE: &[u8] = include_bytes!("../assets/icons/puzzle.svg");
@@ -288,6 +290,7 @@ impl Key {
             Self::Worktree => return Source::Data(GIT_FORK),
             Self::Sessions => return Source::Data(MESSAGES_SQUARE),
             Self::SplitDown => return Source::Data(ROWS_2),
+            Self::PanelBottom => return Source::Data(PANEL_BOTTOM),
             Self::Download => return Source::Data(DOWNLOAD),
             Self::Export => return Source::Data(SHARE),
             Self::Import => return Source::Data(IMPORT),
