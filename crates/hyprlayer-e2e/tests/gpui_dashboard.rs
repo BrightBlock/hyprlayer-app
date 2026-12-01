@@ -1,4 +1,4 @@
-//! The GPUI Home page against the real server: Get set up before onboarding, the greeting, the
+//! The GPUI Home page against the real server: Get set up while thoughts are unset, the greeting, the
 //! status line, the stat pills from linked docs, the knowledge graph's layout, hover, drag, pan,
 //! zoom and doc click, Latest activity with a merged PR's archive, its View all and row clicks, an
 //! agent waiting on a permission going live and ending in review, and an idle Home drawing no
@@ -103,6 +103,23 @@ fn recent_ids(dump: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The CLI config with its thoughts repo blanked, which the bootstrap reads as not configured.
+fn without_thoughts_repo(config: &str) -> String {
+    fn blank(v: &mut Value) {
+        match v {
+            Value::Object(map) => map.iter_mut().for_each(|(k, v)| match k.as_str() {
+                "thoughtsRepo" => *v = json!(""),
+                _ => blank(v),
+            }),
+            Value::Array(items) => items.iter_mut().for_each(blank),
+            _ => {}
+        }
+    }
+    let mut v: Value = serde_json::from_str(config).expect("the CLI config is JSON");
+    blank(&mut v);
+    v.to_string()
+}
+
 /// `greetingFor`'s bands, as the spec states them.
 fn band(hour: u64) -> &'static str {
     match hour {
@@ -126,11 +143,22 @@ fn gpui_dashboard() {
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
 
-    j.step("before thoughts are set up, Home centres the search and offers Get set up");
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    j.alias(&project, "$PROJECT");
+
+    // With no project Home is FirstRunBlank (gpui_discover), so this unsets thoughts after the import.
+    j.step("with a project but thoughts unset, Home centres the search and offers Get set up");
+    let config = sandbox.cli_config();
+    let saved = std::fs::read_to_string(&config).expect("read the CLI config");
+    std::fs::write(&config, without_thoughts_repo(&saved)).expect("unset the thoughts repo");
     let mut shell = Shell::open(&io, &sandbox);
     shell.resize(1280.0, 800.0);
     let (setup, d) = shell.wait(SETTLE, |d| {
-        home(d)["setup"] == json!(true) && painted(d, "dashboard:setup")
+        home(d)["setup"] == json!(true)
+            && painted(d, "dashboard:setup")
+            && home(d)["status"]["text"] != json!("Loading workstreams…")
     });
     let h = home(&d).clone();
     j.guard(
@@ -155,11 +183,13 @@ fn gpui_dashboard() {
         d["shell"]["toast"]["message"] == json!("Onboarding isn't available yet."),
         json!({ "toast": d["shell"]["toast"]["message"] }),
     );
-
-    let project = io
-        .handle()
-        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
-    j.alias(&project, "$PROJECT");
+    std::fs::write(&config, &saved).expect("restore the thoughts repo");
+    let (back, _) = shell.wait(SETTLE, |d| home(d)["setup"] == json!(false));
+    j.guard(
+        "restoring the thoughts repo ends setup",
+        back,
+        json!({ "setup": !back }),
+    );
 
     j.step("seed two workstreams, a third archived with its merged PR, and three linked docs");
     let mut ids = Vec::new();

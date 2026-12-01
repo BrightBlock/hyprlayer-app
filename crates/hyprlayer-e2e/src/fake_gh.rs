@@ -21,6 +21,13 @@ if [ -f "$dir/RATE_LIMITED" ]; then
   echo "gh: API rate limit already exceeded for user ID 1." >&2
   exit 1
 fi
+if [ "$1" = "api" ]; then
+  case "$2" in user/repos*)
+    [ -f "$dir/SLOW_REPOS" ] && sleep "$(cat "$dir/SLOW_REPOS")"
+    if [ -f "$dir/user_repos.json" ]; then cat "$dir/user_repos.json"; else echo '[]'; fi
+    exit 0 ;;
+  esac
+fi
 node_for() {{
   key=$(printf '%s' "$1" | tr '/' '_')
   [ -f "$dir/$key.json" ] || return 1
@@ -180,6 +187,43 @@ pub fn set_pr(dir: &Path, reference: &str, pr: &FakePr) {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, node.to_string()).expect("write the gh state");
     std::fs::rename(&tmp, &path).expect("publish the gh state");
+}
+
+/// One `gh api user/repos` row.
+pub struct FakeRepo {
+    pub full_name: &'static str,
+    pub description: Option<&'static str>,
+    pub private: bool,
+    pub pushed_at: Option<String>,
+}
+
+/// What `gh api user/repos` answers from now on, in GitHub's shape.
+pub fn set_repos(dir: &Path, repos: &[FakeRepo]) {
+    let rows: Vec<Value> = repos
+        .iter()
+        .map(|r| {
+            json!({
+                "full_name": r.full_name,
+                "description": r.description,
+                "html_url": format!("https://github.com/{}", r.full_name),
+                "pushed_at": r.pushed_at,
+                "private": r.private,
+            })
+        })
+        .collect();
+    let path = dir.join("user_repos.json");
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, Value::Array(rows).to_string()).expect("write the repos");
+    std::fs::rename(&tmp, &path).expect("publish the repos");
+}
+
+/// How many times something listed the user's repos.
+pub fn repo_calls(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.starts_with("api user/repos"))
+        .count()
 }
 
 pub fn calls(dir: &Path, reference: &str) -> usize {

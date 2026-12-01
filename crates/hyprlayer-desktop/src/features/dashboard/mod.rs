@@ -1,7 +1,9 @@
 //! Home (`routes/Dashboard.tsx` and `Observatory.tsx`): the knowledge graph behind the greeting,
-//! the search, the stat pills, the Live now and Latest activity panels and the graph's pins.
-//! Discover and the no-projects screen are G11g's later layers.
+//! the search, the stat pills, the Live now and Latest activity panels and the graph's pins;
+//! `FirstRunBlank` while there are no projects, and the Discover dialog.
 
+pub mod discover;
+pub mod first_run;
 pub mod fleet;
 pub mod graph;
 pub mod knowledge_graph;
@@ -31,9 +33,12 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use self::discover::{Discover, Recents};
 use self::fleet::{Activity, Picked};
 use self::knowledge_graph::KnowledgeGraph;
-use self::model::{Badge, Card, Detail, Graph, Home, Inputs, Panels, Pills, Pin, Row, Tone};
+use self::model::{
+    Badge, Card, Detail, FirstRun, Graph, Home, Inputs, Panels, Pills, Pin, Row, Tone,
+};
 use crate::connection::Connection;
 use crate::events::Topic;
 use crate::features::session::model::SessionModel;
@@ -75,24 +80,20 @@ pub enum Mode {
 pub fn add_project(
     nav: &mut Navigation,
     mode: Mode,
-    _url: Option<String>,
+    url: Option<String>,
     window: &mut Window,
     cx: &mut Context<Navigation>,
 ) {
-    match mode {
-        Mode::Disk => nav.open_project(window, cx),
-        Mode::Clone => nav.note("Cloning a repository isn't available yet.", cx),
+    match (mode, url) {
+        (Mode::Disk, _) => nav.open_project(window, cx),
+        (Mode::Clone, None) => nav.note("Cloning a repository isn't available yet.", cx),
+        (Mode::Clone, Some(url)) => nav.note(format!("Cloning {url} isn't available yet."), cx),
     }
 }
 
 /// The onboarding wizard once it lands.
 fn open_onboarding(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     nav.note("Onboarding isn't available yet.", cx);
-}
-
-/// `DiscoverDialog` once it lands.
-fn open_discover(nav: &mut Navigation, cx: &mut Context<Navigation>) {
-    nav.note("Discover isn't available yet.", cx);
 }
 
 /// `/library?doc=<id>` once the Library lands; its placeholder can't show one doc yet.
@@ -119,6 +120,11 @@ pub struct Dashboard {
     still: bool,
     /// What the last frame painted, for the dump.
     shown: Option<Home>,
+    first_run: Option<FirstRun>,
+    art: first_run::Art,
+    recents: Entity<Recents>,
+    /// The open Discover dialog, for the dump.
+    discover: Option<WeakEntity<Discover>>,
     _nav: Option<Subscription>,
     _tick: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -162,6 +168,7 @@ impl Dashboard {
             });
             cx.new(|cx| Query::new((), &[Topic::Docs], read, connection, io, cx))
         };
+        let recents = cx.new(|cx| Recents::new(connection.clone(), io.clone(), cx));
         let ptys = {
             let read = fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await });
             cx.new(|cx| Query::new((), &[Topic::PtyAgents], read, connection, io, cx))
@@ -212,6 +219,10 @@ impl Dashboard {
             wide: false,
             still: false,
             shown: None,
+            first_run: None,
+            art: first_run::Art::default(),
+            recents,
+            discover: None,
             _nav: None,
             _tick: tick,
             _subscriptions: subscriptions,
@@ -264,11 +275,17 @@ impl Dashboard {
     }
 
     pub fn dump(&self, cx: &App) -> Value {
+        let discover = (self.discover.as_ref())
+            .and_then(WeakEntity::upgrade)
+            .map(|d| d.read(cx).dump());
         json!({
             "ticks": self.ticks,
             "wide": self.wide,
             "home": self.shown,
+            "firstRun": self.first_run,
             "graph": self.knowledge.read(cx).dump(),
+            "discover": discover,
+            "recents": self.recents.read(cx).dump(),
         })
     }
 }
@@ -463,6 +480,29 @@ impl Render for Dashboard {
                 )
                 .into_any_element();
         }
+        let overrides = (nav.read(cx).settings_store.read(cx).view())
+            .map(|s| s.keybindings.overrides)
+            .unwrap_or_default();
+        let chord = |id: &str| {
+            keymap::command(id)
+                .and_then(|cmd| keymap::effective_chord(cmd, &overrides, MAC))
+                .map(|c| keymap::format_chord(&c, MAC))
+        };
+        let first = (self.bootstrap.read(cx).last())
+            .filter(|b| b.projects.is_empty())
+            .map(|b| FirstRun {
+                version: concat!("Hyprlayer ", env!("CARGO_PKG_VERSION")).into(),
+                open_chord: chord("project.open"),
+                settings_chord: chord("nav.settings"),
+                finish_setup: model::setup(Some(&b.config)),
+            });
+        self.art.release(first.is_some(), window);
+        if let Some(first) = first {
+            let el = self.first_run(&first, t, cx);
+            (self.shown, self.first_run) = (None, Some(first));
+            return el;
+        }
+        self.first_run = None;
         self.open = picks(nav.read(cx), cx);
         let home = {
             let n = nav.read(cx);
@@ -480,19 +520,7 @@ impl Render for Dashboard {
                 registry: n.sessions.read(cx).last().map_or(&[][..], Vec::as_slice),
             })
         };
-        let chord = {
-            let overrides = nav
-                .read(cx)
-                .settings_store
-                .read(cx)
-                .view()
-                .map(|s| s.keybindings.overrides)
-                .unwrap_or_default();
-            keymap::command("search.open")
-                .and_then(|cmd| keymap::effective_chord(cmd, &overrides, MAC))
-                .map(|c| keymap::format_chord(&c, MAC))
-        };
-        let el = self.page(&home, chord, zoom, t);
+        let el = self.page(&home, chord("search.open"), zoom, t);
         self.shown = Some(home);
         el
     }
@@ -596,7 +624,7 @@ impl Dashboard {
                 on_click(
                     button("dashboard:discover", false, t),
                     &self.nav,
-                    Arc::new(|n, _, cx| open_discover(n, cx)),
+                    Arc::new(discover::open),
                 )
                 .child("Discover"),
             ))
@@ -1213,6 +1241,34 @@ fn stat_pills(p: &Pills, t: Tokens) -> Stateful<Div> {
     tracked("dashboard:pills", el)
 }
 
+/// `Kbd`'s chip around a formatted chord.
+fn kbd(chord: String, t: Tokens) -> Div {
+    // `ChordHint`'s 0.14em tracking on macOS: a gap after each key, as letter-spacing leaves one.
+    let keys: Vec<AnyElement> = if MAC {
+        let track = zpx(Type::Meta.size().0 * 16.0 * 0.14);
+        (chord.chars())
+            .map(|key| div().pr(track).child(key.to_string()).into_any_element())
+            .collect()
+    } else {
+        vec![chord.into_any_element()]
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(zpx(3.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel.opacity(0.7))
+        .px(zpx(6.0))
+        .py(zpx(2.0))
+        .typed(Type::Meta)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.ink_dim)
+        .whitespace_nowrap()
+        .children(keys)
+}
+
 /// `HeroSearch`: opens the search palette, showing `search.open`'s effective chord.
 fn hero_search(
     nav: &WeakEntity<Navigation>,
@@ -1226,34 +1282,7 @@ fn hero_search(
         1 => "1 document, ".into(),
         n => format!("{n} documents, "),
     };
-    // `ChordHint`'s 0.14em tracking on macOS: a gap after each key, as letter-spacing leaves one.
-    let tracked_keys = |chord: String| -> Vec<AnyElement> {
-        if !MAC {
-            return vec![chord.into_any_element()];
-        }
-        let track = zpx(Type::Meta.size().0 * 16.0 * 0.14);
-        chord
-            .chars()
-            .map(|key| div().pr(track).child(key.to_string()).into_any_element())
-            .collect()
-    };
-    let kbd = chord.map(|chord| {
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel.opacity(0.7))
-            .px(zpx(6.0))
-            .py(zpx(2.0))
-            .typed(Type::Meta)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.ink_dim)
-            .whitespace_nowrap()
-            .children(tracked_keys(chord))
-    });
+    let kbd = chord.map(|chord| kbd(chord, t));
     let open: Go = Arc::new(|_, window, cx| {
         if let Some(cmd) = keymap::command("search.open") {
             window.dispatch_action((cmd.action)(), cx);
