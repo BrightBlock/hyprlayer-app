@@ -687,8 +687,14 @@ impl AddProject {
                     cx.subscribe_in(input, window, move |this, _, e: &InputEvent, window, cx| {
                         match e {
                             InputEvent::PressEnter { .. } => this.enter(window, cx),
-                            InputEvent::Change if is_path => this.reprobe(window, cx),
-                            InputEvent::Change => cx.notify(),
+                            InputEvent::Change => {
+                                this.placeholders(window, cx);
+                                if is_path {
+                                    this.reprobe(window, cx)
+                                } else {
+                                    cx.notify()
+                                }
+                            }
                             _ => {}
                         }
                     })
@@ -748,8 +754,8 @@ impl AddProject {
             _probe: None,
             _subs: subs,
         };
-        this.follow_recents(cx);
         this.seed(window, cx);
+        this.placeholders(window, cx);
         this
     }
 
@@ -893,6 +899,22 @@ impl AddProject {
         cx.notify();
     }
 
+    /// The placeholders that follow what is typed: `~/<profile name>-thoughts` and the repo's name.
+    fn placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = text(&self.inputs.profile_name, cx);
+        let repo = format!(
+            "~/{}-thoughts",
+            non_empty(name.trim()).unwrap_or_else(|| "work".into())
+        );
+        let folder = non_empty(&self.form(cx).repo_name()).unwrap_or_else(|| "my-project".into());
+        for (input, wanted) in [
+            (&self.inputs.profile_repo, repo),
+            (&self.inputs.new_folder, folder),
+        ] {
+            input.update(cx, |i, cx| i.set_placeholder(wanted, window, cx));
+        }
+    }
+
     /// `useRecentRepos` reads only once Clone is shown.
     fn follow_recents(&mut self, cx: &mut Context<Self>) {
         if self.mode != Mode::Clone {
@@ -937,6 +959,7 @@ impl AddProject {
             input.update(cx, |i, cx| i.set_value("", window, cx));
         }
         self.mode = mode;
+        self.placeholders(window, cx);
         self.follow_recents(cx);
         self.reprobe(window, cx);
         Self::focus(self.first_input(), window, cx);

@@ -409,7 +409,6 @@ impl AddProject {
                             }
                         })
                         .child(mode.label())
-                        .when(pending, |el| el.opacity(0.5))
                         .when(!pending, |el| {
                             el.cursor_pointer()
                                 .on_click(move |_, window, cx| pick(window, cx))
