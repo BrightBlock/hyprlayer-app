@@ -66,13 +66,14 @@ pub struct Tints {
     pub background: Hsla,
 }
 
-/// `--color-research` and the rest: the agent modes' tones.
+/// `--color-research` and the rest: the agent modes' tones, and a handoff doc's.
 #[derive(Clone, Copy, Debug)]
 pub struct Stages {
     pub research: Hsla,
     pub plan: Hsla,
     pub implement: Hsla,
     pub validate: Hsla,
+    pub handoff: Hsla,
 }
 
 impl Stages {
@@ -82,6 +83,7 @@ impl Stages {
             plan: c(0xfbbf24),
             implement: c(0x34d399),
             validate: c(0xa78bfa),
+            handoff: c(0xfb923c),
         }
     }
 
@@ -91,6 +93,7 @@ impl Stages {
             plan: c(0xb45309),
             implement: c(0x047857),
             validate: c(0x6d28d9),
+            handoff: c(0xc2410c),
         }
     }
 }

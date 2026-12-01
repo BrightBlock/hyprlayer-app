@@ -18,7 +18,8 @@ use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
 use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ItemKind, ToolResult};
 use hyprlayer_core::Harness;
-use hyprlayer_ui::button::{web_button, Look, Scale};
+use hyprlayer_models::Workstream;
+use hyprlayer_ui::button::{button, sm, web_button, Look, Scale, Variant};
 use hyprlayer_ui::icon::{icon, spinner, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -35,7 +36,9 @@ use super::rows::{self, Ask, Body, Built, Permission, Plan, Row, Status, Tool, U
 use super::store::{self, QueuedMessage};
 use super::sync::SyncPhase;
 use super::tools::{base_name, DiffKind, DiffLine, EditDiff, Naming};
+use crate::features::{changes, review};
 use crate::format::relative_time;
+use crate::keymap;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
@@ -1569,9 +1572,14 @@ impl Transcript {
     }
 }
 
-/// `ReviewCard`: the diff and notes the review holds; its Review changes and Ship open G10's review
-/// and the ship check, which this client doesn't have yet.
-fn ready_card(card: &Card, cx: &App) -> AnyElement {
+fn ready_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
+    match card.phase {
+        ready::Phase::Review => review_card(card, workstream, cx),
+    }
+}
+
+/// `ReviewCard`: the diff and notes the review holds, `Review changes` and Ship.
+fn review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let stat = |label: &'static str, value: String| {
         div()
@@ -1589,7 +1597,7 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
             .flex()
             .flex_col()
             .gap(zpx(10.))
-            .rounded(zpx(10.))
+            .rounded(zpx(5.))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
@@ -1614,10 +1622,15 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
                             .flex()
                             .gap(zpx(4.))
                             .typed(Type::Meta)
-                            .child(div().text_color(t.ok).child(format!("+{}", card.additions)))
+                            .tabular()
                             .child(
                                 div()
-                                    .text_color(t.bad)
+                                    .text_color(t.diff_add)
+                                    .child(format!("+{}", card.additions)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(t.diff_del)
                                     .child(format!("−{}", card.deletions)),
                             ),
                     ),
@@ -1653,6 +1666,40 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
                     .child(stat(
                         "Notes",
                         format!("{} · {} unresolved", card.notes, card.unresolved),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.))
+                    .child(tracked(
+                        "ready-review",
+                        sm(button(
+                            "ready-review",
+                            "Review changes",
+                            Variant::Primary,
+                            cx,
+                        ))
+                        .children(keymap::shown_chord("ws.review", cx).map(|chord| {
+                            div()
+                                .typed(Type::Meta)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .opacity(0.7)
+                                .child(chord)
+                        }))
+                        .on_click({
+                            let workstream = workstream.clone();
+                            move |_, _, cx| {
+                                review::request_open_at(&workstream, Default::default(), cx)
+                            }
+                        }),
+                    ))
+                    .children(changes::ship::ship_button(
+                        "ready-ship",
+                        &workstream.id,
+                        Variant::Subtle,
+                        cx,
                     )),
             ),
     )
@@ -2083,6 +2130,7 @@ impl Render for Transcript {
         let lead = children.len();
         let divider = self.divider.clone();
         let card = self.ready.read(cx).card().cloned();
+        let workstream = self.ready.read(cx).workstream().clone();
         let before = card.as_ref().and(self.ready_before.clone());
         for (i, row) in rows.iter().enumerate() {
             if let Some(card) = card
@@ -2092,7 +2140,7 @@ impl Render for Transcript {
                 children.push(
                     div()
                         .mt(zpx(16.))
-                        .child(ready_card(card, cx))
+                        .child(ready_card(card, &workstream, cx))
                         .into_any_element(),
                 );
             }
@@ -2133,7 +2181,7 @@ impl Render for Transcript {
             children.push(
                 div()
                     .mt(zpx(16.))
-                    .child(ready_card(card, cx))
+                    .child(ready_card(card, &workstream, cx))
                     .into_any_element(),
             );
         }

@@ -24,6 +24,7 @@ use tokio::sync::oneshot;
 use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
+use crate::features::files::editor::TextEditor;
 use crate::features::terminal::{self, Kind};
 use crate::io::Io;
 use crate::navigation::Navigation;
@@ -209,6 +210,9 @@ fn answer(
             let Some(path) = text(request, "path").map(str::to_string) else {
                 return Answer::Now(failed("capture needs a path"));
             };
+            if request.get("render").and_then(Value::as_bool) == Some(true) {
+                return render(path, window, cx);
+            }
             return Answer::Later(capture(path, window, cx));
         }
         "notify" => {
@@ -302,6 +306,26 @@ fn answer(
                 })
                 .is_ok();
             json!({ "ok": done })
+        }
+        // The focused pane's doc or file tab.
+        "type" if text(request, "target") == Some("editor") => {
+            let text = text(request, "text").unwrap_or_default().to_string();
+            let nav = desktop.read(cx).navigation.clone();
+            let editor = nav
+                .read(cx)
+                .active_view()
+                .and_then(|v| v.downcast::<TextEditor>().ok());
+            match editor {
+                Some(editor) => {
+                    let typed = window
+                        .update(cx, |_, window, cx| {
+                            editor.update(cx, |e, cx| e.type_text(&text, window, cx))
+                        })
+                        .is_ok();
+                    json!({ "ok": typed })
+                }
+                None => failed("no doc or file tab is active"),
+            }
         }
         "type" => {
             let text = text(request, "text").unwrap_or_default().to_string();
@@ -651,6 +675,41 @@ fn fonts(cx: &App) -> Value {
         .filter(|f| f.starts_with("Hyprlayer "))
         .collect();
     json!({ "ok": true, "families": families, "tokens": tokens })
+}
+
+/// The scene drawn offscreen at device scale: no native chrome, and no screen needed.
+#[cfg(feature = "render-capture")]
+fn render(path: String, window: AnyWindowHandle, cx: &mut App) -> Answer {
+    let image = window
+        .update(cx, |_, window, cx| {
+            frame(window, cx);
+            window.render_to_image()
+        })
+        .map_err(|e| e.to_string())
+        .and_then(|image| image.map_err(|e| e.to_string()));
+    match image {
+        Ok(image) => Answer::Later(Box::pin(async move {
+            let (width, height) = image.dimensions();
+            let saved = tokio::task::spawn_blocking({
+                let path = path.clone();
+                move || image.save(&path)
+            })
+            .await;
+            match saved {
+                Ok(Ok(())) => json!({ "ok": true, "path": path, "width": width, "height": height }),
+                Ok(Err(e)) => failed(&e.to_string()),
+                Err(e) => failed(&e.to_string()),
+            }
+        })),
+        Err(e) => Answer::Now(failed(&e)),
+    }
+}
+
+#[cfg(not(feature = "render-capture"))]
+fn render(_path: String, _window: AnyWindowHandle, _cx: &mut App) -> Answer {
+    Answer::Now(failed(
+        "capture with render needs --features render-capture",
+    ))
 }
 
 #[cfg(target_os = "macos")]

@@ -24,15 +24,21 @@ pub enum Key {
     Chat,
     Check,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
+    Comment,
     Clear,
     Close,
     Code,
+    Commit,
     Console,
     Copy,
     Delete,
     Device,
+    /// Icon.tsx's `docText`.
     Doc,
+    /// Icon.tsx's `doc`.
+    File,
     Edit,
     Folder,
     Goal,
@@ -48,6 +54,7 @@ pub enum Key {
     Pin,
     Prompt,
     Pull,
+    PullRequest,
     Question,
     Queued,
     Repeat,
@@ -60,6 +67,7 @@ pub enum Key {
     Send,
     Server,
     Settings,
+    Ship,
     Sidebar,
     Skill,
     Star,
@@ -81,6 +89,11 @@ pub enum Key {
     Hidden,
     Visible,
     Stepper,
+    Sync,
+    Tip,
+    Hash,
+    Braces,
+    QuotaLow,
     Projects,
     Panels,
     Globe,
@@ -125,12 +138,22 @@ const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
 /// `Icon.tsx`'s `FILLED`: stop is a solid square.
 const SQUARE_FILLED: &[u8] = include_bytes!("../assets/icons/square-filled.svg");
 const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
+const MESSAGE_SQUARE_PLUS: &[u8] = include_bytes!("../assets/icons/message-square-plus.svg");
+const ROCKET: &[u8] = include_bytes!("../assets/icons/rocket.svg");
+const GIT_PULL_REQUEST: &[u8] = include_bytes!("../assets/icons/git-pull-request.svg");
+const GIT_COMMIT_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/git-commit-horizontal.svg");
+const GIT_BRANCH: &[u8] = include_bytes!("../assets/icons/git-branch.svg");
+const LIGHTBULB: &[u8] = include_bytes!("../assets/icons/lightbulb.svg");
+const HASH: &[u8] = include_bytes!("../assets/icons/hash.svg");
+const BRACES: &[u8] = include_bytes!("../assets/icons/braces.svg");
+const GAUGE: &[u8] = include_bytes!("../assets/icons/gauge.svg");
+const ARROW_DOWN_TO_LINE: &[u8] = include_bytes!("../assets/icons/arrow-down-to-line.svg");
+const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
 const LAMBDA: &[u8] = include_bytes!("../assets/icons/lambda.svg");
 const BOX: &[u8] = include_bytes!("../assets/icons/box.svg");
 const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg");
 const GLOBE: &[u8] = include_bytes!("../assets/icons/globe.svg");
 const COLUMNS_2: &[u8] = include_bytes!("../assets/icons/columns-2.svg");
-const GIT_BRANCH: &[u8] = include_bytes!("../assets/icons/git-branch.svg");
 const HOUSE: &[u8] = include_bytes!("../assets/icons/house.svg");
 const GIT_FORK: &[u8] = include_bytes!("../assets/icons/git-fork.svg");
 const MESSAGES_SQUARE: &[u8] = include_bytes!("../assets/icons/messages-square.svg");
@@ -162,15 +185,19 @@ impl Key {
             Self::Chat => return Source::Data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
+            Self::ChevronLeft => IconName::ChevronLeft,
+            Self::Comment => return Source::Data(MESSAGE_SQUARE_PLUS),
             Self::ChevronRight => IconName::ChevronRight,
             Self::Clear => return Source::Data(ERASER),
             Self::Close => IconName::Close,
             Self::Code => return Source::Data(CODE),
+            Self::Commit => return Source::Data(GIT_COMMIT_HORIZONTAL),
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
             Self::Device => return Source::Data(LAPTOP),
             Self::Doc => return Source::Data(FILE),
+            Self::File => return Source::Data(FILE),
             Self::Edit => return Source::Data(PEN_LINE),
             Self::Folder => IconName::Folder,
             Self::Goal => return Source::Data(TARGET),
@@ -186,7 +213,8 @@ impl Key {
             Self::Permissions => return Source::Data(SHIELD),
             Self::Pin => return Source::Data(PIN),
             Self::Prompt => return Source::Data(ZAP),
-            Self::Pull => IconName::ArrowDown,
+            Self::Pull => return Source::Data(ARROW_DOWN_TO_LINE),
+            Self::PullRequest => return Source::Data(GIT_PULL_REQUEST),
             Self::Question => return Source::Data(CIRCLE_HELP),
             Self::Queued => return Source::Data(TEXT),
             Self::Repeat => return Source::Data(REPEAT),
@@ -199,6 +227,7 @@ impl Key {
             Self::Send => IconName::ArrowRight,
             Self::Server => return Source::Data(SERVER),
             Self::Settings => IconName::Settings,
+            Self::Ship => return Source::Data(ROCKET),
             Self::Sidebar => IconName::PanelLeft,
             Self::Skill => return Source::Data(SPARKLE),
             Self::Star => IconName::Star,
@@ -210,7 +239,7 @@ impl Key {
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,
-            Self::External => IconName::ExternalLink,
+            Self::External => return Source::Data(ARROW_UP_RIGHT),
             Self::Increase => IconName::Plus,
             Self::Keyboard => IconName::CaseSensitive,
             Self::Notifications => IconName::Bell,
@@ -219,6 +248,11 @@ impl Key {
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,
+            Self::Sync => IconName::RotateCw,
+            Self::Tip => return Source::Data(LIGHTBULB),
+            Self::Hash => return Source::Data(HASH),
+            Self::Braces => return Source::Data(BRACES),
+            Self::QuotaLow => return Source::Data(GAUGE),
             Self::Projects => return Source::Data(BOX),
             Self::Panels => return Source::Data(PANEL_RIGHT),
             Self::Globe => return Source::Data(GLOBE),
