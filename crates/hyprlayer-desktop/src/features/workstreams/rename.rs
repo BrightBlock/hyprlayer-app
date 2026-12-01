@@ -305,7 +305,7 @@ impl RenameWorkstream {
 }
 
 impl Render for RenameWorkstream {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let offered = self.offered().cloned();
         let error = self.error.as_ref().map(|e| {
@@ -332,7 +332,7 @@ impl Render for RenameWorkstream {
                     div()
                         .relative()
                         .w_full()
-                        .child(ui::input(&self.input, cx).disabled(self.busy)),
+                        .child(ui::input(&self.input, window, cx).disabled(self.busy)),
                 ))
                 // `Toggle` is inline-flex in a block: the line's strut sets it 2px down.
                 .children(offered.map(|o| div().pt(zpx(2.0)).child(self.render_toggle(&o, cx))))

@@ -144,9 +144,9 @@ fn spinner(size: Size, cx: &App) -> Div {
 }
 
 /// `TextInput` at its default `py-1.5`.
-fn text_input(state: &Entity<InputState>, disabled: bool, cx: &App) -> Input {
+fn text_input(state: &Entity<InputState>, disabled: bool, window: &Window, cx: &App) -> Input {
     let body = Type::Body.spec();
-    let input = ui::input(state, cx).disabled(disabled);
+    let input = ui::input(state, window, cx).disabled(disabled);
     <Input as gpui::Styled>::h(input, zpx(body.size * body.line_height + 14.0))
 }
 
@@ -272,7 +272,7 @@ impl ProjectSettings {
             )
     }
 
-    fn render_files(&self, cx: &App) -> Option<Div> {
+    fn render_files(&self, window: &Window, cx: &App) -> Option<Div> {
         let files = self.files.as_ref()?;
         let t = tokens(cx);
         let pending = files.save.pending();
@@ -353,6 +353,7 @@ impl ProjectSettings {
                             div().relative().flex_1().min_w_0().child(text_input(
                                 &files.input,
                                 pending,
+                                window,
                                 cx,
                             )),
                         ))
@@ -650,7 +651,7 @@ impl ProjectSettings {
             )
     }
 
-    fn render_body(&self, cx: &App) -> AnyElement {
+    fn render_body(&self, window: &Window, cx: &App) -> AnyElement {
         match &self.detail {
             super::Load::Loading => tracked(
                 "psettings-loading",
@@ -673,7 +674,7 @@ impl ProjectSettings {
                 .flex()
                 .flex_col()
                 .child(self.render_storage(detail, cx))
-                .children(self.render_files(cx))
+                .children(self.render_files(window, cx))
                 .children(self.render_types(cx))
                 .child(self.render_scripts(cx))
                 .child(self.render_health(cx))
@@ -733,7 +734,7 @@ impl Render for ProjectSettings {
                         .flex_col()
                         .overflow_y_scroll()
                         .py(zpx(16.0))
-                        .child(self.render_body(cx)),
+                        .child(self.render_body(window, cx)),
                 ),
         )
     }

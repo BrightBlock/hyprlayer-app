@@ -135,16 +135,8 @@ fn danger(
     )
 }
 
-/// `--color-attention`, which the GPUI palette does not carry.
-fn attention(cx: &App) -> Hsla {
-    match gpui_component::Theme::global(cx).is_dark() {
-        true => gpui::rgb(0xd4a056).into(),
-        false => gpui::rgb(0xb45309).into(),
-    }
-}
-
 impl CreateWorkstream {
-    fn render_branches(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+    fn render_branches(&self, form: &Form, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let pending = self.create.busy;
@@ -288,7 +280,9 @@ impl CreateWorkstream {
                 .border_color(t.edge.opacity(0.6))
                 .child(
                     <Input as gpui::Styled>::h(
-                        ui::input(&self.query, cx).bordered(false).rounded(px(0.0)),
+                        ui::input(&self.query, window, cx)
+                            .bordered(false)
+                            .rounded(px(0.0)),
                         zpx(30.0),
                     )
                     .disabled(pending || loading),
@@ -498,7 +492,7 @@ impl CreateWorkstream {
 
     fn render_dirty(&self, form: &Form, count: Option<u32>, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
-        let tone = attention(cx);
+        let tone = tokens(cx).attention;
         let this = cx.weak_entity();
         let branch = non_empty(form.current()).unwrap_or_else(|| "this branch".into());
         let target = form.picked().unwrap_or_default().to_string();
@@ -652,7 +646,7 @@ impl CreateWorkstream {
 }
 
 impl Render for CreateWorkstream {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let form = self.form(cx);
         let this = cx.weak_entity();
@@ -743,9 +737,9 @@ impl Render for CreateWorkstream {
                     div()
                         .relative()
                         .w_full()
-                        .child(ui::input(&self.title, cx).disabled(pending)),
+                        .child(ui::input(&self.title, window, cx).disabled(pending)),
                 ))
-                .when(git, |el| el.child(self.render_branches(&form, cx)))
+                .when(git, |el| el.child(self.render_branches(&form, window, cx)))
                 .when(git && form.is_new(), |el| {
                     el.child(self.render_type(&form, cx))
                 })

@@ -1,5 +1,9 @@
 //! The workstream page and its dialogs: create (`create`), rename (`rename`) and archive.
 
+mod attach_pr;
+
+pub use attach_pr::attach_pr_dialog;
+
 use std::cell::Cell;
 use std::rc::Rc;
 

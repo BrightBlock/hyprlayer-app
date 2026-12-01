@@ -223,15 +223,16 @@ fn input(
     state: &Entity<InputState>,
     meta: bool,
     disabled: bool,
+    window: &Window,
     cx: &App,
 ) -> Div {
     tracked(
         id,
         div().relative().w_full().child(
             if meta {
-                ui::meta_input(state, cx)
+                ui::meta_input(state, window, cx)
             } else {
-                ui::input(state, cx)
+                ui::input(state, window, cx)
             }
             .disabled(disabled),
         ),
@@ -366,9 +367,10 @@ impl AddProject {
         input: &Entity<InputState>,
         title: &'static str,
         disabled: bool,
+        window: &Window,
         cx: &App,
     ) -> Div {
-        path::field(id, input, title, disabled, &self.nav, cx)
+        path::field(id, input, title, disabled, &self.nav, window, cx)
     }
 
     fn render_tabs(&self, pending: bool, cx: &mut Context<Self>) -> Div {
@@ -573,7 +575,7 @@ impl AddProject {
         Some(div().child(header).child(body))
     }
 
-    fn render_source(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+    fn render_source(&self, form: &Form, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
         let pending = form.pending;
         let body: Vec<AnyElement> = match &form.source {
@@ -581,7 +583,7 @@ impl AddProject {
                 let url = url.clone();
                 vec![ui::labeled(
                     "Repository URL",
-                    input("add-url", &self.inputs.url, false, pending, cx),
+                    input("add-url", &self.inputs.url, false, pending, window, cx),
                     cx,
                 )
                 .into_any_element()]
@@ -597,6 +599,7 @@ impl AddProject {
                         &self.inputs.location,
                         "Choose where to clone",
                         pending,
+                        window,
                         cx,
                     ),
                     cx,
@@ -626,6 +629,7 @@ impl AddProject {
                             &self.inputs.path,
                             "Select a repository or folder",
                             pending,
+                            window,
                             cx,
                         ))
                         .children(note),
@@ -633,7 +637,7 @@ impl AddProject {
                 )
                 .into_any_element()]
             }
-            Source::Create(spec) => self.render_create(form, spec, cx),
+            Source::Create(spec) => self.render_create(form, spec, window, cx),
         };
         div()
             .flex()
@@ -647,6 +651,7 @@ impl AddProject {
         &self,
         form: &Form,
         spec: &CreateSpec,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = tokens(cx);
@@ -942,7 +947,14 @@ impl AddProject {
                 div()
                     .flex()
                     .flex_col()
-                    .child(input("add-name", &self.inputs.name, false, disabled, cx))
+                    .child(input(
+                        "add-name",
+                        &self.inputs.name,
+                        false,
+                        disabled,
+                        window,
+                        cx,
+                    ))
                     .child(preview),
                 cx,
             )
@@ -954,6 +966,7 @@ impl AddProject {
                     &self.inputs.create_location,
                     "Choose where to create the project",
                     disabled,
+                    window,
                     cx,
                 ),
                 cx,
@@ -961,7 +974,14 @@ impl AddProject {
             .into_any_element(),
             ui::labeled(
                 "Initial branch",
-                input("add-branch", &self.inputs.branch, true, disabled, cx),
+                input(
+                    "add-branch",
+                    &self.inputs.branch,
+                    true,
+                    disabled,
+                    window,
+                    cx,
+                ),
                 cx,
             )
             .into_any_element(),
@@ -970,7 +990,12 @@ impl AddProject {
         ]
     }
 
-    fn render_repository(&self, form: &Form, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_repository(
+        &self,
+        form: &Form,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let pending = form.pending;
@@ -1007,6 +1032,7 @@ impl AddProject {
                     &self.inputs.init_branch,
                     true,
                     pending,
+                    window,
                     cx,
                 ),
                 cx,
@@ -1019,7 +1045,14 @@ impl AddProject {
                 div()
                     .flex()
                     .flex_col()
-                    .child(input("add-user", &self.inputs.user, false, pending, cx))
+                    .child(input(
+                        "add-user",
+                        &self.inputs.user,
+                        false,
+                        pending,
+                        window,
+                        cx,
+                    ))
                     .child(
                         div()
                             .mt(zpx(4.0))
@@ -1033,7 +1066,7 @@ impl AddProject {
             )
             .into_any_element()
         });
-        [self.render_source(form, cx).into_any_element()]
+        [self.render_source(form, window, cx).into_any_element()]
             .into_iter()
             .chain(setup)
             .chain(branch)
@@ -1041,7 +1074,7 @@ impl AddProject {
             .collect()
     }
 
-    fn render_thoughts(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+    fn render_thoughts(&self, form: &Form, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let pending = form.pending;
@@ -1128,7 +1161,7 @@ impl AddProject {
         } else if let Some(e) = q.error() {
             vec![ui::error_note("add-profiles-error", e, None, cx).into_any_element()]
         } else {
-            self.render_profile_fields(form, &this, pending, cx)
+            self.render_profile_fields(form, &this, pending, window, cx)
         };
         div()
             .flex()
@@ -1144,6 +1177,7 @@ impl AddProject {
         form: &Form,
         this: &WeakEntity<Self>,
         pending: bool,
+        window: &Window,
         cx: &App,
     ) -> Vec<AnyElement> {
         let t = tokens(cx);
@@ -1250,6 +1284,7 @@ impl AddProject {
                         &self.inputs.profile_name,
                         false,
                         op.busy,
+                        window,
                         cx,
                     ),
                     cx,
@@ -1261,6 +1296,7 @@ impl AddProject {
                         &self.inputs.profile_repo,
                         "Choose the thoughts repository",
                         op.busy,
+                        window,
                         cx,
                     ),
                     cx,
@@ -1314,6 +1350,7 @@ impl AddProject {
                         &self.inputs.new_folder,
                         false,
                         pending,
+                        window,
                         cx,
                     ),
                     cx,
@@ -1327,7 +1364,7 @@ impl AddProject {
             .collect()
     }
 
-    fn render_progress(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+    fn render_progress(&self, form: &Form, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let (progress, stalled) = match &self.phase {
@@ -1401,7 +1438,7 @@ impl AddProject {
                     )
                     .child(div().min_w_0().flex_1().child(ui::labeled(
                         "Repository name",
-                        input("add-retry-name", &self.inputs.retry_name, true, publishing, cx),
+                        input("add-retry-name", &self.inputs.retry_name, true, publishing, window, cx),
                         cx,
                     )));
                 github_error
@@ -1498,15 +1535,15 @@ fn compact(button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
 }
 
 impl Render for AddProject {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let form = self.form(cx);
         let this = cx.weak_entity();
         let busy_panel = matches!(self.phase, Phase::Creating { .. } | Phase::Stalled { .. });
         let body: Vec<AnyElement> = match self.phase {
-            Phase::Repository => self.render_repository(&form, cx),
-            Phase::Thoughts => vec![self.render_thoughts(&form, cx).into_any_element()],
+            Phase::Repository => self.render_repository(&form, window, cx),
+            Phase::Thoughts => vec![self.render_thoughts(&form, window, cx).into_any_element()],
             Phase::Creating { .. } | Phase::Stalled { .. } => {
-                vec![self.render_progress(&form, cx).into_any_element()]
+                vec![self.render_progress(&form, window, cx).into_any_element()]
             }
         };
         let error = self.submit.error.as_ref().filter(|_| !busy_panel).map(|e| {

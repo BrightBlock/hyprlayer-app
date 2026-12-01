@@ -1,12 +1,12 @@
-//! The sidebar (`Root.tsx`'s rail and project panel), the home page, and Open Project.
+//! The sidebar (`Root.tsx`'s rail and project panel) and Open Project.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, px, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
-use gpui_component::menu::ContextMenuExt as _;
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_core::repos::RepoPathStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::worktree::thoughts_links::LinkStatus;
@@ -838,6 +838,11 @@ impl Navigation {
                 let id = id.clone();
                 let title = w.item.title.clone();
                 let broken = w.git.exists && w.git.thoughts == LinkStatus::Broken;
+                // `isFolderWorkstream`: a folder has no PR to attach.
+                let (folder, pr) = (
+                    w.item.worktree_mode == WorktreeMode::Folder,
+                    w.item.pr_number,
+                );
                 move |menu, window, _| {
                     let (open, pin, rename, archive) =
                         (nav.clone(), nav.clone(), nav.clone(), nav.clone());
@@ -863,6 +868,7 @@ impl Navigation {
                             rename.update(cx, |n, cx| n.rename_dialog(&i3, &title, window, cx))
                         },
                     ))
+                    .map(|menu| pr_items(menu, &nav, &id, pr, !folder))
                     .when(broken, |menu| {
                         menu.item(workstreams::repair_item(nav.clone(), id.clone(), repaired))
                     })
@@ -920,39 +926,33 @@ impl Navigation {
             cx,
         );
     }
+}
 
-    /// The Dashboard is G11's; until then home lists the projects.
-    pub fn render_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
-        let projects = self.projects.read(cx).last().cloned().unwrap_or_default();
-        let cards = projects.into_iter().map(|p| {
-            let key = format!("home:{}", p.path);
-            let path = p.path.clone();
-            tracked(
-                key.clone(),
-                div()
-                    .id(SharedString::from(key))
-                    .relative()
-                    .w(zpx(220.0))
-                    .p(zpx(12.0))
-                    .rounded(zpx(5.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.panel_2))
-                    .on_click(cx.listener(move |this, _, _, cx| this.go(Route::project(&path), cx)))
-                    .child(div().typed(Type::Title).child(p.mapped_name.clone())),
-            )
-        });
-        div()
-            .size_full()
-            .p(zpx(24.0))
-            .flex()
-            .flex_col()
-            .gap(zpx(16.0))
-            .child(div().typed(Type::H2).text_color(t.ink).child("Projects"))
-            .child(div().flex().flex_wrap().gap(zpx(12.0)).children(cards))
-            .into_any_element()
-    }
+/// Attach PR… or Change PR… (when `attachable`), then Detach PR #N, as both the sidebar's and
+/// the board card's menus list them.
+pub fn pr_items(
+    menu: PopupMenu,
+    nav: &Entity<Navigation>,
+    id: &str,
+    pr: Option<u32>,
+    attachable: bool,
+) -> PopupMenu {
+    let (attach, detach) = (nav.clone(), nav.clone());
+    let (i1, i2) = (id.to_string(), id.to_string());
+    let (item, label) = match pr {
+        None => ("menu:attach-pr", "Attach PR…"),
+        Some(_) => ("menu:change-pr", "Change PR…"),
+    };
+    menu.when(attachable, |menu| {
+        menu.item(menu_item(item, label).on_click(move |_, window, cx| {
+            attach.update(cx, |n, cx| n.attach_pr_dialog(&i1, window, cx))
+        }))
+    })
+    .when_some(pr, |menu, number| {
+        menu.item(
+            menu_item("menu:detach-pr", format!("Detach PR #{number}")).on_click(
+                move |_, window, cx| detach.update(cx, |n, cx| n.detach_pr(&i2, window, cx)),
+            ),
+        )
+    })
 }

@@ -7,22 +7,25 @@ use gpui::{
     div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_client::error::AppError;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_core::CoreError;
 use hyprlayer_models::workstream::PrState;
-use hyprlayer_models::{SessionState, Stage, WorkstreamStatus};
+use hyprlayer_models::{GoalSource, ProjectSource, SessionState, Stage, WorkstreamStatus};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use crate::error::UiError;
-use crate::features::projects::git_chip;
+use crate::features::goals::{GoalRequest, StartRequest, Target};
+use crate::features::plan;
+use crate::features::projects::{git_chip, pr_items};
 use crate::features::settings::ui;
 use crate::navigation::Navigation;
 use crate::state::BoardView;
@@ -260,7 +263,7 @@ impl Navigation {
             .filter(|p| p.state != PrState::Closed)
             .map(|p| p.number)
             .or(w.item.pr_number);
-        tracked(
+        let card = tracked(
             key.clone(),
             div()
                 .id(SharedString::from(key))
@@ -304,8 +307,57 @@ impl Navigation {
                         .children(pr.map(|n| format!("#{n}")))
                         .when(children > 0, |el| el.child(format!("+{children}"))),
                 ),
-        )
-        .into_any_element()
+        );
+        // `ProjectPage`'s `onCardContextMenu`: a folder project's cards have no menu.
+        let folder = self
+            .project(&w.item.project_path, cx)
+            .is_some_and(|p| p.source == ProjectSource::Folder);
+        if folder {
+            card.into_any_element()
+        } else {
+            card.context_menu(self.card_menu(w, cx)).into_any_element()
+        }
+    }
+
+    /// Attach or Change PR…, Detach PR #N, and Run until met… for a workstream carrying a plan.
+    fn card_menu(
+        &self,
+        w: &WorkstreamView,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut gpui::Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let nav = cx.entity();
+        let (id, pr) = (w.item.id.clone(), w.item.pr_number);
+        let plan = self.carried_plan(&id);
+        move |menu, window, _| {
+            let menu = pr_items(sized_menu(menu, window), &nav, &id, pr, true);
+            match &plan {
+                Some(path) => {
+                    let (nav, id, path) = (nav.clone(), id.clone(), path.clone());
+                    menu.item(menu_item("menu:run-until-met", "Run until met…").on_click(
+                        move |_, _, cx| {
+                            nav.update(cx, |n, cx| {
+                                n.open_tab(&id, run_until_met(&path), cx);
+                            })
+                        },
+                    ))
+                }
+                None => menu,
+            }
+        }
+    }
+
+    /// `usePlanPath`: Tauri reads a plan attached to one of the workstream's tabs; GPUI tabs carry
+    /// no docs, so its first open plan tab stands in.
+    fn carried_plan(&self, id: &str) -> Option<String> {
+        self.state
+            .tabs
+            .get(id)?
+            .tabs
+            .iter()
+            .find(|tab| tab.spec.kind == plan::KIND)?
+            .spec
+            .key
+            .clone()
     }
 
     pub fn render_board(
@@ -657,4 +709,24 @@ fn not_found(project: &str, cx: &App) -> AnyElement {
         .p(zpx(32.0))
         .child(ui::error_note("page-error", &error, None, cx))
         .into_any_element()
+}
+
+/// `openGoalSheet` from a card: `planGoalTarget` finds no live session carrying the plan, since
+/// none records one, so the goal starts a new implement session with the plan attached.
+fn run_until_met(path: &str) -> crate::tabs::tree::TabSpec {
+    GoalRequest::Start(Box::new(StartRequest {
+        source: GoalSource::Plan,
+        text: None,
+        plan: Some(path.to_string()),
+        phases: Vec::new(),
+        manual: None,
+        spec: None,
+        target: Target::NewSession {
+            stage: Stage::Implement,
+            attached: vec![path.to_string()],
+        },
+        findings: Vec::new(),
+        with_validation: false,
+    }))
+    .tab()
 }
