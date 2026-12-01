@@ -45,6 +45,7 @@ pub enum Key {
     More,
     Permissions,
     Pin,
+    Prompt,
     Pull,
     PullRequest,
     Question,
@@ -60,6 +61,7 @@ pub enum Key {
     Settings,
     Ship,
     Sidebar,
+    Star,
     Stop,
     Tasks,
     Validate,
@@ -125,6 +127,9 @@ const BRACES: &[u8] = include_bytes!("../assets/icons/braces.svg");
 const GAUGE: &[u8] = include_bytes!("../assets/icons/gauge.svg");
 const ARROW_DOWN_TO_LINE: &[u8] = include_bytes!("../assets/icons/arrow-down-to-line.svg");
 const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
+const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
+const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -152,8 +157,7 @@ impl Key {
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
             Self::Doc => IconName::File,
-            // The bundled subset has no pen; `edit` opens a check's settings.
-            Self::Edit => IconName::Settings2,
+            Self::Edit => return Icon::default().data(PEN_LINE),
             Self::Folder => IconName::Folder,
             Self::Goal => return Icon::default().data(TARGET),
             Self::Home => IconName::LayoutDashboard,
@@ -164,9 +168,10 @@ impl Key {
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Icon::default().data(LOCK),
             Self::Trash => return Icon::default().data(TRASH),
-            Self::More => IconName::Ellipsis,
+            Self::More => IconName::EllipsisVertical,
             Self::Permissions => IconName::CircleAlert,
             Self::Pin => IconName::Star,
+            Self::Prompt => return Icon::default().data(ZAP),
             Self::Pull => return Icon::default().data(ARROW_DOWN_TO_LINE),
             Self::PullRequest => return Icon::default().data(GIT_PULL_REQUEST),
             Self::Question => IconName::CircleAlert,
@@ -178,10 +183,11 @@ impl Key {
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
             Self::Send => IconName::ArrowRight,
-            Self::Server => IconName::HardDrive,
+            Self::Server => return Icon::default().data(SERVER),
             Self::Settings => IconName::Settings,
             Self::Ship => return Icon::default().data(ROCKET),
             Self::Sidebar => IconName::PanelLeft,
+            Self::Star => IconName::Star,
             Self::Stop => IconName::Square,
             Self::Tasks => return Icon::default().data(LIST_CHECKS),
             Self::Validate => return Icon::default().data(CIRCLE_CHECK),

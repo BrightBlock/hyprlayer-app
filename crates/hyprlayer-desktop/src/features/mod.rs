@@ -3,6 +3,7 @@ pub mod board;
 pub mod changes;
 pub mod files;
 pub mod goals;
+pub mod hosts;
 pub mod lead;
 pub mod library;
 pub mod plan;
