@@ -389,15 +389,15 @@ fn gpui_system_settings() {
     for (tab, bin) in [("codex", &codex), ("opencode", &opencode)] {
         shell.click(&format!("settings:harness:{tab}"));
         let reveal = format!("settings:harness:{tab}:advanced:reveal");
-        let (shown, d) = shell.wait(SETTLE, |d| painted(d, &reveal));
-        if !shown {
-            shell.click(&format!("settings:harness:{tab}:advanced"));
+        // Installed, Advanced starts closed.
+        let advanced = format!("settings:harness:{tab}:advanced");
+        let (_, d) = shell.wait(SETTLE, |d| {
+            settings_page(d)[tab]["installed"] == json!(true) && painted(d, &advanced)
+        });
+        if settings_page(&d)[tab]["advanced"] != json!(true) {
+            shell.click(&advanced);
         }
-        let (shown, d) = if shown {
-            (shown, d)
-        } else {
-            shell.wait(PAINT, |d| painted(d, &reveal))
-        };
+        let (shown, d) = shell.wait(PAINT, |d| painted(d, &reveal));
         let (revealed, _) = recorded(&mut shell, |s| s.click(&reveal));
         j.guard(
             &format!("{tab}'s Open in Finder reveals its binary"),
