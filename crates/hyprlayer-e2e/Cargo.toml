@@ -76,6 +76,14 @@ name = "gpui_attach_pr"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_validate_flow"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_goal_handoff"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_project_surfaces"
 required-features = ["gpui"]
 
