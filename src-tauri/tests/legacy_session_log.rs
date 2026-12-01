@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use hyprlayer_app_lib::commands::sessions::SessionLogEntryDto;
 use hyprlayer_core::agent::Harness;
 use hyprlayer_core::models::session::{SessionEvent, SessionLogEntry};
@@ -100,13 +102,8 @@ fn a_legacy_row_reaches_the_binding_shape_with_typed_questions() {
 
     assert_eq!(
         wire.as_object()
-            .map(|o| o.keys().cloned().collect::<Vec<_>>()),
-        Some(vec![
-            "createdAt".to_string(),
-            "event".to_string(),
-            "kind".to_string(),
-            "seq".to_string(),
-        ]),
+            .map(|o| o.keys().map(String::as_str).collect::<BTreeSet<_>>()),
+        Some(BTreeSet::from(["createdAt", "event", "kind", "seq"])),
         "SessionLogEntryDto drifted from its generated binding shape"
     );
     assert_eq!(wire["seq"], (fixture_rows().len()) as f64);
