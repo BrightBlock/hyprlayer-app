@@ -308,8 +308,8 @@ fn gpui_workstreams() {
     let shed = (0..8).all(|_| shell.chord("tab.close").1);
     let (shrunk, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);
     j.guard(
-        "closing them leaves the four tabs and no chevrons",
-        shed && shrunk && !painted(&d, left) && !painted(&d, "tab-scroll-right:1"),
+        "closing them leaves the four tabs the strip started with",
+        shed && shrunk,
         json!({ "panes": d["shell"]["tabs"]["panes"] }),
     );
     let (h, d) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");

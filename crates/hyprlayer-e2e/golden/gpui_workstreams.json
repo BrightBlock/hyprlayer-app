@@ -361,6 +361,111 @@
               }
             ]
           }
+        }
+      ]
+    },
+    {
+      "step": "the strip's close-pane button drops a split pane with its tabs",
+      "guards": [
+        {
+          "guard": "it closes the pane and takes its tab, where pane.close kept them",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              {
+                "id": 1,
+                "active": 3,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 2,
+                    "title": "Agent 2",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 3,
+                    "title": "Agent 3",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 4,
+                    "title": "Agent 4",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "an overflowing tab strip scrolls by its chevrons",
+      "guards": [
+        {
+          "guard": "the left chevron appears, scrolls back, and does not select the tab under it",
+          "ok": true,
+          "evidence": {
+            "active": 12,
+            "chevrons": [
+              true,
+              true
+            ]
+          }
+        },
+        {
+          "guard": "closing them leaves the four tabs the strip started with",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              {
+                "id": 1,
+                "active": 4,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 2,
+                    "title": "Agent 2",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 3,
+                    "title": "Agent 3",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  },
+                  {
+                    "id": 4,
+                    "title": "Agent 4",
+                    "kind": "session",
+                    "key": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
         },
         {
           "guard": "view.toggleProjectSidebar hides and shows the project panel",
@@ -390,7 +495,7 @@
             "panes": [
               {
                 "id": 1,
-                "active": 3,
+                "active": 4,
                 "tabs": [
                   {
                     "id": 1,
@@ -456,7 +561,7 @@
                 true
               ],
               [
-                "Agent 4",
+                "Agent 3",
                 false
               ]
             ]
