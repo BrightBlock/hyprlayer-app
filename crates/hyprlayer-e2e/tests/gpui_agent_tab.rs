@@ -353,11 +353,16 @@ fn gpui_agent_tab() {
             })
     };
     let (seeded, _) = shell.wait(SETTLE, |d| agent(d, 1));
-    let (_, handled) = shell.chord("tab.new");
+    // A focused terminal consumes Ctrl+T on Linux, as xterm does in Tauri.
+    let requested = if cfg!(target_os = "macos") {
+        shell.chord("tab.new").1
+    } else {
+        shell.click("tab-new:1")
+    };
     let (added, d) = shell.wait(SETTLE, |d| agent(d, 2));
     j.guard(
         "both tabs are claude-code terminal agents",
-        shown && seeded && handled && added,
+        shown && seeded && requested && added,
         json!({ "tabs": tabs(&d).iter().map(|(k, _)| k.clone()).collect::<Vec<_>>() }),
     );
 

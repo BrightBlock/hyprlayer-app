@@ -41,10 +41,11 @@
           }
         },
         {
-          "guard": "Clone reaches the Add project seam in clone mode, with no URL",
+          "guard": "Clone opens Add project in clone mode, with no URL",
           "ok": true,
           "evidence": {
-            "toast": "Cloning a repository isn't available yet."
+            "mode": "clone",
+            "url": ""
           }
         },
         {
@@ -72,7 +73,7 @@
       "step": "Open a project imports the picked folder, and Home replaces the blank",
       "guards": [
         {
-          "guard": "the folder picker asks once, and its folder opens as the project",
+          "guard": "Add project opens on disk, and the folder it's given opens as the project",
           "ok": true,
           "evidence": {
             "prompted": true,
@@ -248,14 +249,14 @@
           "ok": true,
           "evidence": {
             "open": true,
-            "toast": "Cloning a repository isn't available yet."
+            "toast": "Onboarding isn't available yet."
           }
         },
         {
-          "guard": "the pick reaches the seam in clone mode with the repo's URL, and Discover closes",
+          "guard": "the pick opens Add project in clone mode with the repo's URL, and Discover closes",
           "ok": true,
           "evidence": {
-            "toast": "Cloning https://github.com/acme/web isn't available yet.",
+            "url": "https://github.com/acme/web",
             "open": false
           }
         }

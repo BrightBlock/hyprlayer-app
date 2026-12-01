@@ -1,0 +1,294 @@
+{
+  "scenario": "gpui_project_remove",
+  "steps": [
+    {
+      "step": "a project's context menu offers Open, New workstream…, Project settings… and Remove project…, in order",
+      "guards": [
+        {
+          "guard": "right-clicking a repository's row paints the menu's items top to bottom",
+          "ok": true,
+          "evidence": {
+            "items": [
+              "menu:open",
+              "menu:new-workstream",
+              "menu:project-settings",
+              "menu:remove-project"
+            ]
+          }
+        },
+        {
+          "guard": "Escape closes the menu",
+          "ok": true,
+          "evidence": {
+            "closed": true
+          }
+        },
+        {
+          "guard": "a folder project's menu is the same menu: Tauri hides nothing for folders",
+          "ok": true,
+          "evidence": {
+            "items": [
+              "menu:open",
+              "menu:new-workstream",
+              "menu:project-settings",
+              "menu:remove-project"
+            ]
+          }
+        },
+        {
+          "guard": "Open shows that project's board",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$NOTES",
+              "workstream": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Project settings… opens that project's settings",
+      "guards": [
+        {
+          "guard": "the menu item opens the Project settings dialog on the project right-clicked",
+          "ok": true,
+          "evidence": {
+            "settings": "$ALPHA",
+            "title": "Project settings: alpha"
+          }
+        }
+      ]
+    },
+    {
+      "step": "an empty repository's board is the blank state, with its restore offer",
+      "guards": [
+        {
+          "guard": "no active workstream: the blank state replaces the board, header and all",
+          "ok": true,
+          "evidence": {
+            "blank": {
+              "title": "Start the first branch.",
+              "action": "New worktree",
+              "archived": "1 archived worktree can be restored"
+            },
+            "header": false
+          }
+        },
+        {
+          "guard": "one archived worktree: Restore an archived one, and the hint counts it",
+          "ok": true,
+          "evidence": {
+            "restore": true,
+            "archived": "1 archived worktree can be restored"
+          }
+        },
+        {
+          "guard": "the session art fills the blank's width at its 1440:940 ratio, sitting on its bottom",
+          "ok": true,
+          "evidence": {
+            "art": {
+              "fullWidth": true,
+              "ratio": true,
+              "bottom": true
+            }
+          }
+        },
+        {
+          "guard": "Restore an archived one opens the archived worktrees",
+          "ok": true,
+          "evidence": {
+            "overlay": "archive"
+          }
+        },
+        {
+          "guard": "New worktree opens the create dialog",
+          "ok": true,
+          "evidence": {
+            "dialog": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "an empty folder project's blank state starts a session",
+      "guards": [
+        {
+          "guard": "the folder copy and New session; nothing archived, so no restore offer",
+          "ok": true,
+          "evidence": {
+            "blank": {
+              "title": "Start the first session.",
+              "action": "New session",
+              "archived": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the board title's picker switches projects",
+      "guards": [
+        {
+          "guard": "it lists every project and checks the current one",
+          "ok": true,
+          "evidence": {
+            "picker": {
+              "open": true,
+              "checked": "$ALPHA"
+            }
+          }
+        },
+        {
+          "guard": "Escape closes it, and picking another project opens that project's board",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$BETA",
+              "workstream": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Cancel leaves the project",
+      "guards": [
+        {
+          "guard": "the dialog names the project, offers to delete its directory, unchecked, and confirms with Remove",
+          "ok": true,
+          "evidence": {
+            "dialog": {
+              "path": "$BETA",
+              "name": "beta",
+              "canDeleteFiles": true,
+              "deleteFiles": false,
+              "confirm": "Remove",
+              "warning": "Your own directory. Can't be undone.",
+              "pending": false,
+              "error": null,
+              "remedy": null
+            }
+          }
+        },
+        {
+          "guard": "Cancel closes it and the project stays listed",
+          "ok": true,
+          "evidence": {
+            "listed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "removing a project with an active workstream fails in place",
+      "guards": [
+        {
+          "guard": "the server refuses: the dialog stays open on its error and the project stays",
+          "ok": true,
+          "evidence": {
+            "error": "This project still has 1 active workstream.",
+            "remedy": "Archive its workstreams first, then remove the project.",
+            "listed": true
+          }
+        },
+        {
+          "guard": "the error dismisses, then Cancel closes the dialog",
+          "ok": true,
+          "evidence": {
+            "dismissed": true,
+            "closed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Remove keeps the files and leaves the removed project's page",
+      "guards": [
+        {
+          "guard": "beta leaves the sidebar, the page goes home, and its directory stays",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "home"
+            },
+            "files_kept": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Back to the removed project shows project_not_found, not a board",
+      "guards": [
+        {
+          "guard": "the route returns to beta, the not-found note paints, and New session does not",
+          "ok": true,
+          "evidence": {
+            "page": "board",
+            "error": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Remove & delete takes the directory too, and another project's page stays",
+      "guards": [
+        {
+          "guard": "checking the box makes the confirm Remove & delete",
+          "ok": true,
+          "evidence": {
+            "confirm": "Remove & delete"
+          }
+        },
+        {
+          "guard": "the folder project and its directory are gone; alpha's board is still shown",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$ALPHA",
+              "workstream": null
+            },
+            "files_gone": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a project gone from disk only has its entry to remove",
+      "guards": [
+        {
+          "guard": "no delete option, the gone-from-disk note instead, and Remove",
+          "ok": true,
+          "evidence": {
+            "dialog": {
+              "path": "$GAMMA",
+              "name": "gamma",
+              "canDeleteFiles": false,
+              "deleteFiles": false,
+              "confirm": "Remove",
+              "warning": null,
+              "pending": false,
+              "error": null,
+              "remedy": null
+            }
+          }
+        },
+        {
+          "guard": "the entry goes",
+          "ok": true,
+          "evidence": {
+            "projects": [
+              {
+                "key": "$ALPHA",
+                "label": "alpha"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
