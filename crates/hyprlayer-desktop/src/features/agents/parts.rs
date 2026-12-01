@@ -28,10 +28,10 @@ pub fn folder_color(folder: &str, cx: &App) -> Hsla {
         "Deliver" => Some(if dark { 0x2dd4bf } else { 0x0f766e }),
         _ => None,
     };
-    match hex {
-        Some(hex) => gpui::rgb(hex).into(),
-        None => tokens(cx).ink_dim.opacity(0.55),
-    }
+    hex.map_or_else(
+        || tokens(cx).ink_dim.opacity(0.55),
+        |hex| gpui::rgb(hex).into(),
+    )
 }
 
 /// `EditorSection`; `first` drops the divider above it, as `first:` does.
