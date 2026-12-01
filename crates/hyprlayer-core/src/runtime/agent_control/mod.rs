@@ -4,6 +4,7 @@ pub(crate) mod codex_remote;
 pub mod inject;
 mod leads;
 pub(crate) mod links;
+pub mod prompts;
 pub mod pty_agents;
 pub mod pty_controls;
 mod queue;

@@ -5,6 +5,7 @@
 #
 #   scripts/e2e.sh affected|full [nextest args…]
 #   scripts/e2e.sh list
+#   scripts/e2e.sh check         # every line of affected.toml names a tracked file and real tests (pnpm lint)
 #   scripts/e2e.sh server        # resolve (or build) the shared server and print its path
 # Scenario names and SHA dirs never hold whitespace, so word splitting them is safe.
 # shellcheck disable=SC2045,SC2046,SC2207
@@ -54,13 +55,17 @@ load_map() {
     kept_globs+=("${globs[i]}") kept_tests+=("$names")
   done
   globs=("${kept_globs[@]}") tests=("${kept_tests[@]}")
-  local t
+  local t stale=()
   for i in "${!globs[@]}"; do
-    [[ -n $(git ls-files -- "${globs[i]}" | head -1) ]] || die "$map: \"${globs[i]}\" matches no tracked file"
+    [[ -n $(git ls-files -- "${globs[i]}" | head -1) ]] || stale+=("${globs[i]}")
     for t in ${tests[i]}; do
-      [[ -f $e2e/tests/$t.rs ]] || die "$map: \"${globs[i]}\" names $t, which has no $e2e/tests/$t.rs"
+      [[ -f $e2e/tests/$t.rs ]] || stale+=("${globs[i]} names $t, which has no $e2e/tests/$t.rs")
     done
   done
+  ((${#stale[@]} == 0)) && return
+  say "$map is stale: a file or test it names was moved or deleted. Retarget each line to where the code lives now, or remove it:"
+  printf '  %s\n' "${stale[@]}" >&2
+  exit 1
 }
 
 group() {
@@ -74,6 +79,29 @@ golden_owner() {
   grep -l -- "\"$(basename "$1" .json)\"" "$e2e"/tests/*.rs 2>/dev/null | xargs -n1 basename 2>/dev/null | sed 's/\.rs$//'
 }
 
+# Cargo.toml as `R <line>` outside [[test]] blocks and one `T <block>` line per block.
+manifest_parts() {
+  awk '
+    function flush() { if (blk != "") print "T " blk; blk = "" }
+    /^\[\[test\]\]/ { flush(); blk = $0; next }
+    /^\[/ { flush() }
+    blk != "" { if ($0 ~ /[^[:space:]]/) blk = blk " " $0; next }
+    { print "R " $0 }
+    END { flush() }'
+}
+block_names() { sed -nE 's/.*name = "([^"]+)".*/\1/p'; }
+
+# A changed [[test]] block runs its scenario; any other manifest change runs the full tier.
+manifest_tests() {
+  local was now
+  was=$(git show "$1:$e2e/Cargo.toml" | manifest_parts)
+  now=$(manifest_parts <"$e2e/Cargo.toml")
+  [[ $(grep '^R ' <<<"$was") == "$(grep '^R ' <<<"$now")" ]] || { say "$e2e/Cargo.toml changed outside [[test]]"; echo full; return; }
+  comm -13 <(grep '^T ' <<<"$was" | sort) <(grep '^T ' <<<"$now" | sort) | block_names
+}
+
+gpui_tests() { manifest_parts <"$e2e/Cargo.toml" | grep '^T .*required-features = \[[^]]*"gpui"' | block_names; }
+
 # Prints the scenarios to run, one per line, or `full` when a change falls outside the map.
 select_tests() {
   local f i hit owners
@@ -81,6 +109,7 @@ select_tests() {
   while IFS= read -r f; do
     case $f in
       "$e2e"/tests/*.rs) [[ -f $f ]] && basename "$f" .rs; continue ;;
+      "$e2e"/Cargo.toml) [[ -f $f ]] && { manifest_tests "$1"; continue; } ;;
       "$e2e"/golden/*.json)
         owners=$(golden_owner "$f")
         [[ -n $owners ]] && { echo "$owners"; continue; } ;;
@@ -161,30 +190,38 @@ shared_server() {
   echo "$bin"
 }
 
-nextest_args() {
-  local -a args=(nextest run -p hyprlayer-e2e)
+# One nextest invocation per line: `--features gpui` turns on serde_json/preserve_order, which
+# reorders the other scenarios' golden keys, so gpui scenarios run in a build of their own.
+invocations() {
+  local -a gpui=($(gpui_tests)) plain=() ui=()
+  local t base="nextest run -p hyprlayer-e2e"
   if [[ $1 == full ]]; then
-    args+=(--features gpui)
+    echo "$base"
+    ui=("${gpui[@]}")
   else
-    [[ $* == *gpui_* ]] && args+=(--features gpui)
-    local t
-    for t in "$@"; do args+=(--test "$t"); done
+    for t in "$@"; do
+      if [[ " ${gpui[*]} " == *" $t "* ]]; then ui+=("$t"); else plain+=("$t"); fi
+    done
+    ((${#plain[@]})) && echo "$base$(printf ' --test %s' "${plain[@]}")"
   fi
-  echo "${args[*]}"
+  ((${#ui[@]})) && echo "$base --features gpui$(printf ' --test %s' "${ui[@]}")"
+  return 0
 }
 
-# run <base> <scenario…|full> -- <nextest args…>
+# run <base> <scenario…|full> -- <nextest args…>; runs every invocation, fails if any failed.
 run() {
-  local base=$1 bin
+  local base=$1 bin line status=0
   shift
-  local -a sel=() args
+  local -a sel=()
   while [[ $# -gt 0 && $1 != -- ]]; do sel+=("$1"); shift; done
   [[ ${1:-} == -- ]] && shift
-  args=($(nextest_args "${sel[@]}") "$@")
   bin=$(shared_server "$base")
   [[ -n $bin ]] && export HYPRLAYER_E2E_SERVER_BIN=$bin
-  say "cargo ${args[*]}"
-  exec cargo "${args[@]}"
+  while IFS= read -r line <&3; do
+    say "cargo $line $*"
+    cargo $line "$@" || status=$?
+  done 3< <(invocations "${sel[@]}")
+  return $status
 }
 
 selection() {
@@ -212,8 +249,9 @@ case $cmd in
     sel=$(selection "$b")
     [[ -z $sel ]] && { say "no scenario covers this branch's changes"; exit 0; }
     echo "$sel"
-    say "cargo $(nextest_args $sel)"
+    invocations $sel | sed 's/^/cargo /' >&2
     ;;
+  check) load_map && say "$map: ${#globs[@]} paths, all tracked" ;;
   server) shared_server "$(base)" ;;
   __build) build_locked "$1" ;;
   *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;

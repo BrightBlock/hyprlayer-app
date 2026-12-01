@@ -22,9 +22,10 @@ pub use agent::{Harness, PermissionMode, Stage};
 pub use agent_control::{
     AgentCaller, AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats, LeadQueueItem, LeadQueueState, LeadView,
-    MessageDelivery, PrWakeUntil, PtyAgent, PtyAgentContext, PtyAgentState, PtyAgentStatus,
-    PtyControlOutcome, RevealTarget, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent,
-    UiRequest, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    MessageDelivery, PendingPrompt, PrWakeUntil, PromptAnswer, PromptOption, PtyAgent,
+    PtyAgentContext, PtyAgentState, PtyAgentStatus, PtyControlOutcome, RevealTarget, ScreenAsk,
+    ScreenPrompt, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, UiRequest, WaitOutcome,
+    WaitUntil, Wake, WakeCondition,
 };
 pub use goal::{
     Goal, GoalBrief, GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalDetail,

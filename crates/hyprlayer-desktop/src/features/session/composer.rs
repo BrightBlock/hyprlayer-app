@@ -66,7 +66,7 @@ const MODES: [Stage; 5] = [
     Stage::Validate,
 ];
 
-fn mode_icon(stage: Stage) -> Key {
+pub(crate) fn mode_icon(stage: Stage) -> Key {
     match stage {
         Stage::Research => Key::Search,
         Stage::Plan => Key::Tasks,
@@ -77,7 +77,7 @@ fn mode_icon(stage: Stage) -> Key {
 }
 
 /// `MODE_STYLES[stage].badge`: (background, ink).
-fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
+pub(crate) fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
     let tone = match stage {
         Stage::Research => Some(t.stages.research),
         Stage::Plan => Some(t.stages.plan),
