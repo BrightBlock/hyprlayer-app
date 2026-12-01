@@ -334,8 +334,10 @@ impl Navigation {
 
     fn prompt_failed(&mut self, name: &str, error: &crate::error::UiError, cx: &mut Context<Self>) {
         runs(cx).last = Some((name.to_string(), Outcome::Failed));
-        let mut shown = error.clone();
-        shown.message = format!("Couldn't run {name}: {}", error.message);
+        let shown = crate::error::UiError {
+            message: format!("Couldn't run {name}: {}", error.message),
+            ..error.clone()
+        };
         self.fail(&shown, cx);
     }
 
@@ -385,7 +387,7 @@ impl Navigation {
         if let Some(model) = self.session_model(&session, cx) {
             let live = (model.read(cx).entry()).is_some_and(|e| !is_terminal(e.view.state));
             return if live {
-                self.send_prompts(session, vec![run], window, cx)
+                self.send_prompts(session, vec![run].into_iter(), window, cx)
             } else {
                 self.start_prompt_session(place, run, window, cx)
             };
@@ -399,7 +401,7 @@ impl Navigation {
                         .iter()
                         .any(|a| a.session.id == session && !is_terminal(a.session.state)) =>
                 {
-                    this.send_prompts(session, vec![run], window, cx)
+                    this.send_prompts(session, vec![run].into_iter(), window, cx)
                 }
                 Ok(_) => this.start_prompt_session(place, run, window, cx),
                 Err(e) => this.prompt_failed(&run.name, &e, cx),
@@ -413,14 +415,13 @@ impl Navigation {
     fn send_prompts(
         &mut self,
         session: String,
-        mut queue: Vec<Delivery>,
+        mut queue: std::vec::IntoIter<Delivery>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if queue.is_empty() {
+        let Some(Delivery { name, text, title }) = queue.next() else {
             return;
-        }
-        let Delivery { name, text, title } = queue.remove(0);
+        };
         // An open tab's store sends it, so that tab's transcript and queue hold the run.
         if let Some(model) = self.session_model(&session, cx) {
             let named = Some(title.clone());
@@ -534,7 +535,7 @@ impl Navigation {
             move |this, result, window, cx| {
                 let waiting = runs(cx).launching.remove(&session).unwrap_or_default();
                 match result {
-                    Ok(()) => this.send_prompts(session, waiting, window, cx),
+                    Ok(()) => this.send_prompts(session, waiting.into_iter(), window, cx),
                     Err(e) => {
                         this.prompt_failed(&name, &e, cx);
                         for run in waiting {

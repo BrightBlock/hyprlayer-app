@@ -121,8 +121,8 @@ impl ImportState {
 
 /// `takenChords`: every chord a built-in or custom prompt already holds.
 fn taken_chords(settings: &AppSettings) -> Vec<String> {
-    let mut taken: Vec<String> = Vec::new();
-    let chords = BUILTIN_PROMPTS
+    let mut seen = HashSet::new();
+    BUILTIN_PROMPTS
         .iter()
         .filter_map(|b| chord::effective(&settings.keybindings.overrides, b.command_id, mac()))
         .chain(
@@ -131,13 +131,9 @@ fn taken_chords(settings: &AppSettings) -> Vec<String> {
                 .custom
                 .iter()
                 .filter_map(|p| p.chord.as_deref().map(chord::normalize)),
-        );
-    for c in chords {
-        if !taken.contains(&c) {
-            taken.push(c);
-        }
-    }
-    taken
+        )
+        .filter(|c| seen.insert(c.clone()))
+        .collect()
 }
 
 /// `ShareCheck`; the caller adds `on_click`.
@@ -697,9 +693,14 @@ impl PromptLibrary {
                         let (state, key) = (state.clone(), c.key.clone());
                         move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                             state.update(cx, |s, _| {
-                                let mut d = s.decision(&key);
-                                d.include = !d.include;
-                                s.decisions.insert(key.clone(), d);
+                                let d = s.decision(&key);
+                                s.decisions.insert(
+                                    key.clone(),
+                                    ImportDecision {
+                                        include: !d.include,
+                                        ..d
+                                    },
+                                );
                             });
                             window.refresh();
                         }
@@ -741,9 +742,14 @@ impl PromptLibrary {
                                     })
                                     .on_click(move |_, window, cx| {
                                         state.update(cx, |s, _| {
-                                            let mut d = s.decision(&key);
-                                            d.resolution = action;
-                                            s.decisions.insert(key.clone(), d);
+                                            let d = s.decision(&key);
+                                            s.decisions.insert(
+                                                key.clone(),
+                                                ImportDecision {
+                                                    resolution: action,
+                                                    ..d
+                                                },
+                                            );
                                         });
                                         window.refresh();
                                     })

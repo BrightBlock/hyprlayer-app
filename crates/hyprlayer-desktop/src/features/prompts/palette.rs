@@ -276,57 +276,52 @@ fn rows(
     };
     let overrides = &settings.keybindings.overrides;
     let folder = ws.is_some_and(|w| w.item.worktree_mode == WorktreeMode::Folder);
-    let mut out: Vec<Row> = BUILTIN_PROMPTS
+    let builtins = BUILTIN_PROMPTS
         .iter()
         .zip(ready)
         .filter(|_| !folder)
         .filter_map(|(b, ready)| {
             let body = effective_builtin_body(settings, b.id);
-            if !hit(b.name, body) {
-                return None;
-            }
-            let gate = match (ready, b.id) {
-                (true, _) => None,
-                (false, BuiltinId::Commit) => Some("Commit isn't available yet"),
-                (false, BuiltinId::Ship) => Some("Ship isn't available yet"),
-            };
-            Some(Row {
-                key: format!("builtin:{}", b.id.key()),
-                pick: Pick::Builtin(b.id),
-                name: b.name.into(),
-                desc: first_line(body).into(),
-                chord: chord::effective(overrides, b.command_id, mac()),
-                disabled: no_ws.or(gate),
+            hit(b.name, body).then(|| {
+                let gate = match (ready, b.id) {
+                    (true, _) => None,
+                    (false, BuiltinId::Commit) => Some("Commit isn't available yet"),
+                    (false, BuiltinId::Ship) => Some("Ship isn't available yet"),
+                };
+                Row {
+                    key: format!("builtin:{}", b.id.key()),
+                    pick: Pick::Builtin(b.id),
+                    name: b.name.into(),
+                    desc: first_line(body).into(),
+                    chord: chord::effective(overrides, b.command_id, mac()),
+                    disabled: no_ws.or(gate),
+                }
             })
-        })
-        .collect();
-    out.extend(settings.prompts.custom.iter().filter_map(|p| {
+        });
+    let custom = settings.prompts.custom.iter().filter_map(|p| {
         let name = if p.name.is_empty() { "Prompt" } else { &p.name };
         let body = effective_custom_body(p, project);
-        if !hit(name, body) {
-            return None;
-        }
-        let empty = (!is_runnable(p, project)).then_some("This prompt has no text yet");
-        Some(Row {
-            key: format!("custom:{}", p.id),
-            pick: Pick::Custom(p.id.clone()),
-            name: name.into(),
-            desc: first_line(body).into(),
-            chord: p.chord.clone(),
-            disabled: no_ws.or(empty),
+        hit(name, body).then(|| {
+            let empty = (!is_runnable(p, project)).then_some("This prompt has no text yet");
+            Row {
+                key: format!("custom:{}", p.id),
+                pick: Pick::Custom(p.id.clone()),
+                name: name.into(),
+                desc: first_line(body).into(),
+                chord: p.chord.clone(),
+                disabled: no_ws.or(empty),
+            }
         })
-    }));
-    if query.is_empty() || "manage prompts".contains(query) {
-        out.push(Row {
-            key: "manage".into(),
-            pick: Pick::Manage,
-            name: "Manage prompts…".into(),
-            desc: "Edit defaults, add custom prompts, assign shortcuts".into(),
-            chord: None,
-            disabled: None,
-        });
-    }
-    out
+    });
+    let manage = (query.is_empty() || "manage prompts".contains(query)).then(|| Row {
+        key: "manage".into(),
+        pick: Pick::Manage,
+        name: "Manage prompts…".into(),
+        desc: "Edit defaults, add custom prompts, assign shortcuts".into(),
+        chord: None,
+        disabled: None,
+    });
+    builtins.chain(custom).chain(manage).collect()
 }
 
 impl Render for PromptPalette {
