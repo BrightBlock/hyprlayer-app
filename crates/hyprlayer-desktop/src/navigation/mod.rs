@@ -183,6 +183,9 @@ pub struct Navigation {
     pub stage_write: Option<Task<()>>,
     pub add_dialog: Option<WeakEntity<AddProject>>,
     pub add_reads: Option<crate::features::projects::add::Reads>,
+    pub remove_dialog: Option<WeakEntity<crate::features::projects::remove::RemoveProject>>,
+    /// The board title's Switch project menu is open.
+    pub project_picker: bool,
     focus: FocusHandle,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -361,6 +364,8 @@ impl Navigation {
             stage_write: None,
             add_dialog: None,
             add_reads: None,
+            remove_dialog: None,
+            project_picker: false,
             focus: cx.focus_handle(),
             shown: None,
             _tick: None,
@@ -503,6 +508,7 @@ impl Navigation {
         let previous = std::mem::replace(&mut self.route, route);
         self.back.push(previous);
         self.overlay = None;
+        self.project_picker = false;
         self.status_open = false;
         self.sessions_open = false;
         self.follow_project(cx);
@@ -832,6 +838,7 @@ impl Navigation {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
+        self.project_picker = false;
         self.status_open = false;
         self.sessions_open = false;
         self.focus.focus(window, cx);
@@ -1071,6 +1078,7 @@ impl Navigation {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),
             "addProject": self.add_dialog.as_ref().and_then(WeakEntity::upgrade).map(|a| a.read(cx).dump(cx)),
+            "removeProject": self.remove_dialog.as_ref().and_then(WeakEntity::upgrade).map(|r| r.read(cx).dump()),
         })
     }
 }

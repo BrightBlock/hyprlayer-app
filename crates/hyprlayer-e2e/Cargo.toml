@@ -119,6 +119,10 @@ name = "gpui_add_project"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_project_remove"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_project_settings"
 required-features = ["gpui"]
 
