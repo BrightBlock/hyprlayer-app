@@ -290,6 +290,27 @@
           "evidence": {
             "navCollapsed": false
           }
+        },
+        {
+          "guard": "the title bar's toggle folds the nav as the chord does",
+          "ok": true,
+          "evidence": {
+            "navCollapsed": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "another client's agent shows on a section switch, and its removal when the page opens again",
+      "guards": [
+        {
+          "guard": "the rail counts the new agent after a switch, and not after it is deleted and the page reopens",
+          "ok": true,
+          "evidence": {
+            "shownOnSwitch": true,
+            "goneOnReopen": true,
+            "agents": true
+          }
         }
       ]
     },
