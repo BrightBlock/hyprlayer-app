@@ -1025,10 +1025,7 @@ impl Transcript {
             .on_click(self.toggler(id.to_string(), cx))
             .text_color(t.ink_dim)
             .child(if running {
-                div()
-                    .text_color(t.ink_dim)
-                    .child(spinner(Size::Xs))
-                    .into_any_element()
+                spinner(Size::Xs, t.ink_dim).into_any_element()
             } else {
                 icon(Key::Tool, Size::Xs).into_any_element()
             })
@@ -1740,10 +1737,7 @@ fn status_dot(status: Status, cx: &App) -> AnyElement {
             .into_any_element()
     };
     match status {
-        Status::Running => div()
-            .text_color(t.ink_dim)
-            .child(spinner(Size::Xs))
-            .into_any_element(),
+        Status::Running => spinner(Size::Xs, t.ink_dim).into_any_element(),
         Status::Done => dot(t.ok),
         Status::Failed => dot(t.bad),
         Status::Pending => dot(t.ink_dim.opacity(0.5)),

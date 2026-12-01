@@ -6,10 +6,9 @@ use crate::scale::zpx;
 use std::time::Duration;
 
 use gpui::{
-    bounce, div, ease_in_out, percentage, Animation, AnimationExt as _, Hsla, IntoElement,
-    ParentElement as _, Rems, Styled, Transformation,
+    svg, Easing, Hsla, IntoElement, Rems, Styled, Svg, TimedTransformation, Transformation,
 };
-use gpui_component::{Icon, IconName};
+use gpui_component::{Icon, IconName, IconNamed as _};
 
 pub use gpui_kit_assets::Assets;
 
@@ -131,7 +130,7 @@ const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
 const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
 
 impl Key {
-    fn glyph(self) -> Icon {
+    fn source(self) -> Source {
         let name = match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
@@ -141,37 +140,37 @@ impl Key {
             // Lucide's Paperclip isn't in the embedded subset.
             Self::Attachment => IconName::File,
             Self::Branch => IconName::Network,
-            Self::Chat => return Icon::default().data(MESSAGE_SQUARE),
+            Self::Chat => return Source::Data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
             Self::ChevronRight => IconName::ChevronRight,
-            Self::Clear => return Icon::default().data(ERASER),
+            Self::Clear => return Source::Data(ERASER),
             Self::Close => IconName::Close,
-            Self::Code => return Icon::default().data(CODE),
+            Self::Code => return Source::Data(CODE),
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
-            Self::Device => return Icon::default().data(LAPTOP),
-            Self::Doc => return Icon::default().data(FILE),
-            Self::Edit => return Icon::default().data(PEN_LINE),
+            Self::Device => return Source::Data(LAPTOP),
+            Self::Doc => return Source::Data(FILE),
+            Self::Edit => return Source::Data(PEN_LINE),
             Self::Folder => IconName::Folder,
-            Self::Goal => return Icon::default().data(TARGET),
+            Self::Goal => return Source::Data(TARGET),
             Self::Home => IconName::LayoutDashboard,
-            Self::Image => return Icon::default().data(IMAGE),
+            Self::Image => return Source::Data(IMAGE),
             Self::Info => IconName::Info,
             Self::Lead => IconName::CircleUser,
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
-            Self::Lock => return Icon::default().data(LOCK),
-            Self::Trash => return Icon::default().data(TRASH),
+            Self::Lock => return Source::Data(LOCK),
+            Self::Trash => return Source::Data(TRASH),
             Self::More => IconName::EllipsisVertical,
-            Self::Permissions => return Icon::default().data(SHIELD),
+            Self::Permissions => return Source::Data(SHIELD),
             Self::Pin => IconName::Star,
-            Self::Prompt => return Icon::default().data(ZAP),
+            Self::Prompt => return Source::Data(ZAP),
             Self::Pull => IconName::ArrowDown,
-            Self::Question => return Icon::default().data(CIRCLE_HELP),
-            Self::Queued => return Icon::default().data(TEXT),
-            Self::Repeat => return Icon::default().data(REPEAT),
+            Self::Question => return Source::Data(CIRCLE_HELP),
+            Self::Queued => return Source::Data(TEXT),
+            Self::Repeat => return Source::Data(REPEAT),
             Self::Restore => IconName::Undo2,
             Self::Retry => IconName::RotateCw,
             Self::Review => IconName::Eye,
@@ -179,16 +178,16 @@ impl Key {
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
             Self::Send => IconName::ArrowRight,
-            Self::Server => return Icon::default().data(SERVER),
+            Self::Server => return Source::Data(SERVER),
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
-            Self::Skill => return Icon::default().data(SPARKLE),
+            Self::Skill => return Source::Data(SPARKLE),
             Self::Star => IconName::Star,
-            Self::Stop => return Icon::default().data(SQUARE_FILLED),
-            Self::Tasks => return Icon::default().data(LIST_CHECKS),
-            Self::Terminal => return Icon::default().data(TERMINAL),
-            Self::Tool => return Icon::default().data(WRENCH),
-            Self::Validate => return Icon::default().data(CIRCLE_CHECK),
+            Self::Stop => return Source::Data(SQUARE_FILLED),
+            Self::Tasks => return Source::Data(LIST_CHECKS),
+            Self::Terminal => return Source::Data(TERMINAL),
+            Self::Tool => return Source::Data(WRENCH),
+            Self::Validate => return Source::Data(CIRCLE_CHECK),
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,
@@ -202,8 +201,29 @@ impl Key {
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,
         };
-        Icon::new(name)
+        Source::Name(name)
     }
+
+    fn glyph(self) -> Icon {
+        match self.source() {
+            Source::Name(name) => Icon::new(name),
+            Source::Data(data) => Icon::default().data(data),
+        }
+    }
+
+    /// The glyph as a bare `svg()`, for a timed transformation the window runs without
+    /// re-rendering the view.
+    fn svg(self) -> Svg {
+        match self.source() {
+            Source::Name(name) => svg().path(name.path()),
+            Source::Data(data) => svg().data(data),
+        }
+    }
+}
+
+enum Source {
+    Name(IconName),
+    Data(&'static [u8]),
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
@@ -211,34 +231,34 @@ pub fn icon(key: Key, size: Size) -> Icon {
     key.glyph().size(size.px())
 }
 
-/// `<Spinner>`: the loading glyph turning once a second (`animate-spin`).
-pub fn spinner(size: Size) -> impl IntoElement {
-    icon(Key::Loading, size).with_animation(
-        "spin",
-        Animation::new(Duration::from_secs(1)).repeat(),
-        |el, delta| el.transform(Transformation::rotate(percentage(delta))),
-    )
+/// `<Spinner>`: the loading glyph turning once a second (`animate-spin`). The window turns it, so
+/// a spinning row never re-renders its view.
+pub fn spinner(size: Size, color: Hsla) -> impl IntoElement {
+    Key::Loading
+        .svg()
+        .flex_shrink_0()
+        .size(size.px())
+        .text_color(color)
+        .with_timed_transformation(TimedTransformation::rotation(
+            Duration::from_secs(1),
+            Transformation::default(),
+        ))
 }
 
-/// `animate-work-pulse`: the glyph swells and brightens every 1.5s inside a `currentColor` glow.
+/// `animate-work-pulse`: the glyph swells to 1.05 and brightens to full every 1.5s. WebKit paints
+/// no `box-shadow` on the SVG, so neither does this.
 pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
-    let glyph = move |phase: f32| {
-        let swell = bounce(ease_in_out)(phase);
-        let scale = 0.95 + 0.1 * swell;
-        div()
-            .flex_shrink_0()
-            .size(size.px())
-            .opacity(0.85 + 0.15 * swell)
-            // `box-shadow` on the SVG paints nothing in WebKit; a GPUI shadow would show a box.
-            .child(
-                icon(key, size)
-                    .text_color(color)
-                    .transform(Transformation::scale(gpui::size(scale, scale))),
-            )
-    };
-    glyph(0.).with_animation(
-        "work-pulse",
-        Animation::new(Duration::from_millis(1500)).repeat(),
-        move |_, phase| glyph(phase),
-    )
+    let pose =
+        |scale: f32, alpha: f32| Transformation::scale(gpui::size(scale, scale)).with_alpha(alpha);
+    key.svg()
+        .flex_shrink_0()
+        .size(size.px())
+        .text_color(color)
+        .with_timed_transformation(
+            TimedTransformation::new(Duration::from_millis(1500))
+                .from(pose(0.95, 0.85))
+                .to(pose(1.05, 1.))
+                .alternate()
+                .with_easing(Easing::EaseInOut),
+        )
 }
