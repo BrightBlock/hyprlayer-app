@@ -28,6 +28,7 @@ use super::rows::{self, Ask, Body, Built, Permission, Plan, Row, Status, Tool, U
 use super::store::{self, QueuedMessage};
 use super::sync::SyncPhase;
 use super::tools::{base_name, Naming};
+use crate::features::review::handoff::{self, GoalCard};
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
@@ -44,6 +45,9 @@ pub struct Transcript {
     ready: Entity<Ready>,
     /// The user item the ready card sits before; `None` puts it last.
     ready_before: Option<String>,
+    goal: Option<Entity<GoalCard>>,
+    /// The user item the met goal's card sits before; `None` puts it last, above the ready card.
+    goal_before: Option<String>,
     cwd: String,
     store: markdown::Store,
     scroll: ScrollHandle,
@@ -78,17 +82,24 @@ impl Transcript {
     pub fn new(
         model: Entity<SessionModel>,
         ready: Entity<Ready>,
+        goal: Option<Entity<GoalCard>>,
         cwd: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe(&model, |this, _, cx| this.rebuild(cx)),
             cx.observe(&ready, |this, _, cx| this.place_ready(cx)),
         ];
+        subscriptions.extend(
+            goal.as_ref()
+                .map(|g| cx.observe(g, |this, _, cx| this.place_goal(cx))),
+        );
         let mut this = Self {
             model,
             ready,
             ready_before: None,
+            goal,
+            goal_before: None,
             cwd,
             store: markdown::Store::default(),
             scroll: ScrollHandle::new(),
@@ -146,6 +157,17 @@ impl Transcript {
         self.built = built;
         self.built_at += 1;
         self.place_ready(cx);
+        self.place_goal(cx);
+    }
+
+    /// `goalEndAnchor`.
+    fn place_goal(&mut self, cx: &mut Context<Self>) {
+        let entry = self.model.read(cx).entry();
+        let goal = self.goal.as_ref().and_then(|g| g.read(cx).met(cx));
+        self.goal_before = entry
+            .zip(goal)
+            .and_then(|(entry, goal)| handoff::anchor(goal, &entry.view.items));
+        cx.notify();
     }
 
     // Only with a card to place: the anchor reads every edit's input.
@@ -177,6 +199,7 @@ impl Transcript {
         json!({
             "ready": self.ready.read(cx).card(),
             "readyBefore": self.ready_before,
+            "goalCard": self.goal.as_ref().map_or(Value::Null, |g| g.read(cx).dump(self.goal_before.as_deref(), cx)),
             "rows": self.built.rows.iter().map(|r| {
                 let mut row = json!({ "kind": r.kind(), "id": r.id, "text": r.summary() });
                 if r.auth_prompt() {
@@ -1596,7 +1619,15 @@ impl Render for Transcript {
         let divider = self.divider.clone();
         let card = self.ready.read(cx).card().cloned();
         let before = card.as_ref().and(self.ready_before.clone());
+        let goal = self.goal.clone().filter(|g| g.read(cx).met(cx).is_some());
+        let goal_before = goal.as_ref().and(self.goal_before.clone());
         for (i, row) in rows.iter().enumerate() {
+            if let Some(goal) = goal
+                .as_ref()
+                .filter(|_| goal_before.as_deref() == Some(row.id.as_str()))
+            {
+                children.push(goal.clone().into_any_element());
+            }
             if let Some(card) = card
                 .as_ref()
                 .filter(|_| before.as_deref() == Some(row.id.as_str()))
@@ -1635,6 +1666,9 @@ impl Render for Transcript {
                 let divided = usize::from(divider.as_ref().is_some_and(|(d, _)| *d <= at));
                 self.scroll.scroll_to_top_of_item(lead + at + divided);
             }
+        }
+        if let Some(goal) = goal.filter(|_| goal_before.is_none()) {
+            children.push(goal.into_any_element());
         }
         if let Some(card) = card.as_ref().filter(|_| before.is_none()) {
             children.push(

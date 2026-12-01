@@ -25,6 +25,8 @@ use super::ready::Ready;
 use super::rows::Plan;
 use super::transcript::{Transcript, TranscriptEvent};
 use crate::connection::Connection;
+use crate::features::review::handoff::GoalCard;
+use crate::features::review::Review;
 use crate::io::Io;
 
 enum Shown {
@@ -73,7 +75,11 @@ impl SessionView {
                 cx,
             )
         });
-        let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, cwd, cx));
+        let goal = cx
+            .try_global::<Review>()
+            .cloned()
+            .map(|review| cx.new(|cx| GoalCard::new(review, row, cx)));
+        let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, goal, cwd, cx));
         let (stage, id) = (row.session.stage, row.session.id.clone());
         let composer = match composer {
             Some(composer) => {

@@ -4,6 +4,7 @@
 pub mod checklist;
 pub mod flow;
 pub mod goal_actions;
+pub mod handoff;
 pub mod keys;
 pub mod lifecycle;
 pub mod reads;
