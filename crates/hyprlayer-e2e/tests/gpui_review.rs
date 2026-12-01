@@ -168,8 +168,17 @@ fn gpui_review() {
             && view["selected"] == json!(README),
         json!({ "selected": view["selected"] }),
     );
+    // The status bar's session controls belong to the focused pane, which the review replaces.
+    let controls = |d: &Value| {
+        !d["shell"]["controls"].is_null()
+            || d["painted"].as_array().is_some_and(|p| {
+                p.iter()
+                    .any(|id| id.as_str().is_some_and(|id| id.starts_with("status:")))
+            })
+    };
+    let reviewing_controls = controls(&dump);
     shell.chord("ws.review");
-    let (closed, _) = shell.wait(SETTLE, |d| {
+    let (closed, closed_dump) = shell.wait(SETTLE, |d| {
         review(d).is_null() && !painted(d, "review-back")
     });
     shell.chord("ws.review");
@@ -183,6 +192,11 @@ fn gpui_review() {
         "the chord toggles the review over the panes, and ‹ Chat closes it, as no tab",
         closed && reopened && backed && chat && shown && review_tabs == 0,
         json!({ "closed": closed, "reopened": reopened, "back": backed && chat, "shown": shown, "review_tabs": review_tabs }),
+    );
+    j.guard(
+        "the status bar's session controls go while the review shows and come back over the panes",
+        !reviewing_controls && controls(&closed_dump) && !controls(&dump),
+        json!({ "reviewing": reviewing_controls, "panes": controls(&closed_dump), "reopened": controls(&dump) }),
     );
 
     j.step("select a file: its diff paints what an independent diff of the server's sides gives");
