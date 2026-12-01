@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    div, px, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use hyprlayer_core::repos::RepoPathStatus;
@@ -12,7 +12,7 @@ use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
@@ -70,11 +70,18 @@ fn tree<'a>(project: &str, all: &'a [WorkstreamView]) -> Vec<(usize, &'a Workstr
     out
 }
 
-fn mode_icon(mode: WorktreeMode) -> Key {
-    match mode {
-        WorktreeMode::Inplace | WorktreeMode::Folder => Key::Folder,
-        _ => Key::Branch,
-    }
+/// `RAIL_ICON_BASE`; `railNavClass` marks the active item with a bar, never a fill.
+fn rail_tile(id: &'static str, key: Key) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .size(zpx(32.0))
+        .rounded(zpx(10.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(icon(key, Size::Rail))
 }
 
 fn rail_button(
@@ -86,59 +93,107 @@ fn rail_button(
 ) -> impl IntoElement {
     tracked(
         id,
-        div()
-            .id(id)
-            .relative()
-            .size(zpx(32.0))
-            .rounded(zpx(10.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
+        rail_tile(id, key)
             .text_color(if active { t.ink } else { t.ink_dim })
-            .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+            .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
             .when(active, |el| {
                 el.child(
                     div()
                         .absolute()
                         .left(zpx(-8.0))
-                        .top(zpx(8.0))
-                        .w(zpx(3.0))
-                        .h(zpx(16.0))
-                        .rounded(zpx(2.0))
-                        .bg(t.ink),
+                        .top_0()
+                        .w(zpx(2.0))
+                        .h(zpx(32.0))
+                        .rounded_r_full()
+                        .bg(t.accent),
                 )
             })
-            .on_click(move |_, window, cx| on_click(window, cx))
-            .child(icon(key, Size::Rail)),
+            .on_click(move |_, window, cx| on_click(window, cx)),
     )
 }
 
-fn count(t: Tokens, n: usize) -> impl IntoElement {
-    div()
-        .typed(Type::Meta)
-        .text_color(t.ink_4)
-        .child(n.to_string())
+/// `WorkstreamGitChip`, in the same priority as `git_chip_typed`; a zero side is left out.
+fn git_chip_view(t: Tokens, view: &WorkstreamView) -> Option<AnyElement> {
+    let git = &view.git;
+    let text = |token: Type, color: Hsla, text: String| {
+        div()
+            .flex_none()
+            .typed(token)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color)
+            .child(text)
+            .into_any_element()
+    };
+    let side = |n: u32, sign: char, color: Hsla| {
+        (n > 0).then(|| div().text_color(color).child(format!("{sign}{n}")))
+    };
+    if git.unreadable.is_some() {
+        Some(text(Type::Ui, t.warn_ink, "?".into()))
+    } else if git.additions + git.deletions > 0 {
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .gap(zpx(4.0))
+                .typed(Type::Meta)
+                .font_weight(FontWeight::MEDIUM)
+                .children(side(git.additions, '+', t.diff_add))
+                .children(side(git.deletions, '-', t.diff_del))
+                .into_any_element(),
+        )
+    } else if git.dirty > 0 {
+        Some(text(Type::Ui, t.ink_dim, format!("●{}", git.dirty)))
+    } else if git.unpushed > 0 {
+        Some(text(Type::Ui, t.accent, format!("↑{}", git.unpushed)))
+    } else {
+        None
+    }
 }
 
-fn chip(t: Tokens, (text, token): (String, Type), color: Hsla) -> impl IntoElement {
+/// `RepoAvatar`'s letter tile; a GitHub owner's picture needs an image fetch GPUI doesn't do yet.
+fn avatar(name: &str, size: f32, t: Tokens) -> impl IntoElement {
+    let letter = name
+        .chars()
+        .next()
+        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().to_string());
     div()
         .flex_none()
-        .typed(token)
-        .font_weight(FontWeight::MEDIUM)
+        .size(zpx(size))
+        .rounded(zpx(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(t.edge)
+        .text_size(zpx((size * 0.5).round()))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.ink_dim)
+        .child(letter)
+}
+
+/// The location icon: a worktree's branch, the main checkout, or the main checkout branched off base.
+fn location_icon(w: &WorkstreamView, t: Tokens) -> impl IntoElement {
+    let item = &w.item;
+    let base = item.base_branch.trim_start_matches("origin/");
+    let off_base = !item.branch.is_empty() && item.branch != base;
+    let detached = w.git.exists && w.git.branch.is_none();
+    let (key, color) = match item.worktree_mode {
+        WorktreeMode::Inplace if off_base && !detached => (Key::Worktree, t.accent),
+        WorktreeMode::Inplace | WorktreeMode::Folder => (Key::MainCheckout, t.ink_dim.opacity(0.7)),
+        _ => (Key::Branch, t.ink_dim.opacity(0.7)),
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
         .text_color(color)
-        .px(zpx(4.0))
-        .rounded(zpx(3.0))
-        .bg(t.panel_2)
-        .child(text)
+        .child(icon(key, Size::Xs))
 }
 
 impl Navigation {
     pub fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let nav = cx.entity();
-        let (home, library, on_project) = (
-            self.route == Route::Home,
+        let (library, on_project) = (
             self.route == Route::Library,
             self.route.project_path().is_some(),
         );
@@ -148,33 +203,47 @@ impl Navigation {
             .flex()
             .flex_col()
             .items_center()
-            .gap(zpx(6.0))
-            .pt(zpx(8.0))
+            .gap(zpx(12.0))
+            .py(zpx(10.0))
             .border_r_1()
             .border_color(t.edge)
-            .bg(t.panel)
-            .child(rail_button("rail-home", Key::Home, home, t, {
-                let nav = nav.clone();
-                move |_, cx| nav.update(cx, |n, cx| n.go(Route::Home, cx))
-            }))
-            .child(rail_button("rail-projects", Key::Folder, on_project, t, {
-                let nav = nav.clone();
-                move |_, cx| {
-                    nav.update(cx, |n, cx| {
-                        if n.route.project_path().is_some() {
-                            n.state.sidebar_collapsed = !n.state.sidebar_collapsed;
-                            n.save();
-                            cx.notify();
-                        } else {
-                            n.state.sidebar_collapsed = false;
-                            let first = n.projects.read(cx).last().and_then(|p| p.first().cloned());
-                            if let Some(p) = first {
-                                n.go(Route::project(&p.path), cx);
+            .bg(t.surface)
+            .child(tracked(
+                "rail-home",
+                rail_tile("rail-home", Key::Home)
+                    .bg(t.accent)
+                    .text_color(t.accent_ink)
+                    .shadow_sm()
+                    .on_click({
+                        let nav = nav.clone();
+                        move |_, _, cx| nav.update(cx, |n, cx| n.go(Route::Home, cx))
+                    }),
+            ))
+            .child(rail_button(
+                "rail-projects",
+                Key::Projects,
+                on_project,
+                t,
+                {
+                    let nav = nav.clone();
+                    move |_, cx| {
+                        nav.update(cx, |n, cx| {
+                            if n.route.project_path().is_some() {
+                                n.state.sidebar_collapsed = !n.state.sidebar_collapsed;
+                                n.save();
+                                cx.notify();
+                            } else {
+                                n.state.sidebar_collapsed = false;
+                                let first =
+                                    n.projects.read(cx).last().and_then(|p| p.first().cloned());
+                                if let Some(p) = first {
+                                    n.go(Route::project(&p.path), cx);
+                                }
                             }
-                        }
-                    })
-                }
-            }))
+                        })
+                    }
+                },
+            ))
             .child(rail_button("rail-library", Key::Library, library, t, {
                 let nav = nav.clone();
                 move |_, cx| {
@@ -205,8 +274,10 @@ impl Navigation {
             .cloned()
             .unwrap_or_default();
         let header = div()
+            .flex_none()
             .h(zpx(36.0))
-            .px(zpx(12.0))
+            .pl(zpx(16.0))
+            .pr(zpx(12.0))
             .flex()
             .items_center()
             .justify_between()
@@ -222,13 +293,13 @@ impl Navigation {
                     .id("projects-add")
                     .relative()
                     .size(zpx(24.0))
-                    .rounded(zpx(3.0))
+                    .rounded(zpx(4.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
                     .text_color(t.ink_dim)
-                    .hover(move |s| s.bg(t.edge.opacity(0.6)))
+                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
                     .on_click(cx.listener(|this, _, window, cx| this.open_project(window, cx)))
                     .child(icon(Key::Add, Size::Sm)),
             ));
@@ -237,8 +308,8 @@ impl Navigation {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(zpx(6.0))
-            .pb(zpx(8.0))
+            .px(zpx(8.0))
+            .pt(zpx(8.0))
             .flex()
             .flex_col();
         match projects {
@@ -262,11 +333,19 @@ impl Navigation {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .border_r_1()
-                .border_color(t.edge)
                 .bg(t.panel)
                 .child(header)
-                .child(body),
+                .child(body)
+                // The aside's `border-r` draws over its content, which keeps the full width.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(1.0))
+                        .bg(t.edge),
+                ),
         )
         .into_any_element()
     }
@@ -274,9 +353,9 @@ impl Navigation {
     fn empty(&self, t: Tokens, text: &'static str, token: Type) -> AnyElement {
         div()
             .px(zpx(8.0))
-            .py(zpx(6.0))
+            .py(zpx(4.0))
             .typed(token)
-            .text_color(t.ink_4)
+            .text_color(t.ink_dim)
             .child(text)
             .into_any_element()
     }
@@ -298,16 +377,19 @@ impl Navigation {
             return Vec::new();
         }
         let collapsed = self.state.pins_collapsed;
-        let mut out = vec![div()
+        let header = div()
             .id("pins-header")
-            .h(zpx(28.0))
-            .px(zpx(6.0))
+            .w_full()
             .flex()
             .items_center()
-            .gap(zpx(4.0))
+            .gap(zpx(6.0))
+            .px(zpx(8.0))
+            .py(zpx(4.0))
+            .rounded(zpx(6.0))
             .cursor_pointer()
             .typed(Type::Label)
             .text_color(t.ink_dim)
+            .hover(move |s| s.text_color(t.ink))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.pins_collapsed = !this.state.pins_collapsed;
                 this.save();
@@ -321,12 +403,9 @@ impl Navigation {
                 },
                 Size::Xs,
             ))
-            .child("PINNED")
-            .into_any_element()];
-        if collapsed {
-            return out;
-        }
-        for w in pinned {
+            .child(icon(Key::Pin, Size::Xs))
+            .child("PINNED");
+        let rows = pinned.into_iter().filter(|_| !collapsed).map(|w| {
             let id = w.item.id.clone();
             let project = projects
                 .iter()
@@ -334,37 +413,73 @@ impl Navigation {
                 .map(|p| p.mapped_name.clone())
                 .unwrap_or_default();
             let active = self.route.item() == Some(id.as_str());
+            let needs_you = self.needs_you(&id, cx);
             let key = format!("pins:{id}");
-            out.push(
-                tracked(
-                    key.clone(),
-                    div()
-                        .id(SharedString::from(key))
-                        .relative()
-                        .h(zpx(32.0))
-                        .px(zpx(10.0))
-                        .rounded(zpx(6.0))
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .cursor_pointer()
-                        .typed(Type::Body)
-                        .when(active, |el| el.bg(t.accent.opacity(0.15)))
-                        .hover(move |s| s.bg(t.edge.opacity(0.5)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_workstream(&id, cx)))
-                        .child(div().text_color(t.ink_dim).child(format!("{project} ›")))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(w.item.title.clone()),
-                        ),
-                )
-                .into_any_element(),
-            );
-        }
-        out
+            tracked(
+                key.clone(),
+                div()
+                    .id(SharedString::from(key))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .px(zpx(8.0))
+                    .py(zpx(6.0))
+                    .rounded(zpx(8.0))
+                    .cursor_pointer()
+                    .typed(Type::Body)
+                    .when_else(
+                        active,
+                        |el| el.bg(t.accent.opacity(0.15)).text_color(t.ink),
+                        |el| el.text_color(t.ink_dim),
+                    )
+                    .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_workstream(&id, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(zpx(6.0))
+                            .rounded_full()
+                            .bg(if needs_you {
+                                t.warn
+                            } else {
+                                t.ink_dim.opacity(0.4)
+                            }),
+                    )
+                    .child(avatar(&project, 16.0, t))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(zpx(96.0))
+                            .truncate()
+                            .text_color(t.ink_dim.opacity(0.7))
+                            .child(project),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.ink_dim.opacity(0.7))
+                            .child(icon(Key::ChevronRight, Size::Xs)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(w.item.title.clone()),
+                    )
+                    .children(git_chip_view(t, w)),
+            )
+            .into_any_element()
+        });
+        vec![div()
+            .mb(zpx(4.0))
+            .pb(zpx(6.0))
+            .border_b_1()
+            .border_color(t.edge.opacity(0.6))
+            .child(header)
+            .children(rows.collect::<Vec<_>>())
+            .into_any_element()]
     }
 
     fn render_project(
@@ -397,20 +512,34 @@ impl Navigation {
         };
         let menu_nav = nav.clone();
         let menu_path = path.clone();
-        let head = row(SharedString::from(key.clone()), Tier::Standard, cx)
-            .gap(zpx(6.0))
+        let row_group = SharedString::from(format!("project-row:{path}"));
+        let add_id = SharedString::from(format!("projects-new:{path}"));
+        let head = div()
+            .id(SharedString::from(key.clone()))
+            .relative()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .rounded(zpx(8.0))
+            .pr(zpx(4.0))
+            .cursor_pointer()
+            .group(row_group.clone())
             .typed(Type::Body)
-            .when(current, |el| {
-                el.bg(t.accent.opacity(0.15)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(zpx(3.0))
-                        .bg(t.accent),
-                )
-            })
+            .when_else(
+                current,
+                |el| {
+                    el.bg(t.accent.opacity(0.15)).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(zpx(3.0))
+                            .bg(t.accent),
+                    )
+                },
+                |el| el.hover(move |s| s.bg(t.edge.opacity(0.5))),
+            )
             .on_click(cx.listener({
                 let path = path.clone();
                 move |this, _, _, cx| this.go(Route::project(&path), cx)
@@ -418,8 +547,16 @@ impl Navigation {
             .child(
                 div()
                     .id(SharedString::from(format!("projects-toggle:{path}")))
-                    .w(zpx(14.0))
-                    .text_color(t.ink_4)
+                    .flex_none()
+                    .ml(zpx(4.0))
+                    .h(zpx(20.0))
+                    .w(zpx(16.0))
+                    .rounded(zpx(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(t.ink_dim)
+                    .hover(move |s| s.text_color(t.ink))
                     .when(!rows.is_empty(), |el| {
                         el.on_click(toggle).child(icon(
                             if collapsed {
@@ -435,24 +572,64 @@ impl Navigation {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .py(zpx(8.0))
+                    .pl(zpx(6.0))
+                    .pr(zpx(10.0))
+                    .text_color(t.ink)
                     .font_weight(if current {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .child(project.mapped_name.clone()),
+                    .child(avatar(&project.mapped_name, 22.0, t))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(project.mapped_name.clone()),
+                    )
+                    .when(!project.exists_on_disk, |el| {
+                        el.child(div().flex_none().size(zpx(6.0)).rounded_full().bg(t.warn))
+                    }),
             )
-            .when(!project.exists_on_disk, |el| {
-                el.child(div().size(zpx(6.0)).rounded_full().bg(t.warn))
-            })
             .child(
                 div()
+                    .flex_none()
+                    .px(zpx(6.0))
                     .typed(Type::Ui)
                     .tabular()
-                    .text_color(t.ink_4)
+                    .text_color(t.ink_dim.opacity(0.6))
+                    .group_hover(row_group.clone(), |s| s.invisible())
                     .child(rows.len().to_string()),
             )
+            .child(tracked(
+                add_id.clone(),
+                div()
+                    .id(add_id)
+                    .absolute()
+                    .right(zpx(4.0))
+                    .size(zpx(24.0))
+                    .rounded(zpx(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .invisible()
+                    .group_hover(row_group, |s| s.visible())
+                    .text_color(t.ink_dim)
+                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .on_click(cx.listener({
+                        let path = path.clone();
+                        move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.go(Route::project(&path), cx);
+                            this.new_workstream(window, cx)
+                        }
+                    }))
+                    .child(icon(Key::Add, Size::Sm)),
+            ))
             .context_menu(move |menu, _, _| {
                 let (open, new) = (menu_nav.clone(), menu_nav.clone());
                 let (p1, p2) = (menu_path.clone(), menu_path.clone());
@@ -468,8 +645,11 @@ impl Navigation {
                     }),
                 )
             });
+        // The project's `mb-0.5` falls after its workstreams.
+        let gap = || div().h(zpx(2.0)).into_any_element();
         let mut out = vec![tracked(key, head).into_any_element()];
         if collapsed {
+            out.push(gap());
             return out;
         }
         let hidden_parent = |w: &WorkstreamView, state: &crate::state::HostState| {
@@ -496,6 +676,7 @@ impl Navigation {
             }
             out.push(self.render_workstream_row(*depth, w, &rows, nav.clone(), cx));
         }
+        out.push(gap());
         out
     }
 
@@ -518,53 +699,84 @@ impl Navigation {
         let collapsed = self.state.collapsed_parents.contains(&id);
         let pinned = self.state.pins.contains(&id);
         let needs_you = self.needs_you(&id, cx);
-        let el = row(SharedString::from(key.clone()), Tier::Standard, cx)
+        let toggle = (children > 0).then(|| {
+            let id = id.clone();
+            div()
+                .id(SharedString::from(format!("workstreams-toggle:{id}")))
+                .absolute()
+                .top(zpx(8.0))
+                .left(zpx(22.0 + 16.0 * depth as f32))
+                .h(zpx(20.0))
+                .w(zpx(16.0))
+                .rounded(zpx(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(t.ink_dim)
+                .hover(move |s| s.text_color(t.ink))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !this.state.collapsed_parents.remove(&id) {
+                        this.state.collapsed_parents.insert(id.clone());
+                    }
+                    this.save();
+                    cx.notify();
+                }))
+                .child(icon(
+                    if collapsed {
+                        Key::ChevronRight
+                    } else {
+                        Key::ChevronDown
+                    },
+                    Size::Xs,
+                ))
+        });
+        let el = div()
+            .id(SharedString::from(key.clone()))
+            .relative()
+            .h(Tier::Standard.height())
+            .rounded(zpx(8.0))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(zpx(10.0))
             .pl(zpx(40.0 + 16.0 * depth as f32))
-            .gap(zpx(6.0))
+            .pr(zpx(8.0))
             .typed(Type::Body)
-            .when(active, |el| {
-                el.bg(t.accent.opacity(0.15)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(zpx(3.0))
-                        .bg(t.accent),
-                )
-            })
+            .when_else(
+                active,
+                |el| {
+                    el.text_color(t.ink).bg(t.accent_soft).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(zpx(3.0))
+                            .bg(t.accent),
+                    )
+                },
+                |el| {
+                    el.cursor_pointer()
+                        .text_color(t.ink_dim)
+                        .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
+                },
+            )
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, _, cx| this.open_workstream(&id, cx)
             }))
-            .child(div().size(zpx(6.0)).rounded_full().bg(if needs_you {
-                t.warn
-            } else {
-                t.ink_4.opacity(0.5)
-            }))
-            .when(children > 0, |el| {
-                let id = id.clone();
-                el.child(
-                    div()
-                        .id(SharedString::from(format!("workstreams-toggle:{id}")))
-                        .text_color(t.ink_4)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.state.collapsed_parents.remove(&id) {
-                                this.state.collapsed_parents.insert(id.clone());
-                            }
-                            this.save();
-                            cx.notify();
-                        }))
-                        .child(icon(
-                            if collapsed {
-                                Key::ChevronRight
-                            } else {
-                                Key::ChevronDown
-                            },
-                            Size::Xs,
-                        )),
-                )
-            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(zpx(6.0))
+                    .rounded_full()
+                    .bg(if needs_you {
+                        t.warn
+                    } else {
+                        t.ink_dim.opacity(0.4)
+                    }),
+            )
             .child(
                 div()
                     .flex_1()
@@ -572,17 +784,17 @@ impl Navigation {
                     .truncate()
                     .child(w.item.title.clone()),
             )
-            .when(collapsed && children > 0, |el| el.child(count(t, children)))
-            .child(
-                div()
-                    .text_color(if w.item.worktree_mode == WorktreeMode::Inplace {
-                        t.ink_4
-                    } else {
-                        t.ink_dim
-                    })
-                    .child(icon(mode_icon(w.item.worktree_mode), Size::Xs)),
-            )
-            .children(git_chip_typed(w).map(|c| chip(t, c, t.ink_dim)))
+            .when(collapsed && children > 0, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim.opacity(0.7))
+                        .child(children.to_string()),
+                )
+            })
+            .child(location_icon(w, t))
+            .children(git_chip_view(t, w))
             .context_menu({
                 let id = id.clone();
                 let title = w.item.title.clone();
@@ -626,7 +838,11 @@ impl Navigation {
                     )
                 }
             });
-        tracked(key, el).into_any_element()
+        div()
+            .relative()
+            .child(tracked(key, el))
+            .children(toggle)
+            .into_any_element()
     }
 
     pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {

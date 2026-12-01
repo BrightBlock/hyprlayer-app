@@ -16,6 +16,7 @@ fn main() {
         std::process::exit(2);
     });
     let identifier = launch.identifier();
+    let relaunch_args = launch.relaunch_args();
     let Some(paths) = launch.paths() else {
         eprintln!("cannot resolve this platform's app dirs for {identifier}");
         std::process::exit(1);
@@ -54,5 +55,5 @@ fn main() {
             std::process::exit(1);
         }
     };
-    shell::run(config, Io::start(), guard);
+    shell::run(config, Io::start(), guard, relaunch_args);
 }
