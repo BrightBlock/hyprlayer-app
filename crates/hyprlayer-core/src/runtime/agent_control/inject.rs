@@ -46,7 +46,7 @@ const MCP_SERVER: &str = "hyprlayer";
 const MCP_TOOL_TIMEOUT_SECS: u32 = 610;
 
 /// Tools that only read, or only reach the user; safe to allow without a prompt.
-pub const READ_TOOLS: [&str; 13] = [
+pub const READ_TOOLS: [&str; 14] = [
     "whoami",
     "list_workstreams",
     "list_agents",
@@ -60,6 +60,7 @@ pub const READ_TOOLS: [&str; 13] = [
     "request_attention",
     "read_terminal",
     "wake_when",
+    "read_prompt",
 ];
 
 /// claude permission rules naming every read tool of the `hyprlayer` server.

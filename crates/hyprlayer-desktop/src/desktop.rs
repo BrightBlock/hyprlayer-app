@@ -11,7 +11,6 @@ use hyprlayer_core::omarchy::OmarchyStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
 use hyprlayer_ui::track::Tracker;
 use hyprlayer_ui::type_scale::{set_text_scale, Type, Typed as _};
@@ -343,48 +342,40 @@ impl Desktop {
     }
 }
 
+fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
+    div()
+        .size_full()
+        .relative()
+        .flex()
+        .flex_col()
+        .bg(t.surface)
+        .text_color(t.ink)
+        .typed(Type::Body)
+}
+
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         Tracker::clear(cx);
         window.set_rem_size(self.navigation.read(cx).appearance.rem_size());
         let t = tokens(cx);
-        let body = self.navigation.clone().into_any_element();
+        // The shell draws its own title bar; the type specimen gets a bare one.
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-        let body = if self.specimen {
-            crate::drive::specimen(t)
-        } else {
-            body
-        };
-        div()
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .bg(t.surface)
-            .text_color(t.ink)
-            .typed(Type::Body)
-            .child(
-                TitleBar::new()
-                    .on_close_window(|_, _, cx| cx.quit())
-                    .child(
-                        div()
-                            .typed(Type::Ui)
-                            .text_color(t.ink_dim)
-                            .child("Hyprlayer"),
-                    )
-                    // Root.tsx's right cluster: `gap-2`, then the header's `pr-3`.
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(zpx(8.0))
-                            .pr(zpx(12.0))
-                            .child(self.navigation.read(cx).quick_settings.clone()),
-                    ),
-            )
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+        if self.specimen {
+            return root(t)
+                .child(TitleBar::new().on_close_window(|_, _, cx| cx.quit()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(crate::drive::specimen(t)),
+                )
+                .child(self.hosts_layer.clone());
+        }
+        root(t)
+            .child(self.navigation.clone())
             .child(self.hosts_layer.clone())
     }
 }

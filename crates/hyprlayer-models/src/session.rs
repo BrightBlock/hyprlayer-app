@@ -241,9 +241,14 @@ pub enum SessionEvent {
         // The harness withdrew the ask without saying how it was settled; `allow` claims nothing.
         #[serde(default)]
         withdrawn: bool,
+        // The agent that answered it; `None` for a person or the harness.
+        #[serde(default)]
+        by: Option<ClientRef>,
     },
     QuestionAnswered {
         request_id: String,
+        #[serde(default)]
+        by: Option<ClientRef>,
     },
     Usage {
         context_tokens: u32,

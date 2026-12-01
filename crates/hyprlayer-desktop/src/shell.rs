@@ -128,6 +128,8 @@ pub fn open(
         // The taskbar and Alt-Tab read it; macOS hides it under the transparent title bar.
         titlebar: Some(TitlebarOptions {
             title: Some("Hyprlayer".into()),
+            // Where the webview's lights sit (`TRAFFIC_LIGHTS`), measured at zoom 1.
+            traffic_light_position: Some(point(px(18.0), px(11.0))),
             ..TitleBar::title_bar_options()
         }),
         window_bounds: Some(restore(&state, cx)),

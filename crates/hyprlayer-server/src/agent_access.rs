@@ -6,7 +6,7 @@ use hyprlayer_core::index::QueryResult;
 use hyprlayer_core::runtime::agent_control::{AgentControlService, AgentIdentity, ProjectScope};
 use hyprlayer_core::runtime::goals::GoalTarget;
 use hyprlayer_core::{CoreError, Result};
-use hyprlayer_models::{RevealTarget, ScriptKind, WakeCondition};
+use hyprlayer_models::{PromptAnswer, RevealTarget, ScriptKind, WakeCondition};
 
 use crate::rpc::{Request, Response};
 
@@ -173,6 +173,19 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::ReadTerminal { terminal_id, .. } => {
             Access::Read(Scope::Terminal(terminal_id.clone()))
         }
+        Request::ReadSessionPrompts { session_id } => Access::Read(Scope::Descendant {
+            session_id: session_id.clone(),
+            or_self: false,
+        }),
+        Request::ReadPtyPrompt { terminal_id } => {
+            Access::Read(Scope::Terminal(terminal_id.clone()))
+        }
+        Request::AnswerPrompt { answer } => match answer {
+            PromptAnswer::Permission { session_id, .. } => descendant(session_id),
+            PromptAnswer::Screen { terminal_id, .. } => {
+                Access::Full(Scope::Terminal(terminal_id.clone()))
+            }
+        },
         Request::WaitPtyAgent { terminal_id, .. } => {
             Access::Full(Scope::Terminal(terminal_id.clone()))
         }

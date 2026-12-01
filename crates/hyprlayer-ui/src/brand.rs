@@ -1,7 +1,7 @@
 //! Vendor logos (`BrandMark.tsx`) and Hyprlayer's own mark (`Logo.tsx`): Lucide has none, so the
 //! same paths ship as SVG data.
 
-use gpui::{Rems, Styled as _};
+use gpui::Styled as _;
 use gpui_component::Icon;
 
 use crate::icon::Size;
@@ -37,14 +37,14 @@ impl Brand {
     }
 }
 
-/// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
-pub fn mark(brand: Brand, size: Size) -> Icon {
-    Icon::default().data(brand.svg()).size(size.px())
-}
-
-/// `HyprlayerMark`, unanimated: three layers at 35%, 60% and full ink, coloured by `text_color`.
-pub fn hyprlayer_mark(size: Rems) -> Icon {
+/// `HyprlayerMark`'s three layers, at Tauri's opacities.
+pub fn hyprlayer_mark(size: gpui::Rems) -> Icon {
     Icon::default()
         .data(include_bytes!("../assets/brands/hyprlayer.svg"))
         .size(size)
+}
+
+/// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
+pub fn mark(brand: Brand, size: Size) -> Icon {
+    Icon::default().data(brand.svg()).size(size.px())
 }
