@@ -470,7 +470,7 @@ fn spinner(cx: &App) -> AnyElement {
 }
 
 impl Render for AttachPr {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = match &self.attach {
             Attach::Failed(e) => Some(self.error_note(&e.clone(), cx)),
             _ => None,
@@ -488,7 +488,7 @@ impl Render for AttachPr {
                 div()
                     .relative()
                     .w_full()
-                    .child(input(&self.input, cx).disabled(self.attaching())),
+                    .child(input(&self.input, window, cx).disabled(self.attaching())),
             ))
             .children(error)
             .child(

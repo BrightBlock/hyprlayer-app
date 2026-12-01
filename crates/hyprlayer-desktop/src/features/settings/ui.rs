@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -649,18 +649,24 @@ impl Field {
 }
 
 impl Render for Field {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().w_full().child(input(&self.input, cx))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().w_full().child(input(&self.input, window, cx))
     }
 }
 
-/// `TextInput`'s box over gpui-component's `Input`.
-pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
+/// `TextInput`'s box over gpui-component's `Input`: focus is `focus:border-ink-dim/70`, never a ring (ADR-0006).
+pub fn input(state: &Entity<InputState>, window: &Window, cx: &App) -> Input {
     let t = tokens(cx);
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
     Input::new(state)
+        .focus_bordered(false)
         .rounded(zpx(3.0))
         .bg(t.panel_2)
-        .border_color(t.edge)
+        .border_color(if focused {
+            t.ink_dim.opacity(0.7)
+        } else {
+            t.edge
+        })
         .px(zpx(10.0))
         .text_size(Type::Body.size())
 }

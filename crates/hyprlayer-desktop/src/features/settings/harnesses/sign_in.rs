@@ -272,7 +272,7 @@ impl SignIn {
 }
 
 impl Render for SignIn {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let Some(attempt) = self.attempt.clone() else {
@@ -349,7 +349,7 @@ impl Render for SignIn {
                                 .gap(zpx(8.0))
                                 .child(tracked(
                                     format!("{ID}:code"),
-                                    div().relative().flex_1().child(ui::input(&self.code, cx)),
+                                    div().relative().flex_1().child(ui::input(&self.code, window, cx)),
                                 ))
                                 .child(primary(
                                     format!("{ID}:finish"),
