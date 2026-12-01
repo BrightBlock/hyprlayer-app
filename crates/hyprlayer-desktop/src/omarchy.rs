@@ -88,7 +88,8 @@ pub fn mode(theme: &OmarchyTheme) -> Mode {
     }
 }
 
-/// The palette's twelve tokens over the base palette's `bad`.
+/// The palette's tokens over the base palette's `bad`; its stage tones and handoff colour the
+/// knowledge graph's doc types as `typeColor` reads them.
 pub fn tokens(theme: &OmarchyTheme) -> Tokens {
     let p = Palette::new(theme);
     let [surface, panel, panel_2, edge, ink, ink_dim, accent, accent_ink, ok, warn, brand, brand_soft] =
@@ -121,8 +122,30 @@ pub fn tokens(theme: &OmarchyTheme) -> Tokens {
         bad: [0xef, 0x53, 0x50],
         brand,
         brand_soft,
+        nebula: ["bg-0", "bg-1", "1", "2", "3", "4", "5"]
+            .map(|n| p.get(&format!("--color-nebula-{n}"))),
     };
-    Tokens::derived(&palette, theme.mode == OmarchyMode::Light)
+    let tone = |name: &str| rgb(p.get(&format!("--color-{name}")));
+    let derived = Tokens::derived(&palette, theme.mode == OmarchyMode::Light);
+    Tokens {
+        handoff: tone("handoff"),
+        stages: theme::Stages {
+            research: tone("research"),
+            plan: tone("plan"),
+            implement: tone("implement"),
+            validate: tone("validate"),
+            handoff: tone("handoff"),
+            commit: tone("commit"),
+            ship: tone("ship"),
+            revise: tone("revise"),
+            working: tone("working"),
+        },
+        ..derived
+    }
+}
+
+fn rgb([r, g, b]: [u8; 3]) -> gpui::Hsla {
+    gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
 }
 
 /// `xtermThemeFromCss` with the palette's `--color-ansi-*` set inline.

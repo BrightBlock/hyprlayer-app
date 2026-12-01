@@ -22,13 +22,14 @@ use super::super::binaries::BinaryCard;
 use super::super::store;
 use super::super::ui::{self, Choice, Pick};
 use super::super::Ctx;
-use super::models::{codex_efforts, unique};
+use super::models::codex_efforts;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     auth_card, binary, binary_card, call_in, counted_title, detail_rows, disclosure, docs,
     error_note, install_badge, installed, intro, item_row, link, loading, on, patch, primary,
     providers, query, query_dump, refresh_settings, reveal_binary, run_in_terminal, spinning, Op,
 };
+use crate::catalog::unique;
 use crate::query::Query;
 
 const DOCS_URL: &str = "https://developers.openai.com/codex";
@@ -268,7 +269,7 @@ impl CodexTab {
             .children(error_note(probe.and_then(|q| q.error()), cx))
     }
 
-    fn auth_card(&self, cx: &mut Context<Self>) -> Div {
+    fn auth_card(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let this = cx.weak_entity();
         let auth = self
             .probe
@@ -307,7 +308,7 @@ impl CodexTab {
                             .gap(zpx(8.0))
                             .child(tracked(
                                 "settings:harness:codex:api-key",
-                                div().relative().w(zpx(360.0)).child(ui::input(&self.key, cx)),
+                                div().relative().w(zpx(360.0)).child(ui::input(&self.key, window, cx)),
                             ))
                             .child(primary(
                                 "settings:harness:codex:api-key:sign-in",
@@ -614,7 +615,7 @@ impl CodexTab {
 }
 
 impl Render for CodexTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let installed = self.installed(cx);
         self.probe(cx);
         div()
@@ -631,7 +632,7 @@ impl Render for CodexTab {
                 cx,
             ))
             .when(!installed, |el| el.child(self.advanced_card(false, cx)))
-            .when(installed, |el| el.child(self.auth_card(cx)))
+            .when(installed, |el| el.child(self.auth_card(window, cx)))
             .child(self.models_card(installed, cx))
             .when(installed, |el| el.child(self.advanced_card(true, cx)))
     }

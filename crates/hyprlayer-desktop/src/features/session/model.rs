@@ -25,7 +25,7 @@ use super::drafts;
 use super::kept::Kept;
 use super::store::{
     self, Attached, AuthWatch, Ctx, Effect, Fetched, Fold, Link, Logins, Meta, Outgoing,
-    QueuedMessage, Read, ReadFor, Revs, SessionEntry, Undo, Unsent,
+    QueuedMessage, Read, ReadFor, Relaunch, Revs, SessionEntry, Undo, Unsent,
 };
 use super::sync::SyncPhase;
 use crate::connection::{Connection, Notice};
@@ -319,6 +319,27 @@ impl SessionModel {
         self.step(cx, store::pull_now);
     }
 
+    /// The status bar's permission pill.
+    pub fn apply_permission_mode(
+        &mut self,
+        mode: PermissionMode,
+        in_place: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(cx, |e, _| store::apply_permission_mode(e, mode, in_place));
+    }
+
+    /// The status bar's model picker, for a harness that reads its model only at launch.
+    pub fn apply_model(
+        &mut self,
+        model: String,
+        effort: Option<String>,
+        mode: Option<PermissionMode>,
+        cx: &mut Context<Self>,
+    ) {
+        self.step(cx, |e, _| store::apply_model(e, model, effort, mode));
+    }
+
     /// `onRewind`. Every page is read before the entry exists, so TS's `rewindRefusal` never applies.
     pub fn rewind(&mut self, item_id: &str, text: &str, cx: &mut Context<Self>) {
         let Some(entry) = &self.entry else {
@@ -602,7 +623,7 @@ impl SessionModel {
                 }
                 let (replayed, drained) = received(&mut events);
                 self.pump(client, stream_id, events, drained);
-                self.step(cx, |e, ctx| store::attached(e, attach, replayed, ctx));
+                self.step(cx, |e, ctx| store::restarted(e, attach, replayed, ctx));
                 if let Some(message) = resend {
                     self.step(cx, |e, ctx| store::send_message(e, message, false, ctx));
                 }
@@ -735,7 +756,24 @@ impl SessionModel {
         match effect {
             Effect::ReadLog { fold, purpose } => self.read_log(fold, purpose, cx),
             Effect::Attach { attempt } => self.attach(attempt, cx),
-            Effect::Restart { resend } => self.restart(resend, cx),
+            Effect::Restart { relaunch, resend } => self.restart(relaunch, resend, cx),
+            Effect::SetPermissionMode(mode) => self.fire(cx, move |client| async move {
+                if let Err(e) = client
+                    .set_session_permission_mode(id.clone(), Some(mode))
+                    .await
+                {
+                    log::warn!("switching {id}'s mode failed: {}", e.message);
+                }
+            }),
+            Effect::SetModel { model, effort } => self.fire(cx, move |client| async move {
+                let wrote = match client.set_session_model(id.clone(), Some(model)).await {
+                    Ok(()) => client.set_session_effort(id.clone(), effort).await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = wrote {
+                    log::warn!("storing {id}'s model failed: {}", e.message);
+                }
+            }),
             Effect::Rewind { user_turn } => self.rewind_stream(user_turn, cx),
             Effect::Detach => self.detach(),
             Effect::Send(send) => {
@@ -913,14 +951,19 @@ impl SessionModel {
         self.open_stream(request, attached_answer, done, cx);
     }
 
-    fn restart(&mut self, resend: Option<QueuedMessage>, cx: &mut Context<Self>) {
+    fn restart(
+        &mut self,
+        relaunch: Relaunch,
+        resend: Option<QueuedMessage>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(entry) = &self.entry else {
             return;
         };
         let request = StreamRequest::RestartSession {
             session_id: self.id.clone(),
-            model: None,
-            effort: None,
+            model: relaunch.model,
+            effort: relaunch.effort,
             permission_mode: entry.permission_mode,
             echo_user_messages: true,
             with_meta: self.synced(cx),

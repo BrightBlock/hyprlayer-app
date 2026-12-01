@@ -1,0 +1,412 @@
+{
+  "scenario": "gpui_dashboard",
+  "steps": [
+    {
+      "step": "with a project but thoughts unset, Home centres the search and offers Get set up",
+      "guards": [
+        {
+          "guard": "no pills, pins or panels, and the search alone mid-page",
+          "ok": true,
+          "evidence": {
+            "setup": true,
+            "status": {
+              "tone": "ok",
+              "pulse": false,
+              "text": "All quiet. No agents running"
+            }
+          }
+        },
+        {
+          "guard": "the graph behind it lies empty",
+          "ok": true,
+          "evidence": {
+            "nodes": 0,
+            "hub": null
+          }
+        },
+        {
+          "guard": "Get set up reaches the onboarding seam",
+          "ok": true,
+          "evidence": {
+            "toast": "Onboarding isn't available yet."
+          }
+        },
+        {
+          "guard": "restoring the thoughts repo ends setup",
+          "ok": true,
+          "evidence": {
+            "setup": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "seed two workstreams, a third archived with its merged PR, and three linked docs",
+      "guards": [
+        {
+          "guard": "the archive keeps its attached PR, merged",
+          "ok": true,
+          "evidence": {
+            "pr": [
+              7,
+              {
+                "state": "merged",
+                "number": 7
+              }
+            ]
+          }
+        },
+        {
+          "guard": "the server indexes the docs",
+          "ok": true,
+          "evidence": {
+            "total": 4
+          }
+        }
+      ]
+    },
+    {
+      "step": "Home greets the user and counts what was seeded",
+      "guards": [
+        {
+          "guard": "the page settles on the seeded data, wide enough for its pins",
+          "ok": true,
+          "evidence": {
+            "page": "home",
+            "wide": true
+          }
+        },
+        {
+          "guard": "the greeting names the capitalized user for the hour, under the date",
+          "ok": true,
+          "evidence": {
+            "name": "E2e"
+          }
+        },
+        {
+          "guard": "with no agent live the status reads all quiet",
+          "ok": true,
+          "evidence": {
+            "status": {
+              "tone": "ok",
+              "pulse": false,
+              "text": "All quiet. No agents running"
+            }
+          }
+        },
+        {
+          "guard": "the pills count the docs, their ref and topic links, the project and this week's three workstreams",
+          "ok": true,
+          "evidence": {
+            "pills": {
+              "links": 2,
+              "projects": 1,
+              "week": 3
+            }
+          }
+        },
+        {
+          "guard": "Latest activity lists the merged archive, then the workstreams newest first",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              {
+                "title": "Shipped work",
+                "project": "demo",
+                "archived": true,
+                "tone": "ok"
+              },
+              {
+                "title": "Beta",
+                "project": "demo",
+                "archived": null,
+                "tone": {
+                  "stage": "general"
+                }
+              },
+              {
+                "title": "Alpha",
+                "project": "demo",
+                "archived": null,
+                "tone": {
+                  "stage": "general"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "guard": "Live now is empty and names the last ship and where to start",
+          "ok": true,
+          "evidence": {
+            "shipped": {
+              "title": "Shipped work",
+              "pr": 7
+            },
+            "start": "$PROJECT"
+          }
+        },
+        {
+          "guard": "the quiet workstreams pin to the graph, newest first",
+          "ok": true,
+          "evidence": {
+            "pins": [
+              {
+                "label": "Beta",
+                "pulse": false,
+                "border": null
+              },
+              {
+                "label": "Alpha",
+                "pulse": false,
+                "border": null
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the knowledge graph lays out the three linked docs behind Home",
+      "guards": [
+        {
+          "guard": "its three nodes and two links paint, the twice-linked research doc as the hub, and none glows",
+          "ok": true,
+          "evidence": {
+            "nodes": 3,
+            "edges": 2,
+            "hub": "$RESEARCH_DOC",
+            "glow": 0
+          }
+        },
+        {
+          "guard": "a link paints with visible alpha though its ends sit in the vignette",
+          "ok": true,
+          "evidence": {
+            "visible": true
+          }
+        },
+        {
+          "guard": "the hub pulses while the window is active",
+          "ok": true,
+          "evidence": {
+            "pulse": "running"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a node under the pointer is hovered, and the empty backdrop clears it",
+      "guards": [
+        {
+          "guard": "an uncovered node hovers, and the backdrop clears it",
+          "ok": true,
+          "evidence": {
+            "hovered": "$PLAN_DOC",
+            "cleared": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "dragging moves a node without opening it, the backdrop pans, the wheel zooms and a double-click resets",
+      "guards": [
+        {
+          "guard": "the node moves and Home stays",
+          "ok": true,
+          "evidence": {
+            "dragged": 1,
+            "page": "home"
+          }
+        },
+        {
+          "guard": "the pan moves the view across, the wheel zooms in, and a double-click puts the view back but not the node",
+          "ok": true,
+          "evidence": {
+            "panned": true,
+            "zoomed": true,
+            "reset": true,
+            "dragged": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "a node's click opens its doc in the Library, and Home comes back as a fresh mount",
+      "guards": [
+        {
+          "guard": "the Library shows, and back Home the graph has no drags, pan or zoom",
+          "ok": true,
+          "evidence": {
+            "library": true,
+            "opened": "$RESEARCH_DOC",
+            "dragged": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the window inactive the idle Home draws no frames but its slow clock's",
+      "guards": [
+        {
+          "guard": "the hub's pulse pauses, and every frame drawn is a tick's",
+          "ok": true,
+          "evidence": {
+            "pulse": "paused",
+            "untickedFrames": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "active again, the hub pulses at no more than 30 frames a second",
+      "guards": [
+        {
+          "guard": "the pulse draws its own frames, capped, and nothing else draws",
+          "ok": true,
+          "evidence": {
+            "pulses": true,
+            "capped": true,
+            "unaccounted": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "the hero search opens the palette",
+      "guards": [
+        {
+          "guard": "a click opens search and Escape closes it",
+          "ok": true,
+          "evidence": {
+            "opened": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Latest activity's View all opens the archive",
+      "guards": [
+        {
+          "guard": "the archive panel lists the shipped workstream",
+          "ok": true,
+          "evidence": {
+            "overlay": "archive"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a recent row opens its workstream",
+      "guards": [
+        {
+          "guard": "the row's workstream page shows",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workstream",
+              "project": "$PROJECT",
+              "workstream": "$WS"
+            }
+          }
+        },
+        {
+          "guard": "nav.back returns Home",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "an agent waiting on a permission goes live, from the server's registry",
+      "guards": [
+        {
+          "guard": "the status, its card and its pin pulse in the attention tone",
+          "ok": true,
+          "evidence": {
+            "status": {
+              "tone": "attention",
+              "pulse": true,
+              "text": "1 agent waiting on you"
+            },
+            "card": {
+              "activity": "needs-you",
+              "badge": {
+                "state": "needs-you"
+              },
+              "tone": "attention"
+            },
+            "pin": {
+              "label": "Beta · needs you",
+              "border": "attention"
+            }
+          }
+        },
+        {
+          "guard": "the pulsing dots draw frames of their own",
+          "ok": true,
+          "evidence": {
+            "drawsUnticked": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "its card opens the workstream on the agent's tab, whose transcript then speaks for it",
+      "guards": [
+        {
+          "guard": "the workstream shows with the session's tab",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workstream",
+              "project": "$PROJECT",
+              "workstream": "$WS"
+            }
+          }
+        },
+        {
+          "guard": "the card names the ask it waits on",
+          "ok": true,
+          "evidence": {
+            "detail": {
+              "text": "demo · claude.ai Atlassian Rovo - getJiraIssue (MCP) · key: \"b\""
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "answered, its turn ends and the card waits for review",
+      "guards": [
+        {
+          "guard": "the status and card read review, and nothing pulses",
+          "ok": true,
+          "evidence": {
+            "status": {
+              "tone": "ok",
+              "pulse": false,
+              "text": "1 in review"
+            },
+            "card": {
+              "activity": "review",
+              "badge": {
+                "state": "review"
+              },
+              "detail": {
+                "text": "demo · turn finished, ready for review"
+              }
+            }
+          }
+        },
+        {
+          "guard": "with no pulse left, every frame drawn is a tick's",
+          "ok": true,
+          "evidence": {
+            "untickedFrames": 0
+          }
+        }
+      ]
+    }
+  ]
+}
