@@ -136,10 +136,10 @@
           }
         },
         {
-          "guard": "mod+alt+o, which an override gives Close Pane, dispatches nothing and Claimed never runs",
+          "guard": "mod+alt+o, which an override gives Close Pane, dispatches the command and Claimed never runs",
           "ok": true,
           "evidence": {
-            "dispatched": false,
+            "dispatched": true,
             "runs": 5
           }
         }
