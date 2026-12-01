@@ -371,6 +371,17 @@
           }
         },
         {
+          "guard": "after the relaunch a link still opens in Firefox",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openUrl",
+              "url": "http://localhost:3000",
+              "browser": "Firefox"
+            }
+          }
+        },
+        {
           "guard": "System default clears the choice",
           "ok": true,
           "evidence": {

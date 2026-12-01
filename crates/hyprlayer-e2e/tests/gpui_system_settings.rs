@@ -2,6 +2,7 @@
 //! Reveal in Finder, Edit config) and its Dismiss error, Claude's settings file, Codex's and
 //! OpenCode's Open in Finder, the Browser card and the Interface and Code fonts. Tauri swallows a
 //! failed reveal or open, so a failure shows nothing. Needs `--features gpui`.
+#![cfg(unix)] // windows: not yet ported: its fake CLIs are `#!/bin/sh` scripts
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -101,12 +102,9 @@ fn fake_binary(dir: &Path, name: &str, out: &str, code: i32) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\necho '{out}'\nexit {code}\n"))
         .expect("write the fake binary");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("make the fake binary executable");
-    }
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("make the fake binary executable");
     path
 }
 
@@ -128,6 +126,29 @@ fn resolved(shell: &mut Shell) -> Value {
             .unwrap_or(Value::Null)
     };
     json!({ "body": token("Body")["family"], "meta": token("Meta")["family"] })
+}
+
+/// Opens the workstream's web preview and its URL; whether each stage showed, and the effect.
+fn preview_link(shell: &mut Shell, project: &str, ws: &str) -> (bool, bool, bool, Value) {
+    // Settings has no sidebar to click through.
+    shell.nav(|n, _, cx| n.go(Route::workstream(project, ws), cx));
+    let preview = |d: &Value| {
+        d["painted"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|p| p.starts_with("tab-preview:"))
+            .map(str::to_string)
+    };
+    let (page, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("workstream") && preview(d).is_some()
+    });
+    shell.click(&preview(&d).unwrap_or_default());
+    let (dialog, _) = shell.wait(PAINT, |d| painted(d, "preview-url"));
+    let typed = shell.fill("preview-url", "localhost:3000");
+    let (link, _) = recorded(shell, |s| s.click("preview-open"));
+    (page, dialog, typed, link)
 }
 
 fn setup(home: PathBuf) -> impl Fn(Config) -> Config {
@@ -276,7 +297,6 @@ fn gpui_system_settings() {
         "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'hyprlayer 9.9.9'; exit 0; }\necho 'repair broke' >&2\nexit 3\n",
     )
     .expect("write the failing CLI");
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755))
@@ -429,28 +449,7 @@ fn gpui_system_settings() {
         .handle()
         .block_on(create_workstream(&mut j, &client, &project, "Preview"));
     let ws_id = ws["item"]["id"].as_str().unwrap_or_default().to_string();
-    // Settings has no sidebar to click through.
-    shell.nav(|n, _, cx| n.go(Route::workstream(&project, &ws_id), cx));
-    let (page, d) = shell.wait(SETTLE, |d| {
-        d["shell"]["route"]["page"] == json!("workstream")
-            && d["painted"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|p| p.as_str().is_some_and(|p| p.starts_with("tab-preview:")))
-    });
-    let preview = d["painted"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .find(|p| p.starts_with("tab-preview:"))
-        .unwrap_or("tab-preview:0")
-        .to_string();
-    shell.click(&preview);
-    let (dialog, _) = shell.wait(PAINT, |d| painted(d, "preview-url"));
-    let typed = shell.fill("preview-url", "localhost:3000");
-    let (link, d) = recorded(&mut shell, |s| s.click("preview-open"));
+    let (page, dialog, typed, link) = preview_link(&mut shell, &project, &ws_id);
     j.guard(
         "the web preview's URL opens in Firefox",
         page && dialog
@@ -518,6 +517,14 @@ fn gpui_system_settings() {
             && relaunched == json!({ "body": "Hyprlayer Geist", "meta": "Hyprlayer Fira Code" }),
         json!({ "fonts": relaunched, "browser": settings_page(&d)["browser"] }),
     );
+    let (_, _, _, link) = preview_link(&mut shell, &project, &ws_id);
+    j.guard(
+        "after the relaunch a link still opens in Firefox",
+        link == json!({ "op": "openUrl", "url": "http://localhost:3000", "browser": "Firefox" }),
+        json!({ "effect": link }),
+    );
+    section(&mut shell, "general");
+    shell.wait(SETTLE, |d| painted(d, BROWSER));
     choose(&mut shell, BROWSER, "");
     let (reset, d) = shell.wait(PAINT, |d| settings_page(d)["browser"].is_null());
     j.guard(
