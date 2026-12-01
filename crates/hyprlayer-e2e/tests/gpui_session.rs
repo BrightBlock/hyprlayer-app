@@ -45,6 +45,7 @@ use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
 use hyprlayer_e2e::desktop::panes;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{
     claude_stubs, eventually, json, text, Journey, Request, Sandbox, Server, Value,
@@ -1384,6 +1385,70 @@ fn gpui_session() {
         "with work and no GitHub remote Ship is ready, and the review opens over the panes",
         gated && ship["ready"] == true && ship["livePr"] == false && pressed && reviewing,
         json!({ "ship": ship, "tabs": panes(&dump).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>() }),
+    );
+
+    // the aside's Plan/Changes switcher
+    let shared = io
+        .handle()
+        .block_on(shared_thoughts(&mut j, &client, &project));
+    let plan = shared.join("plans").join("aside.md");
+    std::fs::create_dir_all(plan.parent().expect("a plans dir")).expect("create the plans dir");
+    std::fs::write(&plan, PLAN).expect("write the plan");
+    let (ws, worktree) = run.workstream(&mut j, &project, "Plan aside");
+    // Attached, as a composer's plan chip sends it: the prompt's "Relevant documents" names it.
+    let s_aside = io.handle().block_on(async {
+        let (session, _prompt, _stream, events) = client
+            .start_stage_session_stream(
+                ws.clone(),
+                Stage::Implement,
+                "E2E_PLAN".into(),
+                vec![plan.display().to_string()],
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        drop(events);
+        session.id
+    });
+    run.worktrees.insert(s_aside.clone(), worktree);
+    j.alias(&s_aside, "$SESSION_ASIDE");
+
+    j.step("a session handed a plan file offers the aside's Plan segment, which shows that plan");
+    let (opened, _) = run.open(&s_aside);
+    run.settle(&s_aside, at_rest);
+    run.draw();
+    let before = run.dump()["shell"]["aside"].clone();
+    let picked = run.press("aside-view:plan");
+    let (switched, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
+    let aside = dump["shell"]["aside"].clone();
+    j.guard(
+        "the switcher offers Plan beside Changes, starts on Changes, and Plan reads the plan's phases",
+        opened
+            && before["segments"] == json!(["plan", "changes"])
+            && before["view"] == "changes"
+            && picked
+            && switched
+            && aside["plan"]["file"] == "aside.md"
+            && aside["plan"]["phases"].as_array().map(Vec::len) == Some(4),
+        json!({
+            "segments": before["segments"],
+            "started": before["view"],
+            "view": aside["view"],
+            "file": aside["plan"]["file"],
+            "status": aside["plan"]["status"],
+            "progressLabel": aside["plan"]["progressLabel"],
+        }),
     );
 
     // mid_turn_messages

@@ -245,7 +245,7 @@ fn doc_title(path: &str, doc: &Document) -> String {
 
 /// `planKeyForSession` for an implement session: the plan its prompt names, else the newest it
 /// presented or wrote.
-fn session_plan(items: &[TranscriptItem]) -> Option<Plan> {
+pub fn session_plan(items: &[TranscriptItem]) -> Option<Plan> {
     let newest = rows::newest_plan(items);
     let Some(key) = referenced_plan(items) else {
         return newest;

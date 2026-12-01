@@ -6,17 +6,35 @@ pub mod tracker;
 mod view;
 pub(crate) mod widgets;
 
-use gpui::App;
+use gpui::{AnyView, App, AppContext as _};
 use hyprlayer_models::WorkstreamDoc;
 
 use crate::services::Services;
-use crate::tabs::kinds;
+use crate::tabs::kinds::{self, TabPlace};
 use crate::tabs::tree::TabSpec;
 
 pub const KIND: &str = "plan";
 
 pub fn register(services: Services, cx: &mut App) {
     kinds::register(KIND, view::PlanKind(services), cx);
+}
+
+/// The workstream aside's Plan panel: the `plan` tab's own view over `path`. It sits in no pane,
+/// so the tab id it writes back to names none, as ids count up from one.
+pub fn aside(
+    services: Services,
+    workstream: &str,
+    project: &str,
+    path: &str,
+    cx: &mut App,
+) -> AnyView {
+    let place = TabPlace {
+        workstream: workstream.to_string(),
+        project: project.to_string(),
+        tab: u32::MAX,
+        spec: tab(path),
+    };
+    cx.new(|cx| view::PlanView::new(services, place, cx)).into()
 }
 
 pub fn tab(path: &str) -> TabSpec {
