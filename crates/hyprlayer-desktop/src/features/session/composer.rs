@@ -1578,7 +1578,11 @@ impl Render for Composer {
                 .when_some(above, |el, n| el.child(n))
                 .child(crate::features::session_extras::above_composer(
                     self.session.as_ref(),
+                    &self.prompts,
+                    self.project(),
+                    &text,
                     self.starting,
+                    Self::set_text,
                     cx,
                 ))
                 .child(tracked(

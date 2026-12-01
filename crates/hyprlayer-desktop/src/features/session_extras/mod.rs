@@ -15,6 +15,8 @@ use crate::navigation::Navigation;
 
 pub mod activity;
 pub mod background;
+pub mod prompts;
+pub mod skill;
 mod widgets;
 
 pub use activity::above_composer;
@@ -25,6 +27,8 @@ struct Extras {
     io: Io,
     nav: WeakEntity<Navigation>,
     bars: HashMap<EntityId, Entity<activity::ActivityBar>>,
+    /// The pinned prompts the composer last drew.
+    chips: Vec<String>,
 }
 
 impl Global for Extras {}
@@ -35,6 +39,7 @@ pub fn register(connection: Entity<Connection>, io: Io, nav: WeakEntity<Navigati
         io,
         nav,
         bars: HashMap::new(),
+        chips: Vec::new(),
     });
 }
 
@@ -59,5 +64,6 @@ pub fn dump(desktop: &Desktop, cx: &App) -> Value {
     json!({
         "activity": model.as_ref().and_then(|m| activity::dump(m, cx)),
         "tasks": model.as_ref().map_or(json!([]), |m| background::dump(m, cx)),
+        "chips": extras(cx).map(|e| e.chips.clone()),
     })
 }

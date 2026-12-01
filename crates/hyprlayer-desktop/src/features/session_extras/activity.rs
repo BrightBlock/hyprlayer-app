@@ -15,6 +15,7 @@ use gpui::{
 use hyprlayer_client::session::transcript::{
     has_pending_permission, is_terminal, ItemKind, TranscriptItem,
 };
+use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::SessionState;
 use hyprlayer_ui::brand::hyprlayer_mark;
 use hyprlayer_ui::scale::zpx;
@@ -24,7 +25,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::background::{self, Task};
-use super::{extras, now_ms, Extras};
+use super::{extras, now_ms, prompts, Extras};
 use crate::features::session::composer::Composer;
 use crate::features::session::model::SessionModel;
 use crate::features::session::store::{self, SessionEntry};
@@ -854,14 +855,20 @@ fn render_bar(
         .into_any_element()
 }
 
-/// `ActivityBar`, above the composer box.
+/// `PromptChips` and `ActivityBar`, in Tauri's order above the composer box.
+#[allow(clippy::too_many_arguments)]
 pub fn above_composer(
     session: Option<&Entity<SessionModel>>,
+    prompts: &[CustomPrompt],
+    project: &str,
+    draft: &str,
     starting: bool,
+    fill: prompts::Fill,
     cx: &mut Context<Composer>,
 ) -> impl IntoElement {
+    let chips = prompts::chips(prompts, project, draft, fill, cx);
     let bar = session.and_then(|m| bar(m, cx));
-    div().flex().flex_col().map(|el| match bar {
+    div().flex().flex_col().children(chips).map(|el| match bar {
         Some(bar) => el.child(bar),
         // Before the session exists, only a start in flight has a line.
         None => el.child(render_bar(
