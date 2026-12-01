@@ -7,7 +7,8 @@ use hyprlayer_models::TerminalTheme;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::BASE_REM;
 use hyprlayer_ui::theme::{Mode, Named, Tokens};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{omarchy, terminal_theme};
 
@@ -149,6 +150,13 @@ impl MonoFont {
     }
 }
 
+/// `merge`'s per-field fallback: an unknown font id keeps the default, not the whole file.
+fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
 /// VS Code's levels without the negative ones, which break alignment.
 pub const ZOOM_LEVELS: u8 = 8;
 pub const TERMINAL_FONT_MIN: u8 = 8;
@@ -163,7 +171,9 @@ pub struct Appearance {
     pub explicit: bool,
     pub zoom: u8,
     pub text_size: TextSize,
+    #[serde(deserialize_with = "or_default")]
     pub sans_font: SansFont,
+    #[serde(deserialize_with = "or_default")]
     pub mono_font: MonoFont,
     pub terminal_font_size: u8,
 }
