@@ -87,6 +87,9 @@ struct File {
     appearance: Appearance,
     #[serde(default)]
     toggles: Toggles,
+    /// The Browser card's `open_with` (`hyprlayer:browser`); `None` is the system default.
+    #[serde(default)]
+    browser: Option<String>,
 }
 
 pub struct ClientState {
@@ -174,6 +177,17 @@ impl ClientState {
     pub fn save_toggles(&mut self, toggles: Toggles) {
         if self.file.toggles != toggles {
             self.file.toggles = toggles;
+            self.write();
+        }
+    }
+
+    pub fn browser(&self) -> Option<String> {
+        self.file.browser.clone()
+    }
+
+    pub fn save_browser(&mut self, browser: Option<String>) {
+        if self.file.browser != browser {
+            self.file.browser = browser;
             self.write();
         }
     }

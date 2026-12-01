@@ -165,25 +165,31 @@ pub fn error_note(id: &str, error: &UiError, dismiss: Option<Click>, cx: &App) -
                 el.child(div().mt(zpx(4.0)).text_color(t.ink_dim).child(remedy))
             })
             .when_some(dismiss, |el, dismiss| {
-                el.child(tracked(
-                    close.clone(),
-                    div()
-                        .id(ElementId::Name(close))
-                        .absolute()
-                        .top(zpx(6.0))
-                        .right(zpx(6.0))
-                        .size(zpx(24.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(zpx(3.0))
-                        .text_color(t.bad.opacity(0.7))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
-                        .child(icon(Key::Close, Size::Xs))
-                        .on_click(move |_, window, cx| dismiss(window, cx)),
-                ))
+                el.child(dismiss_error(close, dismiss, cx))
             }),
+    )
+}
+
+/// The "Dismiss error" × in a bad note's top-right corner; its note pads its text clear of it.
+pub fn dismiss_error(id: SharedString, dismiss: Click, cx: &App) -> Stateful<Div> {
+    let t = tokens(cx);
+    tracked(
+        id.clone(),
+        div()
+            .id(ElementId::Name(id))
+            .absolute()
+            .top(zpx(6.0))
+            .right(zpx(6.0))
+            .size(zpx(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(3.0))
+            .text_color(t.bad.opacity(0.7))
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
+            .child(icon(Key::Close, Size::Xs))
+            .on_click(move |_, window, cx| dismiss(window, cx)),
     )
 }
 

@@ -18,10 +18,15 @@ struct Rotating {
     written: u64,
 }
 
+/// The current log file in `dir`, which Reveal logs and diagnostics name.
+pub fn file(dir: &Path) -> PathBuf {
+    dir.join(format!("{FILE}.log"))
+}
+
 impl Rotating {
     fn path(&self, n: usize) -> PathBuf {
         match n {
-            0 => self.dir.join(format!("{FILE}.log")),
+            0 => file(&self.dir),
             n => self.dir.join(format!("{FILE}.{n}.log")),
         }
     }

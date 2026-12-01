@@ -112,7 +112,7 @@ impl Navigation {
             .pl(left_inset(self.appearance.zoom_factor(), window))
             .bg(t.panel)
             .border_color(t.edge)
-            .on_close_window(|_, _, cx| cx.quit())
+            .on_close_window(|_, _, cx| crate::features::system::request_quit(cx))
             .child(bar)
     }
 
