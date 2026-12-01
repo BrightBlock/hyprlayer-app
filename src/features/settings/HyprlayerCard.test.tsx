@@ -41,7 +41,7 @@ const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
 const BOOTSTRAP = {
   config: {
     state: "ready",
-    path: "/home/jt/.config/hyprlayer/config.json",
+    path: "/home/dev/.config/hyprlayer/config.json",
     user: "jt",
     backendKind: "git",
     configured: true,
@@ -50,7 +50,7 @@ const BOOTSTRAP = {
     {
       kind: "hyprlayer",
       name: "hyprlayer",
-      path: "/home/jt/.cargo/bin/hyprlayer",
+      path: "/home/dev/.cargo/bin/hyprlayer",
       version: "1.6.2-dev",
       state: { state: "ok" },
       optional: false,
@@ -77,8 +77,8 @@ function renderCard() {
       binaryVersion: "1.6.2-dev",
       pinnedVersion: null,
       platforms: [
-        { id: "claude", name: "Claude Code", installed: true, location: "/home/jt/.claude" },
-        { id: "codex", name: "Codex", installed: true, location: "/home/jt/.codex" },
+        { id: "claude", name: "Claude Code", installed: true, location: "/home/dev/.claude" },
+        { id: "codex", name: "Codex", installed: true, location: "/home/dev/.codex" },
       ],
     }),
   );

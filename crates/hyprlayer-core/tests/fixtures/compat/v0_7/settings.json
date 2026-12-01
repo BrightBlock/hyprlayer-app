@@ -3,8 +3,8 @@
     "claude": "/opt/homebrew/bin/claude",
     "git": "/usr/bin/git"
   },
-  "worktreeRoot": "/Users/jt/hyprlayer/worktrees",
-  "reposRoot": "/Users/jt/hyprlayer/repos",
+  "worktreeRoot": "/Users/dev/hyprlayer/worktrees",
+  "reposRoot": "/Users/dev/hyprlayer/repos",
   "git": {
     "branchPrefix": "jt/",
     "prefixes": [
@@ -81,8 +81,8 @@
         "visibility": "private",
         "collaborators": [
           {
-            "name": "Jon Tsiros",
-            "email": "jon@tsiros.me",
+            "name": "Alex Rivera",
+            "email": "alex@example.com",
             "role": "owner"
           }
         ]

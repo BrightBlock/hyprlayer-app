@@ -59,7 +59,19 @@ pub async fn browser_leg(
         .into_iter()
         .filter(|p| Some(*p) != skip_port)
         .collect();
-    let loopback = Loopback::bind_first(&candidates)
+    browser_leg_on(client, &candidates, open_url, current_client, cancel).await
+}
+
+/// `browser_leg` on the first free port of `candidates`; a test passes `[0]`, since the
+/// registered ports are shared with every other app on the machine.
+pub async fn browser_leg_on(
+    client: Arc<RpcClient>,
+    candidates: &[u16],
+    open_url: impl FnOnce(&str) -> Result<(), String>,
+    current_client: impl FnOnce() -> CmdResult<Arc<RpcClient>>,
+    cancel: &Notify,
+) -> CmdResult<AccountStatus> {
+    let loopback = Loopback::bind_first(candidates)
         .await
         .map_err(AppError::from)?;
     log::info!("account sign-in listening on port {}", loopback.port());

@@ -727,7 +727,7 @@ fn classify_ssh_failure(
 }
 
 /// `ssh` names the host the way `known_hosts` does: `[127.0.0.1]:2222`, or
-/// `nexus.local` once an alias resolves. OpenSSH 10 drops the key type that
+/// `buildbox.local` once an alias resolves. OpenSSH 10 drops the key type that
 /// older releases put first.
 fn changed_host_key(stderr: &str) -> Option<(String, Option<String>)> {
     let line = stderr
@@ -1355,8 +1355,8 @@ mod tests {
 
     fn host() -> Host {
         Host {
-            destination: "nexus".into(),
-            label: "nexus".into(),
+            destination: "buildbox".into(),
+            label: "buildbox".into(),
         }
     }
 
@@ -1429,7 +1429,7 @@ mod tests {
             &host(),
             RemoteCall::Script,
             Some(1),
-            "mkdir: cannot create directory '/home/jt/.hyprlayer/server': Permission denied",
+            "mkdir: cannot create directory '/home/dev/.hyprlayer/server': Permission denied",
         );
         assert_eq!(err.code, "remote_command_failed");
         assert!(err.message.contains("mkdir: cannot create directory"));
@@ -1444,7 +1444,7 @@ mod tests {
             &host(),
             RemoteCall::Script,
             Some(1),
-            "cat: /home/jt/.hyprlayer/server/0.7.5.tmp/hyprlayer-server: No such file or directory",
+            "cat: /home/dev/.hyprlayer/server/0.7.5.tmp/hyprlayer-server: No such file or directory",
         );
         assert_eq!(err.code, "remote_command_failed");
     }
@@ -1456,7 +1456,7 @@ mod tests {
             &host(),
             RemoteCall::Script,
             Some(255),
-            "jt@nexus: Permission denied (publickey).",
+            "dev@buildbox: Permission denied (publickey).",
         );
         assert_eq!(err.code, "remote_auth_failed");
     }
@@ -1485,7 +1485,7 @@ mod tests {
             &host(),
             RemoteCall::Server,
             Some(255),
-            "jt@nexus: Permission denied (publickey,password).",
+            "dev@buildbox: Permission denied (publickey,password).",
         );
         assert_eq!(err.code, "remote_auth_failed");
     }
@@ -1519,7 +1519,7 @@ mod tests {
             &host(),
             RemoteCall::Server,
             Some(255),
-            "ssh: Could not resolve hostname nexus: nodename nor servname provided, or not known",
+            "ssh: Could not resolve hostname buildbox: nodename nor servname provided, or not known",
         );
         assert_eq!(err.code, "remote_unreachable");
     }
@@ -1530,7 +1530,7 @@ mod tests {
             &host(),
             RemoteCall::Server,
             Some(255),
-            "ssh: connect to host nexus port 22: Connection refused",
+            "ssh: connect to host buildbox port 22: Connection refused",
         );
         assert_eq!(err.code, "remote_unreachable");
     }

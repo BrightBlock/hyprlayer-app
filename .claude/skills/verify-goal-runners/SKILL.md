@@ -31,7 +31,7 @@ From the repo root:
 .claude/skills/verify-goal-runners/check.sh
 ```
 
-It runs TLC on nexus-dev through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
+It runs TLC on the Linux test host (`HL_LINUX_HOST`) through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
 checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise), and runs TLC once per rule.
 It prints `PASS`/`FAIL` per rule, compares the list with `expected.txt`, and exits
 non-zero when they differ. Each passing rule explores about 18 M states (about

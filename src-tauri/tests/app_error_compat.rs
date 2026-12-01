@@ -432,7 +432,7 @@ fn cli_install_unsupported_failure_matches_the_pinned_fixture() {
 fn remote_unsupported_failure() -> AppError {
     AppError::from(CoreError::RemoteUnsupported {
         action: "Reveal in Finder".into(),
-        host: "nexus".into(),
+        host: "buildbox".into(),
     })
 }
 
@@ -474,7 +474,7 @@ fn pr_not_found_failure_matches_the_pinned_fixture() {
 // The host has no server this build can run: `provision::readiness` saw
 // nothing (or foreign bytes) at the version-keyed path, or ssh exited 127.
 fn remote_cli_missing_failure() -> AppError {
-    AppError::remote_cli_missing("nexus")
+    AppError::remote_cli_missing("buildbox")
 }
 
 #[test]
@@ -488,7 +488,7 @@ fn remote_cli_missing_failure_matches_the_pinned_fixture() {
 // supervisor::triple_for_uname's unsupported arm — a host running none of
 // ADR-0008's three targets (plan Phase 7 §2).
 fn remote_platform_unsupported_failure() -> AppError {
-    AppError::remote_platform_unsupported("nexus", "SunOS i86pc")
+    AppError::remote_platform_unsupported("buildbox", "SunOS i86pc")
 }
 
 #[test]
@@ -521,7 +521,7 @@ fn server_download_failed_matches_the_pinned_fixture() {
 // supervisor::classify_ssh_failure's remote_auth_failed arm — stderr matched
 // "Permission denied" or "Host key verification failed".
 fn remote_auth_failed_failure() -> AppError {
-    AppError::remote_auth_failed("nexus", "Permission denied (publickey).")
+    AppError::remote_auth_failed("buildbox", "Permission denied (publickey).")
 }
 
 #[test]
@@ -536,8 +536,8 @@ fn remote_auth_failed_failure_matches_the_pinned_fixture() {
 // (host unresolvable, connection refused/timed out).
 fn remote_unreachable_failure() -> AppError {
     AppError::remote_unreachable(
-        "nexus",
-        "Could not resolve hostname nexus: nodename nor servname provided, or not known",
+        "buildbox",
+        "Could not resolve hostname buildbox: nodename nor servname provided, or not known",
     )
 }
 
@@ -552,7 +552,7 @@ fn remote_unreachable_failure_matches_the_pinned_fixture() {
 // commands::hosts::reconnect_server's guard — hosts.json names another server
 // than the one this window connected to (plan Phase 8 §4).
 fn host_changed_failure() -> AppError {
-    AppError::host_changed("Nexus")
+    AppError::host_changed("Buildbox")
 }
 
 #[test]

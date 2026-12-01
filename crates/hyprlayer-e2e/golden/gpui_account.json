@@ -1,0 +1,220 @@
+{
+  "scenario": "gpui_account",
+  "steps": [
+    {
+      "step": "signed out, the button opens and closes the popover",
+      "guards": [
+        {
+          "guard": "signed out, it shows the Hyprlayer mark labelled Sign in",
+          "ok": true,
+          "evidence": {
+            "status": "signedOut",
+            "face": {
+              "letters": null,
+              "label": "Sign in",
+              "title": "Sign in with GitHub"
+            }
+          }
+        },
+        {
+          "guard": "a click opens it on Sign in with GitHub, the button marked open",
+          "ok": true,
+          "evidence": {
+            "expanded": true,
+            "heading": true,
+            "signIn": true,
+            "error": null
+          }
+        },
+        {
+          "guard": "Escape, the button and a press outside each close it",
+          "ok": true,
+          "evidence": {
+            "escape": true,
+            "button": true,
+            "outside": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Sign in opens the browser once and waits for GitHub",
+      "guards": [
+        {
+          "guard": "the recorder holds one URL, the stub's logout page returning to the desktop's loopback",
+          "ok": true,
+          "evidence": {
+            "at": "$CLOUD/logout",
+            "params": {
+              "client_id": "e2e-client",
+              "logout_uri": "$LOOPBACK/auth/loggedout"
+            },
+            "otherEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "Cancel ends the attempt with no note",
+      "guards": [
+        {
+          "guard": "it returns to Sign in with no error, the loopback is let go, and the server reads signed out",
+          "ok": true,
+          "evidence": {
+            "heldWhileWaiting": true,
+            "error": null,
+            "released": true,
+            "status": {
+              "state": "signedOut"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a declined sign-in shows its note until dismissed",
+      "guards": [
+        {
+          "guard": "GitHub's refusal shows the note under Sign in, and the browser gets the local page",
+          "ok": true,
+          "evidence": {
+            "error": {
+              "code": "account_sign_in_failed",
+              "message": "GitHub sign-in didn't finish."
+            },
+            "localPage": true
+          }
+        },
+        {
+          "guard": "Dismiss clears it and the popover stays open",
+          "ok": true,
+          "evidence": {
+            "error": null,
+            "open": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the sign-in outlives the popover and the stub's exchange signs in",
+      "guards": [
+        {
+          "guard": "closed, it keeps waiting, and the browser's return turns the button into initials",
+          "ok": true,
+          "evidence": {
+            "waitedClosed": true,
+            "hops": [
+              "$CLOUD/logout",
+              "$LOOPBACK/auth/loggedout",
+              "$CLOUD/oauth2/authorize",
+              "$LOOPBACK/auth/callback",
+              "https://hyprlayer.dev/signin/success"
+            ],
+            "face": {
+              "letters": "OC",
+              "label": "Account: Octo Cat",
+              "title": "Octo Cat"
+            }
+          }
+        },
+        {
+          "guard": "an independent client reads Octo Cat, and the popover shows the name, email and Sign out",
+          "ok": true,
+          "evidence": {
+            "status": {
+              "state": "signedIn",
+              "name": "Octo Cat",
+              "email": "octo@hyprlayer.invalid"
+            },
+            "name": "Octo Cat",
+            "email": "octo@hyprlayer.invalid",
+            "signOut": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed sign-out shows its note until dismissed",
+      "guards": [
+        {
+          "guard": "the note shows and the account stays signed in",
+          "ok": true,
+          "evidence": {
+            "error": "io",
+            "status": "signedIn"
+          }
+        },
+        {
+          "guard": "Dismiss clears it and the popover stays open",
+          "ok": true,
+          "evidence": {
+            "open": true,
+            "status": "signedIn"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Sign out returns the button to the mark",
+      "guards": [
+        {
+          "guard": "it revokes the session, shows Sign in with GitHub, and an independent client reads signed out",
+          "ok": true,
+          "evidence": {
+            "face": {
+              "letters": null,
+              "label": "Sign in",
+              "title": "Sign in with GitHub"
+            },
+            "status": {
+              "state": "signedOut"
+            },
+            "revokes": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "another client's sign-in and sign-out reach the button",
+      "guards": [
+        {
+          "guard": "AccountChanged re-reads the status, and the initials appear without a click",
+          "ok": true,
+          "evidence": {
+            "signedInElsewhere": true,
+            "face": {
+              "letters": "OC",
+              "label": "Account: Octo Cat",
+              "title": "Octo Cat"
+            },
+            "reread": true
+          }
+        },
+        {
+          "guard": "and its sign-out brings the mark back",
+          "ok": true,
+          "evidence": {
+            "face": {
+              "letters": null,
+              "label": "Sign in",
+              "title": "Sign in with GitHub"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a dropped server closes it and keeps it shut",
+      "guards": [
+        {
+          "guard": "the popover closes on the drop, and a click doesn't open it",
+          "ok": true,
+          "evidence": {
+            "closedOnDrop": true,
+            "afterClick": true
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -315,8 +315,8 @@ describe("transition", () => {
     const { state } = run(synced({ draft: true }), { kind: "stale", rev: 9, committedRev: 8 });
     expect(deviceLabel(state)).toBe("another device");
     expect(deviceLabel(synced({ authorDevice: "" }))).toBe("another device");
-    expect(deviceLabel(synced({ workingDevice: "nexus" }))).toBe("nexus");
-    expect(deviceLabel(synced({ authorDevice: "mbp", workingDevice: "nexus" }))).toBe("mbp");
+    expect(deviceLabel(synced({ workingDevice: "buildbox" }))).toBe("buildbox");
+    expect(deviceLabel(synced({ authorDevice: "mbp", workingDevice: "buildbox" }))).toBe("mbp");
   });
 
   it("a partial page loops without advancing localRev past the rows read", () => {
