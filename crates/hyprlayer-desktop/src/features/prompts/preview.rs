@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_server::rpc::PromptContext;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -163,7 +164,7 @@ impl PromptLibrary {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(zpx(4.0))
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .cursor_pointer()
@@ -197,21 +198,21 @@ impl PromptLibrary {
             Some(_) => div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .children(ctx_error.map(|e| error_note("prompt-preview:error", &e, None, cx)))
                 .child(tracked(
                     "prompt-preview:text",
                     div()
                         .id("prompt-preview:text")
                         .relative()
-                        .max_h(px(320.0))
+                        .max_h(zpx(320.0))
                         .overflow_y_scroll()
-                        .rounded(px(6.0))
+                        .rounded(zpx(6.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel_2)
-                        .px(px(12.0))
-                        .py(px(10.0))
+                        .px(zpx(12.0))
+                        .py(zpx(10.0))
                         .typed(Type::Meta)
                         .text_color(t.ink)
                         .child(text),
@@ -229,7 +230,7 @@ impl PromptLibrary {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .p(px(48.0))
+                .p(zpx(48.0))
                 .typed(Type::Title)
                 .text_color(t.ink)
                 .child("No active workstreams")
@@ -237,20 +238,20 @@ impl PromptLibrary {
         };
         let callout = stock_commit.then(|| {
             div()
-                .mt(px(12.0))
+                .mt(zpx(12.0))
                 .flex()
-                .gap(px(10.0))
-                .rounded(px(8.0))
+                .gap(zpx(10.0))
+                .rounded(zpx(8.0))
                 .border_1()
                 .border_color(t.info.opacity(0.3))
                 .bg(t.info.opacity(0.08))
-                .p(px(12.0))
+                .p(zpx(12.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .child(
                     div()
                         .flex_none()
-                        .pt(px(1.0))
+                        .pt(zpx(1.0))
                         .text_color(t.info)
                         .child(icon(Key::Info, Size::Sm)),
                 )
@@ -262,10 +263,10 @@ impl PromptLibrary {
                 .relative()
                 .child(
                     div()
-                        .mb(px(12.0))
+                        .mb(zpx(12.0))
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(zpx(10.0))
                         .child(
                             div()
                                 .typed(Type::Body)
@@ -307,7 +308,7 @@ impl PromptLibrary {
             None if !inputs.is_empty() => div()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(text(
                     "Hyprlayer asks for each input once, then sends the prompt.".into(),
                 ))
@@ -315,15 +316,15 @@ impl PromptLibrary {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .children(inputs.iter().map(|i| {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(12.0))
+                                .gap(zpx(12.0))
                                 .child(
                                     div()
-                                        .w(px(160.0))
+                                        .w(zpx(160.0))
                                         .flex_none()
                                         .truncate()
                                         .typed(Type::Body)
@@ -334,12 +335,12 @@ impl PromptLibrary {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .rounded(px(3.0))
+                                        .rounded(zpx(3.0))
                                         .border_1()
                                         .border_color(t.edge)
                                         .bg(t.panel_2)
-                                        .px(px(10.0))
-                                        .py(px(6.0))
+                                        .px(zpx(10.0))
+                                        .py(zpx(6.0))
                                         .opacity(0.5)
                                         .typed(Type::Body)
                                         .text_color(t.ink_dim.opacity(0.7))
@@ -359,7 +360,7 @@ impl PromptLibrary {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .child("Filled from the workstream")
                 .children(vars.iter().map(|v| code_chip(v.token, t.brand)))
         });
@@ -369,7 +370,7 @@ impl PromptLibrary {
                 .relative()
                 .child(
                     div()
-                        .mb(px(12.0))
+                        .mb(zpx(12.0))
                         .typed(Type::Body)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.ink)
@@ -379,7 +380,7 @@ impl PromptLibrary {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .child(lines)

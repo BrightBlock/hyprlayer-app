@@ -3,13 +3,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, px, AnyElement, App, AppContext as _, Context, Div, Entity,
-    EventEmitter, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
-    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window,
+    anchored, deferred, div, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Rems, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{mode, tokens, Mode};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -45,11 +45,11 @@ pub fn editor_section(
     let t = tokens(cx);
     let head = (title.is_some() || action.is_some()).then(|| {
         div()
-            .mb(px(12.0))
+            .mb(zpx(12.0))
             .flex()
             .items_start()
             .justify_between()
-            .gap(px(12.0))
+            .gap(zpx(12.0))
             .child(
                 div()
                     .min_w_0()
@@ -62,17 +62,17 @@ pub fn editor_section(
                     }))
                     .children(description.map(|d| {
                         div()
-                            .mt(px(2.0))
+                            .mt(zpx(2.0))
                             .typed(Type::Ui)
                             .text_color(t.ink_dim)
                             .child(d)
                     })),
             )
-            .children(action.map(|a| div().flex_none().flex().gap(px(6.0)).child(a)))
+            .children(action.map(|a| div().flex_none().flex().gap(zpx(6.0)).child(a)))
     });
     div()
         .when(!first, |el| {
-            el.border_t_1().border_color(t.edge).pt(px(20.0))
+            el.border_t_1().border_color(t.edge).pt(zpx(20.0))
         })
         .children(head)
 }
@@ -84,13 +84,13 @@ pub fn form_row(label: &str, control: impl IntoElement, hint: Option<AnyElement>
     let beside = editor_at_least(560.0, cx);
     div()
         .flex()
-        .when(!beside, |el| el.flex_col().gap(px(6.0)))
-        .when(beside, |el| el.gap(px(16.0)))
-        .py(px(8.0))
+        .when(!beside, |el| el.flex_col().gap(zpx(6.0)))
+        .when(beside, |el| el.gap(zpx(16.0)))
+        .py(zpx(8.0))
         .child(
             div()
-                .when(beside, |el| el.w(px(168.0)).flex_none())
-                .pt(px(6.0))
+                .when(beside, |el| el.w(zpx(168.0)).flex_none())
+                .pt(zpx(6.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .child(label.to_string()),
@@ -102,7 +102,7 @@ pub fn form_row(label: &str, control: impl IntoElement, hint: Option<AnyElement>
                 .child(control)
                 .children(hint.map(|h| {
                     div()
-                        .mt(px(6.0))
+                        .mt(zpx(6.0))
                         .typed(Type::UiSm)
                         .text_color(t.ink_dim)
                         .child(h)
@@ -129,9 +129,9 @@ pub fn radio_row(
             .relative()
             .flex()
             .items_start()
-            .gap(px(10.0))
-            .rounded(px(6.0))
-            .p(px(8.0))
+            .gap(zpx(10.0))
+            .rounded(zpx(6.0))
+            .p(zpx(8.0))
             .typed(Type::Body)
             .map(|el| {
                 if disabled {
@@ -151,17 +151,17 @@ pub fn radio_row(
             })
             .child(
                 div()
-                    .mt(px(2.0))
-                    .size(px(14.0))
+                    .mt(zpx(2.0))
+                    .size(zpx(14.0))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .border(px(1.5))
+                    .border(zpx(1.5))
                     .border_color(if checked { t.accent } else { t.edge })
                     .when(checked, |el| {
-                        el.child(div().size(px(6.0)).rounded_full().bg(t.accent))
+                        el.child(div().size(zpx(6.0)).rounded_full().bg(t.accent))
                     }),
             )
             .child(
@@ -171,7 +171,7 @@ pub fn radio_row(
                         div()
                             .flex()
                             .items_baseline()
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .child(div().min_w_0().child(label))
                             .children(
                                 hint.map(|h| {
@@ -181,7 +181,7 @@ pub fn radio_row(
                     )
                     .children(description.map(|d| {
                         div()
-                            .mt(px(2.0))
+                            .mt(zpx(2.0))
                             .typed(Type::Ui)
                             .text_color(t.ink_dim)
                             .child(d.to_string())
@@ -194,12 +194,12 @@ pub fn radio_row(
 pub fn chip(label: impl Into<SharedString>, bg: Hsla, ink: Hsla, cx: &App) -> Div {
     div()
         .flex_none()
-        .rounded(px(6.0))
+        .rounded(zpx(6.0))
         .border_1()
         .border_color(tokens(cx).edge)
         .bg(bg)
-        .px(px(8.0))
-        .py(px(2.0))
+        .px(zpx(8.0))
+        .py(zpx(2.0))
         .typed(Type::Meta)
         .text_color(ink)
         .child(label.into())
@@ -219,14 +219,16 @@ pub fn context_menu(
     div()
         .child(
             deferred(
-                anchored().position(gpui::point(px(0.0), px(0.0))).child(
-                    div()
-                        .id(SharedString::from(format!("{id}-backdrop")))
-                        .w(size.width)
-                        .h(size.height)
-                        .occlude()
-                        .on_any_mouse_down(move |_, window, cx| dismiss(window, cx)),
-                ),
+                anchored()
+                    .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{id}-backdrop")))
+                            .w(size.width)
+                            .h(size.height)
+                            .occlude()
+                            .on_any_mouse_down(move |_, window, cx| dismiss(window, cx)),
+                    ),
             )
             .with_priority(1),
         )
@@ -234,18 +236,18 @@ pub fn context_menu(
             deferred(
                 anchored()
                     .position(at)
-                    .snap_to_window_with_margin(px(8.0))
+                    .snap_to_window_with_margin(gpui::px(8.0))
                     .child(tracked(
                         id,
                         div()
                             .id(id)
                             .relative()
-                            .min_w(px(176.0))
-                            .rounded(px(5.0))
+                            .min_w(zpx(176.0))
+                            .rounded(zpx(5.0))
                             .border_1()
                             .border_color(t.edge)
                             .bg(t.panel)
-                            .p(px(4.0))
+                            .p(zpx(4.0))
                             .shadow_md()
                             .flex()
                             .flex_col()
@@ -267,7 +269,7 @@ pub struct FolderCombo {
     id: &'static str,
     pub input: Entity<InputState>,
     folders: Vec<String>,
-    width: Pixels,
+    width: Rems,
     open: bool,
     active: Option<usize>,
     disabled: bool,
@@ -281,7 +283,7 @@ impl FolderCombo {
         id: &'static str,
         value: &str,
         folders: Vec<String>,
-        width: Pixels,
+        width: Rems,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -402,10 +404,10 @@ impl Render for FolderCombo {
                             .w_full()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
-                            .rounded(px(3.0))
-                            .px(px(10.0))
-                            .py(px(6.0))
+                            .gap(zpx(8.0))
+                            .rounded(zpx(3.0))
+                            .px(zpx(10.0))
+                            .py(zpx(6.0))
                             .typed(Type::Body)
                             .text_color(t.ink)
                             .cursor_pointer()
@@ -426,18 +428,18 @@ impl Render for FolderCombo {
                 })
                 .collect();
             deferred(
-                anchored().snap_to_window_with_margin(px(8.0)).child(
+                anchored().snap_to_window_with_margin(gpui::px(8.0)).child(
                     div()
                         .id(SharedString::from(format!("{id}-folders")))
-                        .mt(px(4.0))
+                        .mt(zpx(4.0))
                         .w(self.width)
-                        .max_h(px(224.0))
+                        .max_h(zpx(224.0))
                         .overflow_y_scroll()
-                        .rounded(px(5.0))
+                        .rounded(zpx(5.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel)
-                        .p(px(4.0))
+                        .p(zpx(4.0))
                         .shadow_md()
                         .occlude()
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))

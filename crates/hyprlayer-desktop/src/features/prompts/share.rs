@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
+    div, AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
@@ -18,6 +18,7 @@ use hyprlayer_core::runtime::prompts::{
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -142,12 +143,12 @@ fn share_check(id: String, checked: bool, cx: &App) -> gpui::Stateful<gpui::Div>
     div()
         .id(SharedString::from(id))
         .relative()
-        .size(px(16.0))
+        .size(zpx(16.0))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(zpx(4.0))
         .border_1()
         .cursor_pointer()
         .map(|el| {
@@ -366,13 +367,13 @@ impl PromptLibrary {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
-                        .rounded(px(6.0))
+                        .gap(zpx(10.0))
+                        .rounded(zpx(6.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel_2)
-                        .px(px(10.0))
-                        .py(px(8.0))
+                        .px(zpx(10.0))
+                        .py(zpx(8.0))
                         .when(!checked, |el| el.opacity(0.5))
                         .child(tracked(
                             format!("prompt-export:check:{}", e.id),
@@ -386,7 +387,7 @@ impl PromptLibrary {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(zpx(8.0))
                                 .child(
                                     div()
                                         .truncate()
@@ -401,10 +402,10 @@ impl PromptLibrary {
                                     el.child(
                                         div()
                                             .flex_none()
-                                            .rounded(px(4.0))
+                                            .rounded(zpx(4.0))
                                             .bg(t.brand.opacity(0.15))
-                                            .px(px(4.0))
-                                            .py(px(2.0))
+                                            .px(zpx(4.0))
+                                            .py(zpx(2.0))
                                             .typed(Type::Tag)
                                             .text_color(t.brand)
                                             .child(format!("{overrides} OVERRIDE")),
@@ -413,7 +414,7 @@ impl PromptLibrary {
                         )
                         .children(e.chord.as_deref().map(|c| {
                             div()
-                                .ml(px(8.0))
+                                .ml(zpx(8.0))
                                 .flex_none()
                                 .typed(Type::Meta)
                                 .text_color(t.ink_dim)
@@ -424,12 +425,12 @@ impl PromptLibrary {
                 .collect();
             let empty = s.entries.is_empty().then(|| {
                 div()
-                    .rounded(px(6.0))
+                    .rounded(zpx(6.0))
                     .border_1()
                     .border_dashed()
                     .border_color(t.edge)
-                    .px(px(12.0))
-                    .py(px(20.0))
+                    .px(zpx(12.0))
+                    .py(zpx(20.0))
                     .text_center()
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
@@ -439,7 +440,7 @@ impl PromptLibrary {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(zpx(10.0))
                     .child(tracked(
                         id,
                         share_check(id.into(), on, cx).on_click(toggle(&state, f)),
@@ -483,12 +484,12 @@ impl PromptLibrary {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(10.0))
+                        .gap(zpx(10.0))
                         .child(option(
                             "prompt-export:chords",
                             s.include_chords,
@@ -499,7 +500,7 @@ impl PromptLibrary {
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(4.0))
+                                .gap(zpx(4.0))
                                 .child(option(
                                     "prompt-export:overrides",
                                     s.include_overrides,
@@ -508,7 +509,7 @@ impl PromptLibrary {
                                 ))
                                 .child(
                                     div()
-                                        .pl(px(26.0))
+                                        .pl(zpx(26.0))
                                         .typed(Type::UiSm)
                                         .text_color(t.ink_dim)
                                         .child("Overrides only apply if the importer has a project with the same name."),
@@ -519,10 +520,10 @@ impl PromptLibrary {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(zpx(10.0))
                         .border_t_1()
                         .border_color(t.edge)
-                        .pt(px(12.0))
+                        .pt(zpx(12.0))
                         .child(
                             div()
                                 .truncate()
@@ -535,7 +536,7 @@ impl PromptLibrary {
                                 .ml_auto()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(zpx(8.0))
                                 .child(Btn::new("prompt-export:cancel", "Cancel").render(
                                     {
                                         let library = library.clone();
@@ -566,7 +567,7 @@ impl PromptLibrary {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(zpx(10.0))
                         .child(div().text_color(t.accent).child(icon(Key::Export, Size::Md)))
                         .child("Export prompts"),
                 )
@@ -582,7 +583,7 @@ impl PromptLibrary {
                         .relative()
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .child(
                             div()
                                 .typed(Type::Ui)
@@ -594,11 +595,11 @@ impl PromptLibrary {
                         .child(
                             div()
                                 .id("prompt-export-list")
-                                .max_h(px(320.0))
+                                .max_h(zpx(320.0))
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
-                                .gap(px(4.0))
+                                .gap(zpx(4.0))
                                 .children(rows)
                                 .children(empty),
                         ),
@@ -721,10 +722,10 @@ impl PromptLibrary {
                                 div()
                                     .id(SharedString::from(id))
                                     .relative()
-                                    .rounded(px(3.0))
+                                    .rounded(zpx(3.0))
                                     .border_1()
-                                    .px(px(8.0))
-                                    .py(px(2.0))
+                                    .px(zpx(8.0))
+                                    .py(zpx(2.0))
                                     .typed(Type::UiSm)
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .cursor_pointer()
@@ -757,25 +758,25 @@ impl PromptLibrary {
                             )
                         });
                         div()
-                            .pl(px(26.0))
+                            .pl(zpx(26.0))
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .child(
                                 div()
                                     .typed(Type::UiSm)
                                     .text_color(t.warn_ink)
                                     .child(format!("“{}” already exists:", c.name)),
                             )
-                            .child(div().flex().gap(px(4.0)).children(buttons))
+                            .child(div().flex().gap(zpx(4.0)).children(buttons))
                     });
                     let check = format!("prompt-import:check:{}", c.key);
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(8.0))
-                        .rounded(px(8.0))
+                        .gap(zpx(8.0))
+                        .rounded(zpx(8.0))
                         .border_1()
                         .border_color(if row.conflict.is_some() && d.include {
                             t.warn.opacity(0.4)
@@ -783,14 +784,14 @@ impl PromptLibrary {
                             t.edge
                         })
                         .bg(t.panel_2)
-                        .px(px(12.0))
-                        .py(px(10.0))
+                        .px(zpx(12.0))
+                        .py(zpx(10.0))
                         .when(!live, |el| el.opacity(0.5))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(10.0))
+                                .gap(zpx(10.0))
                                 .child(tracked(
                                     check.clone(),
                                     share_check(check, d.include, cx).on_click(flip),
@@ -811,11 +812,11 @@ impl PromptLibrary {
                                 .children(c.chord.as_deref().map(|ch| {
                                     div()
                                         .flex_none()
-                                        .rounded(px(3.0))
+                                        .rounded(zpx(3.0))
                                         .border_1()
                                         .border_color(t.edge)
                                         .bg(t.surface)
-                                        .px(px(4.0))
+                                        .px(zpx(4.0))
                                         .typed(Type::Meta)
                                         .text_color(t.ink_dim)
                                         .child(chord::format(ch, mac()))
@@ -827,7 +828,7 @@ impl PromptLibrary {
                         )
                         .child(
                             div()
-                                .pl(px(26.0))
+                                .pl(zpx(26.0))
                                 .truncate()
                                 .typed(Type::UiSm)
                                 .text_color(t.ink_dim)
@@ -843,15 +844,15 @@ impl PromptLibrary {
                         .children(choices)
                         .children(notes.into_iter().map(|n| {
                             div()
-                                .pl(px(26.0))
+                                .pl(zpx(26.0))
                                 .flex()
                                 .items_start()
-                                .gap(px(8.0))
+                                .gap(zpx(8.0))
                                 .typed(Type::UiSm)
                                 .text_color(t.ink_dim)
                                 .child(
                                     div()
-                                        .mt(px(2.0))
+                                        .mt(zpx(2.0))
                                         .text_color(t.warn_ink)
                                         .child(icon(Key::Warning, Size::Xs)),
                                 )
@@ -882,7 +883,7 @@ impl PromptLibrary {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
+                .gap(zpx(10.0))
                 .child(
                     div()
                         .typed(Type::UiSm)
@@ -894,7 +895,7 @@ impl PromptLibrary {
                         .ml_auto()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(Btn::new("prompt-import:cancel", "Cancel").render(
                             {
                                 let library = library.clone();
@@ -924,7 +925,7 @@ impl PromptLibrary {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(zpx(10.0))
                         .child(
                             div()
                                 .text_color(t.accent)
@@ -944,16 +945,16 @@ impl PromptLibrary {
                         .relative()
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
-                                .rounded(px(6.0))
+                                .gap(zpx(8.0))
+                                .rounded(zpx(6.0))
                                 .bg(t.panel_2.opacity(0.4))
-                                .px(px(12.0))
-                                .py(px(10.0))
+                                .px(zpx(12.0))
+                                .py(zpx(10.0))
                                 .child(div().text_color(t.ink_dim).child(icon(Key::Doc, Size::Sm)))
                                 .child(
                                     div()
@@ -988,11 +989,11 @@ impl PromptLibrary {
                         .child(
                             div()
                                 .id("prompt-import-list")
-                                .max_h(px(400.0))
+                                .max_h(zpx(400.0))
                                 .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
-                                .gap(px(8.0))
+                                .gap(zpx(8.0))
                                 .children(rows),
                         ),
                 ))

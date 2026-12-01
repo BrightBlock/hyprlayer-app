@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _,
+    div, AnyElement, App, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
@@ -18,6 +18,7 @@ use hyprlayer_core::agent_bundle::BundleSource;
 use hyprlayer_core::runtime::agents::{BundleReport, BundleStatus};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -262,10 +263,10 @@ impl BundleFooter {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(6.0))
-                .rounded(px(3.0))
-                .px(px(6.0))
-                .py(px(4.0))
+                .gap(zpx(6.0))
+                .rounded(zpx(3.0))
+                .px(zpx(6.0))
+                .py(zpx(4.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .when(!busy, |el| {
@@ -278,7 +279,7 @@ impl BundleFooter {
                     if busy { Key::Loading } else { Key::Sync },
                     IconSize::Sm,
                 ))
-                .child(div().size(px(6.0)).flex_none().rounded_full().bg(dot))
+                .child(div().size(zpx(6.0)).flex_none().rounded_full().bg(dot))
                 .child(div().truncate().child(text)),
         )
         .into_any_element()
@@ -306,14 +307,14 @@ fn cli_output(text: &str, cx: &App) -> Option<AnyElement> {
     (!trimmed.is_empty()).then(|| {
         div()
             .id("bundle-cli-output")
-            .mt(px(8.0))
-            .max_h(px(160.0))
+            .mt(zpx(8.0))
+            .max_h(zpx(160.0))
             .overflow_y_scroll()
-            .rounded(px(3.0))
+            .rounded(zpx(3.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2)
-            .p(px(10.0))
+            .p(zpx(10.0))
             .typed(Type::Meta)
             .text_color(t.ink_dim)
             .children(trimmed.lines().map(|l| div().child(l.to_string())))
@@ -336,14 +337,14 @@ fn report_body(
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(zpx(14.0))
         .children(line.map(|l| div().typed(Type::Meta).text_color(t.ink_dim).child(l)))
         .child(
             div()
-                .rounded(px(6.0))
+                .rounded(zpx(6.0))
                 .border_1()
-                .px(px(10.0))
-                .py(px(8.0))
+                .px(zpx(10.0))
+                .py(zpx(8.0))
                 .typed(Type::Body)
                 .map(|el| {
                     if caution {
@@ -398,7 +399,7 @@ fn failure_body(
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(zpx(14.0))
         .child(lead)
         .child(
             div()
@@ -409,7 +410,7 @@ fn failure_body(
                         .relative()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(zpx(4.0))
                         .cursor_pointer()
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
@@ -507,7 +508,7 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
                             .w_full()
                             .flex()
                             .justify_end()
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .child(
                                 Btn::new("bundle-failure-settings", "Open AI settings")
                                     .render(settings, cx),
@@ -531,13 +532,13 @@ impl Render for BundleFooter {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .child("Updating agents…")
                 .child(
                     div()
-                        .size(px(32.0))
+                        .size(zpx(32.0))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -557,12 +558,12 @@ impl Render for BundleFooter {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(
                             div()
-                                .rounded(px(3.0))
-                                .px(px(6.0))
-                                .py(px(2.0))
+                                .rounded(zpx(3.0))
+                                .px(zpx(6.0))
+                                .py(zpx(2.0))
                                 .bg(t.warn.opacity(0.15))
                                 .typed(Type::Ui)
                                 .font_weight(FontWeight::MEDIUM)
@@ -575,11 +576,11 @@ impl Render for BundleFooter {
                             div()
                                 .id("bundle-update")
                                 .relative()
-                                .size(px(32.0))
+                                .size(zpx(32.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded(px(3.0))
+                                .rounded(zpx(3.0))
                                 .cursor_pointer()
                                 .text_color(t.accent)
                                 .hover(move |s| s.bg(t.panel_2))

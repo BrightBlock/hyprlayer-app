@@ -3,13 +3,14 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, canvas, deferred, div, px, AnyElement, App, ClickEvent, Div, ElementId, Entity,
+    anchored, canvas, deferred, div, AnyElement, App, ClickEvent, Div, ElementId, Entity,
     FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, TextRun,
     Window,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -31,8 +32,8 @@ pub fn bordered_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> State
         .w_full()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .rounded(px(6.0))
+        .gap(zpx(8.0))
+        .rounded(zpx(6.0))
         .border_1()
         .cursor_pointer()
         .text_color(t.ink)
@@ -66,10 +67,10 @@ pub fn nav_filter_row(
     cx: &App,
 ) -> Stateful<Div> {
     bordered_row(id, selected, cx)
-        .px(px(10.0))
-        .py(px(6.0))
+        .px(zpx(10.0))
+        .py(zpx(6.0))
         .typed(Type::Body)
-        .children(dot.map(|c| div().flex_none().size(px(6.0)).rounded_full().bg(c)))
+        .children(dot.map(|c| div().flex_none().size(zpx(6.0)).rounded_full().bg(c)))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
         .children(n.map(|n| count(n, cx)))
 }
@@ -85,9 +86,9 @@ pub fn nav_group_label(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
-        .px(px(6.0))
-        .pb(px(4.0))
+        .gap(zpx(8.0))
+        .px(zpx(6.0))
+        .pb(zpx(4.0))
         .child(
             div()
                 .min_w_0()
@@ -103,15 +104,15 @@ pub fn nav_group_label(
 pub fn list_header(text: impl Into<SharedString>, actions: Option<AnyElement>, cx: &App) -> Div {
     let t = tokens(cx);
     div()
-        .h(px(36.0))
+        .h(zpx(36.0))
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(zpx(8.0))
         .border_b_1()
         .border_color(t.edge)
-        .pl(px(16.0))
-        .pr(px(12.0))
+        .pl(zpx(16.0))
+        .pr(zpx(12.0))
         .child(
             div()
                 .flex_1()
@@ -126,7 +127,7 @@ pub fn list_header(text: impl Into<SharedString>, actions: Option<AnyElement>, c
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(2.0))
+                .gap(zpx(2.0))
                 .child(a)
         }))
 }
@@ -152,12 +153,16 @@ pub fn list_card_row(
     let t = tokens(cx);
     bordered_row(id, selected, cx)
         .items_start()
-        .px(px(10.0))
-        .py(px(8.0))
-        .children(
-            card.leading
-                .map(|l| div().h(px(20.0)).flex_none().flex().items_center().child(l)),
-        )
+        .px(zpx(10.0))
+        .py(zpx(8.0))
+        .children(card.leading.map(|l| {
+            div()
+                .h(zpx(20.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(l)
+        }))
         .child(
             div()
                 .flex_1()
@@ -169,8 +174,8 @@ pub fn list_card_row(
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_x(px(6.0))
-                        .gap_y(px(4.0))
+                        .gap_x(zpx(6.0))
+                        .gap_y(zpx(4.0))
                         .child(
                             div()
                                 .min_w_0()
@@ -186,13 +191,13 @@ pub fn list_card_row(
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(zpx(4.0))
                                 .child(b)
                         })),
                 )
                 .children(card.description.map(|d| {
                     div()
-                        .mt(px(2.0))
+                        .mt(zpx(2.0))
                         .line_clamp(1)
                         .text_ellipsis()
                         .typed(Type::Ui)
@@ -201,7 +206,7 @@ pub fn list_card_row(
                 }))
                 .children(card.meta.map(|m| {
                     div()
-                        .mt(px(2.0))
+                        .mt(zpx(2.0))
                         .truncate()
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
@@ -211,7 +216,7 @@ pub fn list_card_row(
         .children(card.trailing.map(|tr| {
             div()
                 .flex_none()
-                .pt(px(2.0))
+                .pt(zpx(2.0))
                 .text_right()
                 .typed(Type::Meta)
                 .text_color(t.ink_dim)
@@ -228,7 +233,7 @@ pub fn frame(list: impl IntoElement, detail: impl IntoElement, cx: &App) -> Div 
         .flex()
         .child(
             div()
-                .w(px(LIST_WIDTH))
+                .w(zpx(LIST_WIDTH))
                 .flex_none()
                 .min_h_0()
                 .flex()
@@ -289,7 +294,7 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
         .typed(Type::Body)
         .bg(t.panel_2)
         .border_color(t.edge)
-        .rounded(px(3.0))
+        .rounded(zpx(3.0))
 }
 
 /// A `<textarea>` on `panel-2` in `token`. It pads 10×8 inside; a caller adds what its `p-*` needs beyond that.
@@ -379,14 +384,17 @@ impl Btn {
             .flex()
             .flex_none()
             .items_center()
-            .rounded(px(3.0))
+            .rounded(zpx(3.0))
             .border_1()
             .font_weight(FontWeight::MEDIUM)
             .map(|el| {
                 if self.small {
-                    el.h(px(24.0)).gap(px(6.0)).px(px(8.0)).typed(Type::Ui)
+                    el.h(zpx(24.0)).gap(zpx(6.0)).px(zpx(8.0)).typed(Type::Ui)
                 } else {
-                    el.gap(px(8.0)).px(px(12.0)).py(px(6.0)).typed(Type::Body)
+                    el.gap(zpx(8.0))
+                        .px(zpx(12.0))
+                        .py(zpx(6.0))
+                        .typed(Type::Body)
                 }
             })
             .map(|el| match self.variant {
@@ -431,9 +439,9 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .rounded(px(3.0))
-        .px(px(6.0))
-        .py(px(2.0))
+        .rounded(zpx(3.0))
+        .px(zpx(6.0))
+        .py(zpx(2.0))
         .typed(Type::Ui)
         .font_weight(FontWeight::MEDIUM);
     match tone {
@@ -459,18 +467,18 @@ pub fn callout(tone: Tone, glyph: Key, body: impl IntoElement, cx: &App) -> Div 
     };
     div()
         .flex()
-        .gap(px(10.0))
-        .rounded(px(8.0))
+        .gap(zpx(10.0))
+        .rounded(zpx(8.0))
         .border_1()
         .border_color(edge)
         .bg(bg)
-        .p(px(12.0))
+        .p(zpx(12.0))
         .typed(Type::Ui)
         .text_color(t.ink_dim)
         .child(
             div()
                 .flex_none()
-                .pt(px(1.0))
+                .pt(zpx(1.0))
                 .text_color(ink)
                 .child(icon(glyph, Size::Sm)),
         )
@@ -493,10 +501,10 @@ pub fn strip_tab(
             .relative()
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .rounded(px(6.0))
-            .px(px(8.0))
-            .py(px(4.0))
+            .gap(zpx(4.0))
+            .rounded(zpx(6.0))
+            .px(zpx(8.0))
+            .py(zpx(4.0))
             .typed(Type::Ui)
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
@@ -515,11 +523,11 @@ pub fn strip_tab(
 pub fn card(cx: &App) -> Div {
     let t = tokens(cx);
     div()
-        .rounded(px(5.0))
+        .rounded(zpx(5.0))
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
-        .p(px(16.0))
+        .p(zpx(16.0))
 }
 
 /// `ErrorNote`, tracked at `id`; a dismissable one tracks its close at `<id>-dismiss`.
@@ -538,13 +546,13 @@ pub fn error_note(
             div()
                 .id(ElementId::Name(close_id))
                 .absolute()
-                .right(px(6.0))
-                .top(px(6.0))
-                .size(px(24.0))
+                .right(zpx(6.0))
+                .top(zpx(6.0))
+                .size(zpx(24.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3.0))
+                .rounded(zpx(3.0))
                 .cursor_pointer()
                 .text_color(t.bad.opacity(0.7))
                 .hover(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
@@ -557,24 +565,24 @@ pub fn error_note(
         id,
         div()
             .relative()
-            .rounded(px(3.0))
+            .rounded(zpx(3.0))
             .border_1()
             .border_color(t.bad.opacity(0.3))
             .bg(t.bad.opacity(0.1))
-            .p(px(12.0))
+            .p(zpx(12.0))
             .typed(Type::Body)
             .children(close)
             .child(
                 div()
                     .text_color(t.bad)
-                    .when(padded, |el| el.pr(px(20.0)))
+                    .when(padded, |el| el.pr(zpx(20.0)))
                     .child(error.message.clone()),
             )
             .children(
                 error
                     .remedy
                     .clone()
-                    .map(|r| div().mt(px(4.0)).text_color(t.ink_dim).child(r)),
+                    .map(|r| div().mt(zpx(4.0)).text_color(t.ink_dim).child(r)),
             ),
     )
     .into_any_element()
@@ -588,8 +596,8 @@ pub fn empty_state(title: impl Into<SharedString>, cx: &App) -> Div {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(8.0))
-        .p(px(48.0))
+        .gap(zpx(8.0))
+        .p(zpx(48.0))
         .child(
             div()
                 .typed(Type::Title)
@@ -614,16 +622,16 @@ fn switch(on: bool, cx: &App) -> Div {
     div()
         .relative()
         .flex_none()
-        .w(px(34.0))
-        .h(px(18.0))
+        .w(zpx(34.0))
+        .h(zpx(18.0))
         .rounded_full()
         .bg(if on { t.accent } else { track(cx) })
         .child(
             div()
                 .absolute()
-                .top(px(3.0))
-                .left(px(if on { 19.0 } else { 3.0 }))
-                .size(px(12.0))
+                .top(zpx(3.0))
+                .left(zpx(if on { 19.0 } else { 3.0 }))
+                .size(zpx(12.0))
                 .rounded_full()
                 .bg(t.accent_ink),
         )
@@ -667,7 +675,7 @@ pub fn toggle_row(
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .cursor_pointer()
             .child(
                 div()
@@ -694,9 +702,9 @@ pub fn segmented(segments: Vec<Segment>, fill: bool, cx: &App) -> Div {
     div()
         .flex()
         .when(!fill, |el| el.flex_none())
-        .rounded(px(3.0))
+        .rounded(zpx(3.0))
         .bg(t.panel_2)
-        .p(px(2.0))
+        .p(zpx(2.0))
         .children(segments.into_iter().map(move |s| {
             let el = div()
                 .id(ElementId::Name(s.id.clone()))
@@ -704,9 +712,9 @@ pub fn segmented(segments: Vec<Segment>, fill: bool, cx: &App) -> Div {
                 .when(fill, |el| el.flex_1())
                 .flex()
                 .justify_center()
-                .rounded(px(2.0))
-                .px(px(10.0))
-                .py(px(2.0))
+                .rounded(zpx(2.0))
+                .px(zpx(10.0))
+                .py(zpx(2.0))
                 .typed(Type::Ui)
                 .map(|el| {
                     if s.on {
@@ -748,9 +756,9 @@ pub fn menu_item(
             .id(id)
             .relative()
             .w_full()
-            .rounded(px(3.0))
-            .px(px(10.0))
-            .py(px(6.0))
+            .rounded(zpx(3.0))
+            .px(zpx(10.0))
+            .py(zpx(6.0))
             .typed(Type::Body)
             .map(|el| match (danger, disabled) {
                 (_, true) => el
@@ -768,7 +776,7 @@ pub fn menu_item(
             .child(label)
             .children(hint.map(|h| {
                 div()
-                    .mt(px(2.0))
+                    .mt(zpx(2.0))
                     .typed(Type::Ui)
                     .text_color(t.warn_ink)
                     .child(h)
@@ -812,22 +820,24 @@ fn placed_menu(
     let t = tokens(cx);
     let size = window.viewport_size();
     let backdrop = deferred(
-        anchored().position(gpui::point(px(0.0), px(0.0))).child(
-            div()
-                .id(ElementId::Name(format!("{id}-backdrop").into()))
-                .w(size.width)
-                .h(size.height)
-                .occlude()
-                .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                    on_dismiss(window, cx)
-                }),
-        ),
+        anchored()
+            .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
+            .child(
+                div()
+                    .id(ElementId::Name(format!("{id}-backdrop").into()))
+                    .w(size.width)
+                    .h(size.height)
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        on_dismiss(window, cx)
+                    }),
+            ),
     )
     .with_priority(1);
     let panel = deferred(
         anchored()
             .when(above, |a| a.anchor(gpui::Anchor::BottomLeft))
-            .snap_to_window_with_margin(px(8.0))
+            .snap_to_window_with_margin(gpui::px(8.0))
             .child(tracked(
                 id,
                 div()
@@ -835,19 +845,19 @@ fn placed_menu(
                     .relative()
                     .map(|el| {
                         if above {
-                            el.mb(px(4.0))
+                            el.mb(zpx(4.0))
                         } else {
-                            el.mt(px(4.0))
+                            el.mt(zpx(4.0))
                         }
                     })
-                    .min_w(px(min_width))
-                    .max_h(px(288.0))
+                    .min_w(zpx(min_width))
+                    .max_h(zpx(288.0))
                     .overflow_y_scroll()
-                    .rounded(px(5.0))
+                    .rounded(zpx(5.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel)
-                    .p(px(4.0))
+                    .p(zpx(4.0))
                     .shadow_md()
                     .flex()
                     .flex_col()

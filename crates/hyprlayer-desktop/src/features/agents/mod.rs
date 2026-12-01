@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
     Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window,
@@ -23,6 +23,7 @@ use hyprlayer_core::settings::{AgentLibrarySettings, AppSettings};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -768,17 +769,17 @@ impl AgentLibrary {
         Some(
             div()
                 .child(nav_group_label("Folders", None, cx))
-                .child(div().flex().flex_col().gap(px(2.0)).children(rows))
+                .child(div().flex().flex_col().gap(zpx(2.0)).children(rows))
                 .when(self.tab == AgentTab::Yours, |el| {
                     el.child(
                         div()
-                            .mt(px(8.0))
+                            .mt(zpx(8.0))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(12.0))
-                            .px(px(10.0))
-                            .py(px(6.0))
+                            .gap(zpx(12.0))
+                            .px(zpx(10.0))
+                            .py(zpx(6.0))
                             .typed(Type::Body)
                             .text_color(t.ink)
                             .child("Group by stage")
@@ -860,7 +861,7 @@ impl AgentLibrary {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(zpx(4.0))
                             .children(badges)
                             .into_any_element()
                     }),
@@ -868,7 +869,7 @@ impl AgentLibrary {
                     meta: Some(meta.into_any_element()),
                     leading: Some(
                         div()
-                            .size(px(6.0))
+                            .size(zpx(6.0))
                             .rounded_full()
                             .bg(dot)
                             .into_any_element(),
@@ -912,10 +913,10 @@ impl AgentLibrary {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .rounded(px(6.0))
-                .px(px(10.0))
-                .py(px(8.0))
+                .gap(zpx(8.0))
+                .rounded(zpx(6.0))
+                .px(zpx(10.0))
+                .py(zpx(8.0))
                 .typed(Type::Body)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(t.ink_dim)
@@ -1027,12 +1028,12 @@ impl AgentLibrary {
                 div()
                     .id("agent-new-folder")
                     .relative()
-                    .size(px(24.0))
+                    .size(zpx(24.0))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(zpx(4.0))
                     .text_color(t.ink_dim)
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
@@ -1057,7 +1058,7 @@ impl AgentLibrary {
                         let card = self.card(agent, &listing, &catalog, selected, cx);
                         // Centres the child's dot under the folder icon: 10 + 7 - (1 + 10 + 3).
                         div()
-                            .when(*indented, |el| el.pl(px(3.0)))
+                            .when(*indented, |el| el.pl(zpx(3.0)))
                             .child(card)
                             .into_any_element()
                     }
@@ -1076,13 +1077,13 @@ impl AgentLibrary {
                 "agent-list-empty",
                 div()
                     .relative()
-                    .mx(px(2.0))
-                    .rounded(px(6.0))
+                    .mx(zpx(2.0))
+                    .rounded(zpx(6.0))
                     .border_1()
                     .border_dashed()
                     .border_color(t.edge)
-                    .px(px(10.0))
-                    .py(px(10.0))
+                    .px(zpx(10.0))
+                    .py(zpx(10.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child(text),
@@ -1098,9 +1099,9 @@ impl AgentLibrary {
                     .map(|a| self.card(a, &listing, &catalog, selected, cx))
                     .collect();
                 div()
-                    .pt(px(16.0))
+                    .pt(zpx(16.0))
                     .child(nav_group_label(format!("System agents in {f}"), None, cx))
-                    .child(div().flex().flex_col().gap(px(2.0)).children(cards))
+                    .child(div().flex().flex_col().gap(zpx(2.0)).children(cards))
                     .into_any_element()
             });
         div()
@@ -1114,7 +1115,7 @@ impl AgentLibrary {
                     .flex_none()
                     .border_b_1()
                     .border_color(t.edge)
-                    .p(px(12.0))
+                    .p(zpx(12.0))
                     .child(tracked(
                         "agent-search",
                         div()
@@ -1129,12 +1130,12 @@ impl AgentLibrary {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(8.0))
-                    .pb(px(12.0))
-                    .pt(px(8.0))
+                    .px(zpx(8.0))
+                    .pb(zpx(12.0))
+                    .pt(zpx(8.0))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(zpx(2.0))
                     .children(listed)
                     .children(empty_note)
                     .children(system_section),
@@ -1371,7 +1372,7 @@ impl AgentLibrary {
         let all = self.agents(cx).to_vec();
         let folders = self.listing(&all, cx).folders;
         let combo =
-            cx.new(|cx| FolderCombo::new("agent-move-target", "", folders, px(400.0), window, cx));
+            cx.new(|cx| FolderCombo::new("agent-move-target", "", folders, zpx(400.0), window, cx));
         let library = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let submit = {
@@ -1415,7 +1416,7 @@ impl AgentLibrary {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .child(
                             div()
                                 .typed(Type::Body)
@@ -1479,7 +1480,7 @@ fn dialog_footer(action: gpui::Stateful<gpui::Div>, cx: &App) -> impl IntoElemen
         .w_full()
         .flex()
         .justify_end()
-        .gap(px(8.0))
+        .gap(zpx(8.0))
         .child(Btn::new("dialog-cancel", "Cancel").render(|_, w, cx| w.close_dialog(cx), cx))
         .child(action)
 }
@@ -1500,7 +1501,7 @@ impl Render for AgentLibrary {
                     div()
                         .flex()
                         .justify_center()
-                        .p(px(48.0))
+                        .p(zpx(48.0))
                         .text_color(t.ink_dim)
                         .child(icon(Key::Loading, IconSize::Md)),
                     cx,

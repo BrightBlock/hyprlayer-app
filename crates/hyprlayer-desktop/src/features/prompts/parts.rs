@@ -2,10 +2,11 @@
 //! chips.
 
 use gpui::{
-    div, px, App, Div, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
+    div, App, Div, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
     Styled as _,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -22,12 +23,12 @@ pub fn kbd(text: impl Into<SharedString>, cx: &App) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .rounded(px(3.0))
+        .rounded(zpx(3.0))
         .border_1()
         .border_color(t.edge)
         .bg(t.panel.opacity(0.7))
-        .px(px(6.0))
-        .py(px(2.0))
+        .px(zpx(6.0))
+        .py(zpx(2.0))
         .typed(Type::Meta)
         .text_color(t.ink_dim)
         .child(text.into())
@@ -55,12 +56,12 @@ pub fn chord_pill(c: Option<&str>, cx: &App) -> Div {
         Some(c) => div()
             .flex()
             .items_center()
-            .rounded(px(6.0))
+            .rounded(zpx(6.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2)
-            .px(px(10.0))
-            .py(px(6.0))
+            .px(zpx(10.0))
+            .py(zpx(6.0))
             .typed(Type::Body)
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(t.ink)
@@ -80,10 +81,10 @@ pub fn label(text: &str, cx: &App) -> Div {
 pub fn code_chip(text: impl Into<SharedString>, tint: Hsla) -> Div {
     div()
         .flex_none()
-        .rounded(px(4.0))
+        .rounded(zpx(4.0))
         .bg(tint.opacity(0.15))
-        .px(px(6.0))
-        .py(px(2.0))
+        .px(zpx(6.0))
+        .py(zpx(2.0))
         .typed(Type::UiSm)
         .font_family(hyprlayer_ui::fonts::MONO)
         .text_color(tint)
@@ -96,11 +97,11 @@ pub fn icon_button(id: &'static str, glyph: Key, cx: &App) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
-        .size(px(24.0))
+        .size(zpx(24.0))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(zpx(4.0))
         .text_color(t.ink_dim)
         .cursor_pointer()
         .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))

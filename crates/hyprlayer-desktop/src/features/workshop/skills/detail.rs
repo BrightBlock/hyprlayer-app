@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, px, AnyElement, App, ClipboardItem, Context, Entity, EventEmitter,
+    anchored, deferred, div, AnyElement, App, ClipboardItem, Context, Entity, EventEmitter,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -18,6 +18,7 @@ use hyprlayer_models::SkillScope;
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::markdown;
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -53,8 +54,8 @@ pub fn detail_frame(
     let column = move |el: gpui::Div| {
         el.mx_auto()
             .w_full()
-            .px(px(32.0))
-            .when(!is_wide, |el| el.max_w(px(1280.0)))
+            .px(zpx(32.0))
+            .when(!is_wide, |el| el.max_w(zpx(1280.0)))
     };
     let toggle = {
         let wide = wide.clone();
@@ -63,12 +64,12 @@ pub fn detail_frame(
             div()
                 .id("skill-detail-wide")
                 .relative()
-                .size(px(32.0))
+                .size(zpx(32.0))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3.0))
+                .rounded(zpx(3.0))
                 .cursor_pointer()
                 .text_color(t.ink_dim)
                 .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
@@ -88,11 +89,11 @@ pub fn detail_frame(
         .flex_none()
         .flex()
         .flex_col()
-        .gap(px(24.0))
-        .py(px(24.0))
+        .gap(zpx(24.0))
+        .py(zpx(24.0))
         .map(|el| {
             if beside {
-                el.w(px(248.0))
+                el.w(zpx(248.0))
             } else {
                 el.border_t_1().border_color(t.edge)
             }
@@ -106,20 +107,20 @@ pub fn detail_frame(
         .overflow_hidden()
         .child(
             div().flex_none().border_b_1().border_color(t.edge).child(
-                column(div()).pt(px(24.0)).child(header).child(
+                column(div()).pt(zpx(24.0)).child(header).child(
                     div()
-                        .mt(px(16.0))
+                        .mt(zpx(16.0))
                         .flex()
                         .items_center()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .child(
                             div()
-                                .h(px(36.0))
+                                .h(zpx(36.0))
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(zpx(6.0))
                                 .children(tabs),
                         )
                         .child(toggle),
@@ -141,8 +142,8 @@ pub fn detail_frame(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .py(px(24.0))
-                                .when(beside, |el| el.pr(px(40.0)))
+                                .py(zpx(24.0))
+                                .when(beside, |el| el.pr(zpx(40.0)))
                                 .child(body),
                         )
                         .child(rail),
@@ -156,12 +157,12 @@ pub fn rail_section(title: &str, rows: Vec<AnyElement>, cx: &App) -> AnyElement 
     div()
         .child(
             div()
-                .mb(px(8.0))
+                .mb(zpx(8.0))
                 .typed(Type::Label)
                 .text_color(tokens(cx).ink_dim)
                 .child(title.to_uppercase()),
         )
-        .child(div().flex().flex_col().gap(px(6.0)).children(rows))
+        .child(div().flex().flex_col().gap(zpx(6.0)).children(rows))
         .into_any_element()
 }
 
@@ -170,10 +171,10 @@ pub fn rail_row(label: &str, value: impl IntoElement, mono: bool, cx: &App) -> A
     let t = tokens(cx);
     div()
         .flex()
-        .gap(px(12.0))
+        .gap(zpx(12.0))
         .child(
             div()
-                .w(px(88.0))
+                .w(zpx(88.0))
                 .flex_none()
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
@@ -203,7 +204,7 @@ pub fn repo_link(repo: &str, cx: &App) -> AnyElement {
             .max_w_full()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(zpx(4.0))
             .cursor_pointer()
             .text_color(t.ink)
             .border_b_1()
@@ -223,7 +224,7 @@ fn raw_text(text: &str, cx: &App) -> AnyElement {
         .text_color(t.ink)
         .children(
             text.lines()
-                .map(|l| div().min_h(px(15.4)).child(l.to_string())),
+                .map(|l| div().min_h(zpx(15.4)).child(l.to_string())),
         )
         .into_any_element()
 }
@@ -515,7 +516,7 @@ impl SkillDetail {
                 this.preview_error = None;
                 cx.notify();
             });
-            div().mt(px(8.0)).child(error_note(
+            div().mt(zpx(8.0)).child(error_note(
                 "skill-detail-error",
                 e,
                 Some(Box::new(dismiss)),
@@ -535,11 +536,11 @@ impl SkillDetail {
             div()
                 .id("skill-more")
                 .relative()
-                .size(px(32.0))
+                .size(zpx(32.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3.0))
+                .rounded(zpx(3.0))
                 .cursor_pointer()
                 .text_color(t.ink_dim)
                 .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
@@ -552,7 +553,7 @@ impl SkillDetail {
         div()
             .flex()
             .items_start()
-            .gap(px(16.0))
+            .gap(zpx(16.0))
             .child(
                 div()
                     .flex_1()
@@ -561,7 +562,7 @@ impl SkillDetail {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .child(
                                 div()
                                     .truncate()
@@ -574,8 +575,8 @@ impl SkillDetail {
                     .when(!s.description.is_empty(), |el| {
                         el.child(
                             div()
-                                .mt(px(4.0))
-                                .max_w(px(640.0))
+                                .mt(zpx(4.0))
+                                .max_w(zpx(640.0))
                                 .line_clamp(2)
                                 .text_ellipsis()
                                 .typed(Type::Body)
@@ -591,7 +592,7 @@ impl SkillDetail {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .children(review)
                     .child(more)
                     .children(menu),
@@ -631,7 +632,7 @@ impl SkillDetail {
                     })
                     .into_any_element(),
             ),
-            installed.then(|| div().my(px(4.0)).h(px(1.0)).bg(t.edge).into_any_element()),
+            installed.then(|| div().my(zpx(4.0)).h(zpx(1.0)).bg(t.edge).into_any_element()),
             installed.then(|| {
                 item("skill-menu:remove", "Remove…", true, true)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_remove(window, cx)))
@@ -642,37 +643,39 @@ impl SkillDetail {
         .flatten();
         let size = window.viewport_size();
         let backdrop = deferred(
-            anchored().position(gpui::point(px(0.0), px(0.0))).child(
-                div()
-                    .id("skill-menu-backdrop")
-                    .w(size.width)
-                    .h(size.height)
-                    .occlude()
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.menu_open = false;
-                            cx.notify();
-                        }),
-                    ),
-            ),
+            anchored()
+                .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
+                .child(
+                    div()
+                        .id("skill-menu-backdrop")
+                        .w(size.width)
+                        .h(size.height)
+                        .occlude()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.menu_open = false;
+                                cx.notify();
+                            }),
+                        ),
+                ),
         )
         .with_priority(1);
         let panel = deferred(
             anchored()
-                .snap_to_window_with_margin(px(8.0))
+                .snap_to_window_with_margin(gpui::px(8.0))
                 .child(tracked(
                     "skill-menu",
                     div()
                         .id("skill-menu")
                         .relative()
-                        .mt(px(38.0))
-                        .w(px(180.0))
-                        .rounded(px(5.0))
+                        .mt(zpx(38.0))
+                        .w(zpx(180.0))
+                        .rounded(zpx(5.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel)
-                        .p(px(4.0))
+                        .p(zpx(4.0))
                         .shadow_md()
                         .flex()
                         .flex_col()
@@ -685,7 +688,7 @@ impl SkillDetail {
             .absolute()
             .top_0()
             .right_0()
-            .w(px(180.0))
+            .w(zpx(180.0))
             .child(backdrop)
             .child(panel)
             .into_any_element()
@@ -729,15 +732,15 @@ impl SkillDetail {
         let list: Vec<AnyElement> = rows
             .iter()
             .map(|row| {
-                let indent = px(8.0 + row.depth as f32 * 16.0);
+                let indent = zpx(8.0 + row.depth as f32 * 16.0);
                 if row.dir {
                     return div()
-                        .h(px(28.0))
+                        .h(zpx(28.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .pl(indent)
-                        .pr(px(8.0))
+                        .pr(zpx(8.0))
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
                         .child(icon(Key::Folder, IconSize::Sm))
@@ -752,14 +755,14 @@ impl SkillDetail {
                     div()
                         .id(id)
                         .relative()
-                        .h(px(28.0))
+                        .h(zpx(28.0))
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .pl(indent)
-                        .pr(px(8.0))
-                        .rounded(px(6.0))
+                        .pr(zpx(8.0))
+                        .rounded(zpx(6.0))
                         .cursor_pointer()
                         .map(|el| {
                             if on {
@@ -798,8 +801,8 @@ impl SkillDetail {
             .collect();
         let capped = (self.skill.assets.len() == MAX_SKILL_ASSETS).then(|| {
             div()
-                .px(px(8.0))
-                .pt(px(8.0))
+                .px(zpx(8.0))
+                .pt(zpx(8.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .child(format!("Showing the first {MAX_SKILL_ASSETS} files found"))
@@ -808,19 +811,19 @@ impl SkillDetail {
         let size = asset.last().map(|a| format_bytes(a.bytes));
         let viewer_body = match (asset.last(), asset.error()) {
             (_, Some(e)) => div()
-                .p(px(12.0))
+                .p(zpx(12.0))
                 .child(error_note("skill-file-error", e, None, cx))
                 .into_any_element(),
             (None, None) => spinner(cx).into_any_element(),
             (Some(a), None) => match &a.text {
                 Some(text) => tracked(
                     "skill-file-text",
-                    div().relative().p(px(12.0)).child(raw_text(text, cx)),
+                    div().relative().p(zpx(12.0)).child(raw_text(text, cx)),
                 )
                 .into_any_element(),
                 None => div()
-                    .px(px(12.0))
-                    .py(px(24.0))
+                    .px(zpx(12.0))
+                    .py(zpx(24.0))
                     .flex()
                     .justify_center()
                     .typed(Type::Ui)
@@ -833,19 +836,19 @@ impl SkillDetail {
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .rounded(px(5.0))
+            .rounded(zpx(5.0))
             .border_1()
             .border_color(t.edge)
             .child(
                 div()
-                    .h(px(36.0))
+                    .h(zpx(36.0))
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .border_b_1()
                     .border_color(t.edge.opacity(0.6))
                     .bg(t.panel_2)
-                    .px(px(12.0))
+                    .px(zpx(12.0))
                     .child(
                         div()
                             .flex_1()
@@ -866,7 +869,7 @@ impl SkillDetail {
             .child(viewer_body);
         div()
             .flex()
-            .gap(px(16.0))
+            .gap(zpx(16.0))
             .map(|el| {
                 if side {
                     el.flex_row().items_start()
@@ -879,7 +882,7 @@ impl SkillDetail {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .when(side, |el| el.w(px(240.0)))
+                    .when(side, |el| el.w(zpx(240.0)))
                     .children(list)
                     .children(capped),
             )
@@ -903,14 +906,14 @@ impl SkillDetail {
                         .child(
                             div()
                                 .flex()
-                                .gap(px(4.0))
+                                .gap(zpx(4.0))
                                 .child(short_sha(&o.commit).to_string())
                                 .child(div().text_color(t.ink_dim).child(o.git_ref.clone())),
                         )
                         .when(self.update_available, |el| {
                             el.child(
                                 div()
-                                    .mt(px(2.0))
+                                    .mt(zpx(2.0))
                                     .typed(Type::Ui)
                                     .text_color(t.accent)
                                     .child("Update available"),
@@ -929,7 +932,7 @@ impl SkillDetail {
             (s.installed && !s.targets.is_empty()).then(|| {
                 rail_row(
                     "For",
-                    div().flex().flex_wrap().gap(px(4.0)).children(
+                    div().flex().flex_wrap().gap(zpx(4.0)).children(
                         s.targets
                             .iter()
                             .map(|t| badge(target_badge(*t), Tone::Dim, cx)),
@@ -980,14 +983,14 @@ impl SkillDetail {
             div()
                 .flex()
                 .flex_wrap()
-                .gap(px(4.0))
+                .gap(zpx(4.0))
                 .children(tools.into_iter().map(|tool| {
                     div()
-                        .rounded(px(6.0))
+                        .rounded(zpx(6.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel_2)
-                        .px(px(6.0))
+                        .px(zpx(6.0))
                         .typed(Type::Meta)
                         .text_color(t.ink)
                         .child(tool)
@@ -1026,7 +1029,7 @@ impl SkillDetail {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(4.0))
+                    .gap(zpx(4.0))
                     .children(loaded)
                     .into_any_element()],
                 cx,
@@ -1097,7 +1100,7 @@ fn remove_body(detail: &Entity<SkillDetail>, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(zpx(12.0))
         .child(div().typed(Type::Body).text_color(t.ink_dim).child(text))
         .children(error)
         .into_any_element()
@@ -1152,7 +1155,7 @@ fn open_remove_dialog(detail: Entity<SkillDetail>, window: &mut Window, cx: &mut
                     .w_full()
                     .flex()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(
                         Btn::new("skill-remove-cancel", "Cancel")
                             .disabled(busy)
@@ -1186,7 +1189,7 @@ impl Render for SkillDetail {
                 "skill-tab:files",
                 div()
                     .flex()
-                    .gap(px(4.0))
+                    .gap(zpx(4.0))
                     .child("Files")
                     .child(div().text_color(t.ink_dim).child(files_count.to_string())),
                 self.tab == SkillTab::Files,

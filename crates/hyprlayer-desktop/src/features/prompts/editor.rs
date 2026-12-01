@@ -6,14 +6,14 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement,
-    Keystroke, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, relative, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, Keystroke,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -158,7 +158,7 @@ impl PromptLibrary {
                         .w_full()
                         .flex()
                         .justify_end()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(
                             Btn::new("prompt-delete-cancel", "Cancel")
                                 .render(|_, w, cx| w.close_dialog(cx), cx),
@@ -302,12 +302,12 @@ impl PromptLibrary {
         let info = self.render_run_info(settings, cx);
         div()
             .w_full()
-            .max_w(px(1024.0))
+            .max_w(zpx(1024.0))
             .mx_auto()
-            .p(px(32.0))
+            .p(zpx(32.0))
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(zpx(16.0))
             .children(error)
             .child(editor)
             .child(preview)
@@ -342,7 +342,7 @@ impl PromptLibrary {
         let header = div()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .child(
                 div()
                     .flex_none()
@@ -363,7 +363,7 @@ impl PromptLibrary {
                     "prompt-editor:name",
                     div()
                         .relative()
-                        .w(px(240.0))
+                        .w(zpx(240.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(text_input(&self.name, cx).font_weight(gpui::FontWeight::MEDIUM)),
                 )),
@@ -372,12 +372,12 @@ impl PromptLibrary {
                 el.child(
                     div()
                         .flex_none()
-                        .rounded(px(4.0))
+                        .rounded(zpx(4.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel_2)
-                        .px(px(6.0))
-                        .py(px(2.0))
+                        .px(zpx(6.0))
+                        .py(zpx(2.0))
                         .typed(Type::UiSm)
                         .font_family(hyprlayer_ui::fonts::MONO)
                         .text_color(t.ink_dim)
@@ -391,7 +391,7 @@ impl PromptLibrary {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(
                         Btn::new("prompt-editor:export", "Export")
                             .icon(Key::Export)
@@ -441,10 +441,10 @@ impl PromptLibrary {
     ) -> AnyElement {
         let t = tokens(cx);
         let section = div()
-            .mt(px(16.0))
+            .mt(zpx(16.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .child(label("Scope", cx));
         let Some(prompt) = prompt else {
             return section
@@ -460,10 +460,10 @@ impl PromptLibrary {
             div()
                 .id(SharedString::from(id))
                 .relative()
-                .rounded(px(6.0))
+                .rounded(zpx(6.0))
                 .border_1()
-                .px(px(10.0))
-                .py(px(4.0))
+                .px(zpx(10.0))
+                .py(zpx(4.0))
                 .typed(Type::Ui)
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .cursor_pointer()
@@ -515,8 +515,8 @@ impl PromptLibrary {
             .collect();
         let picker = (self.menu == Some(Menu::Overrides)).then(|| {
             let header = div()
-                .px(px(8.0))
-                .py(px(4.0))
+                .px(zpx(8.0))
+                .py(zpx(4.0))
                 .child(label("Add override for…", cx))
                 .into_any_element();
             let rows = available.iter().map(|(path, name)| {
@@ -530,8 +530,8 @@ impl PromptLibrary {
             });
             let none = available.is_empty().then(|| {
                 div()
-                    .px(px(8.0))
-                    .py(px(6.0))
+                    .px(zpx(8.0))
+                    .py(zpx(6.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child("Every project already has an override.")
@@ -561,13 +561,13 @@ impl PromptLibrary {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
-                    .rounded(px(6.0))
+                    .gap(zpx(4.0))
+                    .rounded(zpx(6.0))
                     .border_1()
                     .border_dashed()
                     .border_color(t.edge)
-                    .px(px(8.0))
-                    .py(px(4.0))
+                    .px(zpx(8.0))
+                    .py(zpx(4.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .cursor_pointer()
@@ -590,7 +590,7 @@ impl PromptLibrary {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .children(chips)
                     .child(add),
             )
@@ -614,13 +614,13 @@ impl PromptLibrary {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .child(
                     div()
-                        .rounded(px(4.0))
+                        .rounded(zpx(4.0))
                         .bg(t.brand.opacity(0.15))
-                        .px(px(6.0))
-                        .py(px(2.0))
+                        .px(zpx(6.0))
+                        .py(zpx(2.0))
                         .typed(Type::Tag)
                         .text_color(t.brand)
                         .child(format!("Overrides global in {name}").to_uppercase()),
@@ -659,16 +659,16 @@ impl PromptLibrary {
             );
             let items = vars
                 .chain([
-                    div().my(px(4.0)).h(px(1.0)).bg(t.edge).into_any_element(),
+                    div().my(zpx(4.0)).h(zpx(1.0)).bg(t.edge).into_any_element(),
                     menu_item("prompt-var:input", input, false, false, None, cx)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.insert_variable(PROMPT_INPUT_TOKEN, window, cx)
                         }))
                         .into_any_element(),
                     div()
-                        .px(px(10.0))
-                        .pt(px(2.0))
-                        .pb(px(4.0))
+                        .px(zpx(10.0))
+                        .pt(zpx(2.0))
+                        .pb(zpx(4.0))
                         .typed(Type::UiSm)
                         .line_height(relative(1.65))
                         .child(with_code(
@@ -693,33 +693,33 @@ impl PromptLibrary {
             )
         });
         div()
-            .mt(px(16.0))
+            .mt(zpx(16.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(label("Prompt text", cx))
                     .children(overrides),
             )
             .child(tracked(
                 "prompt-editor:body",
-                div().relative().w_full().min_h(px(160.0)).child(
+                div().relative().w_full().min_h(zpx(160.0)).child(
                     text_area(&self.body, Type::Meta, cx)
                         .line_height(relative(1.65))
-                        .px(px(2.0))
-                        .py(px(2.0))
-                        .rounded(px(6.0)),
+                        .px(zpx(2.0))
+                        .py(zpx(2.0))
+                        .rounded(zpx(6.0)),
                 ),
             ))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(zpx(10.0))
                     .child(
                         div()
                             .relative()
@@ -734,13 +734,13 @@ impl PromptLibrary {
                                     .relative()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
-                                    .rounded(px(6.0))
+                                    .gap(zpx(6.0))
+                                    .rounded(zpx(6.0))
                                     .border_1()
                                     .border_color(t.edge)
                                     .bg(t.panel_2)
-                                    .px(px(8.0))
-                                    .py(px(4.0))
+                                    .px(zpx(8.0))
+                                    .py(zpx(4.0))
                                     .typed(Type::Ui)
                                     .text_color(t.brand)
                                     .cursor_pointer()
@@ -784,12 +784,12 @@ impl PromptLibrary {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .child(tracked(
                                 "prompt-chord:candidate",
                                 div().relative().child(match candidate.as_deref() {
@@ -844,7 +844,7 @@ impl PromptLibrary {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(tracked(
                         "prompt-chord:current",
                         div().relative().child(chord_pill(current.as_deref(), cx)),
@@ -871,7 +871,7 @@ impl PromptLibrary {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(zpx(10.0))
                         .child(
                             toggle("prompt-editor:pin", pinned, true, cx).on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -889,19 +889,19 @@ impl PromptLibrary {
                 }
             };
         div()
-            .mt(px(16.0))
-            .pt(px(16.0))
+            .mt(zpx(16.0))
+            .pt(zpx(16.0))
             .border_t_1()
             .border_color(t.edge.opacity(0.5))
             .flex()
-            .gap(px(20.0))
+            .gap(zpx(20.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .child(label("Keyboard shortcut", cx))
                     .child(shortcut)
                     .child(
@@ -917,7 +917,7 @@ impl PromptLibrary {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .child(label(
                         if builtin.is_some() {
                             "Availability"
@@ -938,7 +938,7 @@ fn var_row(chip: Div, desc: &'static str, cx: &App) -> Div {
         .w_full()
         .flex()
         .items_center()
-        .gap(px(10.0))
+        .gap(zpx(10.0))
         .child(chip)
         .child(
             div()

@@ -4,8 +4,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -14,6 +14,7 @@ use gpui_component::Sizable as _;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -204,9 +205,9 @@ impl PromptPalette {
                 hyprlayer_ui::rows::Tier::Standard,
                 cx,
             )
-            .rounded(px(0.0))
-            .px(px(16.0))
-            .gap(px(8.0))
+            .rounded(zpx(0.0))
+            .px(zpx(16.0))
+            .gap(zpx(8.0))
             .typed(Type::Body)
             .text_color(t.ink)
             .when(active, |el| el.bg(t.edge.opacity(0.6)))
@@ -245,10 +246,10 @@ impl PromptPalette {
             .children(row.chord.as_ref().map(|c| {
                 div()
                     .flex_none()
-                    .rounded(px(4.0))
+                    .rounded(zpx(4.0))
                     .bg(t.edge.opacity(0.6))
-                    .px(px(6.0))
-                    .py(px(2.0))
+                    .px(zpx(6.0))
+                    .py(zpx(2.0))
                     .typed(Type::Ui)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(t.ink_dim)
@@ -341,8 +342,8 @@ impl Render for PromptPalette {
             .collect();
         let empty = rows.is_empty().then(|| {
             div()
-                .px(px(16.0))
-                .py(px(32.0))
+                .px(zpx(16.0))
+                .py(zpx(32.0))
                 .text_center()
                 .typed(Type::Body)
                 .text_color(t.ink_dim)
@@ -372,10 +373,10 @@ impl Render for PromptPalette {
                 div()
                     .id("prompts-palette")
                     .relative()
-                    .w(px(576.0))
+                    .w(zpx(576.0))
                     .h_auto()
                     .overflow_hidden()
-                    .rounded(px(8.0))
+                    .rounded(zpx(8.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel)
@@ -388,11 +389,11 @@ impl Render for PromptPalette {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .border_b_1()
                             .border_color(t.edge)
-                            .px(px(16.0))
-                            .py(px(12.0))
+                            .px(zpx(16.0))
+                            .py(zpx(12.0))
                             .child(
                                 div()
                                     .text_color(t.ink_dim)
@@ -413,9 +414,9 @@ impl Render for PromptPalette {
                     .child(
                         div()
                             .id("prompts-palette-results")
-                            .max_h(px(320.0))
+                            .max_h(zpx(320.0))
                             .overflow_y_scroll()
-                            .py(px(4.0))
+                            .py(zpx(4.0))
                             .flex()
                             .flex_col()
                             .children(list)
@@ -425,18 +426,18 @@ impl Render for PromptPalette {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
+                            .gap(zpx(12.0))
                             .border_t_1()
                             .border_color(t.edge)
-                            .px(px(16.0))
-                            .py(px(8.0))
+                            .px(zpx(16.0))
+                            .py(zpx(8.0))
                             .typed(Type::UiSm)
                             .text_color(t.ink_dim)
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.0))
+                                    .gap(zpx(4.0))
                                     .child(kbd("↑↓", cx))
                                     .child("navigate"),
                             )
@@ -444,7 +445,7 @@ impl Render for PromptPalette {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.0))
+                                    .gap(zpx(4.0))
                                     .child(kbd("↵", cx))
                                     .child("run"),
                             )

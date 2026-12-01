@@ -5,13 +5,14 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::settings::{AppSettings, CustomPrompt};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -539,7 +540,7 @@ impl PromptLibrary {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(zpx(2.0))
                 .children(rows)
                 .into_any_element(),
         )
@@ -560,7 +561,7 @@ impl PromptLibrary {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(2.0))
+                    .gap(zpx(2.0))
                     .child(tracked(
                         "prompt-library:import",
                         icon_button("prompt-library:import", hyprlayer_ui::icon::Key::Import, cx)
@@ -590,7 +591,7 @@ impl PromptLibrary {
                 let badges = div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(zpx(4.0))
                     .child(badge("Built-in", Tone::Dim, cx))
                     .when(is_builtin_modified(settings, id), |el| {
                         el.child(badge("Modified", Tone::Warn, cx))
@@ -638,7 +639,7 @@ impl PromptLibrary {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(zpx(4.0))
                         .children(p.chord.as_deref().map(|c| chord_hint(c, cx)))
                         .when(p.pinned, |el| el.child(badge("Pinned", Tone::Dim, cx)))
                         .into_any_element()
@@ -668,13 +669,13 @@ impl PromptLibrary {
             .collect();
         let empty = settings.prompts.custom.is_empty().then(|| {
             div()
-                .mx(px(2.0))
-                .rounded(px(6.0))
+                .mx(zpx(2.0))
+                .rounded(zpx(6.0))
                 .border_1()
                 .border_dashed()
                 .border_color(t.edge)
-                .px(px(10.0))
-                .py(px(10.0))
+                .px(zpx(10.0))
+                .py(zpx(10.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .child("No custom prompts yet.")
@@ -690,7 +691,7 @@ impl PromptLibrary {
                     .flex_none()
                     .border_b_1()
                     .border_color(t.edge)
-                    .p(px(12.0))
+                    .p(zpx(12.0))
                     .child(tracked(
                         "prompt-library:filter",
                         div().relative().child(text_input(&self.query, cx)),
@@ -702,17 +703,17 @@ impl PromptLibrary {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(8.0))
-                    .pt(px(8.0))
-                    .pb(px(12.0))
+                    .px(zpx(8.0))
+                    .pt(zpx(8.0))
+                    .pb(zpx(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(16.0))
+                    .gap(zpx(16.0))
                     .when(self.filter == Filter::All, |el| {
                         el.child(
-                            div()
-                                .child(nav_group_label("Built-in", None, cx))
-                                .child(div().flex().flex_col().gap(px(2.0)).children(builtin_rows)),
+                            div().child(nav_group_label("Built-in", None, cx)).child(
+                                div().flex().flex_col().gap(zpx(2.0)).children(builtin_rows),
+                            ),
                         )
                     })
                     .child(
@@ -720,7 +721,7 @@ impl PromptLibrary {
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .gap(zpx(2.0))
                                 .children(custom_rows)
                                 .children(empty),
                         ),

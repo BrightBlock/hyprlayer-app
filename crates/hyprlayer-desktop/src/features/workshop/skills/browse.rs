@@ -7,15 +7,16 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_core::skill_sources::skills_sh::{SkillSearchResult, SkillsShView};
 use hyprlayer_core::skill_sources::{SkillInstallPreview, SkillSourceInput};
 use hyprlayer_ui::markdown;
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -428,7 +429,7 @@ impl SkillSourceBrowse {
                     .flex_none()
                     .border_b_1()
                     .border_color(t.edge)
-                    .p(px(12.0))
+                    .p(zpx(12.0))
                     .child(tracked(
                         "skills-sh-search",
                         div().relative().child(text_input(&self.input, cx)),
@@ -436,7 +437,7 @@ impl SkillSourceBrowse {
                     .when(!searching, |el| {
                         el.child(
                             div()
-                                .mt(px(8.0))
+                                .mt(zpx(8.0))
                                 .w_full()
                                 .flex()
                                 .child(segmented(segments, true, cx).flex_1()),
@@ -449,12 +450,12 @@ impl SkillSourceBrowse {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(8.0))
-                    .pt(px(8.0))
-                    .pb(px(12.0))
+                    .px(zpx(8.0))
+                    .pt(zpx(8.0))
+                    .pb(zpx(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(zpx(2.0))
                     .children(note)
                     .when(board_loading, |el| el.child(spinner(cx)))
                     .children(cards)
@@ -466,7 +467,7 @@ impl SkillSourceBrowse {
                     })
                     .when(more, |el| {
                         el.child(
-                            div().mt(px(8.0)).flex().child(
+                            div().mt(zpx(8.0)).flex().child(
                                 Btn::new("skills-sh-more", "Load more")
                                     .small()
                                     .busy(loading_more)
@@ -503,7 +504,7 @@ impl SkillSourceBrowse {
             div()
                 .flex()
                 .items_start()
-                .gap(px(16.0))
+                .gap(zpx(16.0))
                 .child(
                     div()
                         .flex_1()
@@ -512,7 +513,7 @@ impl SkillSourceBrowse {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(zpx(8.0))
                                 .child(
                                     div()
                                         .truncate()
@@ -524,7 +525,7 @@ impl SkillSourceBrowse {
                         )
                         .child(
                             div()
-                                .mt(px(2.0))
+                                .mt(zpx(2.0))
                                 .truncate()
                                 .typed(Type::Meta)
                                 .text_color(t.ink_dim)
@@ -533,8 +534,8 @@ impl SkillSourceBrowse {
                         .children(preview.as_ref().filter(|p| !p.description.is_empty()).map(
                             |p| {
                                 div()
-                                    .mt(px(4.0))
-                                    .max_w(px(640.0))
+                                    .mt(zpx(4.0))
+                                    .max_w(zpx(640.0))
                                     .line_clamp(2)
                                     .text_ellipsis()
                                     .typed(Type::Body)
@@ -574,7 +575,7 @@ impl SkillSourceBrowse {
                 "skills-sh-tab:files",
                 div()
                     .flex()
-                    .gap(px(4.0))
+                    .gap(zpx(4.0))
                     .child("Files")
                     .children(files.map(|n| div().text_color(t.ink_dim).child(n.to_string()))),
                 on == Tab::Files,
@@ -593,7 +594,7 @@ impl SkillSourceBrowse {
                 .flex()
                 .flex_col()
                 .items_start()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .child(error_note("skills-sh-preview-error", e, None, cx))
                 .child(
                     Btn::new("skills-sh-retry", "Try again")
@@ -669,7 +670,7 @@ impl SkillSourceBrowse {
                     "Commit",
                     div()
                         .flex()
-                        .gap(px(4.0))
+                        .gap(zpx(4.0))
                         .child(short_sha(&p.commit).to_string())
                         .child(div().text_color(t.ink_dim).child(p.git_ref.clone())),
                     true,

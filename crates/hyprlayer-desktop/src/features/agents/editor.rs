@@ -3,14 +3,15 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AnyElement, AppContext as _, Context, Div, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    div, relative, AnyElement, AppContext as _, Context, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::AgentLibrarySettings;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -34,7 +35,7 @@ use crate::features::workshop::chrome::{
 const COLUMN: f32 = 1152.0;
 
 fn column() -> Div {
-    div().mx_auto().w_full().max_w(px(COLUMN)).px(px(28.0))
+    div().mx_auto().w_full().max_w(zpx(COLUMN)).px(zpx(28.0))
 }
 
 impl AgentLibrary {
@@ -127,13 +128,13 @@ impl AgentLibrary {
             FieldState::Area(s) if field == Field::Prompt => text_area(s, Type::Meta, cx)
                 .readonly(ro)
                 .line_height(relative(1.65))
-                .px(px(4.0))
-                .py(px(6.0))
-                .rounded(px(8.0))
+                .px(zpx(4.0))
+                .py(zpx(6.0))
+                .rounded(zpx(8.0))
                 .into_any_element(),
             FieldState::Area(s) => text_area(s, Type::Body, cx)
                 .readonly(ro)
-                .rounded(px(6.0))
+                .rounded(zpx(6.0))
                 .into_any_element(),
         };
         tracked(Self::field_id(&field), div().relative().w_full().child(el)).into_any_element()
@@ -212,19 +213,22 @@ impl AgentLibrary {
                 div()
                     .id("agent-more")
                     .relative()
-                    .size(px(28.0))
+                    .size(zpx(28.0))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.0))
+                    .rounded(zpx(6.0))
                     .text_color(t.ink_dim)
                     .cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
-                    .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
-                        let at = e.position();
+                    .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
+                        let (at, rem) = (e.position(), window.rem_size());
                         this.menu = Some(Menu::Editor {
-                            at: gpui::point(at.x - px(150.0), at.y + px(14.0)),
+                            at: gpui::point(
+                                at.x - zpx(150.0).to_pixels(rem),
+                                at.y + zpx(14.0).to_pixels(rem),
+                            ),
                         });
                         cx.notify();
                     }))
@@ -246,9 +250,9 @@ impl AgentLibrary {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(12.0))
-            .pb(px(20.0))
-            .pt(px(24.0))
+            .gap(zpx(12.0))
+            .pb(zpx(20.0))
+            .pt(zpx(24.0))
             .child(
                 div()
                     .min_w_0()
@@ -256,7 +260,7 @@ impl AgentLibrary {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .child(tracked(
                                 "agent-editor-name",
                                 div()
@@ -275,7 +279,7 @@ impl AgentLibrary {
                     )
                     .child(
                         div()
-                            .mt(px(2.0))
+                            .mt(zpx(2.0))
                             .flex()
                             .min_w_0()
                             .typed(Type::Meta)
@@ -302,10 +306,10 @@ impl AgentLibrary {
         });
         let strip = div().flex_none().border_b_1().border_color(t.edge).child(
             column()
-                .h(px(36.0))
+                .h(zpx(36.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .children(tabs),
         );
         let body = match self.editor_tab {
@@ -331,14 +335,14 @@ impl AgentLibrary {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .pb(px(32.0))
-                        .pt(px(20.0))
+                        .pb(zpx(32.0))
+                        .pt(zpx(20.0))
                         .child(
                             column()
                                 .min_h_full()
                                 .flex()
                                 .flex_col()
-                                .gap(px(20.0))
+                                .gap(zpx(20.0))
                                 .children(body),
                         ),
                 ),
@@ -524,8 +528,8 @@ impl AgentLibrary {
                 div()
                     .grid()
                     .grid_cols(2)
-                    .gap_x(px(16.0))
-                    .gap_y(px(2.0))
+                    .gap_x(zpx(16.0))
+                    .gap_y(zpx(2.0))
                     .children(models),
                 Some("Fixed when a session spawns.".into_any_element()),
                 cx,
@@ -603,7 +607,7 @@ impl AgentLibrary {
                         "agent-field:folder",
                         &folder_value,
                         folders.clone(),
-                        px(220.0),
+                        zpx(220.0),
                         window,
                         cx,
                     )
@@ -630,7 +634,7 @@ impl AgentLibrary {
             ))
             .child(form_row(
                 "Folder",
-                div().w(px(220.0)).child(combo),
+                div().w(zpx(220.0)).child(combo),
                 Some(
                     if system {
                         "Groups this agent in the list only. The shipped file is untouched."
@@ -710,13 +714,13 @@ impl AgentLibrary {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
-                        .rounded(px(8.0))
+                        .gap(zpx(10.0))
+                        .rounded(zpx(8.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel_2)
-                        .px(px(12.0))
-                        .py(px(8.0))
+                        .px(zpx(12.0))
+                        .py(zpx(8.0))
                         .child(
                             div()
                                 .text_color(t.ink_dim)
@@ -757,7 +761,7 @@ impl AgentLibrary {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .children(rows)
                 .into_any_element()
         };
@@ -785,12 +789,12 @@ impl AgentLibrary {
             .child(prompt)
             .child(
                 div()
-                    .mt(px(12.0))
+                    .mt(zpx(12.0))
                     .flex_none()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(div().typed(Type::UiSm).text_color(t.ink_dim).child("Insert variable"))
                     .children(vars),
             )
@@ -824,10 +828,10 @@ impl AgentLibrary {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .border_b_1()
                     .border_color(rule_line)
-                    .py(px(10.0))
+                    .py(zpx(10.0))
                     .child(
                         div()
                             .flex_none()
@@ -866,7 +870,7 @@ impl AgentLibrary {
         let extras = extra_tools(&agent.tools);
         let tool_actions = div()
             .flex()
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .child(
                 Btn::new("agent-tools:all", "Enable all")
                     .small()
@@ -891,11 +895,11 @@ impl AgentLibrary {
         let also = |names: Vec<String>, cx: &mut Context<Self>| {
             (!names.is_empty()).then(|| {
                 div()
-                    .mt(px(12.0))
+                    .mt(zpx(12.0))
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(
                         div()
                             .typed(Type::UiSm)
@@ -912,7 +916,7 @@ impl AgentLibrary {
             Some(tool_actions),
             cx,
         )
-        .child(div().grid().grid_cols(2).gap_x(px(20.0)).children(tools))
+        .child(div().grid().grid_cols(2).gap_x(zpx(20.0)).children(tools))
         .children(also(extras, cx))
         .into_any_element();
 
@@ -945,17 +949,17 @@ impl AgentLibrary {
                     let chips = mcp_tools(&agent, &s.name);
                     let name = s.name.clone();
                     div()
-                        .rounded(px(8.0))
+                        .rounded(zpx(8.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel_2)
-                        .p(px(12.0))
+                        .p(zpx(12.0))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(10.0))
-                                .child(div().size(px(7.0)).rounded_full().bg(if on {
+                                .gap(zpx(10.0))
+                                .child(div().size(zpx(7.0)).rounded_full().bg(if on {
                                     t.ok
                                 } else {
                                     t.ink_dim.opacity(0.55)
@@ -988,11 +992,16 @@ impl AgentLibrary {
                         )
                         .when(!chips.is_empty(), |el| {
                             el.child(
-                                div().mt(px(10.0)).flex().flex_wrap().gap(px(6.0)).children(
-                                    chips
-                                        .into_iter()
-                                        .map(|c| chip(c, t.panel, t.ink, cx).px(px(6.0))),
-                                ),
+                                div()
+                                    .mt(zpx(10.0))
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(zpx(6.0))
+                                    .children(
+                                        chips
+                                            .into_iter()
+                                            .map(|c| chip(c, t.panel, t.ink, cx).px(zpx(6.0))),
+                                    ),
                             )
                         })
                         .into_any_element()
@@ -1001,7 +1010,7 @@ impl AgentLibrary {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(zpx(10.0))
                 .children(cards)
                 .into_any_element()
         };
@@ -1048,10 +1057,10 @@ impl AgentLibrary {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(12.0))
-                        .py(px(10.0))
+                        .gap(zpx(12.0))
+                        .py(zpx(10.0))
                         .when(i != last, |el| el.border_b_1().border_color(rule_line))
-                        .child(div().size(px(6.0)).flex_none().rounded_full().bg(if on {
+                        .child(div().size(zpx(6.0)).flex_none().rounded_full().bg(if on {
                             t.accent
                         } else {
                             t.ink_dim.opacity(0.55)
@@ -1064,7 +1073,7 @@ impl AgentLibrary {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(zpx(6.0))
                                         .child(
                                             div()
                                                 .truncate()
@@ -1138,13 +1147,13 @@ impl AgentLibrary {
         .children(also(extra_skill_names, cx))
         .child(
             div()
-                .mt(px(12.0))
+                .mt(zpx(12.0))
                 .border_t_1()
                 .border_color(t.edge.opacity(0.6))
-                .pt(px(12.0))
+                .pt(zpx(12.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .child("Only allow these skills")
@@ -1183,10 +1192,10 @@ impl AgentLibrary {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(12.0))
-                        .py(px(10.0))
+                        .gap(zpx(12.0))
+                        .py(zpx(10.0))
                         .when(i != last, |el| el.border_b_1().border_color(rule_line))
-                        .child(div().size(px(6.0)).flex_none().rounded_full().bg(if on {
+                        .child(div().size(zpx(6.0)).flex_none().rounded_full().bg(if on {
                             t.accent
                         } else {
                             t.ink_dim.opacity(0.55)
@@ -1251,7 +1260,7 @@ impl AgentLibrary {
         vec![div()
             .flex()
             .flex_col()
-            .gap(px(24.0))
+            .gap(zpx(24.0))
             .children([
                 tools_section,
                 mcp_section,
@@ -1294,7 +1303,7 @@ impl AgentLibrary {
             })
             .collect();
         let bypass = (overlay.permission_mode == BYPASS).then(|| {
-            div().mt(px(12.0)).child(callout(
+            div().mt(zpx(12.0)).child(callout(
                 Tone::Bad,
                 Key::Warning,
                 "This agent will run every command without asking. Hyprlayer will only launch it inside a worktree, never on your main checkout.",
@@ -1311,10 +1320,10 @@ impl AgentLibrary {
         .child(
             div()
                 .grid()
-                .gap_y(px(2.0))
+                .gap_y(zpx(2.0))
                 .map(|el| {
                     if editor_at_least(560.0, cx) {
-                        el.grid_cols(2).gap_x(px(10.0))
+                        el.grid_cols(2).gap_x(zpx(10.0))
                     } else {
                         el.grid_cols(1)
                     }
@@ -1342,9 +1351,9 @@ impl AgentLibrary {
                         div()
                             .id(SharedString::from(key))
                             .relative()
-                            .rounded(px(4.0))
-                            .px(px(6.0))
-                            .py(px(2.0))
+                            .rounded(zpx(4.0))
+                            .px(zpx(6.0))
+                            .py(zpx(2.0))
                             .typed(Type::Label)
                             .map(|el| {
                                 if on {
@@ -1375,21 +1384,21 @@ impl AgentLibrary {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .rounded(px(8.0))
+                    .gap(zpx(10.0))
+                    .rounded(zpx(8.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel_2)
-                    .px(px(8.0))
-                    .py(px(6.0))
+                    .px(zpx(8.0))
+                    .py(zpx(6.0))
                     .child(
                         div()
                             .flex_none()
                             .flex()
-                            .gap(px(2.0))
-                            .rounded(px(6.0))
+                            .gap(zpx(2.0))
+                            .rounded(zpx(6.0))
                             .bg(t.panel)
-                            .p(px(2.0))
+                            .p(zpx(2.0))
                             .children(actions),
                     )
                     .child(div().flex_1().min_w_0().child(pattern))
@@ -1398,12 +1407,12 @@ impl AgentLibrary {
                         div()
                             .id(SharedString::from(remove))
                             .relative()
-                            .size(px(24.0))
+                            .size(zpx(24.0))
                             .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(6.0))
+                            .rounded(zpx(6.0))
                             .text_color(t.ink_dim)
                             .when(!ro, |el| {
                                 el.cursor_pointer()
@@ -1458,7 +1467,7 @@ impl AgentLibrary {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .children(rows)
                 .into_any_element()
         })

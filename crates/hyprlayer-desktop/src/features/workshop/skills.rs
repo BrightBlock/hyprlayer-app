@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::WindowExt as _;
@@ -29,6 +29,7 @@ use hyprlayer_core::skills::SkillFile;
 use hyprlayer_models::{SkillScope, SkillTarget, StepStatus};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -1155,16 +1156,16 @@ impl SkillLibrary {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
+                .gap(zpx(16.0))
                 .child(
                     div()
                         .child(nav_group_label("Source", None, cx))
-                        .child(div().flex().flex_col().gap(px(2.0)).children(sources)),
+                        .child(div().flex().flex_col().gap(zpx(2.0)).children(sources)),
                 )
                 .child(
                     div()
                         .child(nav_group_label("Browse", None, cx))
-                        .child(div().flex().flex_col().gap(px(2.0)).child(browse)),
+                        .child(div().flex().flex_col().gap(zpx(2.0)).child(browse)),
                 )
                 .into_any_element(),
         )
@@ -1228,7 +1229,7 @@ impl SkillLibrary {
             (!actions.is_empty()).then(|| {
                 div()
                     .flex()
-                    .gap(px(2.0))
+                    .gap(zpx(2.0))
                     .children(actions)
                     .into_any_element()
             }),
@@ -1272,7 +1273,7 @@ impl SkillLibrary {
                     .flex_none()
                     .border_b_1()
                     .border_color(t.edge)
-                    .p(px(12.0))
+                    .p(zpx(12.0))
                     .child(tracked(
                         "skills-search",
                         div().relative().child(text_input(&self.search, cx)),
@@ -1284,12 +1285,12 @@ impl SkillLibrary {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(8.0))
-                    .pt(px(8.0))
-                    .pb(px(12.0))
+                    .px(zpx(8.0))
+                    .pt(zpx(8.0))
+                    .pb(zpx(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(zpx(2.0))
                     .children(notes)
                     .children(rows)
                     .when(empty, |el| {
@@ -1321,7 +1322,7 @@ impl SkillLibrary {
             badges: Some(
                 div()
                     .flex()
-                    .gap(px(4.0))
+                    .gap(zpx(4.0))
                     .children(badges)
                     .into_any_element(),
             ),
@@ -1404,11 +1405,11 @@ fn restore_body(library: &Entity<SkillLibrary>, cx: &App) -> AnyElement {
                     let (library, preview, scope) =
                         (library.downgrade(), preview.clone(), report.scope);
                     div()
-                        .h(px(36.0))
+                        .h(zpx(36.0))
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
-                        .px(px(12.0))
+                        .gap(zpx(10.0))
+                        .px(zpx(12.0))
                         .child(
                             div()
                                 .flex_1()
@@ -1449,7 +1450,7 @@ fn restore_body(library: &Entity<SkillLibrary>, cx: &App) -> AnyElement {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .child(widgets::dim_label(
                 if report.scope == SkillScope::Project {
                     "This project"
@@ -1463,7 +1464,7 @@ fn restore_body(library: &Entity<SkillLibrary>, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(zpx(12.0))
         .children(sections)
         .into_any_element()
 }
@@ -1541,7 +1542,7 @@ impl Render for SkillLibrary {
             };
             return tracked(
                 "skill-library",
-                div().relative().size_full().p(px(16.0)).child(body),
+                div().relative().size_full().p(zpx(16.0)).child(body),
             );
         };
         let list = self.render_list(&all, window, cx);

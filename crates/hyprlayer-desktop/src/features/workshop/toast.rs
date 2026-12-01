@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -112,29 +113,29 @@ pub fn card(toast: &Entity<Toast>, lost: bool, cx: &App) -> Option<AnyElement> {
             "workshop-toast",
             div()
                 .absolute()
-                .right(px(if lost { BESIDE_RECOVERY } else { 24.0 }))
-                .bottom(px(24.0))
+                .right(zpx(if lost { BESIDE_RECOVERY } else { 24.0 }))
+                .bottom(zpx(24.0))
                 .flex()
                 // Card first, chip second: the chip paints over the card's edge, as its `z-10` does.
                 .flex_row_reverse()
                 .items_start()
                 .child(
                     div()
-                        .min_w(px(288.0))
-                        .max_w(px(384.0))
+                        .min_w(zpx(288.0))
+                        .max_w(zpx(384.0))
                         .flex()
                         .items_start()
-                        .gap(px(12.0))
-                        .rounded(px(8.0))
+                        .gap(zpx(12.0))
+                        .rounded(zpx(8.0))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel)
-                        .px(px(16.0))
-                        .py(px(14.0))
+                        .px(zpx(16.0))
+                        .py(zpx(14.0))
                         .shadow_md()
                         .child(
                             div()
-                                .size(px(24.0))
+                                .size(zpx(24.0))
                                 .flex_none()
                                 .flex()
                                 .items_center()
@@ -157,7 +158,7 @@ pub fn card(toast: &Entity<Toast>, lost: bool, cx: &App) -> Option<AnyElement> {
                                 .when(!shown.message.is_empty(), |el| {
                                     el.child(
                                         div()
-                                            .mt(px(2.0))
+                                            .mt(zpx(2.0))
                                             .typed(Type::Ui)
                                             .text_color(t.ink_dim)
                                             .child(shown.message),
@@ -170,9 +171,9 @@ pub fn card(toast: &Entity<Toast>, lost: bool, cx: &App) -> Option<AnyElement> {
                     div()
                         .id("workshop-toast-dismiss")
                         .relative()
-                        .mr(px(-16.0))
-                        .mt(px(8.0))
-                        .h(px(24.0))
+                        .mr(zpx(-16.0))
+                        .mt(zpx(8.0))
+                        .h(zpx(24.0))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -180,19 +181,19 @@ pub fn card(toast: &Entity<Toast>, lost: bool, cx: &App) -> Option<AnyElement> {
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel_2)
-                        .px(px(8.0))
+                        .px(zpx(8.0))
                         .text_color(t.ink_dim)
                         .cursor_pointer()
                         .hover(move |s| s.text_color(t.ink))
                         .on_click(move |_, _, cx| {
                             let _ = toast.update(cx, |t, cx| t.hide(cx));
                         })
-                        .gap(px(4.0))
+                        .gap(zpx(4.0))
                         .child(icon(Key::Close, Size::Xs))
                         .child(
                             div()
                                 .typed(Type::UiSm)
-                                .line_height(px(11.5))
+                                .line_height(zpx(11.5))
                                 .child(format!("{remaining}s")),
                         ),
                 )),

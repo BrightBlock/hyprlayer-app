@@ -10,15 +10,16 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::skills::{AgentSkill, SkillFile};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -381,8 +382,8 @@ impl WorkshopPage {
         tracked(
             id.clone(),
             bordered_row(SharedString::from(id), selected, cx)
-                .px(px(10.0))
-                .py(px(8.0))
+                .px(zpx(10.0))
+                .py(zpx(8.0))
                 .typed(Type::Body)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_section(section, cx)))
                 .child(
@@ -434,13 +435,13 @@ impl WorkshopPage {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .rounded(px(6.0))
+                .gap(zpx(8.0))
+                .rounded(zpx(6.0))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel_2)
-                .px(px(10.0))
-                .py(px(6.0))
+                .px(zpx(10.0))
+                .py(zpx(6.0))
                 .typed(Type::Body)
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.edge.opacity(0.4)))
@@ -477,10 +478,10 @@ impl WorkshopPage {
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .rounded(px(4.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
+                    .gap(zpx(8.0))
+                    .rounded(zpx(4.0))
+                    .px(zpx(10.0))
+                    .py(zpx(6.0))
                     .typed(Type::Body)
                     .cursor_pointer()
                     .map(|el| {
@@ -551,7 +552,7 @@ impl WorkshopPage {
             "workshop-nav",
             div()
                 .relative()
-                .w(px(NAV_WIDTH))
+                .w(zpx(NAV_WIDTH))
                 .flex_none()
                 .flex()
                 .flex_col()
@@ -564,21 +565,21 @@ impl WorkshopPage {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .p(px(12.0))
+                        .p(zpx(12.0))
                         .flex()
                         .flex_col()
-                        .gap(px(16.0))
+                        .gap(zpx(16.0))
                         .when(action.is_some() || scope.is_some(), |el| {
                             el.child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(8.0))
+                                    .gap(zpx(8.0))
                                     .children(action)
                                     .children(scope),
                             )
                         })
-                        .child(div().flex().flex_col().gap(px(2.0)).children(rows))
+                        .child(div().flex().flex_col().gap(zpx(2.0)).children(rows))
                         .children(filters),
                 )
                 .child(
@@ -587,8 +588,8 @@ impl WorkshopPage {
                         .flex_none()
                         .border_t_1()
                         .border_color(t.edge)
-                        .px(px(16.0))
-                        .py(px(12.0))
+                        .px(zpx(16.0))
+                        .py(zpx(12.0))
                         .child(footer),
                 ),
         )
@@ -629,14 +630,14 @@ fn avatar(name: &str, t: Tokens) -> impl IntoElement {
         .next()
         .map_or("?".to_string(), |c| c.to_uppercase().collect());
     div()
-        .size(px(14.0))
+        .size(zpx(14.0))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(zpx(4.0))
         .bg(t.edge)
-        .text_size(px(7.0))
+        .text_size(zpx(7.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(t.ink_dim)
         .child(initial)
@@ -645,7 +646,7 @@ fn avatar(name: &str, t: Tokens) -> impl IntoElement {
 /// `PageError`.
 fn page_error(error: &UiError, cx: &App) -> AnyElement {
     div()
-        .p(px(32.0))
+        .p(zpx(32.0))
         .child(error_note("workshop-error", error, None, cx))
         .into_any_element()
 }
@@ -660,7 +661,7 @@ impl Render for WorkshopPage {
                 None => div()
                     .flex()
                     .justify_center()
-                    .p(px(48.0))
+                    .p(zpx(48.0))
                     .text_color(t.ink_dim)
                     .child(icon(Key::Loading, Size::Md))
                     .into_any_element(),

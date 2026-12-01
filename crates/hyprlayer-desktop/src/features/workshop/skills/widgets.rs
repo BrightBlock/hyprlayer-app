@@ -3,11 +3,12 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Div, FontWeight, IntoElement, ParentElement as _, SharedString,
+    div, AnyElement, App, Div, FontWeight, IntoElement, ParentElement as _, SharedString,
     Styled as _,
 };
 use hyprlayer_models::StepStatus;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -16,7 +17,7 @@ pub fn step_list(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
-        .rounded(px(6.0))
+        .rounded(zpx(6.0))
         .border_1()
         .border_color(t.edge)
         .bg(t.panel_2.opacity(0.4))
@@ -50,19 +51,19 @@ pub fn step_row(
         Some(StepStatus::Failed) => div()
             .text_color(t.bad_ink)
             .child(icon(Key::Close, Size::Xs)),
-        _ => div().size(px(5.0)).rounded_full().bg(t.edge),
+        _ => div().size(zpx(5.0)).rounded_full().bg(t.edge),
     };
     let loud = matches!(status, Some(StepStatus::Running | StepStatus::Failed));
     let faint = matches!(status, None | Some(StepStatus::Skipped));
     div()
-        .h(px(36.0))
+        .h(zpx(36.0))
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .px(px(12.0))
+        .gap(zpx(10.0))
+        .px(zpx(12.0))
         .child(
             div()
-                .size(px(16.0))
+                .size(zpx(16.0))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -84,7 +85,7 @@ pub fn step_row(
             let skipped = status == Some(StepStatus::Skipped);
             div()
                 .flex_none()
-                .max_w(px(190.0))
+                .max_w(zpx(190.0))
                 .truncate()
                 .typed(if skipped { Type::Ui } else { Type::Meta })
                 .text_color(if failed { t.bad } else { t.ink_dim })
@@ -96,7 +97,7 @@ pub fn step_row(
 
 pub fn spinner(cx: &App) -> Div {
     div()
-        .h(px(96.0))
+        .h(zpx(96.0))
         .flex()
         .items_center()
         .justify_center()
@@ -108,13 +109,13 @@ pub fn spinner(cx: &App) -> Div {
 pub fn empty_note(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = tokens(cx);
     div()
-        .mx(px(2.0))
-        .rounded(px(6.0))
+        .mx(zpx(2.0))
+        .rounded(zpx(6.0))
         .border_1()
         .border_dashed()
         .border_color(t.edge)
-        .px(px(10.0))
-        .py(px(10.0))
+        .px(zpx(10.0))
+        .py(zpx(10.0))
         .typed(Type::Ui)
         .text_color(t.ink_dim)
         .child(text.into())
@@ -146,13 +147,13 @@ pub fn preview_file_row(
         div().text_color(color).child(icon(glyph, Size::Sm))
     });
     div()
-        .h(px(32.0))
+        .h(zpx(32.0))
         .flex()
         .items_center()
-        .gap(px(10.0))
+        .gap(zpx(10.0))
         .child(
             div()
-                .size(px(16.0))
+                .size(zpx(16.0))
                 .flex_none()
                 .flex()
                 .items_center()

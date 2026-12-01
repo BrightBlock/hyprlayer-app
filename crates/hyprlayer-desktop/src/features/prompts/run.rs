@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::Focusable as _;
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, KeyDownEvent,
+    div, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, KeyDownEvent,
     KeystrokeEvent, ParentElement as _, Styled as _, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -20,6 +20,7 @@ use hyprlayer_server::rpc::{PromptContext as Resolved, WorkstreamView};
 use hyprlayer_server::streams::{SessionEvents, StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -237,7 +238,7 @@ impl Navigation {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .child(
                         div()
                             .typed(Type::Label)
@@ -257,7 +258,7 @@ impl Navigation {
                         .flex()
                         .min_w_0()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(
                             div()
                                 .text_color(t.accent)
@@ -279,7 +280,7 @@ impl Navigation {
                         .relative()
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .children(rows),
                 ))
                 .footer(
@@ -287,7 +288,7 @@ impl Navigation {
                         .w_full()
                         .flex()
                         .justify_end()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(Btn::new("prompt-args:cancel", "Cancel").render(
                             move |_, w, cx| {
                                 cancel_ask(id, cx);

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    div, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -22,6 +22,7 @@ use hyprlayer_core::skill_sources::{
 use hyprlayer_models::{SkillScope, SkillTarget};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::Key;
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -157,7 +158,7 @@ fn change_summary(changes: &SkillChanges, cx: &App) -> AnyElement {
             .relative()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(zpx(4.0))
             .child(dim_label(line, cx))
             .children(groups.iter().flat_map(|(_, files)| {
                 files.iter().map(move |f| {
@@ -380,14 +381,14 @@ impl InstallFlow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .child(dim_label("Install to", cx))
                     .child(div().flex().child(segmented(segments, false, cx)))
                     .children(hint),
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(zpx(4.0))
                     .child(dim_label("For these agents", cx))
                     .children(TARGETS.into_iter().map(|target| {
                         let on = self.targets.contains(&target);
@@ -431,10 +432,10 @@ impl InstallFlow {
         card(cx)
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(zpx(12.0))
             .child(
                 div()
-                    .mb(px(-12.0))
+                    .mb(zpx(-12.0))
                     .typed(Type::Body)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink)
@@ -458,14 +459,14 @@ impl InstallFlow {
             .iter()
             .map(|f| {
                 preview_file_row(&f.rel_path, f.bytes, f.script || f.executable, false, cx)
-                    .px(px(12.0))
+                    .px(zpx(12.0))
                     .into_any_element()
             })
             .collect();
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .child(dim_label(
                 format!("Files · {}", self.preview.files.len()),
                 cx,
@@ -473,9 +474,9 @@ impl InstallFlow {
             .child(
                 div()
                     .id("skill-install-files")
-                    .max_h(px(224.0))
+                    .max_h(zpx(224.0))
                     .overflow_y_scroll()
-                    .rounded(px(6.0))
+                    .rounded(zpx(6.0))
                     .child(step_list(rows, cx)),
             )
             .into_any_element()
@@ -549,7 +550,7 @@ impl Render for InstallFlow {
                     .relative()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .child(header)
                     .child(tracked(
                         "skill-install-steps",
@@ -566,7 +567,7 @@ impl Render for InstallFlow {
                 .relative()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(header)
                 .child(form)
                 .children(changes)
@@ -763,11 +764,11 @@ impl AddSkill {
                 .map(|c| {
                     let spec = c.spec.clone();
                     div()
-                        .h(px(32.0))
+                        .h(zpx(32.0))
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
-                        .px(px(4.0))
+                        .gap(zpx(10.0))
+                        .px(zpx(4.0))
                         .child(
                             div()
                                 .flex_1()
@@ -826,13 +827,13 @@ impl AddSkill {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(zpx(12.0))
             .child(tracked(
                 "skill-add-link",
                 div().relative().child(text_input(&self.link, cx)),
             ))
             .when(!rows.is_empty(), |el| {
-                el.child(div().flex().flex_col().gap(px(2.0)).children(rows))
+                el.child(div().flex().flex_col().gap(zpx(2.0)).children(rows))
             })
             .children(error)
             .child(
@@ -888,7 +889,7 @@ impl Render for AddSkill {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .child(flow.clone())
                     .children(done)
                     .into_any_element()
@@ -962,7 +963,7 @@ pub fn open_review_dialog(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .child(flow.clone())
                     .children(done),
             )
@@ -1009,7 +1010,7 @@ pub fn open_pick_dialog(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .child(flow.clone())
                     .children(done),
             )
