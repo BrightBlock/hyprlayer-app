@@ -22,6 +22,7 @@ use crate::navigation::{Navigation, Route};
 pub mod add;
 pub mod browse;
 pub mod path;
+pub mod settings;
 
 pub use add::Mode;
 

@@ -1,0 +1,439 @@
+//! The GPUI Project settings dialog (`ProjectSettingsDialog`) against the real server, driven by
+//! clicks and typing: worktree files, repo branch types, scripts (autosave and the flush on
+//! close), backend health, and the failures that keep it honest. Needs `--features gpui`.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use hyprlayer_core::branch_prefix::BranchPrefix;
+use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{mac, painted, Shell};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const SETUP: &str = "pwd > \"$HOME/e2e-setup-ran\"";
+const ARCHIVE: &str = "pwd > \"$HOME/e2e-archive-ran\"";
+
+fn ps(d: &Value) -> &Value {
+    &d["shell"]["projectSettings"]
+}
+
+fn ready(d: &Value, section: &str) -> bool {
+    ps(d)[section]["state"] == json!("ready")
+}
+
+fn select_all() -> &'static str {
+    if mac() {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    }
+}
+
+/// Clicks a field and replaces its text, as a user selecting all and typing would.
+fn fill(shell: &mut Shell, id: &str, text: &str) -> bool {
+    let clicked = shell.click(id);
+    shell.key(select_all());
+    shell.type_text(text);
+    clicked
+}
+
+fn open(shell: &mut Shell, path: &str) {
+    let path = path.to_string();
+    shell.nav(move |n, window, cx| n.project_settings(&path, window, cx));
+}
+
+/// Escape, then a frame per poll until the exit transition ends: test mode draws none unasked.
+fn close(shell: &mut Shell) -> bool {
+    shell.key("escape");
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        shell.ask(json!({ "op": "state" }));
+        let (gone, _) = shell.wait(Duration::from_millis(100), |d| ps(d).is_null());
+        if gone || Instant::now() > deadline {
+            return gone;
+        }
+    }
+}
+
+fn files(io: &Io, client: &RpcClient, path: &str) -> Vec<String> {
+    io.handle()
+        .block_on(client.get_worktree_files(path.to_string()))
+        .unwrap_or_default()
+}
+
+fn repo_types(io: &Io, client: &RpcClient, path: &str) -> Vec<BranchPrefix> {
+    io.handle()
+        .block_on(client.get_branch_prefixes(path.to_string()))
+        .map(|p| p.repo)
+        .unwrap_or_default()
+}
+
+fn scripts(io: &Io, client: &RpcClient, path: &str) -> ScriptSettings {
+    io.handle()
+        .block_on(client.get_scripts(path.to_string()))
+        .unwrap_or_default()
+}
+
+fn types_json(types: &[BranchPrefix]) -> Value {
+    json!(types
+        .iter()
+        .map(|t| json!({ "label": t.label, "prefix": t.prefix, "keywords": t.keywords }))
+        .collect::<Vec<_>>())
+}
+
+#[cfg(unix)]
+fn set_writable(dir: &Path, writable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if writable { 0o755 } else { 0o555 };
+    std::fs::create_dir_all(dir).expect("create the settings dir");
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
+        .expect("chmod the settings dir");
+}
+
+#[test]
+fn gpui_project_settings() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_project_settings", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let gone = sandbox.fixture_repo("gone", &[("README.md", "# gone\n")]);
+    let notes = sandbox.home.join("notes");
+    std::fs::create_dir_all(&notes).expect("create a plain folder");
+    std::fs::write(notes.join("notes.md"), "# notes\n").expect("write a note");
+    let notes_path = notes.display().to_string();
+    j.alias(&notes_path, "$FOLDER");
+
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    j.alias(&project, "$PROJECT");
+    let gone_path = io.handle().block_on(async {
+        let view = j
+            .call(
+                &client,
+                Request::ImportProject {
+                    path: sandbox.as_given(&gone).display().to_string(),
+                    branch: None,
+                    directory_name: None,
+                    thoughts_dir: None,
+                    profile: None,
+                    bootstrap_user: None,
+                },
+            )
+            .await
+            .expect("import_project");
+        text(&view, "/path")
+    });
+    j.alias(&gone_path, "$GONE");
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1440.0, 1500.0);
+    shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && painted(d, "projects")
+    });
+    let picked = notes_path.clone();
+    shell.nav(move |n, window, cx| n.import_project(picked, window, cx));
+    shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["project"] == json!(notes_path)
+    });
+
+    j.step("the opener shows a git project's storage, files, branch types, scripts and health");
+    open(&mut shell, &project);
+    let sections = ["detail", "files", "types", "scripts", "health"];
+    let (loaded, d) = shell.wait(SETTLE, |d| sections.iter().all(|s| ready(d, s)));
+    j.guard(
+        "every section loads under the project's name, and each one paints",
+        loaded
+            && ps(&d)["title"] == json!("Project settings: demo")
+            && ps(&d)["subtitle"] == json!(project)
+            && ps(&d)["detail"]["gitBacked"] == json!(true)
+            && [
+                "psettings-storage",
+                "psettings-files",
+                "psettings-branch-types",
+                "psettings-scripts",
+                "psettings-health",
+                "psettings-run-checks",
+            ]
+            .iter()
+            .all(|id| painted(&d, id)),
+        json!({
+            "title": ps(&d)["title"],
+            "states": sections.iter().map(|s| (s.to_string(), ps(&d)[s]["state"].clone())).collect::<serde_json::Map<_, _>>(),
+            "storage": ps(&d)["detail"]["storage"],
+            "patterns": ps(&d)["files"]["patterns"],
+            "source": ps(&d)["types"]["source"],
+            "health": ps(&d)["health"]["checks"].as_array().map(|c| c.iter().map(|c| json!([c["id"], c["status"]])).collect::<Vec<_>>()),
+        }),
+    );
+
+    j.step("a pattern added with Enter, one with the button, and one removed");
+    fill(&mut shell, "psettings-pattern-input", ".env");
+    shell.key("enter");
+    let (first, d1) = shell.wait(SETTLE, |d| {
+        ps(d)["files"]["patterns"] == json!([".env"]) && ps(d)["files"]["saving"] == json!(false)
+    });
+    fill(&mut shell, "psettings-pattern-input", "certs/");
+    shell.click("psettings-pattern-add");
+    let (second, _) = shell.wait(SETTLE, |d| {
+        ps(d)["files"]["patterns"] == json!([".env", "certs/"])
+            && ps(d)["files"]["saving"] == json!(false)
+    });
+    shell.click("psettings-pattern-remove:0");
+    let (removed, _) = shell.wait(SETTLE, |d| {
+        ps(d)["files"]["patterns"] == json!(["certs/"]) && ps(d)["files"]["saving"] == json!(false)
+    });
+    let stored = files(&io, &client, &project);
+    j.guard(
+        "the input empties after each add, and the server keeps only certs/",
+        first
+            && second
+            && removed
+            && ps(&d1)["files"]["draft"] == json!("")
+            && stored == ["certs/"],
+        json!({ "stored": stored, "draft": ps(&d1)["files"]["draft"] }),
+    );
+
+    j.step("a repo branch type added, then its prefix edited and committed with Enter");
+    shell.click("psettings-types:add");
+    let (adding, _) = shell.wait(SETTLE, |d| painted(d, "psettings-types:new:label"));
+    fill(&mut shell, "psettings-types:new:label", "Bug fix");
+    fill(&mut shell, "psettings-types:new:prefix", "fix/");
+    fill(&mut shell, "psettings-types:new:keywords", "Bug, crash");
+    shell.click("psettings-types:new:confirm");
+    let added = |d: &Value| {
+        ps(d)["types"]["repo"]
+            == json!([{ "label": "Bug fix", "prefix": "fix/", "keywords": ["bug", "crash"] }])
+            && ps(d)["types"]["saving"] == json!(false)
+    };
+    let (saved, d) = shell.wait(SETTLE, added);
+    let stored = repo_types(&io, &client, &project);
+    j.guard(
+        "the server stores the trimmed, lowercased type and reports the repo as its source",
+        adding
+            && saved
+            && stored.len() == 1
+            && stored[0].prefix == "fix/"
+            && stored[0].keywords == ["bug", "crash"]
+            && ps(&d)["types"]["source"] == json!("repo"),
+        json!({ "stored": types_json(&stored), "source": ps(&d)["types"]["source"] }),
+    );
+    shell.click("psettings-types:0:edit");
+    let (editing, _) = shell.wait(SETTLE, |d| painted(d, "psettings-types:0:prefix"));
+    fill(&mut shell, "psettings-types:0:prefix", "bugfix/");
+    shell.key("enter");
+    let (edited, d) = shell.wait(SETTLE, |d| {
+        ps(d)["types"]["repo"][0]["prefix"] == json!("bugfix/")
+            && ps(d)["types"]["editor"]["editing"].is_null()
+    });
+    let stored = repo_types(&io, &client, &project);
+    j.guard(
+        "Enter saves the edit and closes the row",
+        editing && edited && stored.first().map(|t| t.prefix.as_str()) == Some("bugfix/"),
+        json!({ "stored": types_json(&stored), "editing": ps(&d)["types"]["editor"]["editing"] }),
+    );
+
+    j.step("an invalid prefix shows the validation error and saves nothing");
+    shell.click("psettings-types:0:edit");
+    shell.wait(SETTLE, |d| painted(d, "psettings-types:0:prefix"));
+    fill(&mut shell, "psettings-types:0:prefix", "-bad");
+    shell.key("enter");
+    let (refused, d) = shell.wait(SETTLE, |d| painted(d, "psettings-types:0:error"));
+    let stored = repo_types(&io, &client, &project);
+    j.guard(
+        "the row stays open with Tauri's message, and the server keeps bugfix/",
+        refused
+            && ps(&d)["types"]["editor"]["editing"]["index"] == json!(0)
+            && ps(&d)["types"]["editor"]["errors"][0]["prefix"]
+                == json!("Prefix must not start with '-'.")
+            && stored.first().map(|t| t.prefix.as_str()) == Some("bugfix/"),
+        json!({
+            "error": ps(&d)["types"]["editor"]["errors"][0],
+            "stored": types_json(&stored),
+        }),
+    );
+    fill(&mut shell, "psettings-types:0:prefix", "bugfix/");
+    shell.key("enter");
+    shell.wait(SETTLE, |d| ps(d)["types"]["editor"]["editing"].is_null());
+
+    j.step("a script typed autosaves after the pause");
+    fill(&mut shell, "psettings-script:setup", SETUP);
+    let (autosaved, d) = shell.wait(SETTLE, |d| {
+        ps(d)["scripts"]["saved"]["setup"] == json!(SETUP)
+            && ps(d)["scripts"]["status"] == json!("saved")
+    });
+    let stored = scripts(&io, &client, &project);
+    j.guard(
+        "the debounce sends it and the header reads Saved",
+        autosaved && stored.setup == SETUP,
+        json!({ "setup": stored.setup, "status": ps(&d)["scripts"]["status"] }),
+    );
+
+    j.step("a script typed then closed at once is flushed on close");
+    fill(&mut shell, "psettings-script:archive", ARCHIVE);
+    let typed = ps(&shell.dump())["scripts"]["draft"]["archive"] == json!(ARCHIVE);
+    let closed = close(&mut shell);
+    let deadline = Instant::now() + SETTLE;
+    let flushed = loop {
+        let s = scripts(&io, &client, &project);
+        if s.archive == ARCHIVE || Instant::now() > deadline {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    j.guard(
+        "Escape closes the dialog before the autosave, and the server still gets the script",
+        typed && closed && flushed.archive == ARCHIVE && flushed.setup == SETUP,
+        json!({ "archive": flushed.archive, "setup": flushed.setup }),
+    );
+
+    j.step("the saved scripts run: setup on create, archive before archive");
+    open(&mut shell, &project);
+    let (reopened, d) = shell.wait(SETTLE, |d| ready(d, "scripts"));
+    let shown = ps(&d)["scripts"]["draft"].clone();
+    let reclosed = close(&mut shell);
+    let ws = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Script check"));
+    let id = text(&ws, "/item/id");
+    let setup_marker = sandbox.home.join("e2e-setup-ran");
+    let archive_marker = sandbox.home.join("e2e-archive-ran");
+    let wait_for = |path: &Path| {
+        let deadline = Instant::now() + SETTLE;
+        while !path.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        path.exists()
+    };
+    let setup_ran = wait_for(&setup_marker);
+    let archived = io.handle().block_on(async {
+        j.call(
+            &client,
+            Request::ArchiveWorkstream {
+                id: id.clone(),
+                skip_scripts: false,
+            },
+        )
+        .await
+        .is_ok()
+    });
+    let archive_ran = wait_for(&archive_marker);
+    j.guard(
+        "the reopened dialog shows both scripts, and both ran",
+        reopened
+            && reclosed
+            && shown["setup"] == json!(SETUP)
+            && shown["archive"] == json!(ARCHIVE)
+            && setup_ran
+            && archived
+            && archive_ran,
+        json!({ "setupRan": setup_ran, "archiveRan": archive_ran, "archived": archived, "closed": reclosed }),
+    );
+
+    j.step("Run checks re-reads backend health");
+    open(&mut shell, &project);
+    let (healthy, d) = shell.wait(SETTLE, |d| {
+        ready(d, "health") && ps(d)["health"]["checking"] == json!(false)
+    });
+    let runs = ps(&d)["health"]["runs"].as_u64().unwrap_or(0);
+    shell.click("psettings-run-checks");
+    let (rechecked, d) = shell.wait(SETTLE, |d| {
+        ps(d)["health"]["runs"].as_u64() == Some(runs + 1)
+            && ps(d)["health"]["checking"] == json!(false)
+    });
+    let checks: Vec<String> = ps(&d)["health"]["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["id"].as_str().map(str::to_string))
+        .collect();
+    j.guard(
+        "the button runs the checks once more and each result paints",
+        healthy
+            && rechecked
+            && !checks.is_empty()
+            && checks
+                .iter()
+                .all(|id| painted(&d, &format!("psettings-health:{id}"))),
+        json!({ "checks": checks, "loaded": healthy, "rechecked": rechecked, "runs": ps(&d)["health"]["runs"] }),
+    );
+
+    j.step("a save the server refuses shows a dismissable error and keeps the list");
+    let settings_dir = Path::new(&project).join(".hyprlayer");
+    #[cfg(unix)]
+    set_writable(&settings_dir, false);
+    fill(&mut shell, "psettings-pattern-input", "secrets.json");
+    shell.key("enter");
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        ps(d)["files"]["saveError"].is_string() && ps(d)["files"]["saving"] == json!(false)
+    });
+    let stored = files(&io, &client, &project);
+    let noted = painted(&d, "psettings-files-save-error");
+    let patterns = ps(&d)["files"]["patterns"].clone();
+    shell.click("psettings-files-save-error-dismiss");
+    let (dismissed, _) = shell.wait(SETTLE, |d| {
+        ps(d)["files"]["saveError"].is_null() && !painted(d, "psettings-files-save-error")
+    });
+    #[cfg(unix)]
+    set_writable(&settings_dir, true);
+    j.guard(
+        "the write fails on the read-only settings dir; the note shows, then dismisses",
+        failed && noted && dismissed && stored == ["certs/"] && patterns == json!(["certs/"]),
+        json!({ "stored": stored, "patterns": patterns }),
+    );
+    close(&mut shell);
+
+    j.step("a plain folder hides the git-only sections");
+    open(&mut shell, &notes.display().to_string());
+    let (folder, d) = shell.wait(SETTLE, |d| {
+        ready(d, "detail") && ready(d, "scripts") && ready(d, "health")
+    });
+    j.guard(
+        "no worktree files or branch types, the local folder badge and the not-a-repository note",
+        folder
+            && ps(&d)["detail"]["gitBacked"] == json!(false)
+            && ps(&d)["files"].is_null()
+            && ps(&d)["types"].is_null()
+            && !painted(&d, "psettings-files")
+            && !painted(&d, "psettings-branch-types")
+            && painted(&d, "psettings-folder-note")
+            && painted(&d, "psettings-scripts")
+            && ps(&d)["detail"]["storage"] == json!("local folder"),
+        json!({
+            "storage": ps(&d)["detail"]["storage"],
+            "health": ps(&d)["health"]["checks"].as_array().map(|c| c.iter().map(|c| json!([c["id"], c["status"]])).collect::<Vec<_>>()),
+        }),
+    );
+    close(&mut shell);
+
+    j.step("a project whose folder is gone, and a path that is no project, show the page error");
+    std::fs::remove_dir_all(&gone).expect("remove the gone project's folder");
+    open(&mut shell, &gone_path);
+    let (moved, d) = shell.wait(SETTLE, |d| ps(d)["detail"]["state"] == json!("failed"));
+    j.guard(
+        "the moved project's settings show its error in place of the sections",
+        moved && painted(&d, "psettings-error") && !painted(&d, "psettings-scripts"),
+        json!({ "error": ps(&d)["detail"]["error"].is_string() }),
+    );
+    close(&mut shell);
+    let nowhere = sandbox.home.join("nowhere").display().to_string();
+    open(&mut shell, &nowhere);
+    let (missing, d) = shell.wait(SETTLE, |d| ps(d)["detail"]["state"] == json!("failed"));
+    j.guard(
+        "an unregistered path reads as no project mapped there",
+        missing
+            && painted(&d, "psettings-error")
+            && ps(&d)["detail"]["error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("No hyprlayer project is mapped at")),
+        json!({ "error": ps(&d)["detail"]["error"].as_str().map(|e| e.replace(&nowhere, "$NOWHERE")) }),
+    );
+
+    shell.quit();
+    j.finish();
+}
