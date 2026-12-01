@@ -287,6 +287,8 @@ pub struct Discover {
     /// Focus sat inside the dialog at the last frame, for the dump.
     focus_within: bool,
     owner: Option<String>,
+    /// The row under the pointer, which trades its age for "Clone…".
+    hovered: Option<String>,
     /// What the last frame painted, for the dump.
     shown: Option<Listing>,
     _subscriptions: Vec<Subscription>,
@@ -318,7 +320,12 @@ pub fn open(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigati
             .h(zpx(600.0))
             .rounded(zpx(5.0))
             .bg(tokens(cx).panel)
-            .child(view.clone())
+            // `content`, not `child`: children sit in a scroll box that lets a long list grow the
+            // panel, where Tauri's `scroll={false}` scrolls the list alone.
+            .content({
+                let view = view.clone();
+                move |content, _, _| content.min_h_0().child(view.clone())
+            })
     });
 }
 
@@ -348,6 +355,7 @@ impl Discover {
             focus: cx.focus_handle(),
             focus_within: false,
             owner: None,
+            hovered: None,
             shown: None,
             _subscriptions: subscriptions,
         }
@@ -535,7 +543,7 @@ impl Discover {
             .child(tracked("discover:close", close))
     }
 
-    fn body(&self, l: &Listing, t: Tokens) -> AnyElement {
+    fn body(&self, l: &Listing, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
         let note = |id: &'static str, el: AnyElement| {
             tracked(
                 id,
@@ -572,14 +580,13 @@ impl Discover {
                 .flex()
                 .flex_col()
                 .gap(zpx(2.0))
-                .children(repos.iter().map(|r| self.repo_row(r, t)))
+                .children(repos.iter().map(|r| self.repo_row(r, t, cx)))
                 .into_any_element(),
         }
     }
 
-    fn repo_row(&self, r: &Repo, t: Tokens) -> AnyElement {
+    fn repo_row(&self, r: &Repo, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
         let key = format!("discover:repo:{}", r.name_with_owner);
-        let group = SharedString::from(key.clone());
         let at = r.owner.len() + 1;
         let name = StyledText::new(format!("{}/{}", r.owner, r.name)).with_highlights([(
             at..at + r.name.len(),
@@ -622,8 +629,7 @@ impl Discover {
                 .child(text)
         };
         // Off `rows::row`: its hover can't be withdrawn from a disabled row.
-        let el = keeps_focus(div().id(group.clone()))
-            .group(group.clone())
+        let el = keeps_focus(div().id(SharedString::from(key.clone())))
             .relative()
             .flex()
             .flex_none()
@@ -649,28 +655,44 @@ impl Discover {
                 .child(meta("Cloned".into()))
         } else {
             let (nav, url) = (self.nav.clone(), r.url.clone());
-            el.cursor_pointer()
-                .hover(move |s| s.bg(t.edge.opacity(0.5)))
-                .on_click(move |_, window, cx| {
-                    let _ = nav.update(cx, |n, cx| {
-                        add_project(n, Mode::Clone, Some(url.clone()), window, cx)
-                    });
-                    window.close_dialog(cx);
-                })
-                .child(meta(r.age.clone()).group_hover(group.clone(), |s| s.hidden()))
-                .child(
+            let name = r.name_with_owner.clone();
+            let trail = if self.hovered.as_deref() == Some(r.name_with_owner.as_str()) {
+                tracked(
+                    format!("{key}:clone"),
                     div()
-                        .hidden()
+                        .relative()
+                        .flex()
                         .flex_none()
                         .items_center()
                         .gap(zpx(6.0))
                         .typed(Type::Ui)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.ink)
-                        .group_hover(group, |s| s.flex())
                         .child(icon(Key::Download, IconSize::Xs))
                         .child("Clone…"),
                 )
+            } else {
+                tracked(format!("{key}:age"), meta(r.age.clone()).relative())
+            };
+            el.cursor_pointer()
+                .hover(move |s| s.bg(t.edge.opacity(0.5)))
+                // State, not `group_hover`: a hidden child can't be tracked, and the swap reflows the row.
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    match (*hovered, &this.hovered) {
+                        (true, _) => this.hovered = Some(name.clone()),
+                        // A leave that lands after the next row's enter clears nothing.
+                        (false, Some(h)) if *h == name => this.hovered = None,
+                        _ => return,
+                    }
+                    cx.notify();
+                }))
+                .on_click(move |_, window, cx| {
+                    let _ = nav.update(cx, |n, cx| {
+                        add_project(n, Mode::Clone, Some(url.clone()), window, cx)
+                    });
+                    window.close_dialog(cx);
+                })
+                .child(trail)
         };
         tracked(key, el).into_any_element()
     }
@@ -732,13 +754,15 @@ impl Render for Discover {
             .overflow_y_scroll()
             .px(zpx(12.0))
             .py(zpx(8.0))
-            .child(self.body(&l, t));
+            .child(self.body(&l, t, cx));
         let page = div()
             .id("discover")
             .track_focus(&self.focus)
             .relative()
             .flex()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .bg(t.panel)
             .child(self.rail(&l, t, cx))
             .child(
