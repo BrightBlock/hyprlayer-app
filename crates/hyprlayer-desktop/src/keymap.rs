@@ -462,6 +462,18 @@ pub fn bind(cx: &mut App) {
     cx.set_global(Applied::default());
 }
 
+/// `effectiveChord` for a hint: the chord `id` is bound to now, as the keymap shows it.
+pub fn shown_chord(id: &str, cx: &App) -> Option<String> {
+    let overrides = cx
+        .try_global::<Applied>()
+        .map(|a| a.0.clone())
+        .unwrap_or_default();
+    let mac = cfg!(target_os = "macos");
+    command(id)
+        .and_then(|cmd| effective_chord(cmd, &overrides, mac))
+        .map(|chord| format_chord(&chord, mac))
+}
+
 /// Rebuilds the command bindings from `overrides` in their place, keeping every other binding.
 pub fn rebind(overrides: &Overrides, cx: &mut App) {
     let applied = cx.try_global::<Applied>().map(|a| &a.0);

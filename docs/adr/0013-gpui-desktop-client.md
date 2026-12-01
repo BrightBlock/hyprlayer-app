@@ -92,11 +92,12 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
-| `type {text}` | text typed into the open session's composer, which it focuses |
+| `type {text, target?}` | text typed into the open session's composer, which it focuses; with `target: "editor"`, into the focused pane's doc or file tab at its cursor |
 | `paste` | the composer's paste with the clipboard's contents: an image or a copied file attaches, text is typed |
 | `clipboard {image?, text?}` | puts an image file or text on the clipboard, overwriting it, and answers what it holds |
 | `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
+| `capture {path, render: true}` | the last frame's scene drawn offscreen at device scale, with no native chrome; works with the screen locked; needs `--features render-capture` |
 | `notify {title, body}` | one notification through the client's notifier |
 | `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
 | `terminal-open {kind, workstream?, terminal?, engine?}` | a `terminal` tab on the shown or given workstream's page: `shell`, `agent`, `script`, or `attach` to an id |
