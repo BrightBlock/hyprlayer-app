@@ -127,13 +127,44 @@ fn gpui_fonts() {
         family == fonts::SANS && mono == fonts::MONO,
         json!({ "font_family": family, "mono_font_family": mono }),
     );
+    let registered = |families: &[&str]| families.iter().all(|f| names.iter().any(|n| n == f));
+    let sans: Vec<&str> = fonts::SANS_FAMILIES.iter().map(|f| f.family).collect();
+    let mono: Vec<&str> = fonts::MONO_FAMILIES.iter().map(|f| f.family).collect();
     journey.guard(
-        "the pickers list the three base families",
-        fonts::FAMILIES
-            .iter()
-            .all(|f| names.iter().any(|n| n == f.family)),
-        json!(fonts::FAMILIES.iter().map(|f| f.label).collect::<Vec<_>>()),
+        "the Interface and Code font pickers' families are registered",
+        registered(&sans) && registered(&mono),
+        json!({
+            "interface": fonts::SANS_FAMILIES.iter().map(|f| f.label).collect::<Vec<_>>(),
+            "code": fonts::MONO_FAMILIES.iter().map(|f| f.label).collect::<Vec<_>>(),
+        }),
     );
+
+    journey.step("each picked Interface and Code font resolves every token to its own face");
+    for (s, sans) in fonts::SANS_FAMILIES.iter().enumerate() {
+        for (m, mono) in fonts::MONO_FAMILIES.iter().enumerate() {
+            fonts::pick(s, m);
+            let resolved: Vec<Value> = Type::ALL
+                .iter()
+                .filter_map(|&token| {
+                    let spec = token.spec();
+                    let (id, got) = resolve(&ts, spec.family, spec.weight, false);
+                    let face = manifest.iter().find(|f| {
+                        f["family"] == spec.family
+                            && f["weight"].as_f64() == Some(spec.weight.0 as f64)
+                            && f["italic"] == false
+                    });
+                    let ok = id != fallback && face.is_some_and(|f| matches(&got, f));
+                    (!ok).then(|| json!({ "token": format!("{token:?}"), "family": spec.family }))
+                })
+                .collect();
+            journey.guard(
+                &format!("{} with {}", sans.label, mono.label),
+                resolved.is_empty(),
+                json!({ "body": Type::Body.spec().family, "meta": Type::Meta.spec().family, "unresolved": resolved }),
+            );
+        }
+    }
+    fonts::pick(0, 0);
 
     journey.finish();
 }

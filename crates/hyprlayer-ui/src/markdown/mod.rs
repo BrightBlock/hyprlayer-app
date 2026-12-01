@@ -50,7 +50,7 @@ pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
         .bg(t.panel)
         .border_color(t.edge)
         .rounded(zpx(6.))
-        .font_family(fonts::MONO)
+        .font_family(fonts::mono().family)
         .text_size(Type::Meta.size());
     let style = TextViewStyle::default()
         .heading_font_size(|level, rem| {
@@ -74,7 +74,7 @@ pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
         .typed(Type::BodyLg)
         .selectable(true)
         .stream_fade(true)
-        .inline_code_style(StyleRefinement::default().font_family(fonts::MONO))
+        .inline_code_style(StyleRefinement::default().font_family(fonts::mono().family))
         .blockquote_style(
             StyleRefinement::default()
                 .border_color(t.edge)

@@ -51,20 +51,22 @@ impl Type {
         Self::Tag,
     ];
 
+    /// In the picked Interface and Code fonts (`fonts::pick`).
     pub fn spec(self) -> Spec {
+        let (sans, mono) = (fonts::sans(), fonts::mono());
         let (size, line_height, weight, family) = match self {
             Self::Display => (80.0, 1.02, FontWeight::NORMAL, fonts::SERIF_M15),
-            Self::H1 => (32.0, 1.15, FontWeight::BOLD, fonts::SANS_M20),
-            Self::H2 => (22.0, 1.2, FontWeight::BOLD, fonts::SANS_M10),
-            Self::H3 => (19.0, 1.25, FontWeight::BOLD, fonts::SANS_M10),
-            Self::Title => (15.0, 1.3, FontWeight::BOLD, fonts::SANS_M10),
-            Self::BodyLg => (14.5, 1.65, FontWeight::NORMAL, fonts::SANS),
-            Self::Body => (13.0, 1.4, FontWeight::NORMAL, fonts::SANS),
-            Self::Ui => (12.5, 1.35, FontWeight::NORMAL, fonts::SANS),
-            Self::UiSm => (11.5, 1.35, FontWeight::NORMAL, fonts::SANS),
-            Self::Meta => (11.0, 1.4, FontWeight::NORMAL, fonts::MONO),
-            Self::Label => (10.0, 1.2, FontWeight::SEMIBOLD, fonts::MONO_P70),
-            Self::Tag => (9.5, 1.0, FontWeight::SEMIBOLD, fonts::MONO_P20),
+            Self::H1 => (32.0, 1.15, FontWeight::BOLD, sans.m20),
+            Self::H2 => (22.0, 1.2, FontWeight::BOLD, sans.m10),
+            Self::H3 => (19.0, 1.25, FontWeight::BOLD, sans.m10),
+            Self::Title => (15.0, 1.3, FontWeight::BOLD, sans.m10),
+            Self::BodyLg => (14.5, 1.65, FontWeight::NORMAL, sans.family),
+            Self::Body => (13.0, 1.4, FontWeight::NORMAL, sans.family),
+            Self::Ui => (12.5, 1.35, FontWeight::NORMAL, sans.family),
+            Self::UiSm => (11.5, 1.35, FontWeight::NORMAL, sans.family),
+            Self::Meta => (11.0, 1.4, FontWeight::NORMAL, mono.family),
+            Self::Label => (10.0, 1.2, FontWeight::SEMIBOLD, mono.p70),
+            Self::Tag => (9.5, 1.0, FontWeight::SEMIBOLD, mono.p20),
         };
         Spec {
             size,

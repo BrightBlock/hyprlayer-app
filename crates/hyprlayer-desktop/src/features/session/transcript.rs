@@ -302,7 +302,7 @@ impl Transcript {
                     .child(icon(Key::Retry, Size::Xs).text_color(t.ink_dim))
                     .child(
                         div()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .text_color(t.ink)
                             .child(label.clone()),
                     )
@@ -483,7 +483,7 @@ impl Transcript {
                 .items_center()
                 .child(
                     div()
-                        .font_family(fonts::MONO)
+                        .font_family(fonts::mono().family)
                         .typed(Type::Meta)
                         .text_color(t.ink_2)
                         .child(format!("{}:{}", item.path, item.line)),
@@ -635,7 +635,7 @@ impl Transcript {
                     .min_w_0()
                     .items_center()
                     .gap(zpx(8.))
-                    .font_family(fonts::MONO)
+                    .font_family(fonts::mono().family)
                     .child(
                         div()
                             .flex_shrink_0()
@@ -672,7 +672,7 @@ impl Transcript {
                         .flex()
                         .gap(zpx(8.))
                         .pl(zpx(16.))
-                        .font_family(fonts::MONO)
+                        .font_family(fonts::mono().family)
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
                         .child(div().text_color(t.ink_4).child("⎿"))
@@ -900,7 +900,7 @@ impl Transcript {
                     .child(icon(Key::Permissions, Size::Xs))
                     .child(
                         div()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .text_color(t.ink)
                             .child(p.label.clone()),
                     )
@@ -909,7 +909,7 @@ impl Transcript {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(fonts::MONO)
+                                .font_family(fonts::mono().family)
                                 .child(p.summary.clone()),
                         )
                     })
@@ -1328,7 +1328,7 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
                     .child(
                         div()
                             .truncate()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .typed(Type::Meta)
                             .text_color(t.ink_dim)
                             .child(format!("{} → {}", card.branch, card.base)),
