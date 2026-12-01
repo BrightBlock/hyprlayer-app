@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod board;
+pub mod dashboard;
 pub mod goals;
 pub mod hosts;
 pub mod lead;

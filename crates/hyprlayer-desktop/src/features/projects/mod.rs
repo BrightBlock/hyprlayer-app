@@ -1,4 +1,4 @@
-//! The sidebar (`Root.tsx`'s rail and project panel), the home page, and Open Project.
+//! The sidebar (`Root.tsx`'s rail and project panel) and Open Project.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -676,40 +676,5 @@ impl Navigation {
             window,
             cx,
         );
-    }
-
-    /// The Dashboard is G11's; until then home lists the projects.
-    pub fn render_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
-        let projects = self.projects.read(cx).last().cloned().unwrap_or_default();
-        let cards = projects.into_iter().map(|p| {
-            let key = format!("home:{}", p.path);
-            let path = p.path.clone();
-            tracked(
-                key.clone(),
-                div()
-                    .id(SharedString::from(key))
-                    .relative()
-                    .w(zpx(220.0))
-                    .p(zpx(12.0))
-                    .rounded(zpx(5.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.panel_2))
-                    .on_click(cx.listener(move |this, _, _, cx| this.go(Route::project(&path), cx)))
-                    .child(div().typed(Type::Title).child(p.mapped_name.clone())),
-            )
-        });
-        div()
-            .size_full()
-            .p(zpx(24.0))
-            .flex()
-            .flex_col()
-            .gap(zpx(16.0))
-            .child(div().typed(Type::H2).text_color(t.ink).child("Projects"))
-            .child(div().flex().flex_wrap().gap(zpx(12.0)).children(cards))
-            .into_any_element()
     }
 }
