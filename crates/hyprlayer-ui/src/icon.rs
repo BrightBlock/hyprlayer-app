@@ -118,6 +118,8 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+// Tauri fills its stop square (`FILLED` in Icon.tsx).
+const SQUARE_FILLED: &[u8] = include_bytes!("../assets/icons/square-filled.svg");
 const LAMBDA: &[u8] = include_bytes!("../assets/icons/lambda.svg");
 const BOX: &[u8] = include_bytes!("../assets/icons/box.svg");
 const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg");
@@ -190,7 +192,7 @@ impl Key {
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
             Self::Star => IconName::Star,
-            Self::Stop => IconName::Square,
+            Self::Stop => return Icon::default().data(SQUARE_FILLED),
             Self::Tasks => return Icon::default().data(LIST_CHECKS),
             Self::Validate => return Icon::default().data(CIRCLE_CHECK),
             Self::Warning => IconName::TriangleAlert,
