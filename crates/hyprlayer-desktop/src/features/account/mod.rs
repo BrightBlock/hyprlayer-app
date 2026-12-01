@@ -613,8 +613,7 @@ impl AccountButton {
                 .child(letters.clone()),
             None => div()
                 .flex()
-                .text_color(t.ink_dim)
-                .child(hyprlayer_mark(zpx(20.0))),
+                .child(hyprlayer_mark(zpx(20.0), t.ink_dim, false)),
         };
         tracked(
             ID,
