@@ -478,7 +478,7 @@ impl TabKind for Probe {
         cx.new(|_| Blank).into()
     }
 
-    fn close(&self, place: &TabPlace, _: &AnyView, archived: bool, _: &mut App) {
+    fn close(&self, place: &TabPlace, _: Option<&AnyView>, archived: bool, _: &mut App) {
         self.closed
             .borrow_mut()
             .push((place.spec.title.clone(), archived));

@@ -115,6 +115,16 @@ pub struct Toast {
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
+
+/// A pane's tab scroller: the tab it last brought into view, and the overflow its chevrons were
+/// drawn from. Both are measured at paint, so a render that finds them changed asks for one more.
+#[derive(Default)]
+pub(crate) struct TabScroll {
+    pub(crate) handle: gpui::ScrollHandle,
+    pub(crate) shown: Option<u32>,
+    /// Whether anything lies left and right of the viewport.
+    pub(crate) edges: (bool, bool),
+}
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
 /// What a tab kind's view reaches the server and the shell through: `TabKind::open` runs while
@@ -176,8 +186,10 @@ pub struct Navigation {
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     pub sessions_open: bool,
-    /// Each pane's tab scroller and the tab it last scrolled to.
-    pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
+    /// Each pane's tab scroller.
+    pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
+    /// The dot each open agent tab last painted, so only a change re-renders the shell.
+    tab_dots: HashMap<(String, u32), (SessionState, bool)>,
     pub toast: Option<Toast>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -330,6 +342,7 @@ impl Navigation {
             status_open: false,
             sessions_open: false,
             tab_scroll: HashMap::new(),
+            tab_dots: HashMap::new(),
             toast: None,
             lost_at: None,
             pending_stage: None,
@@ -610,9 +623,10 @@ impl Navigation {
             .tabs
             .get(workstream)
             .is_some_and(|t| t.archived.iter().any(|a| a.id == tab.id));
-        let Some(view) = self.views.remove(&(workstream.to_string(), tab.id)) else {
-            return;
-        };
+        // A tab the shell restored but never showed has no view, and its session still runs, so
+        // its kind hears of the close either way.
+        let view = self.views.remove(&(workstream.to_string(), tab.id));
+        self.tab_dots.remove(&(workstream.to_string(), tab.id));
         let project = self
             .workstream(workstream, cx)
             .map(|w| w.item.project_path)
@@ -624,7 +638,7 @@ impl Navigation {
                 tab: tab.id,
                 spec: tab.spec,
             };
-            kind.close(&place, &view, archived, cx);
+            kind.close(&place, view.as_ref(), archived, cx);
         }
     }
 
@@ -806,6 +820,20 @@ impl Navigation {
             spec: tab.spec.clone(),
         };
         let view = kinds::open(&place, window, cx);
+        // A background tab's pill is the shell's, not the tab's, so its dot needs the shell told.
+        // Only a change does, since a streaming session notifies for every chunk.
+        if let Some(session) = SessionTab::of(&view) {
+            let at = key.clone();
+            cx.observe(&session, move |this, session, cx| {
+                let now = (session.read(cx).model())
+                    .and_then(|m| m.read(cx).entry().map(|e| (e.view.state, e.view.streaming)));
+                let Some(now) = now else { return };
+                if this.tab_dots.insert(at.clone(), now) != Some(now) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         self.views.insert(key, view.clone());
         view
     }

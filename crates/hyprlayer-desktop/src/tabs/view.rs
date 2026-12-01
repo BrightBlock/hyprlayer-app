@@ -269,19 +269,26 @@ impl Navigation {
             self.follow_focus(workstream, tab.as_ref(), body.as_ref(), window, cx);
         }
         let closable = tabs.layout.leaves().len() > 1 || tabs.in_pane(pane).len() > 1;
-        // `ScrollableTabStrip` brings the active tab into view when it changes.
-        let scroll = {
-            let (handle, shown) = self
+        // `ScrollableTabStrip` brings the active tab into view when it changes. Its overflow is
+        // last paint's, so a render that finds it changed asks for one more and settles there.
+        let (scroll, edges) = {
+            let scroller = self
                 .tab_scroll
                 .entry((workstream.to_string(), pane))
-                .or_insert_with(|| (gpui::ScrollHandle::new(), None));
-            if *shown != active {
-                *shown = active;
+                .or_default();
+            if scroller.shown != active {
+                scroller.shown = active;
                 if let Some(at) = tabs.in_pane(pane).iter().position(|t| Some(t.id) == active) {
-                    handle.scroll_to_item(at);
+                    scroller.handle.scroll_to_item(at);
                 }
             }
-            handle.clone()
+            let (at, span) = (scroller.handle.offset().x, scroller.handle.max_offset().x);
+            let edges = (f32::from(at) < -1.0, f32::from(span + at) > 1.0);
+            if scroller.edges != edges {
+                scroller.edges = edges;
+                window.on_next_frame(move |_, cx| cx.refresh_windows());
+            }
+            (scroller.handle.clone(), edges)
         };
         let first = tabs.layout.leaves().first() == Some(&pane);
         let strip: Vec<_> = tabs
@@ -293,9 +300,12 @@ impl Navigation {
                     SESSION => (self.tab_session(workstream, tab, cx)).map(|(state, streaming)| {
                         tab_dot(state_tone(state, streaming, &t), false, true)
                     }),
-                    TERMINAL => (self.tab_pty_agent(workstream, tab, cx))
-                        .map(|agent| pty_tone(&agent, &t))
-                        .map(|(color, working)| tab_dot(color, working, false)),
+                    // `PtyTabDot` falls back to idle, so an agent tab has a dot before it launches.
+                    TERMINAL if terminal::is_agent_tab(&tab.spec) => {
+                        let (color, working) = (self.tab_pty_agent(workstream, tab, cx))
+                            .map_or((t.ink_dim.opacity(0.5), false), |a| pty_tone(&a, &t));
+                        Some(tab_dot(color, working, false))
+                    }
                     _ => None,
                 };
                 let key = format!("tab:{pane}:{id}");
@@ -404,14 +414,10 @@ impl Navigation {
                 .child(icon(Key::Globe, Size::Md)),
         );
         // `ScrollableTabStrip`'s chevrons, over each overflowing edge. `max_offset` is last
-        // paint's, so a tab added now moves them on the following frame.
-        let (at, span) = (scroll.offset().x, scroll.max_offset().x);
+        // paint's, so `edges` settles them over the next frame.
         let chevrons: Vec<AnyElement> = [(true, Key::ChevronLeft), (false, Key::ChevronRight)]
             .into_iter()
-            .filter(|(back, _)| match back {
-                true => f32::from(at) < -1.0,
-                false => f32::from(span + at) > 1.0,
-            })
+            .filter(|(back, _)| if *back { edges.0 } else { edges.1 })
             .map(|(back, key)| {
                 let id = format!("tab-scroll-{}:{pane}", if back { "left" } else { "right" });
                 let handle = scroll.clone();
@@ -435,13 +441,16 @@ impl Navigation {
                         .cursor_pointer()
                         .text_color(t.ink_dim)
                         .hover(move |s| s.text_color(t.ink))
+                        // It sits over the pills, which must not take the click as a select.
+                        .occlude()
                         .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
                             let step = f32::from(handle.bounds().size.width) * 0.7;
+                            let span = f32::from(handle.max_offset().x);
                             let at = f32::from(handle.offset().x);
                             let x = at + if back { step } else { -step };
                             let y = handle.offset().y;
-                            let x = x.clamp(-f32::from(span), 0.0);
-                            handle.set_offset(gpui::point(gpui::px(x), y));
+                            handle.set_offset(gpui::point(gpui::px(x.clamp(-span, 0.0)), y));
                             cx.notify();
                         }))
                         .child(icon(key, Size::Md)),

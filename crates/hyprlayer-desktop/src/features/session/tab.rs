@@ -94,16 +94,19 @@ impl TabKind for SessionTabs {
             .into()
     }
 
-    fn close(&self, place: &TabPlace, view: &AnyView, archived: bool, cx: &mut App) {
+    fn close(&self, place: &TabPlace, view: Option<&AnyView>, archived: bool, cx: &mut App) {
         let Some(id) = place.spec.key.clone() else {
             // Tab ids are reused, so an unstarted tab's draft would reach the next one.
             let target = self.0.connection.read(cx).target().name();
             let key = drafts::key(&target, &format!("tab:{}:{}", place.workstream, place.tab));
             return self.0.drafts.update(cx, |d, _| d.set(&key, ""));
         };
-        let origin = (SessionTab::of(view).and_then(|tab| tab.read(cx).origin))
-            .or_else(|| self.0.row(&id, cx).map(|r| r.session.origin))
-            .unwrap_or_default();
+        // A tab the shell restored but never showed has no view; its row names the origin.
+        let origin = (view
+            .and_then(SessionTab::of)
+            .and_then(|tab| tab.read(cx).origin))
+        .or_else(|| self.0.row(&id, cx).map(|r| r.session.origin))
+        .unwrap_or_default();
         // Its sends stay saved, as `dropSession` leaves `keepUnsent`'s copy, for the next open.
         match Leave::of(origin, place.spec.adopted, archived) {
             Leave::Detach => {}

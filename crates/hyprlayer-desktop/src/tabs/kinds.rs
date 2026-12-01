@@ -33,7 +33,7 @@ pub trait TabKind: 'static {
 
     /// The tab left. `archived` is `tab.archive`, which keeps it to reopen: `archiveShellNow`
     /// ends the session and marks it archived. `tab.close` ends it outright.
-    fn close(&self, _place: &TabPlace, _view: &AnyView, _archived: bool, _cx: &mut App) {}
+    fn close(&self, _place: &TabPlace, _view: Option<&AnyView>, _archived: bool, _cx: &mut App) {}
 
     /// Still mid-turn, so `tab.archive` asks before it stops it (`StopAgentDialog`).
     fn working(&self, _view: &AnyView, _cx: &App) -> bool {

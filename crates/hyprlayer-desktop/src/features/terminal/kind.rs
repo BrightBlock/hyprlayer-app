@@ -74,14 +74,25 @@ fn parse(workstream: &str, key: &str) -> Option<(Kind, Option<String>)> {
     Some((kind, terminal))
 }
 
-/// The engine an agent tab runs, from its key; a shell, script or attached tab names none.
-pub fn tab_engine(spec: &TabSpec) -> Option<&str> {
+/// What a tab's key runs, without the PTY id a started one carries.
+fn what(spec: &TabSpec) -> Option<&str> {
     let key = spec.key.as_deref()?;
-    let what = key.split_once('@').map_or(key, |(what, _)| what);
-    what.strip_prefix("agent:")
+    Some(key.split_once('@').map_or(key, |(what, _)| what))
 }
 
-/// `engineOrFallback`: the engine as configured, else its builtin, else the generic glyph.
+/// The engine an agent tab runs, from its key; a shell, script or attached tab names none.
+pub fn tab_engine(spec: &TabSpec) -> Option<&str> {
+    what(spec)?.strip_prefix("agent:")
+}
+
+/// `isLivePty`: a tab that runs or watches a PTY agent, so it carries a state dot even before
+/// the agent launches. A shell or script tab does not.
+pub fn is_agent_tab(spec: &TabSpec) -> bool {
+    spec.kind == TERMINAL && what(spec).is_some_and(|w| w.starts_with("agent:") || w == "attach")
+}
+
+/// `resolveEngine`: the engine as configured, else its builtin, else a generic one; an empty
+/// glyph or accent token falls back the same way.
 pub fn engine(id: &str, settings: Option<&hyprlayer_core::settings::AppSettings>) -> Engine {
     let configured = (settings
         .map(|s| &s.multiplexer.engines)
@@ -89,14 +100,19 @@ pub fn engine(id: &str, settings: Option<&hyprlayer_core::settings::AppSettings>
         .flatten())
     .find(|e| e.id == id)
     .cloned();
-    configured
+    let mut engine = configured
         .or_else(|| Engine::builtins().into_iter().find(|e| e.id == id))
         .unwrap_or_else(|| Engine {
             id: id.to_string(),
-            glyph: "▸".into(),
-            accent_token: "--color-accent".into(),
             ..Engine::default()
-        })
+        });
+    if engine.glyph.is_empty() {
+        engine.glyph = "▸".into();
+    }
+    if engine.accent_token.is_empty() {
+        engine.accent_token = "--color-accent".into();
+    }
+    engine
 }
 
 /// An agent tab that runs `engine` in a PTY of its own.
@@ -157,8 +173,8 @@ impl TabKind for TerminalKind {
         true
     }
 
-    fn close(&self, _: &TabPlace, view: &AnyView, _: bool, cx: &mut App) {
-        if let Ok(view) = view.clone().downcast::<TerminalView>() {
+    fn close(&self, _: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
+        if let Some(Ok(view)) = view.map(|v| v.clone().downcast::<TerminalView>()) {
             view.update(cx, |view, cx| view.close(cx));
         }
     }
