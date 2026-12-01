@@ -31,6 +31,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::account::AccountButton;
 use crate::features::archive::ArchivePanel;
+use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::open_in::OpenIn;
 use crate::features::quick_settings::QuickSettings;
@@ -155,6 +156,7 @@ pub struct Navigation {
     pub settings_view: Option<Entity<SettingsPage>>,
     /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
     pub settings_store: Entity<Settings>,
+    pub dashboard: Entity<Dashboard>,
     pub quick_settings: Entity<QuickSettings>,
     pub account: Entity<AccountButton>,
     pub open_in: Entity<OpenIn>,
@@ -169,6 +171,8 @@ pub struct Navigation {
     pub sessions_open: bool,
     /// Each pane's tab scroller and the tab it last scrolled to.
     pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
+    /// The status bar's session controls.
+    pub controls: crate::features::statusbar::ControlsState,
     pub toast: Option<toast::Shown>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -265,6 +269,7 @@ impl Navigation {
             &io,
             cx,
         );
+        let dashboard = dashboard::new(&connection, &io, &settings_store, cx);
         let subscriptions = vec![
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -333,6 +338,7 @@ impl Navigation {
             omarchy: None,
             settings_view: None,
             settings_store,
+            dashboard,
             quick_settings,
             account,
             open_in,
@@ -342,6 +348,7 @@ impl Navigation {
             status_open: false,
             sessions_open: false,
             tab_scroll: HashMap::new(),
+            controls: Default::default(),
             toast: None,
             lost_at: None,
             pending_stage: None,
@@ -658,6 +665,13 @@ impl Navigation {
         Some(tab)
     }
 
+    /// Open tabs' views in (workstream, tab id) order.
+    pub fn tab_views(&self) -> Vec<&AnyView> {
+        let mut views: Vec<_> = self.views.iter().collect();
+        views.sort_by(|a, b| a.0.cmp(b.0));
+        views.into_iter().map(|(_, view)| view).collect()
+    }
+
     /// The shown workstream's focused tab's view, once it has rendered.
     pub fn active_view(&self) -> Option<AnyView> {
         let (workstream, tabs) = self.current_tabs()?;
@@ -787,6 +801,16 @@ impl Navigation {
             let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
         })
         .detach();
+    }
+
+    /// What a feature's own entity reads and calls the server through.
+    pub fn services(&self) -> crate::services::Services {
+        crate::services::Services {
+            connection: self.connection.clone(),
+            io: self.io.clone(),
+            workstreams: self.workstreams.clone(),
+            sessions: self.sessions.clone(),
+        }
     }
 
     pub fn fail(&mut self, error: &UiError, cx: &mut Context<Self>) {
@@ -1023,6 +1047,7 @@ impl Navigation {
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
+            "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump(cx)),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "quickSettings": self.quick_settings.read(cx).dump(cx),
             "account": self.account.read(cx).dump(cx),
@@ -1031,6 +1056,7 @@ impl Navigation {
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "status": self.status_dump(cx),
+            "controls": self.controls_dump(cx),
             "toast": self.toast.as_ref().map(toast::Shown::dump),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
@@ -1042,7 +1068,7 @@ impl Navigation {
 impl Navigation {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match self.route.clone() {
-            Route::Home => self.render_home(cx),
+            Route::Home => self.dashboard.clone().into_any_element(),
             Route::Library => placeholder("Library", cx),
             Route::Settings => self.settings_page(cx).into_any_element(),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
