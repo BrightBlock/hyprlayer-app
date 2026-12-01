@@ -40,6 +40,7 @@ use serde_json::{json, Value};
 
 use super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
 use super::drafts::{self, Drafts};
+use super::history::{self, Nav, Recall, Shown};
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
 use super::store;
@@ -317,6 +318,10 @@ pub struct Composer {
     error: Option<String>,
     /// The remote rev a dismissed "new turns" strip covered.
     dismissed: Option<u64>,
+    /// The prompt walk, the text it put in, and the stack bar under the pointer.
+    walk: Nav,
+    recalled: Option<String>,
+    hovered: Option<usize>,
     _subscriptions: Vec<Subscription>,
     _session: Vec<Subscription>,
 }
@@ -373,6 +378,9 @@ impl Composer {
             question: None,
             error: None,
             dismissed: None,
+            walk: Nav::default(),
+            recalled: None,
+            hovered: None,
             _subscriptions: subscriptions,
             _session: Vec::new(),
         };
@@ -406,6 +414,7 @@ impl Composer {
             }),
         ];
         self.session = Some(model);
+        self.end_walk();
         self.follow_model(cx);
     }
 
@@ -417,7 +426,78 @@ impl Composer {
         self._session.clear();
         self.question = None;
         self.dismissed = None;
+        self.end_walk();
         cx.notify();
+    }
+
+    fn end_walk(&mut self) {
+        self.walk = Nav::default();
+        self.recalled = None;
+    }
+
+    fn prompts(&self, cx: &App) -> Vec<String> {
+        self.entry(cx)
+            .map(|e| history::user_prompts(&e.view.items))
+            .unwrap_or_default()
+    }
+
+    /// What the history stack shows; `None` with no prompts, an ended session or a question.
+    pub fn history(&self, cx: &App) -> Option<Shown> {
+        let entry = self.entry(cx)?;
+        let gone = entry.sync.as_ref().is_some_and(|s| s.gone);
+        if gone || is_terminal(entry.view.state) || self.question.is_some() {
+            return None;
+        }
+        let prompts = history::user_prompts(&entry.view.items);
+        (!prompts.is_empty()).then_some(Shown {
+            prompts,
+            active: self.walk.index,
+            hovered: self.hovered,
+        })
+    }
+
+    /// `applyRecall`: the text in, focus back, the caret at its end.
+    fn recall(&mut self, recall: Option<Recall>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Recall { nav, draft }) = recall else {
+            return;
+        };
+        self.walk = nav;
+        self.recalled = Some(draft.clone());
+        self.set_text(&draft, draft.len(), window, cx);
+        self.focus(window, cx);
+    }
+
+    /// `session.historyPrev`: only from a focused composer, with no question open.
+    pub fn history_prev(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = (self.input.read(cx).focus_handle(cx)).contains_focused(window, cx);
+        if !focused || self.question.is_some() {
+            return;
+        }
+        let recall = history::prev(&self.prompts(cx), &self.walk, &self.text(cx));
+        self.recall(recall, window, cx);
+    }
+
+    /// `session.historyNext`: only while walking.
+    pub fn history_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let recall = history::next(&self.prompts(cx), &self.walk);
+        self.recall(recall, window, cx);
+    }
+
+    /// A stack bar's click.
+    pub fn recall_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let recall = history::at(&self.prompts(cx), &self.walk, &self.text(cx), index);
+        self.recall(recall, window, cx);
+    }
+
+    pub fn hover_prompt(&mut self, index: usize, over: bool, cx: &mut Context<Self>) {
+        let hovered = match over {
+            true => Some(index),
+            false => self.hovered.filter(|&i| i != index),
+        };
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            cx.notify();
+        }
     }
 
     fn entry<'a>(&self, cx: &'a App) -> Option<&'a SessionEntry> {
@@ -512,6 +592,10 @@ impl Composer {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
+        // Any other text ends the walk; a recall's own change events carry the recalled text.
+        if self.walk.index.is_some() && self.recalled.as_deref() != Some(text.as_str()) {
+            self.end_walk();
+        }
         let key = self.draft_key.clone();
         self.drafts.update(cx, |d, _| d.set(&key, &text));
         self.update_session(cx, |m, cx| m.note_composer_input(&text, cx));
@@ -1075,6 +1159,7 @@ impl Composer {
             "notice": notice.as_ref().map(Notice::kind),
             "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
             "error": self.error,
+            "history": { "prompts": self.prompts(cx).len(), "active": self.walk.index },
         })
     }
 

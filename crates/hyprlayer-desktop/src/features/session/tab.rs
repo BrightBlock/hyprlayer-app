@@ -33,7 +33,7 @@ use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
 use crate::features::workstreams::footer;
 use crate::io::Io;
-use crate::keymap::{SessionClear, SessionStop, When};
+use crate::keymap::{SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionStop, When};
 use crate::navigation::Navigation;
 use crate::notify;
 use crate::query::Query;
@@ -516,6 +516,29 @@ impl SessionTab {
         }
     }
 
+    /// `session.historyPrev`, only from the composer.
+    fn history_prev(
+        &mut self,
+        _: &SessionHistoryPrev,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| c.history_prev(window, cx));
+        }
+    }
+
+    fn history_next(
+        &mut self,
+        _: &SessionHistoryNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| c.history_next(window, cx));
+        }
+    }
+
     pub fn dump(&self, cx: &App) -> Value {
         match (&self.view, &self.model) {
             (Some(view), _) => view.read(cx).dump(cx),
@@ -552,6 +575,8 @@ impl Render for SessionTab {
             .when(self.view.is_some(), |el| {
                 el.on_action(cx.listener(Self::on_clear))
             })
+            .on_action(cx.listener(Self::history_prev))
+            .on_action(cx.listener(Self::history_next))
             .child(body)
     }
 }

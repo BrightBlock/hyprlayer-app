@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 use super::composer::{Composer, ComposerEvent};
 use super::drafts::Drafts;
+use super::history;
 use super::model::SessionModel;
 use super::ready::Ready;
 use super::rows::Plan;
@@ -229,7 +230,17 @@ impl Render for SessionView {
             .flex()
             .flex_col()
             .child(header)
-            .child(self.transcript.clone())
+            // The history stack's corner: Tauri's chat top, which here sits below the header.
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.transcript.clone())
+                    .children(history::stack(&self.composer, cx)),
+            )
             .child(self.composer.clone());
         let pane = self.preview.as_ref().map(|p| {
             let body = match &p.shown {
