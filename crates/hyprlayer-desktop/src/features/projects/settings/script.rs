@@ -58,7 +58,8 @@ fn color(c: Hsla) -> HighlightStyle {
 /// command each take a tone.
 fn decorations(text: &str, t: &Tokens) -> Vec<TextDecoration> {
     let comment = HighlightStyle {
-        color: Some(t.ink_dim.opacity(0.6)),
+        // A decoration's alpha blends over the text's own ink, so pre-blend `text-ink-dim/60` on the field.
+        color: Some(t.surface.blend(t.ink_dim.opacity(0.6))),
         font_style: Some(FontStyle::Italic),
         ..Default::default()
     };
