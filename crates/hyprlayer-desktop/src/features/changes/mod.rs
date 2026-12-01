@@ -584,7 +584,10 @@ fn spanned(before: &str, part: &str, after: &str) -> (String, Range<usize>) {
 
 fn mono(before: &str, part: &str, after: &str) -> StyledText {
     let (text, at) = spanned(before, part, after);
-    StyledText::new(text).with_font_family_overrides([(at, fonts::MONO.into())])
+    // An override reaches only a run inside its range, so the span gets runs of its own.
+    StyledText::new(text)
+        .with_highlights([(at.clone(), HighlightStyle::default())])
+        .with_font_family_overrides([(at, fonts::MONO.into())])
 }
 
 /// `GitPanel`'s Commit and Ship buttons.
