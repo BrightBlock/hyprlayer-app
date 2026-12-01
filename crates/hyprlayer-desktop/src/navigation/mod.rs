@@ -35,6 +35,7 @@ use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
+use crate::features::projects::settings::ProjectSettings;
 use crate::features::quick_settings::QuickSettings;
 use crate::features::search::SearchPalette;
 use crate::features::session::tasks;
@@ -157,6 +158,7 @@ pub struct Navigation {
     pub settings_view: Option<Entity<SettingsPage>>,
     /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
     pub settings_store: Entity<Settings>,
+    pub project_settings_dialog: Option<WeakEntity<ProjectSettings>>,
     pub dashboard: Entity<Dashboard>,
     pub quick_settings: Entity<QuickSettings>,
     pub account: Entity<AccountButton>,
@@ -341,6 +343,7 @@ impl Navigation {
             omarchy: None,
             settings_view: None,
             settings_store,
+            project_settings_dialog: None,
             dashboard,
             quick_settings,
             account,
@@ -1054,6 +1057,7 @@ impl Navigation {
             "board": self.board_dump(cx),
             "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump(cx)),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
+            "projectSettings": self.project_settings_dialog.as_ref().and_then(WeakEntity::upgrade).map(|p| p.read(cx).dump(cx)),
             "quickSettings": self.quick_settings.read(cx).dump(cx),
             "account": self.account.read(cx).dump(cx),
             "openIn": self.open_in.read(cx).dump(cx),
