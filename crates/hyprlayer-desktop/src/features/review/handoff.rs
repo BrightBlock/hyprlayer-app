@@ -124,7 +124,7 @@ type GoalQuery = Entity<Query<String, GoalDetail>>;
 struct Gate {
     sessions: SessionsQuery,
     pr: PrQuery,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 pub struct GoalCard {
@@ -216,11 +216,12 @@ impl GoalCard {
         if self.gate.is_none() && self.met(cx).is_some() {
             let services = self.review.services.clone();
             let sessions = sessions_query(&services, &self.place.workstream, cx);
-            let pr = pr_query(&services, &self.place.workstream, cx);
+            let (pr, pr_changed) = pr_query(&services, &self.place.workstream, cx);
             self.gate = Some(Gate {
                 _subscriptions: [
                     cx.observe(&sessions, |_, _, cx| cx.notify()),
                     cx.observe(&pr, |_, _, cx| cx.notify()),
+                    pr_changed,
                 ],
                 sessions,
                 pr,

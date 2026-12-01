@@ -72,6 +72,10 @@ pub struct SessionRead {
     id: String,
     after_prompt: bool,
     digest: Option<Digest>,
+    /// The log revision and busy flag the last tail read saw, which a probe compares against.
+    read_at: Option<(u64, bool)>,
+    /// A read landed, or failed: an unknown session is not one still starting.
+    tried: bool,
     tab: Option<Tab>,
     fetch: Fetch,
     _subscriptions: Vec<Subscription>,
@@ -101,6 +105,8 @@ impl SessionRead {
             id,
             after_prompt,
             digest: None,
+            read_at: None,
+            tried: false,
             tab: None,
             fetch: Fetch::Idle,
             _subscriptions: subscriptions,
@@ -120,6 +126,10 @@ impl SessionRead {
         self.digest.as_ref()
     }
 
+    pub fn tried(&self) -> bool {
+        self.tried
+    }
+
     /// A tab's model keeps the digest current itself; only a read without one goes to the server.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.tab.is_some() {
@@ -136,8 +146,10 @@ impl SessionRead {
             |this: &mut Self, result, cx| {
                 let again = this.fetch == Fetch::InFlight { again: true };
                 this.fetch = Fetch::Idle;
+                this.tried = true;
                 match result {
                     Ok(turns) if this.tab.is_none() => {
+                        this.read_at = Some((turns.rev, turns.working));
                         let read = Read {
                             entries: turns.entries,
                             cursor: turns.next_cursor,
@@ -154,6 +166,33 @@ impl SessionRead {
                     Err(e) => log::warn!("reading session {} failed: {}", this.id, e.message),
                 }
                 if again {
+                    this.refresh(cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// A one-row read that re-reads the tail only when the log or the busy flag moved since.
+    pub fn probe(&mut self, cx: &mut Context<Self>) {
+        if self.tab.is_some() || self.fetch != Fetch::Idle {
+            return;
+        }
+        self.fetch = Fetch::InFlight { again: false };
+        let id = self.id.clone();
+        self.services.call(
+            move |c| async move { c.list_session_turns(id, LogCursor::Tail, 1).await },
+            |this: &mut Self, result, cx| {
+                let again = this.fetch == Fetch::InFlight { again: true };
+                this.fetch = Fetch::Idle;
+                let moved = match result {
+                    Ok(turns) => this.read_at != Some((turns.rev, turns.working)),
+                    Err(e) => {
+                        log::warn!("probing session {} failed: {}", this.id, e.message);
+                        false
+                    }
+                };
+                if again || moved {
                     this.refresh(cx);
                 }
             },

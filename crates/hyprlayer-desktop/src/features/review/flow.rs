@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext as _, Context, Entity, Subscription};
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::pipeline::fix_findings_prompt;
 use hyprlayer_core::pr::{PrLookup, PrLookupFailure, PrState, PrStatus};
 use hyprlayer_core::runtime::library::Document;
@@ -20,6 +21,7 @@ use super::reads::SessionRead;
 use super::report::{FoundReport, FIX_VALIDATION_PROMPT, VALIDATE_PROMPT};
 use super::steps::{linked_step, ValidateStep};
 use super::Review;
+use crate::connection::Notice;
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::plan::{doc, tracker};
@@ -318,14 +320,28 @@ pub fn sessions_query<V: 'static>(
     )
 }
 
-/// An observed PR change re-reads the workstream lists, and this with them.
-pub fn pr_query<V: 'static>(services: &Services, workstream: &str, cx: &mut Context<V>) -> PrQuery {
-    services.query(
+/// `useWorkstreamPr`: re-read on any PR status change for the workstream (`invalidateWorkstreamPr`)
+/// and with the workstream lists.
+pub fn pr_query<V: 'static>(
+    services: &Services,
+    workstream: &str,
+    cx: &mut Context<V>,
+) -> (PrQuery, Subscription) {
+    let pr = services.query(
         workstream.to_string(),
         &[Topic::Workstreams],
         fetch(|c: Arc<RpcClient>, ws: String| async move { c.workstream_pr_status(ws).await }),
         cx,
-    )
+    );
+    let (watched, ws) = (pr.clone(), workstream.to_string());
+    let changed = cx.subscribe(&services.connection, move |_, _, notice: &Notice, cx| {
+        let ours = matches!(notice, Notice::Runtime(event)
+            if matches!(&**event, RuntimeEvent::PrStatusChanged { workstream_id, .. } if *workstream_id == ws));
+        if ours {
+            watched.update(cx, |q, cx| q.invalidate(cx));
+        }
+    });
+    (pr, changed)
 }
 
 /// What a validate session launches with: the implement session's harness and model, not its
@@ -444,7 +460,7 @@ impl ValidateFlow {
         cx: &mut Context<Self>,
     ) -> Self {
         let review = cx.global::<Review>().clone();
-        let pr = pr_query(&services, &workstream, cx);
+        let (pr, pr_changed) = pr_query(&services, &workstream, cx);
         let implement_read = {
             let (services, id) = (services.clone(), implement.clone());
             cx.new(|cx| SessionRead::new(services, id, true, cx))
@@ -454,6 +470,7 @@ impl ValidateFlow {
             cx.observe(&review.keys, |this, _, cx| this.follow(cx)),
             cx.observe(&sessions, |this, _, cx| this.follow(cx)),
             cx.observe(&pr, |_, _, cx| cx.notify()),
+            pr_changed,
             cx.observe(&implement_read, |this, _, cx| this.follow(cx)),
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
             // A surface closed mid-start must not hold the next one off.
@@ -531,14 +548,21 @@ impl ValidateFlow {
     }
 
     /// Busy, not just working: a turn held on a permission prompt hasn't ended. The row stands in
-    /// until the read lands.
-    fn session_busy(&self, read: Option<&Entity<SessionRead>>, id: &str, cx: &App) -> bool {
+    /// until the read lands, and `unseen` while neither has.
+    fn session_busy(
+        &self,
+        read: Option<&Entity<SessionRead>>,
+        id: &str,
+        unseen: bool,
+        cx: &App,
+    ) -> bool {
         read.and_then(|r| r.read(cx).digest().map(|d| d.working))
-            .unwrap_or_else(|| self.row(id, cx).is_some_and(|s| s.working))
+            .or_else(|| self.row(id, cx).map(|s| s.working))
+            .unwrap_or(unseen)
     }
 
     pub fn implement_busy(&self, cx: &App) -> bool {
-        self.session_busy(Some(&self.implement_read), &self.implement, cx)
+        self.session_busy(Some(&self.implement_read), &self.implement, false, cx)
     }
 
     pub fn step(&self, cx: &App) -> Option<ValidateStep> {
@@ -573,8 +597,11 @@ impl ValidateFlow {
             return false;
         };
         match &step {
+            // A validation just started that nothing has read yet is starting, not done.
             ValidateStep::Agent { session_id, .. } => {
-                self.session_busy(self.validate_read(&step, cx), session_id, cx)
+                let read = self.validate_read(&step, cx);
+                let unseen = read.is_none_or(|r| !r.read(cx).tried());
+                self.session_busy(read, session_id, unseen, cx)
             }
             _ => false,
         }
@@ -843,9 +870,9 @@ impl ValidateFlow {
             self.polling = false;
             return false;
         }
-        self.implement_read.update(cx, |r, cx| r.refresh(cx));
+        self.implement_read.update(cx, |r, cx| r.probe(cx));
         if let Some((read, _)) = &self.validate_read {
-            read.update(cx, |r, cx| r.refresh(cx));
+            read.update(cx, |r, cx| r.probe(cx));
         }
         self.settle(cx);
         true
