@@ -88,7 +88,7 @@ describe("skeleton tail", () => {
   });
 
   it("draws no placeholder while the other device's turn runs; the activity bar names it", () => {
-    const tail = { phase: "behind" as const, turns: [{ rev: 42, kinds: ["user" as const] }], count: 3, working: "nexus" };
+    const tail = { phase: "behind" as const, turns: [{ rev: 42, kinds: ["user" as const] }], count: 3, working: "buildbox" };
     const { container } = renderSync([], { tail });
     expect(container.querySelectorAll("[data-sync-placeholder]")).toHaveLength(0);
   });

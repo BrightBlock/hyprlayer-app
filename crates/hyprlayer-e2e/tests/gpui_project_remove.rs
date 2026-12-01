@@ -318,7 +318,7 @@ fn gpui_project_remove() {
             && listed(&d, &a),
         json!({ "error": remove(&d)["error"], "remedy": remove(&d)["remedy"], "listed": listed(&d, &a) }),
     );
-    shell.click("remove-project-error-dismiss");
+    shell.click("remove-project-error:dismiss");
     let (dismissed, d) = shell.wait(SETTLE, |d| remove(d)["error"].is_null());
     shell.click("remove-project-cancel");
     let (closed, _) = shell.wait(SETTLE, |d| remove(d).is_null());

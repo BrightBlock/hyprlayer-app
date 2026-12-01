@@ -241,6 +241,380 @@
               "0": 445
             }
           }
+        },
+        {
+          "guard": "HyprlayerGeist-Regular.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist",
+            "weight": 400.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 713,
+              "m": 877,
+              "o": 573,
+              "0": 663
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeist-Medium.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist",
+            "weight": 500.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 716,
+              "m": 885,
+              "o": 588,
+              "0": 673
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeist-SemiBold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist",
+            "weight": 600.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 719,
+              "m": 892,
+              "o": 603,
+              "0": 683
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeist-Bold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist",
+            "weight": 700.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 721,
+              "m": 900,
+              "o": 618,
+              "0": 693
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeistM20-Bold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist -20",
+            "weight": 700.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 701,
+              "m": 880,
+              "o": 598,
+              "0": 673
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeistM10-Bold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist -10",
+            "weight": 700.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 711,
+              "m": 890,
+              "o": 608,
+              "0": 683
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerIBMPlexSans-Regular.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer IBM Plex Sans",
+            "weight": 400.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 707,
+              "m": 873,
+              "o": 560,
+              "0": 600
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerIBMPlexSans-Medium.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer IBM Plex Sans",
+            "weight": 500.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 714,
+              "m": 882,
+              "o": 562,
+              "0": 600
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerIBMPlexSans-SemiBold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer IBM Plex Sans",
+            "weight": 600.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 719,
+              "m": 888,
+              "o": 563,
+              "0": 600
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerIBMPlexSans-Bold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer IBM Plex Sans",
+            "weight": 700.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 724,
+              "m": 894,
+              "o": 564,
+              "0": 600
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerIBMPlexSansM20-Bold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer IBM Plex Sans -20",
+            "weight": 700.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 704,
+              "m": 874,
+              "o": 544,
+              "0": 580
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerIBMPlexSansM10-Bold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer IBM Plex Sans -10",
+            "weight": 700.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 714,
+              "m": 884,
+              "o": 554,
+              "0": 590
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeistMono-Regular.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist Mono",
+            "weight": 400.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 600,
+              "m": 600,
+              "o": 600,
+              "0": 600
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeistMono-Medium.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist Mono",
+            "weight": 500.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 600,
+              "m": 600,
+              "o": 600,
+              "0": 600
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeistMono-SemiBold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist Mono",
+            "weight": 600.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 600,
+              "m": 600,
+              "o": 600,
+              "0": 600
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeistMonoP70-SemiBold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist Mono +70",
+            "weight": 600.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 670,
+              "m": 670,
+              "o": 670,
+              "0": 670
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerGeistMonoP20-SemiBold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Geist Mono +20",
+            "weight": 600.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 620,
+              "m": 620,
+              "o": 620,
+              "0": 620
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerFiraCode-Regular.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Fira Code",
+            "weight": 400.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 1200,
+              "m": 1200,
+              "o": 1200,
+              "0": 1200
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerFiraCode-Medium.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Fira Code",
+            "weight": 500.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 1200,
+              "m": 1200,
+              "o": 1200,
+              "0": 1200
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerFiraCode-SemiBold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Fira Code",
+            "weight": 600.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 1200,
+              "m": 1200,
+              "o": 1200,
+              "0": 1200
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerFiraCodeP70-SemiBold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Fira Code +70",
+            "weight": 600.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 1340,
+              "m": 1340,
+              "o": 1340,
+              "0": 1340
+            }
+          }
+        },
+        {
+          "guard": "HyprlayerFiraCodeP20-SemiBold.ttf resolves",
+          "ok": true,
+          "evidence": {
+            "family": "Hyprlayer Fira Code +20",
+            "weight": 600.0,
+            "italic": false,
+            "listed": true,
+            "fallback": false,
+            "advance": {
+              "H": 1240,
+              "m": 1240,
+              "o": 1240,
+              "0": 1240
+            }
+          }
         }
       ]
     },
@@ -417,13 +791,106 @@
           }
         },
         {
-          "guard": "the pickers list the three base families",
+          "guard": "the Interface and Code font pickers' families are registered",
           "ok": true,
-          "evidence": [
-            "Inter",
-            "JetBrains Mono",
-            "Instrument Serif"
-          ]
+          "evidence": {
+            "interface": [
+              "Inter",
+              "Geist",
+              "IBM Plex Sans"
+            ],
+            "code": [
+              "JetBrains Mono",
+              "Geist Mono",
+              "Fira Code"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "each picked Interface and Code font resolves every token to its own face",
+      "guards": [
+        {
+          "guard": "Inter with JetBrains Mono",
+          "ok": true,
+          "evidence": {
+            "body": "Hyprlayer Inter",
+            "meta": "Hyprlayer JetBrains Mono",
+            "unresolved": []
+          }
+        },
+        {
+          "guard": "Inter with Geist Mono",
+          "ok": true,
+          "evidence": {
+            "body": "Hyprlayer Inter",
+            "meta": "Hyprlayer Geist Mono",
+            "unresolved": []
+          }
+        },
+        {
+          "guard": "Inter with Fira Code",
+          "ok": true,
+          "evidence": {
+            "body": "Hyprlayer Inter",
+            "meta": "Hyprlayer Fira Code",
+            "unresolved": []
+          }
+        },
+        {
+          "guard": "Geist with JetBrains Mono",
+          "ok": true,
+          "evidence": {
+            "body": "Hyprlayer Geist",
+            "meta": "Hyprlayer JetBrains Mono",
+            "unresolved": []
+          }
+        },
+        {
+          "guard": "Geist with Geist Mono",
+          "ok": true,
+          "evidence": {
+            "body": "Hyprlayer Geist",
+            "meta": "Hyprlayer Geist Mono",
+            "unresolved": []
+          }
+        },
+        {
+          "guard": "Geist with Fira Code",
+          "ok": true,
+          "evidence": {
+            "body": "Hyprlayer Geist",
+            "meta": "Hyprlayer Fira Code",
+            "unresolved": []
+          }
+        },
+        {
+          "guard": "IBM Plex Sans with JetBrains Mono",
+          "ok": true,
+          "evidence": {
+            "body": "Hyprlayer IBM Plex Sans",
+            "meta": "Hyprlayer JetBrains Mono",
+            "unresolved": []
+          }
+        },
+        {
+          "guard": "IBM Plex Sans with Geist Mono",
+          "ok": true,
+          "evidence": {
+            "body": "Hyprlayer IBM Plex Sans",
+            "meta": "Hyprlayer Geist Mono",
+            "unresolved": []
+          }
+        },
+        {
+          "guard": "IBM Plex Sans with Fira Code",
+          "ok": true,
+          "evidence": {
+            "body": "Hyprlayer IBM Plex Sans",
+            "meta": "Hyprlayer Fira Code",
+            "unresolved": []
+          }
         }
       ]
     }

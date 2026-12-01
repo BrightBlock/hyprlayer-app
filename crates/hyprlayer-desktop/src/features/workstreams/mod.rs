@@ -23,7 +23,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::plan;
 use crate::features::projects::git_chip_typed;
-use crate::navigation::{Navigation, Route, Toast};
+use crate::navigation::{Navigation, Route, Toast, Tone};
 
 pub mod create;
 pub mod rename;
@@ -72,7 +72,7 @@ pub(crate) fn footer(
 }
 
 impl Navigation {
-    /// The globe's web preview, which opens in the system browser (Decision 4).
+    /// The globe's web preview, which opens in the Browser card's browser (Decision 4).
     pub fn web_preview_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:3000"));
         let first = Rc::new(Cell::new(true));
@@ -88,10 +88,11 @@ impl Navigation {
                         return;
                     }
                     window.close_dialog(cx);
-                    match url.contains("://") {
-                        true => cx.open_url(&url),
-                        false => cx.open_url(&format!("http://{url}")),
-                    }
+                    let url = match url.contains("://") {
+                        true => url,
+                        false => format!("http://{url}"),
+                    };
+                    crate::effects::open_link(url, cx);
                 }
             };
             sized(dialog, Size::Md, window)
@@ -134,28 +135,23 @@ impl Navigation {
     pub fn reprovision_workstream(
         &mut self,
         id: &str,
+        title: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = id.to_string();
+        let (target, title) = (id.to_string(), title.to_string());
         self.rpc(
             move |c| async move { c.reprovision_workstream(target).await },
             |this, result, _, cx| {
                 this.workstreams.update(cx, |q, cx| q.invalidate(cx));
-                this.toast = Some(match result {
-                    Ok(_) => Toast {
-                        message: "Thoughts links repaired".into(),
-                        bad: false,
-                    },
+                let toast = match result {
+                    Ok(_) => Toast::new("Thoughts links repaired", Tone::Ok).body(title),
                     Err(e) => {
                         log::warn!("{}: {}", e.code, e.message);
-                        Toast {
-                            message: "Couldn't repair thoughts links".into(),
-                            bad: true,
-                        }
+                        Toast::new("Couldn't repair thoughts links", Tone::Bad).body(e.message)
                     }
-                });
-                cx.notify();
+                };
+                this.show_toast(toast, cx);
             },
             window,
             cx,
@@ -487,21 +483,24 @@ impl Navigation {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.render_panes(id, window, cx)),
+                    .child(self.render_panes(id, window, cx))
+                    .children(crate::features::changes::aside(self, id, window, cx)),
             )
             .into_any_element()
     }
 }
 
 /// The workstream menu's Repair thoughts links, shown while its links are broken.
-pub(crate) fn repair_item(nav: Entity<Navigation>, id: String) -> PopupMenuItem {
+pub(crate) fn repair_item(nav: Entity<Navigation>, id: String, title: String) -> PopupMenuItem {
     hinted_item(
         "menu:repair-thoughts",
         "Repair thoughts links",
         "Symlinks into the thoughts repo are missing or stale.",
     )
     .on_click(move |_, window, cx| {
-        nav.update(cx, |n, cx| n.reprovision_workstream(&id, window, cx))
+        nav.update(cx, |n, cx| {
+            n.reprovision_workstream(&id, &title, window, cx)
+        })
     })
 }
 

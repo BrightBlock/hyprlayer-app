@@ -138,7 +138,7 @@ describe("parsePlanDoc", () => {
 
   it("keeps the body of a phase-less plan, minus frontmatter and title", () => {
     const claude = "# Plan creation flow\n\n## Context\n\nWhy.\n\n### 1. Parser\n- do it\n";
-    const doc = parsePlanDoc(claude, "/Users/jt/.claude/plans/ethereal-leaping-dewdrop.md");
+    const doc = parsePlanDoc(claude, "/Users/dev/.claude/plans/ethereal-leaping-dewdrop.md");
     expect(doc.title).toBe("Plan creation flow");
     expect(doc.phases).toEqual([]);
     expect(doc.body).toBe("## Context\n\nWhy.\n\n### 1. Parser\n- do it");

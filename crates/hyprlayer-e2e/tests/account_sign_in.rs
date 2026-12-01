@@ -6,12 +6,14 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hyprlayer_core::account::loopback::Loopback;
+use hyprlayer_e2e::cloud::{
+    location, query, spawn_browse, Stub, Walk, CLIENT_ID, CODE, SUCCESS_PAGE,
+};
 use hyprlayer_e2e::{
     events_until, eventually, json, text, Journey, Request, RuntimeEvent, Sandbox, Server, Value,
 };
@@ -19,8 +21,6 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 
 const IO: Duration = Duration::from_secs(10);
@@ -29,12 +29,9 @@ const QUIET: Duration = Duration::from_millis(500);
 /// What released desktops 0.8.6–0.8.7 announce.
 const SESSION_KINDS: [&str; 3] = ["SessionRevised", "SessionReset", "SessionViewers"];
 const TOKEN_PREFIXES: [&str; 3] = ["e2e-access-", "e2e-refresh-", "e2e-id-"];
-const CLIENT_ID: &str = "e2e-client";
-const CODE: &str = "e2e-code-1";
 /// Code exchanges and accepted refreshes the scenario makes, in order: sign-in, start-up
 /// refresh, sign-in, refresh, sign-in, start-up refresh, sign-in.
 const TOKENS_ISSUED: u32 = 7;
-const SESSION: &str = r#"{"author":{"id":"octo@hyprlayer.invalid","name":"Octo Cat","email":"octo@hyprlayer.invalid","kind":"user"},"teamName":null,"capabilities":{}}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn account_sign_in() {
@@ -668,17 +665,6 @@ async fn sign_in_with(
     (finished, walk.await.expect("the browser walk"))
 }
 
-fn spawn_browse(start: &str, loopback: &str) -> tokio::task::JoinHandle<Walk> {
-    let browser = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()
-        .expect("build the browser");
-    let (start, loopback) = (start.to_string(), loopback.to_string());
-    tokio::spawn(async move { browse(&browser, &start, &loopback).await })
-}
-
-/// Backdates the stored token so the next read finds it stale.
 fn age(account_file: &Path) {
     let mut account: Value =
         serde_json::from_slice(&std::fs::read(account_file).expect("read account.json"))
@@ -759,323 +745,4 @@ fn scan_logs(dir: &Path) -> (bool, bool) {
         })
         .unwrap_or_default();
     (!logs.is_empty(), logs.iter().any(|log| mentions_token(log)))
-}
-
-/// Decoded, so a percent-encoded port never reaches the evidence unscrubbed.
-fn query(url: &str) -> BTreeMap<String, String> {
-    reqwest::Url::parse(url)
-        .map(|url| url.query_pairs().into_owned().collect())
-        .unwrap_or_default()
-}
-
-/// Origin and path: the part of a hop that `$CLOUD` and `$LOOPBACK` scrub.
-fn location(url: &str) -> String {
-    reqwest::Url::parse(url)
-        .map(|url| format!("{}{}", url.origin().ascii_serialization(), url.path()))
-        .unwrap_or_default()
-}
-
-const SUCCESS_PAGE: &str = "https://hyprlayer.dev/signin/success";
-
-struct Walk {
-    hops: Vec<String>,
-    forged: u16,
-    favicon: u16,
-    status: u16,
-    page: String,
-}
-
-/// Follows one redirect at a time, as a browser does; before the real callback it tries
-/// a forged one and a stray probe on the same listener.
-async fn browse(browser: &reqwest::Client, start: &str, loopback: &str) -> Walk {
-    let mut walk = Walk {
-        hops: Vec::new(),
-        forged: 0,
-        favicon: 0,
-        status: 0,
-        page: String::new(),
-    };
-    let mut url = start.to_string();
-    for _ in 0..7 {
-        walk.hops.push(location(&url));
-        // The browser leaves for the website here; the test never goes online.
-        if location(&url) == SUCCESS_PAGE {
-            break;
-        }
-        if location(&url) == format!("{loopback}/auth/callback") {
-            let forged = format!("{loopback}/auth/callback?code=forged&state=wrong");
-            walk.forged = get(browser, &forged).await.0;
-            walk.favicon = get(browser, &format!("{loopback}/favicon.ico")).await.0;
-        }
-        let (status, next, body) = get(browser, &url).await;
-        walk.status = status;
-        walk.page = body;
-        match next {
-            Some(next) => url = next,
-            None => break,
-        }
-    }
-    walk
-}
-
-async fn get(browser: &reqwest::Client, url: &str) -> (u16, Option<String>, String) {
-    let Ok(response) = browser.get(url).send().await else {
-        return (0, None, String::new());
-    };
-    let status = response.status().as_u16();
-    let next = response
-        .headers()
-        .get(reqwest::header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    (status, next, response.text().await.unwrap_or_default())
-}
-
-#[derive(Clone)]
-struct Seen {
-    method: String,
-    path: String,
-    query: BTreeMap<String, String>,
-    form: BTreeMap<String, String>,
-    authorization: Option<String>,
-}
-
-#[derive(Default)]
-struct StubState {
-    seen: Vec<Seen>,
-    challenge: Option<String>,
-    redirect_uri: Option<String>,
-    issued: u32,
-    access: Option<String>,
-    refresh: Option<String>,
-    expires_in: u64,
-    refresh_unavailable: bool,
-    refresh_invalid: bool,
-    revoke_unavailable: bool,
-}
-
-/// Cognito's hosted UI and token endpoint plus the Cloud API's `/v1/session`, on one
-/// loopback port, recording every request.
-struct Stub {
-    base: String,
-    state: Arc<Mutex<StubState>>,
-}
-
-impl Stub {
-    async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind the stub");
-        let base = format!("http://{}", listener.local_addr().expect("stub address"));
-        let state = Arc::new(Mutex::new(StubState {
-            expires_in: 3600,
-            ..StubState::default()
-        }));
-        let shared = state.clone();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(stream, shared.clone()));
-            }
-        });
-        Self { base, state }
-    }
-
-    fn state(&self) -> std::sync::MutexGuard<'_, StubState> {
-        self.state.lock().expect("stub state")
-    }
-
-    /// Where the request log stands now, for `since` and `trail`.
-    fn mark(&self) -> usize {
-        self.state().seen.len()
-    }
-
-    fn since(&self, mark: usize, method: &str, path: &str) -> Vec<Seen> {
-        self.state()
-            .seen
-            .iter()
-            .skip(mark)
-            .filter(|seen| seen.method == method && seen.path == path)
-            .cloned()
-            .collect()
-    }
-
-    /// The session and token requests after `mark`, in order.
-    fn trail(&self, mark: usize) -> Vec<String> {
-        self.state()
-            .seen
-            .iter()
-            .skip(mark)
-            .filter(|seen| matches!(seen.path.as_str(), "/v1/session" | "/oauth2/token"))
-            .map(|seen| format!("{} {}", seen.method, seen.path))
-            .collect()
-    }
-
-    fn seen(&self, method: &str, path: &str) -> Vec<Seen> {
-        self.state()
-            .seen
-            .iter()
-            .filter(|seen| seen.method == method && seen.path == path)
-            .cloned()
-            .collect()
-    }
-}
-
-async fn serve(mut stream: TcpStream, state: Arc<Mutex<StubState>>) {
-    let Some(seen) = read_request(&mut stream).await else {
-        return;
-    };
-    let response = route(&seen, &state);
-    let _ = stream.write_all(response.as_bytes()).await;
-    let _ = stream.shutdown().await;
-}
-
-async fn read_request(stream: &mut TcpStream) -> Option<Seen> {
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; 4096];
-    let head_end = loop {
-        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-            break end + 4;
-        }
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    };
-    let head = String::from_utf8_lossy(&bytes[..head_end]).into_owned();
-    let mut lines = head.lines();
-    let mut request_line = lines.next()?.split(' ');
-    let method = request_line.next()?.to_string();
-    let target = request_line.next()?.to_string();
-    let mut content_length = 0;
-    let mut authorization = None;
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        match name.trim().to_ascii_lowercase().as_str() {
-            "content-length" => content_length = value.trim().parse().unwrap_or(0),
-            "authorization" => authorization = Some(value.trim().to_string()),
-            _ => {}
-        }
-    }
-    while bytes.len() < head_end + content_length {
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    }
-    let body = String::from_utf8_lossy(&bytes[head_end..]).into_owned();
-    let url = reqwest::Url::parse(&format!("http://stub{target}")).ok()?;
-    Some(Seen {
-        method,
-        path: url.path().to_string(),
-        query: url.query_pairs().into_owned().collect(),
-        form: query(&format!("http://stub/?{body}")),
-        authorization,
-    })
-}
-
-fn route(seen: &Seen, state: &Mutex<StubState>) -> String {
-    let mut stub = state.lock().expect("stub state");
-    stub.seen.push(seen.clone());
-    let param = |key: &str| seen.query.get(key).cloned().unwrap_or_default();
-    let field = |key: &str| seen.form.get(key).cloned().unwrap_or_default();
-    match (seen.method.as_str(), seen.path.as_str()) {
-        ("GET", "/logout") if param("client_id") == CLIENT_ID => redirect(&param("logout_uri")),
-        ("GET", "/oauth2/authorize") => {
-            stub.challenge = Some(param("code_challenge"));
-            stub.redirect_uri = Some(param("redirect_uri"));
-            let back = reqwest::Url::parse_with_params(
-                &param("redirect_uri"),
-                [("code", CODE.to_string()), ("state", param("state"))],
-            )
-            .map(String::from)
-            .unwrap_or_default();
-            redirect(&back)
-        }
-        ("POST", "/oauth2/token") if field("grant_type") == "refresh_token" => {
-            if stub.refresh_unavailable {
-                return respond(503, r#"{"message":"unavailable"}"#);
-            }
-            let known = stub.refresh.as_deref() == Some(field("refresh_token").as_str());
-            if stub.refresh_invalid || field("client_id") != CLIENT_ID || !known {
-                return respond(400, r#"{"error":"invalid_grant"}"#);
-            }
-            stub.issued += 1;
-            let n = stub.issued;
-            stub.access = Some(format!("e2e-access-{n}"));
-            // Cognito answers a refresh without a refresh token.
-            let tokens = json!({
-                "id_token": format!("e2e-id-{n}"),
-                "access_token": format!("e2e-access-{n}"),
-                "expires_in": stub.expires_in,
-                "token_type": "Bearer",
-            });
-            respond(200, &tokens.to_string())
-        }
-        ("POST", "/oauth2/revoke") => {
-            if stub.revoke_unavailable {
-                respond(503, r#"{"message":"unavailable"}"#)
-            } else {
-                respond(200, "{}")
-            }
-        }
-        ("POST", "/oauth2/token") => {
-            let s256 = URL_SAFE_NO_PAD.encode(Sha256::digest(field("code_verifier").as_bytes()));
-            let valid = field("grant_type") == "authorization_code"
-                && field("client_id") == CLIENT_ID
-                && field("code") == CODE
-                && stub.redirect_uri.as_deref() == Some(field("redirect_uri").as_str())
-                && stub.challenge.as_deref() == Some(s256.as_str());
-            if !valid {
-                return respond(400, r#"{"error":"invalid_grant"}"#);
-            }
-            stub.issued += 1;
-            let n = stub.issued;
-            stub.access = Some(format!("e2e-access-{n}"));
-            stub.refresh = Some(format!("e2e-refresh-{n}"));
-            let tokens = json!({
-                "id_token": format!("e2e-id-{n}"),
-                "access_token": format!("e2e-access-{n}"),
-                "refresh_token": format!("e2e-refresh-{n}"),
-                "expires_in": stub.expires_in,
-                "token_type": "Bearer",
-            });
-            respond(200, &tokens.to_string())
-        }
-        ("GET", "/v1/session") => {
-            let current = stub
-                .access
-                .as_ref()
-                .map(|access| format!("Bearer {access}"));
-            if current.is_some() && seen.authorization == current {
-                respond(200, SESSION)
-            } else {
-                respond(401, r#"{"message":"Unauthorized"}"#)
-            }
-        }
-        _ => respond(404, "{}"),
-    }
-}
-
-fn respond(status: u16, body: &str) -> String {
-    let reason = match status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        503 => "Service Unavailable",
-        _ => "Not Found",
-    };
-    format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
-}
-
-fn redirect(location: &str) -> String {
-    format!(
-        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    )
 }

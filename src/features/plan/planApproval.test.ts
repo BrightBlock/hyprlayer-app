@@ -133,7 +133,7 @@ describe("approval from the button and from chat", () => {
   });
 });
 
-const CLAUDE_PLAN = "/Users/jt/.claude/plans/staged-sleeping-octopus.md";
+const CLAUDE_PLAN = "/Users/dev/.claude/plans/staged-sleeping-octopus.md";
 const presentation = (over: Record<string, unknown>) =>
   ({ toolUseId: "x1", tool: "ExitPlanMode", key: CLAUDE_PLAN, text: "# P", state: "pending", requestId: "r1", ...over }) as never;
 const ctx = (over: Record<string, unknown> = {}) => ({

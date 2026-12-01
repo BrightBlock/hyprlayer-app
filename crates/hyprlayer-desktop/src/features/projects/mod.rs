@@ -842,7 +842,7 @@ impl Navigation {
                     let (open, pin, rename, archive) =
                         (nav.clone(), nav.clone(), nav.clone(), nav.clone());
                     let (i1, i2, i3, i4) = (id.clone(), id.clone(), id.clone(), id.clone());
-                    let title = title.clone();
+                    let (title, repaired) = (title.clone(), title.clone());
                     let menu = sized_menu(menu, window);
                     menu.item(menu_item("menu:open", "Open").on_click(move |_, _, cx| {
                         open.update(cx, |n, cx| n.open_workstream(&i1, cx))
@@ -864,7 +864,7 @@ impl Navigation {
                         },
                     ))
                     .when(broken, |menu| {
-                        menu.item(workstreams::repair_item(nav.clone(), id.clone()))
+                        menu.item(workstreams::repair_item(nav.clone(), id.clone(), repaired))
                     })
                     .item(
                         danger_menu_item("menu:archive", "Archive workstream…").on_click(

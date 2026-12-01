@@ -185,7 +185,7 @@ impl ProjectSettings {
     }
 
     fn note(&self, id: &str, error: &UiError, dismiss: Option<ui::Click>, cx: &App) -> Div {
-        ui::error_note(id.to_string(), error, dismiss, cx)
+        ui::error_note(id, error, dismiss, cx)
     }
 
     fn render_header(&self, cx: &App) -> Div {

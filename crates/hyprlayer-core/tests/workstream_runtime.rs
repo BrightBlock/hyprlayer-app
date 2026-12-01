@@ -1322,6 +1322,7 @@ async fn purge_keeps_the_row_when_the_archive_cannot_be_deleted() {
     );
 }
 
+#[cfg(unix)]
 fn walk(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {

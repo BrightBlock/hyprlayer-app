@@ -8,11 +8,12 @@ use gpui::{
     div, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
-use gpui_component::{Disableable as _, Sizable as _};
+use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::PendingQuestion;
 use hyprlayer_core::models::QuestionAnswers;
+use hyprlayer_ui::button::{web_button, Look, Scale};
+use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -161,12 +162,12 @@ impl Render for Question {
             .mb(zpx(8.))
             .flex()
             .flex_col()
-            .gap(zpx(8.))
-            .rounded(zpx(10.))
+            .rounded(zpx(5.))
             .border_1()
-            .border_color(t.warn.opacity(0.4))
-            .bg(t.warn.opacity(0.06))
+            .border_color(t.tints.q_card_border)
+            .bg(t.tints.q_card_bg)
             .p(zpx(14.))
+            .shadow(elevation::card(cx))
             .typed(Type::Body);
         let total = self.pending.questions.len();
         let Some(q) = self.pending.questions.get(self.step).cloned() else {
@@ -182,14 +183,14 @@ impl Render for Question {
                 )
                 .child(tracked(
                     skip.clone(),
-                    Button::new(SharedString::from(skip))
-                        .relative()
-                        .label("Dismiss")
-                        .small()
-                        .disabled(self.submitted)
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.send(QuestionAnswers::default(), cx)),
-                        ),
+                    action(
+                        skip,
+                        "Dismiss",
+                        Look::Ghost,
+                        self.submitted,
+                        cx,
+                        |this, cx| this.send(QuestionAnswers::default(), cx),
+                    ),
                 ));
         };
         let chosen = self
@@ -209,7 +210,7 @@ impl Render for Question {
                 .items_center()
                 .justify_center()
                 .border_1()
-                .border_color(if on { t.accent } else { t.line_strong });
+                .border_color(if on { t.accent } else { t.tints.radio_border });
             m = if q.multi_select {
                 m.rounded(zpx(4.))
             } else {
@@ -234,7 +235,7 @@ impl Render for Question {
                     .flex()
                     .items_start()
                     .gap(zpx(10.))
-                    .rounded(zpx(6.))
+                    .rounded(zpx(3.))
                     .border_1()
                     .border_color(if selected { t.accent } else { t.edge })
                     .bg(if selected {
@@ -244,9 +245,11 @@ impl Render for Question {
                     })
                     .px(zpx(12.))
                     .py(zpx(8.))
-                    .cursor_pointer()
+                    .when(!selected, |el| el.hover(move |s| s.bg(t.edge.opacity(0.5))))
+                    .when(self.submitted, |el| el.opacity(0.5))
                     .when(!self.submitted, |el| {
-                        el.on_click(cx.listener(move |this, _, _, cx| this.toggle(&label, cx)))
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&label, cx)))
                     })
                     .child(mark(selected))
                     .child(
@@ -258,6 +261,7 @@ impl Render for Question {
                             .when(!opt.description.is_empty(), |el| {
                                 el.child(
                                     div()
+                                        .mt(zpx(2.))
                                         .typed(Type::Ui)
                                         .text_color(t.ink_dim)
                                         .child(opt.description.clone()),
@@ -275,7 +279,7 @@ impl Render for Question {
                 .flex()
                 .items_center()
                 .gap(zpx(10.))
-                .rounded(zpx(6.))
+                .rounded(zpx(3.))
                 .border_1()
                 .border_color(if other.is_some() { t.accent } else { t.edge })
                 .bg(if other.is_some() {
@@ -285,6 +289,10 @@ impl Render for Question {
                 })
                 .px(zpx(12.))
                 .py(zpx(8.))
+                .when(other.is_none(), |el| {
+                    el.hover(move |s| s.bg(t.edge.opacity(0.5)))
+                })
+                .when(self.submitted, |el| el.opacity(0.5))
                 .child(
                     div()
                         .id(SharedString::from(id("other:toggle")))
@@ -311,12 +319,17 @@ impl Render for Question {
         let (submit, skip, back) = (id("submit"), id("skip"), id("back"));
         card.child(
             div()
+                .mb(zpx(10.))
                 .flex()
                 .items_center()
                 .gap(zpx(8.))
-                .text_color(t.warn)
-                .child(icon(Key::Question, Size::Md))
-                .child(div().text_color(t.ink).child("The agent is asking"))
+                .text_color(t.tints.q_label)
+                .child(icon(Key::Question, Size::Md).text_color(t.warn))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child("The agent is asking"),
+                )
                 .when(total > 1, |el| {
                     el.child(
                         div()
@@ -330,15 +343,22 @@ impl Render for Question {
         .when(!q.header.is_empty(), |el| {
             el.child(
                 div()
+                    .mb(zpx(4.))
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
                     .child(q.header.to_uppercase()),
             )
         })
-        .child(div().text_color(t.ink).child(q.question.clone()))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(t.ink)
+                .child(q.question.clone()),
+        )
         .when(q.multi_select, |el| {
             el.child(
                 div()
+                    .mt(zpx(2.))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child("Select all that apply."),
@@ -346,6 +366,7 @@ impl Render for Question {
         })
         .child(
             div()
+                .mt(zpx(8.))
                 .flex()
                 .flex_col()
                 .gap(zpx(6.))
@@ -354,49 +375,58 @@ impl Render for Question {
         )
         .child(
             div()
-                .mt(zpx(4.))
+                .mt(zpx(12.))
                 .flex()
                 .items_center()
                 .gap(zpx(8.))
                 .when(self.step > 0, |el| {
                     el.child(tracked(
                         back.clone(),
-                        Button::new(SharedString::from(back))
-                            .relative()
-                            .label("Back")
-                            .small()
-                            .disabled(self.submitted)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.step = this.step.saturating_sub(1);
-                                cx.notify();
-                            })),
+                        action(back, "Back", Look::Ghost, self.submitted, cx, |this, cx| {
+                            this.step = this.step.saturating_sub(1);
+                            cx.notify();
+                        }),
                     ))
                 })
                 .child(tracked(
                     submit.clone(),
-                    Button::new(SharedString::from(submit))
-                        .relative()
-                        .label(match (last, total > 1) {
+                    action(
+                        submit,
+                        match (last, total > 1) {
                             (false, _) => "Next",
                             (true, true) => "Submit answers",
                             (true, false) => "Submit answer",
-                        })
-                        .primary()
-                        .small()
-                        .disabled(!answered || self.submitted)
-                        .on_click(cx.listener(|this, _, _, cx| this.advance(cx))),
+                        },
+                        Look::Primary,
+                        !answered || self.submitted,
+                        cx,
+                        |this, cx| this.advance(cx),
+                    ),
                 ))
                 .child(tracked(
                     skip.clone(),
-                    Button::new(SharedString::from(skip))
-                        .relative()
-                        .label("Skip")
-                        .small()
-                        .disabled(self.submitted)
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.send(QuestionAnswers::default(), cx)),
-                        ),
+                    action(skip, "Skip", Look::Ghost, self.submitted, cx, |this, cx| {
+                        this.send(QuestionAnswers::default(), cx)
+                    }),
                 )),
         )
+    }
+}
+
+/// `<Button disabled>`: dimmed, and it takes no click.
+fn action(
+    id: String,
+    label: &'static str,
+    look: Look,
+    disabled: bool,
+    cx: &mut Context<Question>,
+    on_click: impl Fn(&mut Question, &mut Context<Question>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let handler = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| on_click(this, cx));
+    let button = web_button(id, label, look, Scale::Md, cx);
+    if disabled {
+        button.opacity(0.5).cursor_not_allowed()
+    } else {
+        button.on_click(handler)
     }
 }

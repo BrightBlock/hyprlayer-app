@@ -506,7 +506,7 @@ impl CreateWorkstream {
             let archived = v
                 .item
                 .archived_at
-                .map(|ms| crate::features::settings::bundle::relative(ms / 1000.0))
+                .map(crate::format::relative_time)
                 .unwrap_or_else(|| "just now".into());
             div()
                 .flex()

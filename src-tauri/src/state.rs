@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn a_failed_retry_replaces_the_launch_failure() {
         let state = AppState::failed(Target::Own, AppError::server_unavailable("at launch"));
-        state.refailed(AppError::remote_cli_missing("nexus"));
+        state.refailed(AppError::remote_cli_missing("buildbox"));
         let status = state.status();
         assert_eq!(status.state, ConnectionState::Failed);
         assert_eq!(status.error.unwrap().code, "remote_cli_missing");
@@ -424,7 +424,7 @@ mod tests {
         let client = connected_client().await;
         let state = AppState::new(client.clone(), Target::Own, false);
         assert!(state.mark_lost(&client));
-        state.refailed(AppError::remote_cli_missing("nexus"));
+        state.refailed(AppError::remote_cli_missing("buildbox"));
         let status = state.status();
         assert_eq!(status.state, ConnectionState::Lost);
         assert_eq!(status.error.unwrap().code, "server_disconnected");

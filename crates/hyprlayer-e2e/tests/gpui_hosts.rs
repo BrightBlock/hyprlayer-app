@@ -56,9 +56,10 @@ fn gpui_hosts() {
 
     j.step("open the Servers page");
     let (up, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    // The chord opens quick settings, whose Servers link opens the page.
     let (_, handled) = shell.chord("nav.settings");
-    shell.wait(SETTLE, |d| painted(d, "settings-nav:servers"));
-    shell.click("settings-nav:servers");
+    shell.wait(SETTLE, |d| painted(d, "quick-settings:link:servers"));
+    shell.click("quick-settings:link:servers");
     let (shown, d) = shell.wait(SETTLE, |d| painted(d, "servers-page"));
     j.guard(
         "nav.settings and its Servers section show this machine as the connected default",
