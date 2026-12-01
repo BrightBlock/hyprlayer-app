@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::connection::Connection;
+use crate::features::hosts::ServersPage;
 use crate::io::Io;
 use crate::navigation::Navigation;
 use store::Settings;
@@ -218,8 +219,20 @@ impl SettingsPage {
             }
             Section::Advanced => Page::new(cx.new(|cx| advanced::Advanced::new(&ctx, window, cx))),
             Section::Binaries => Page::new(cx.new(|cx| binaries::Binaries::new(&ctx, window, cx))),
-            // The hosts feature's page (G11e).
-            Section::Servers => return None,
+            Section::Servers => {
+                let (hosts, workstreams) = ctx.nav.upgrade().map(|nav| {
+                    let nav = nav.read(cx);
+                    (nav.hosts.clone(), nav.workstreams.clone())
+                })?;
+                Page::new(cx.new(|cx| {
+                    ServersPage::new(
+                        hosts,
+                        move |cx| Navigation::worktree_count(&workstreams, cx),
+                        window,
+                        cx,
+                    )
+                }))
+            }
         };
         self.pages.insert(self.section, page.clone());
         Some(page)

@@ -1,5 +1,6 @@
-//! The root view: the navigation shell with sessions as its `session` tabs, the recovery screen
-//! while the first connect fails, and the state dump the drive bridge and the E2E tier read.
+//! The root view: the navigation shell with sessions as its `session` tabs, the hosts layer above
+//! it (which blocks while the first connect fails), and the state dump the drive bridge and the
+//! E2E tier read.
 
 use gpui::{
     div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
@@ -20,6 +21,7 @@ use crate::appearance::{self, Look};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::hosts::{Hosts, HostsLayer};
 use crate::features::session::drafts::Drafts;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
@@ -28,7 +30,6 @@ use crate::io::Io;
 use crate::navigation::{AppearanceChanged, Navigation};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
-use crate::recovery::Recovery;
 use crate::state::ClientState;
 use crate::tabs::kinds;
 use crate::tabs::tree::SESSION;
@@ -39,6 +40,8 @@ pub struct Desktop {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub navigation: Entity<Navigation>,
+    pub hosts: Entity<Hosts>,
+    hosts_layer: Entity<HostsLayer>,
     pub watch: Entity<Watch>,
     /// The OS appearance, which `system` follows.
     os: Mode,
@@ -125,6 +128,8 @@ impl Desktop {
             nav.omarchy = omarchy;
             nav
         });
+        let hosts = navigation.read(cx).hosts.clone();
+        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), cx));
         let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
         let tabs = SessionTabs::new(
             connection.clone(),
@@ -180,6 +185,8 @@ impl Desktop {
             workstreams,
             sessions,
             navigation,
+            hosts,
+            hosts_layer,
             os,
             watch,
             renders: 0,
@@ -308,6 +315,10 @@ impl Desktop {
             "painted": painted,
             "renders": self.renders,
             "shell": self.navigation.read(cx).dump(cx),
+            "hosts": {
+                "model": self.hosts.read(cx).dump(cx),
+                "layer": self.hosts_layer.read(cx).dump(cx),
+            },
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.navigation.read(cx).omarchy.as_ref().map(|t| &t.name),
@@ -337,22 +348,7 @@ impl Render for Desktop {
         Tracker::clear(cx);
         window.set_rem_size(self.navigation.read(cx).appearance.rem_size());
         let t = tokens(cx);
-        let (status, target, attempting) = {
-            let c = self.connection.read(cx);
-            (c.status().clone(), c.target().name(), c.attempting())
-        };
-        // Only a launch that never connected blocks; a dropped link keeps the shell.
-        let blocked = matches!(status, Status::Blocked { .. });
-        let body = match Recovery::for_status(&status, &target).filter(|_| blocked) {
-            Some(recovery) => {
-                let connection = self.connection.clone();
-                let retry = move |_: &mut Window, cx: &mut App| {
-                    connection.update(cx, |c, cx| c.connect(cx))
-                };
-                recovery.render(attempting, retry, cx).into_any_element()
-            }
-            None => self.navigation.clone().into_any_element(),
-        };
+        let body = self.navigation.clone().into_any_element();
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
         let body = if self.specimen {
             crate::drive::specimen(t)
@@ -361,6 +357,7 @@ impl Render for Desktop {
         };
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(t.surface)
@@ -387,5 +384,6 @@ impl Render for Desktop {
                     ),
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(self.hosts_layer.clone())
     }
 }
