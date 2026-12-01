@@ -36,6 +36,8 @@ pub enum Key {
     Image,
     Info,
     Lead,
+    LeadLocal,
+    LeadRemote,
     Library,
     Loading,
     Lock,
@@ -137,6 +139,8 @@ const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
 const PANEL_BOTTOM: &[u8] = include_bytes!("../assets/icons/panel-bottom.svg");
 const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
 const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
+const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
+const SMARTPHONE: &[u8] = include_bytes!("../assets/icons/smartphone.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -167,7 +171,9 @@ impl Key {
             Self::Home => return Icon::default().data(LAMBDA),
             Self::Image => return Icon::default().data(IMAGE),
             Self::Info => IconName::Info,
-            Self::Lead => IconName::CircleUser,
+            Self::Lead => return Icon::default().data(LAMBDA),
+            Self::LeadLocal => return Icon::default().data(LAPTOP),
+            Self::LeadRemote => return Icon::default().data(SMARTPHONE),
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Icon::default().data(LOCK),
