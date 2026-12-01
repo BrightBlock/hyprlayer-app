@@ -1499,16 +1499,20 @@ impl Render for AddProject {
             });
             ui::error_note("add-error", e, Some(dismiss), cx)
         });
-        div()
-            .id("add-project")
-            .track_focus(&self.focus)
-            .w_full()
-            .pt(zpx(20.0))
-            .flex()
-            .flex_col()
-            .gap(zpx(12.0))
-            .children(body)
-            .children(error)
-            .when(!busy_panel, |el| el.child(self.render_footer(&form, cx)))
+        tracked(
+            "add-project",
+            div()
+                .id("add-project")
+                .relative()
+                .track_focus(&self.focus)
+                .w_full()
+                .pt(zpx(20.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(12.0))
+                .children(body)
+                .children(error)
+                .when(!busy_panel, |el| el.child(self.render_footer(&form, cx))),
+        )
     }
 }

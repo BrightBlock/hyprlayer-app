@@ -30,6 +30,7 @@ use hyprlayer_server::rpc::CreatedProject;
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -1378,19 +1379,26 @@ impl Navigation {
                 .pt(zpx(12.0))
                 .title(
                     div()
-                        .w_full()
                         .flex()
                         .items_baseline()
-                        .justify_between()
                         .gap(zpx(12.0))
-                        .child(
+                        .child(tracked(
+                            "add-title",
                             div()
+                                .relative()
                                 .typed(Type::Body)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.ink)
                                 .child("Add project"),
-                        )
-                        .child(div().typed(Type::Ui).text_color(t.ink_dim).child(subtitle)),
+                        ))
+                        .child(tracked(
+                            "add-subtitle",
+                            div()
+                                .relative()
+                                .typed(Type::Ui)
+                                .text_color(t.ink_dim)
+                                .child(subtitle),
+                        )),
                 )
                 .child(wizard.clone())
         });
