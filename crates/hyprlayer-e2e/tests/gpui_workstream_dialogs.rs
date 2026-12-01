@@ -18,6 +18,19 @@ use hyprlayer_server::rpc::WorkstreamView;
 
 const SETTLE: Duration = Duration::from_secs(30);
 
+/// A closing dialog unmounts on a frame drawn after its exit, and the test window draws only when
+/// notified, so each poll asks for one as a display would.
+fn closed(shell: &mut Shell, gone: impl Fn(&Value) -> bool) -> bool {
+    let deadline = std::time::Instant::now() + SETTLE;
+    std::iter::from_fn(|| {
+        (std::time::Instant::now() < deadline).then(|| {
+            shell.nav(|_, window, _| window.refresh());
+            shell.wait(Duration::from_millis(100), &gone).0
+        })
+    })
+    .any(|done| done)
+}
+
 fn form(d: &Value) -> &Value {
     &d["shell"]["createWorkstream"]
 }
@@ -459,11 +472,11 @@ fn gpui_workstream_dialogs() {
     );
     let open = !form(&shell.dump()).is_null();
     shell.click("create-cancel");
-    let (closed, _) = shell.wait(SETTLE, |d| form(d).is_null());
+    let gone = closed(&mut shell, |d| form(d).is_null());
     j.guard(
         "Cancel closes the open dialog",
-        open && closed,
-        json!({ "open": open, "closed": closed }),
+        open && gone,
+        json!({ "open": open, "closed": gone }),
     );
 
     j.step("a repository the server cannot read shows why");
@@ -480,7 +493,7 @@ fn gpui_workstream_dialogs() {
         json!({ "bases": form(&d)["bases"], "error": form(&d)["basesError"] }),
     );
     shell.click("create-cancel");
-    shell.wait(SETTLE, |d| form(d).is_null());
+    closed(&mut shell, |d| form(d).is_null());
     std::fs::rename(&away, repo.join(".git")).expect("restore .git");
 
     j.step("a dirty checkout stops a switch; Discard clears it and creates");
@@ -610,7 +623,7 @@ fn gpui_workstream_dialogs() {
         json!({ "offered": rename(&d)["offered"], "on": rename(&d)["on"] }),
     );
     shell.click("rename-submit");
-    let (done, _) = shell.wait(SETTLE, |d| rename(d).is_null());
+    let done = closed(&mut shell, |d| rename(d).is_null());
     let after = row(&io, &client, &login_id);
     j.guard(
         "with the toggle on, the branch and the title both move",
@@ -651,7 +664,7 @@ fn gpui_workstream_dialogs() {
         json!({ "on": rename(&d)["on"] }),
     );
     shell.click("rename-submit");
-    let (done, _) = shell.wait(SETTLE, |d| rename(d).is_null());
+    let done = closed(&mut shell, |d| rename(d).is_null());
     let after = row(&io, &client, &tidy_id);
     j.guard(
         "the title changes and the branch stays",
@@ -691,7 +704,7 @@ fn gpui_workstream_dialogs() {
         json!({ "offered": rename(&d)["offered"], "on": rename(&d2)["on"] }),
     );
     shell.click("rename-cancel");
-    shell.wait(SETTLE, |d| rename(d).is_null());
+    closed(&mut shell, |d| rename(d).is_null());
 
     j.step("Repair thoughts links shows only for broken links, repairs them, and says so");
     let login = row(&io, &client, &login_id);
