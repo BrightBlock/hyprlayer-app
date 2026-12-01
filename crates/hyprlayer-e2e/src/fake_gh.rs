@@ -23,6 +23,7 @@ if [ -f "$dir/RATE_LIMITED" ]; then
 fi
 if [ "$1" = "api" ]; then
   case "$2" in user/repos*)
+    [ -f "$dir/SLOW_REPOS" ] && sleep "$(cat "$dir/SLOW_REPOS")"
     if [ -f "$dir/user_repos.json" ]; then cat "$dir/user_repos.json"; else echo '[]'; fi
     exit 0 ;;
   esac
