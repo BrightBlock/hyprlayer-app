@@ -225,6 +225,20 @@
       ]
     },
     {
+      "step": "a refused script save shows its note, not Saving…, and close sends the edit again",
+      "guards": [
+        {
+          "guard": "the note replaces the status, the draft stays armed, and the server gets it on close",
+          "ok": true,
+          "evidence": {
+            "status": null,
+            "rearmed": true,
+            "run": "echo kept"
+          }
+        }
+      ]
+    },
+    {
       "step": "closing hands focus back to the field it took it from",
       "guards": [
         {

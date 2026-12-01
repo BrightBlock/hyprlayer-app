@@ -425,7 +425,32 @@ fn gpui_project_settings() {
         failed && noted && dismissed && stored == ["certs/"] && patterns == json!(["certs/"]),
         json!({ "stored": stored, "patterns": patterns }),
     );
-    close(&mut shell);
+
+    j.step("a refused script save shows its note, not Saving…, and close sends the edit again");
+    const KEPT: &str = "echo kept";
+    #[cfg(unix)]
+    set_writable(&settings_dir, false);
+    fill(&mut shell, "psettings-script:run", KEPT);
+    let (refused, d) = shell.wait(SETTLE, |d| ps(d)["scripts"]["saveError"].is_string());
+    let status = ps(&d)["scripts"]["status"].clone();
+    let rearmed = ps(&d)["scripts"]["pending"] == json!(true);
+    let noted = painted(&d, "psettings-scripts-save-error");
+    #[cfg(unix)]
+    set_writable(&settings_dir, true);
+    let closed = close(&mut shell);
+    let deadline = Instant::now() + SETTLE;
+    let kept = loop {
+        let s = scripts(&io, &client, &project);
+        if s.run == KEPT || Instant::now() > deadline {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    j.guard(
+        "the note replaces the status, the draft stays armed, and the server gets it on close",
+        refused && noted && status.is_null() && rearmed && closed && kept.run == KEPT,
+        json!({ "status": status, "rearmed": rearmed, "run": kept.run }),
+    );
 
     j.step("closing hands focus back to the field it took it from");
     shell.click(&format!("projects:{project}"));
