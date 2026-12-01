@@ -8,6 +8,7 @@ pub mod lead;
 pub mod library;
 pub mod plan;
 pub mod projects;
+pub mod quick_settings;
 pub mod review;
 pub mod search;
 pub mod session;
@@ -15,3 +16,29 @@ pub mod settings;
 pub mod statusbar;
 pub mod terminal;
 pub mod workstreams;
+
+/// Quick settings' links, each opened by the feature that owns its page (`main.tsx`'s seams).
+pub fn register(cx: &mut gpui::App) {
+    use quick_settings::{register, Destination};
+    use settings::Section;
+    register(
+        Destination::Archived,
+        |n, window, cx| n.open_archive(window, cx),
+        cx,
+    );
+    register(
+        Destination::Servers,
+        |n, _, cx| n.open_settings(Section::Servers, None, cx),
+        cx,
+    );
+    register(
+        Destination::Keyboard,
+        |n, _, cx| n.open_settings(Section::Keyboard, None, cx),
+        cx,
+    );
+    register(
+        Destination::AllSettings,
+        |n, _, cx| n.open_settings(Section::General, None, cx),
+        cx,
+    );
+}

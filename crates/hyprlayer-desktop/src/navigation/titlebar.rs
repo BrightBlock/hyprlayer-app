@@ -253,6 +253,7 @@ impl Navigation {
             .items_center()
             .gap(zpx(8.0))
             .children(ahead_behind)
+            .child(self.quick_settings.clone())
             .children(lead_toggle)
             .into_any_element()
     }

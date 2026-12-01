@@ -4,8 +4,8 @@
 # group line. Never start a glob with `*`: it would catch files the server embeds.
 
 # groups
-"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups"]
-"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups"]
+"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings"]
+"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings"]
 "@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams"]
 "@workstream_page" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups"]
 "@editors" = ["gpui_docs", "gpui_review", "gpui_worktree"]
@@ -64,11 +64,12 @@
 "crates/hyprlayer-desktop/src/features/goals/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan"]
 "crates/hyprlayer-desktop/src/features/archive/*" = ["gpui_archive"]
 "crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams"]
-"crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_settings"]
+"crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_quick_settings", "gpui_settings"]
 "crates/hyprlayer-desktop/src/features/changes/*" = ["@workstream_page"]
 "crates/hyprlayer-desktop/src/features/files/*" = ["@editors"]
 "crates/hyprlayer-desktop/src/features/library/*" = ["@editors"]
 "crates/hyprlayer-desktop/src/features/review/*" = ["@editors", "gpui_session"]
+"crates/hyprlayer-desktop/src/features/quick_settings/*" = ["gpui_quick_settings", "gpui_settings"]
 # hyprlayer-ui
 "crates/hyprlayer-ui/Cargo.toml" = ["@gpui"]
 "crates/hyprlayer-ui/assets/*" = ["@gpui"]

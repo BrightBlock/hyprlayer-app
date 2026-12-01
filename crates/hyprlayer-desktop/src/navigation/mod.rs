@@ -30,6 +30,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::{Hosts, HostsEvent};
+use crate::features::quick_settings::QuickSettings;
 use crate::features::search::SearchPalette;
 use crate::features::session::tasks;
 use crate::features::settings::store::Settings;
@@ -37,7 +38,7 @@ use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
-use crate::state::{ClientState, HostState};
+use crate::state::{ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
@@ -151,6 +152,7 @@ pub struct Navigation {
     pub settings_view: Option<Entity<SettingsPage>>,
     /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
     pub settings_store: Entity<Settings>,
+    pub quick_settings: Entity<QuickSettings>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
@@ -207,6 +209,15 @@ impl Navigation {
         let settings_store = {
             let (connection, io) = (connection.clone(), io.clone());
             cx.new(|cx| Settings::new(connection, io, cx))
+        };
+        let quick_settings = {
+            let (nav, connection, store, io) = (
+                cx.weak_entity(),
+                connection.clone(),
+                settings_store.clone(),
+                io.clone(),
+            );
+            cx.new(|cx| QuickSettings::new(nav, connection, store, io, cx))
         };
         let archived = list(
             &[Topic::Workstreams],
@@ -300,6 +311,7 @@ impl Navigation {
             omarchy: None,
             settings_view: None,
             settings_store,
+            quick_settings,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
@@ -367,6 +379,17 @@ impl Navigation {
         self.appearance = next;
         self.store.save_appearance(&self.appearance);
         cx.emit(AppearanceChanged);
+        cx.notify();
+    }
+
+    pub fn toggles(&self) -> Toggles {
+        self.store.toggles()
+    }
+
+    pub fn set_toggles(&mut self, change: impl FnOnce(&mut Toggles), cx: &mut Context<Self>) {
+        let mut next = self.store.toggles();
+        change(&mut next);
+        self.store.save_toggles(next);
         cx.notify();
     }
 
@@ -973,6 +996,7 @@ impl Navigation {
             },
             "board": self.board_dump(cx),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
+            "quickSettings": self.quick_settings.read(cx).dump(cx),
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "status": self.status_dump(cx),
@@ -1057,13 +1081,8 @@ impl Render for Navigation {
                 };
                 this.go(to, cx)
             }))
-            .on_action(cx.listener(|this, _: &NavSettings, _, cx| {
-                let to = if this.route == Route::Settings {
-                    Route::Home
-                } else {
-                    Route::Settings
-                };
-                this.go(to, cx)
+            .on_action(cx.listener(|this, _: &NavSettings, window, cx| {
+                this.quick_settings.update(cx, |q, cx| q.toggle(window, cx))
             }))
             .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))

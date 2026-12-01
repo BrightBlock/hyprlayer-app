@@ -63,6 +63,7 @@ pub fn init(cx: &mut App) {
     }
     gpui_component::init(cx);
     crate::keymap::bind(cx);
+    crate::features::register(cx);
 }
 
 /// Tauri's `antialiased` turns off font smoothing. A volatile `AppleFontSmoothing = 0` stops GPUI's
@@ -255,8 +256,8 @@ fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     }
 }
 
-/// The Tauri menu's items that have a feature behind them yet; Settings, Save, Check for
-/// Updates and Copy Diagnostics arrive with their features.
+/// The Tauri menu's items that have a feature behind them yet; Save, Check for Updates and Copy
+/// Diagnostics arrive with their features.
 fn bind(log_dir: PathBuf, cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -280,6 +281,8 @@ fn bind(log_dir: PathBuf, cx: &mut App) {
     use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     cx.set_menus([
         Menu::new("Hyprlayer").items([
+            MenuItem::action("Settings", crate::keymap::NavSettings),
+            MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Hide Hyprlayer", Hide),

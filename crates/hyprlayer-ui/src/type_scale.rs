@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use gpui::{DefiniteLength, FontFeatures, FontWeight, Rems, Styled};
+use gpui::{div, DefiniteLength, Div, FontFeatures, FontWeight, ParentElement, Rems, Styled};
 
 use crate::scale::zpx;
 
@@ -126,3 +126,17 @@ pub trait Typed: Styled + Sized {
 }
 
 impl<T: Styled + Sized> Typed for T {}
+
+/// `ChordHint`: medium weight on the meta token, with macOS's `0.14em` tracking after each glyph.
+pub fn chord_hint(chord: &str) -> Div {
+    let track = if cfg!(target_os = "macos") { 0.14 } else { 0.0 };
+    div()
+        .flex()
+        .typed(Type::Meta)
+        .font_weight(FontWeight::MEDIUM)
+        .children(
+            chord
+                .chars()
+                .map(|c| div().mr(Type::Meta.size() * track).child(c.to_string())),
+        )
+}
