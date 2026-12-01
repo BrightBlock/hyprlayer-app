@@ -84,6 +84,10 @@ impl Input {
         Self(self.0.bordered(bordered))
     }
 
+    pub fn focus_bordered(self, focus_bordered: bool) -> Self {
+        Self(self.0.focus_bordered(focus_bordered))
+    }
+
     pub fn prefix(self, prefix: impl IntoElement) -> Self {
         Self(self.0.prefix(prefix))
     }

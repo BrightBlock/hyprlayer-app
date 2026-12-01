@@ -3,6 +3,8 @@
 //! `assets/icons`.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::scale::zpx;
@@ -20,7 +22,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         gpui_kit_assets::Assets
             .load(path)
-            .map(|maybe| maybe.map(|bytes| Cow::Owned(rewrite_stroke(&bytes, "1.5"))))
+            .map(|maybe| maybe.map(|bytes| rewrite_stroke(bytes, "1.5")))
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
@@ -28,16 +30,17 @@ impl AssetSource for Assets {
     }
 }
 
-fn rewrite_stroke(bytes: &[u8], width: &str) -> Vec<u8> {
-    match std::str::from_utf8(bytes) {
-        Ok(text) if text.contains("stroke-width=\"2\"") => text
-            .replace("stroke-width=\"2\"", &format!("stroke-width=\"{width}\""))
-            .into_bytes(),
-        _ => bytes.to_vec(),
+fn rewrite_stroke(bytes: Cow<'static, [u8]>, width: &str) -> Cow<'static, [u8]> {
+    match std::str::from_utf8(&bytes) {
+        Ok(text) if text.contains("stroke-width=\"2\"") => Cow::Owned(
+            text.replace("stroke-width=\"2\"", &format!("stroke-width=\"{width}\""))
+                .into_bytes(),
+        ),
+        _ => bytes,
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Add,
     Agents,
@@ -130,6 +133,8 @@ pub enum Key {
     Worktree,
     Sessions,
     SplitDown,
+    Download,
+    ArrowRight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,16 +166,23 @@ impl Size {
 }
 
 /// SVG bytes for `key` at `size`, with stroke width matching `Icon.tsx` (`1.8` at `xs`, `1.5` above).
-pub fn svg_data(key: Key, size: Size) -> Vec<u8> {
-    let raw: Cow<'static, [u8]> = match key.source() {
-        Source::Name(name) => gpui_kit_assets::Assets
-            .load(&name.path())
-            .ok()
-            .flatten()
-            .unwrap_or(Cow::Borrowed(&[])),
-        Source::Data(data) => Cow::Borrowed(data),
-    };
-    rewrite_stroke(&raw, size.stroke_width())
+/// Memoised because icons rebuild every frame; the set is bounded by keys × two widths.
+pub fn svg_data(key: Key, size: Size) -> &'static [u8] {
+    static CACHE: LazyLock<Mutex<HashMap<(Key, &'static str), &'static [u8]>>> =
+        LazyLock::new(Default::default);
+    let width = size.stroke_width();
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.entry((key, width)).or_insert_with(|| {
+        let raw = match key.source() {
+            Source::Name(name) => gpui_kit_assets::Assets
+                .load(&name.path())
+                .ok()
+                .flatten()
+                .unwrap_or(Cow::Borrowed(&[])),
+            Source::Data(data) => Cow::Borrowed(data),
+        };
+        Box::leak(rewrite_stroke(raw, width).into_owned().into_boxed_slice())
+    })
 }
 
 /// Lucide glyphs the embedded subset lacks.
@@ -221,6 +233,7 @@ const REPEAT: &[u8] = include_bytes!("../assets/icons/repeat.svg");
 const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
 const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
 const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
 
 impl Key {
@@ -316,18 +329,20 @@ impl Key {
             Self::Worktree => return Source::Data(GIT_FORK),
             Self::Sessions => return Source::Data(MESSAGES_SQUARE),
             Self::SplitDown => return Source::Data(ROWS_2),
+            Self::Download => return Source::Data(DOWNLOAD),
+            Self::ArrowRight => IconName::ArrowRight,
         };
         Source::Name(name)
     }
 
     fn glyph(self, size: Size) -> Icon {
-        Icon::default().data(&svg_data(self, size))
+        Icon::default().data(svg_data(self, size))
     }
 
     /// The glyph as a bare `svg()`, for a timed transformation the window runs without
     /// re-rendering the view.
     fn svg(self, size: Size) -> Svg {
-        svg().data(&svg_data(self, size))
+        svg().data(svg_data(self, size))
     }
 }
 
@@ -381,19 +396,19 @@ mod tests {
 
     #[test]
     fn stroke_widths_match_tauri_sizes() {
-        let bundled = String::from_utf8(svg_data(Key::Close, Size::Xs)).unwrap();
+        let bundled = String::from_utf8(svg_data(Key::Close, Size::Xs).to_vec()).unwrap();
         assert!(bundled.contains("stroke-width=\"1.8\""));
         assert!(!bundled.contains("stroke-width=\"2\""));
 
         for size in [Size::Sm, Size::Md, Size::Rail, Size::Lg] {
-            let bundled = String::from_utf8(svg_data(Key::Close, size)).unwrap();
+            let bundled = String::from_utf8(svg_data(Key::Close, size).to_vec()).unwrap();
             assert!(bundled.contains("stroke-width=\"1.5\""));
             assert!(!bundled.contains("stroke-width=\"2\""));
         }
 
-        let vendored_xs = String::from_utf8(svg_data(Key::Projects, Size::Xs)).unwrap();
+        let vendored_xs = String::from_utf8(svg_data(Key::Projects, Size::Xs).to_vec()).unwrap();
         assert!(vendored_xs.contains("stroke-width=\"1.8\""));
-        let vendored_md = String::from_utf8(svg_data(Key::Projects, Size::Md)).unwrap();
+        let vendored_md = String::from_utf8(svg_data(Key::Projects, Size::Md).to_vec()).unwrap();
         assert!(vendored_md.contains("stroke-width=\"1.5\""));
 
         let asset_bytes = Assets.load(&IconName::Close.path()).unwrap().unwrap();

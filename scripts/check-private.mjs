@@ -31,6 +31,8 @@ const userPatterns = values("_USER").map((u) => {
 
 const patterns = [
   "\\.ts\\.net\\b",
+  // Default macOS hostnames embed the owner's name.
+  "\\b\\w+(-|'s )macbook(-(pro|air))?\\b",
   "(?<![\\d.])100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3}(?![\\d.])",
   ...hostPatterns,
   ...userPatterns,
