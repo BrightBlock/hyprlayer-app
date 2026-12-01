@@ -229,6 +229,19 @@ impl CreateWorkstream {
         let loading = form.bases.loading();
         let empty = (!loading && rows.is_empty() && !form.query.trim().is_empty())
             .then(|| format!("No branches match “{}”.", form.query));
+        // index.css gives every scrollbar an 8px gutter, which an overflowing list takes from its rows.
+        let tall = 8.0
+            + 30.0 * (1 + rows.len()) as f32
+            + [
+                (loading, 34.0),
+                (empty.is_some(), 34.0),
+                (self.fetching, 32.0),
+            ]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, h)| h)
+            .sum::<f32>()
+            > 192.0;
         let items: Vec<AnyElement> = [row(
             "create-new-branch".into(),
             Key::Add,
@@ -295,6 +308,7 @@ impl CreateWorkstream {
                         .max_h(zpx(192.0))
                         .overflow_y_scroll()
                         .py(zpx(4.0))
+                        .when(tall, |el| el.pr(zpx(8.0)))
                         .children(items),
                 ),
             cx,

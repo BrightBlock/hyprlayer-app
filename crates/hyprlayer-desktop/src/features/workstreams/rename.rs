@@ -334,7 +334,8 @@ impl Render for RenameWorkstream {
                         .w_full()
                         .child(ui::input(&self.input, cx).disabled(self.busy)),
                 ))
-                .children(offered.map(|o| self.render_toggle(&o, cx)))
+                // `Toggle` is inline-flex in a block: the line's strut sets it 2px down.
+                .children(offered.map(|o| div().pt(zpx(2.0)).child(self.render_toggle(&o, cx))))
                 .children(error)
                 .child(
                     div()
