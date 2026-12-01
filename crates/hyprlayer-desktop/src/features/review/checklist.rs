@@ -325,7 +325,7 @@ pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> 
                     div()
                         .typed(Type::Label)
                         .text_color(t.ink_dim)
-                        .child("Changed since your review"),
+                        .child("CHANGED SINCE YOUR REVIEW"),
                 )
                 .child(list)
                 .into_any_element(),

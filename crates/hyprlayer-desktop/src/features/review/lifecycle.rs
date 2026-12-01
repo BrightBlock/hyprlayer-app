@@ -885,12 +885,13 @@ impl LifecycleSteps {
                     .into_any_element(),
             );
         }
+        // `text-label` uppercases in the webview.
         let sections = [
-            ("issue", "Issues", s.issues.clone()),
-            ("note", "Notes", s.notes.iter().map(dot).collect()),
+            ("issue", "ISSUES", s.issues.clone()),
+            ("note", "NOTES", s.notes.iter().map(dot).collect()),
             (
                 "manual",
-                "Manual checks",
+                "MANUAL CHECKS",
                 s.manual.iter().map(dot).collect(),
             ),
         ];
