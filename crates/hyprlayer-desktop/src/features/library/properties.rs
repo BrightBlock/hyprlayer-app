@@ -694,11 +694,11 @@ impl DocDetail {
                 .gap(zpx(6.0))
                 .child(tracked(
                     "fm-raw",
-                    // `rows={12}` of `text-meta` plus its padding and border.
+                    // WebKit's height for `rows={12}` of `text-meta`, with its padding and border.
                     div()
                         .relative()
                         .w_full()
-                        .h(zpx(212.0))
+                        .h(zpx(202.7))
                         .p(zpx(8.0))
                         .rounded(zpx(3.0))
                         .border_1()
@@ -715,8 +715,9 @@ impl DocDetail {
                                 .font_family(fonts::MONO),
                         ),
                 ))
+                // The inline textarea's line box leaves about 5px under it in WebKit.
                 .child(
-                    div().flex().child(tracked(
+                    div().flex().mt(zpx(5.0)).child(tracked(
                         "fm-raw-cancel",
                         web_button(
                             "fm-raw-cancel",
