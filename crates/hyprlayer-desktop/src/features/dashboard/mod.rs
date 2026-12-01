@@ -11,12 +11,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    bounce, div, ease_in_out, linear_color_stop, linear_gradient, point, px, relative, rems,
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, Div,
-    ElementId, Entity, EntityId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
-    Window,
+    bounce, div, ease_in_out, linear_color_stop, linear_gradient, point, relative, rems, Animation,
+    AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, Div, ElementId,
+    Entity, EntityId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
@@ -302,16 +301,17 @@ fn bold(text: String, at: std::ops::Range<usize>, ink: Hsla) -> StyledText {
         font_weight: Some(FontWeight::SEMIBOLD),
         ..Default::default()
     };
-    StyledText::new(text).with_highlights([(at, style)])
+    let at = (!at.is_empty()).then_some((at, style));
+    StyledText::new(text).with_highlights(at)
 }
 
 /// A CSS `box-shadow` of black at `alpha`, in zoomed pixels.
 fn shadow(y: f32, blur: f32, alpha: f32, zoom: f32) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: gpui::black().opacity(alpha),
-        offset: point(px(0.0), px(y * zoom)),
-        blur_radius: px(blur * zoom),
-        spread_radius: px(0.0),
+        offset: point(gpui::px(0.0), gpui::px(y * zoom)),
+        blur_radius: gpui::px(blur * zoom),
+        spread_radius: gpui::px(0.0),
         inset: false,
     }]
 }
@@ -542,6 +542,7 @@ impl Dashboard {
             .flex_none()
             .items_center()
             .gap(zpx(10.0))
+            .block_mouse_except_scroll()
             .child(tracked(
                 "dashboard:discover",
                 on_click(
@@ -598,6 +599,8 @@ impl Dashboard {
             .child(actions)
     }
 
+    /// Below the content: its actions, search, pills and panels block the mouse, as their
+    /// `pointer-events-auto` does over Tauri's pins.
     fn pins(&self, pins: &[Pin], t: Tokens) -> Div {
         let pins = pins.iter().zip(PIN_SLOTS).map(|(pin, (left, top))| {
             let key = format!("dashboard:pin:{}", pin.id);
@@ -660,6 +663,7 @@ impl Dashboard {
             .flex()
             .when(!self.wide, |el| el.flex_col())
             .gap(zpx(16.0))
+            .block_mouse_except_scroll()
             .child(cell(self.live_now(panels, t, zoom), left))
             .child(cell(self.activity(&panels.recent, t, zoom), right))
     }
@@ -1123,6 +1127,7 @@ fn stat_pills(p: &Pills, t: Tokens) -> Stateful<Div> {
     let el = div()
         .id("dashboard:pills")
         .relative()
+        .block_mouse_except_scroll()
         .flex()
         .flex_wrap()
         .items_center()
@@ -1177,6 +1182,7 @@ fn hero_search(
     let el = div()
         .id("dashboard:hero-search")
         .relative()
+        .block_mouse_except_scroll()
         .flex()
         .w_full()
         .max_w(zpx(560.0))
