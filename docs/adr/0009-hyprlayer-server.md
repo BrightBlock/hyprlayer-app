@@ -481,10 +481,10 @@ by 652 MB in 12 s. `PROTOCOL_VERSION` stays 1; everything below is negotiated.
   then waits behind all of it: 7.4 s behind three terminals at 256 KiB/s, 8.9 s behind one
   at 64 KiB/s. With `link_credit` on both hellos, each side keeps no more written and not
   yet reported read than `link.rs` allows: 1.5 × the link's recent peak rate × its
-  smallest round trip, from 128 KiB to 8 MiB. Each side sends `received { bytes, read_us }`
+  smallest round trip, from its floor to 8 MiB. Each side sends `received { bytes, read_us }`
   whenever it has decoded all it read, and before it parses a frame over 16 KiB, stamped
   with when it read them. The rest waits in the writer, where priority and turns apply.
-  - Frames up to 16 KiB and events may run 128 KiB past the window, so a report held up
+  - Frames up to 16 KiB and events may run the floor past the window, so a report held up
     behind an upload doesn't hold calls or answers the other way, yet an event flood
     can't fill the link. Reports go first and aren't counted, or reporting a report
     would never end.
@@ -503,11 +503,32 @@ by 652 MB in 12 s. `PROTOCOL_VERSION` stays 1; everything below is negotiated.
   - Cut fast: a round trip past three times the smallest forgets the peak and sets the
     window to the current rate × the smallest round trip. A sample from a sender the
     window wasn't holding back can raise it, never lower it, and a sender that hasn't
-    filled the window for 1 s, or a link idle that long, starts again from 128 KiB.
+    filled the window for 1 s, or a link idle that long, starts again from its floor.
   - The smallest round trip is measured again when none has come near it for 2 s: the
     window holds to 16 KiB until a part sent then is reported, whose round trip, and
     lag on the way back, replace the old ones. Only that probe can raise them, so a
-    queue can't ratchet them up.
+    queue can't ratchet them up. A sample comes near it when its round trip, less its
+    own bytes' crossing at the link's rate, does.
+  - A slow link's floor is time, not bytes: 128 KiB until the link's rate is known, then
+    what it carries in 0.25 s, at least 4 KiB, which is 8 KiB at 32 KiB/s. Answers and
+    events run the same past the window. A fixed 128 KiB is 4 s at 32 KiB/s, and a
+    terminal's frame waits behind all of it. macOS hid that: its 8 KiB local socket
+    buffers block the writer after each unit, so the window never fills. Linux's ~208 KiB
+    take the whole floor at once, as an SSH channel does. The rate is a burst's spread,
+    smoothed, outside the first round after a drain, when a buffer on the way hands over
+    its first bytes faster (100 to 490 KB/s on a 32 KiB/s link); a faster delivery raises
+    it too, smoothed. It outlives an idle link.
+  - The window covers the path, not the crossing: on a slow link a probe's round trip is
+    mostly its own bytes crossing, and counting them set a 32 KiB/s link's window to 1.5 ×
+    the 32 KiB the probe held. The target takes the crossing of what was ahead of the
+    smallest round trip's sample, at the link's rate, off it.
+  - The cost, in `link.rs`'s simulator: at 32 to 64 KiB/s with a 150 to 400 ms path, bulk
+    moves up to 21% slower than with the 128 KiB floor, which kept 1.75 to 3.5 s queued
+    there; a slow link that becomes a 4 MiB/s one takes about 2 s longer to reach its
+    pace. Rejected: taking the crossing off the smallest round trip itself, after which a
+    probe's samples never came near it and probes chained at 16 KiB for good; and taking
+    the link's rate from any sample that looked queued, which after a path grows is the
+    window's rate, not the link's.
   - The stated bound: after a rate drop, a small call waits about 1.5 × the smallest
     round trip × the old rate ÷ the new one, less when stream credit holds less in
     flight. From 4 MiB/s to 256 KiB/s at 100 ms behind three terminals it waited 2.4 to
@@ -571,7 +592,8 @@ by 652 MB in 12 s. `PROTOCOL_VERSION` stays 1; everything below is negotiated.
   it back, since a flood of events keeps the window full by itself. Small frames still go
   first. On a 32 KiB/s link a 25 s flood of revisions held a 128 KiB answer 22.5 s
   against 4.1 s alone, and paused a ticking terminal 4.9 s; now 6.5 to 7.4 s and 0.9
-  to 1.0 s.
+  to 1.0 s. That was on macOS. On Linux the terminal paused 3.8 s until a slow link's
+  floor followed its rate; now 1.5 to 1.9 s.
 - **A queued revision gives way to a newer one.** A `SessionRevised` takes the place and
   the `seq` of its session's latest queued event when that one is a revision by the same
   author and both carry turns or neither does, so a turn's end or a released send never
@@ -648,6 +670,14 @@ Before is `67ef402f`:
 | 128 KiB answer and longest terminal gap during a revision flood at 32 KiB/s (4.1 s alone) | 22.5 s, 4.9 s | 6.5 to 7.4 s, 0.9 to 1.0 s |
 | Revisions to a stalled reader through two 120-step turns: delivered / missed / ends on the latest | 210 / 276 / no | 4 / 0 / yes |
 | `SessionRevised` per 120-step turn to a device streaming it, and to one only watching | 242, 242 | 1, 242 |
+
+The time floor and the frame's own end are guarded by the same scenario on a Linux x86_64
+host (2026-12-01). Before is `fac773ae`:
+
+| Measure | Before | After |
+|---|---|---|
+| Longest terminal gap during a revision flood and a 128 KiB read at 32 KiB/s | 3.78 s, 4 of 4 runs | 1.51 to 1.89 s, 3 runs |
+| That read during the flood (4.0 s alone) | 6.6 to 6.9 s | 8.9 to 9.4 s |
 
 `transport_fairness.rs` was removed on 2026-11-22. Its timing guards failed
 intermittently: the far-link guard failed a full-suite run at a stack tip that does not
@@ -742,9 +772,11 @@ instead of raw output, so every desktop on a PTY shows one interpretation of it.
   OSC 52 copy, which only the size owner's frame stream carries.
 - **Pacing.** A frame stream renders only when it has credit and queue room, at most
   every 16 ms, so a slow link gets fewer frames of the latest screen rather than a
-  backlog. A frame becomes the baseline once it is queued. A client that acks frames
-  with `terminal_frame_ack` (no request slot) has at most 2 unacked; one that never
-  acks is paced by credit.
+  backlog. Past the first, it waits until the link has read all but 4 KiB of the frame
+  before, by where that frame ended rather than by what the writer had sent once the
+  stream looked, which once added a 96 KiB answer written just after it. A frame becomes
+  the baseline once it is queued. A client that acks frames with `terminal_frame_ack` (no
+  request slot) has at most 2 unacked; one that never acks is paced by credit.
 - **History.** A frame moves the rows the program scrolled into history since the last
   one into the client's scrollback, with their true text. Vendored patch 0010 counts
   them, because row counts can't: the byte cap prunes pages and a resize reflows. A

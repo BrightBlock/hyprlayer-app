@@ -1,12 +1,16 @@
 //! How much a `LINK_CREDIT` peer's link may hold unread (ADR-0009): `GAIN` times the
-//! link's recent peak rate times its smallest round trip, never under `LINK_FLOOR`. The
+//! link's recent peak rate times its smallest round trip, never under its floor. The
 //! peer's `received` reports, and the times it stamps on them, are the only signal.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// At 64 KiB/s a small call waits 2 s behind this much.
+/// The floor until a link shows its rate, and the most it can be.
 const LINK_FLOOR: u64 = 128 * 1024;
+/// A slower link's floor is what it carries in this long, at least `MIN_FLOOR`, so a frame
+/// waits behind no more.
+const FLOOR_TIME: f64 = 0.25;
+const MIN_FLOOR: u64 = 4 * 1024;
 /// The most one wrong estimate can put on the link.
 const LINK_MAX: u64 = 8 * 1024 * 1024;
 /// The bandwidth-delay product plus half again queued: after a rate drop a small call
@@ -32,9 +36,6 @@ const IDLE: Duration = Duration::from_secs(1);
 const PROBE_AFTER: Duration = Duration::from_secs(2);
 /// What a probe lets the link hold, so its sample shows the path and not a queue.
 const PROBE_BYTES: u64 = 16 * 1024;
-/// How far answers and events may run past the window: enough that they don't wait on
-/// reports held up behind an upload, little enough that a flood of them can't fill a link.
-const SPARE_BYTES: u64 = LINK_FLOOR;
 
 /// Bytes written within one sample.
 struct Sent {
@@ -52,6 +53,9 @@ struct Sent {
 
 pub(crate) struct LinkWindow {
     window: u64,
+    /// How fast the link carried a burst, smoothed, which sets its floor. It outlives an idle
+    /// link, so a slow one starts again from a slow floor.
+    link_rate: Option<f64>,
     written: u64,
     acked: u64,
     in_flight: VecDeque<Sent>,
@@ -61,6 +65,8 @@ pub(crate) struct LinkWindow {
     rates: VecDeque<(Instant, f64)>,
     /// Smallest since the path was last measured: a larger one can only include a queue.
     min_rtt: Option<Duration>,
+    /// What of `min_rtt` its sample's own bytes took to cross, so the rest is the path.
+    min_crossing: Duration,
     /// Smallest for a frame sent alone, so a burst's lateness past it is the link's rate.
     baseline: Option<Duration>,
     /// A second small frame agreed with it, so one slow one can't pass for the path.
@@ -91,12 +97,14 @@ impl LinkWindow {
         let now = Instant::now();
         Self {
             window: LINK_FLOOR,
+            link_rate: None,
             written: 0,
             acked: 0,
             in_flight: VecDeque::new(),
             acks: VecDeque::new(),
             rates: VecDeque::new(),
             min_rtt: None,
+            min_crossing: Duration::ZERO,
             baseline: None,
             baseline_confirmed: false,
             near_min_at: None,
@@ -126,7 +134,23 @@ impl LinkWindow {
     }
 
     pub(crate) fn has_spare(&self) -> bool {
-        self.written - self.acked < self.limit() + SPARE_BYTES
+        self.written - self.acked < self.limit() + self.floor()
+    }
+
+    /// How long `bytes` take to cross at the link's rate; nothing until a burst has shown it.
+    fn crossing(&self, bytes: u64) -> Duration {
+        self.link_rate
+            .and_then(|rate| Duration::try_from_secs_f64(bytes as f64 / rate).ok())
+            .unwrap_or_default()
+    }
+
+    /// The least the window may be, and how far answers and events may run past it: enough
+    /// that they don't wait on reports held up behind an upload, little enough that a flood
+    /// of them can't fill the link.
+    fn floor(&self) -> u64 {
+        self.link_rate.map_or(LINK_FLOOR, |rate| {
+            ((rate * FLOOR_TIME) as u64).clamp(MIN_FLOOR, LINK_FLOOR)
+        })
     }
 
     fn limit(&self) -> u64 {
@@ -146,6 +170,7 @@ impl LinkWindow {
             // Idle long enough for the path to have moved: measure it afresh.
             self.forget(now);
             self.min_rtt = None;
+            self.min_crossing = Duration::ZERO;
             self.baseline = None;
             self.baseline_confirmed = false;
             self.min_lag = None;
@@ -190,7 +215,7 @@ impl LinkWindow {
 
     /// Back to the floor, growing fast again on the next burst.
     fn forget(&mut self, now: Instant) {
-        self.window = LINK_FLOOR;
+        self.window = self.floor();
         self.rates.clear();
         self.startup = true;
         self.last_full = now;
@@ -250,11 +275,16 @@ impl LinkWindow {
 
         // What this sample is measured against, before it can move it.
         let bare = self.baseline.filter(|_| self.baseline_confirmed);
+        // What was ahead of this sample took to cross: on a slow link, most of its round trip.
+        let own = self.crossing(sent.ahead);
+        // On a long path most of that was in flight, not queued; its own bytes always cross.
+        let alone = self.crossing(sent.end - sent.start);
         if let Some(started) = self.probe {
             if sent.at >= started && sent.ahead <= 2 * PROBE_BYTES {
                 // A probe measures the whole path afresh, the way back included; on a slow
                 // link its one part's crossing comes with it, so it is no baseline.
                 self.min_rtt = Some(raw_rtt);
+                self.min_crossing = own.min(raw_rtt);
                 self.min_lag = Some(lag);
                 self.probe = None;
             }
@@ -264,15 +294,19 @@ impl LinkWindow {
         // A report held up on its way back, behind an upload, says nothing about this link.
         let held = Duration::from_secs_f64((lag - min_lag).max(0.0));
         let rtt = raw_rtt.saturating_sub(held);
+        if self.min_rtt.is_none_or(|m| rtt < m) {
+            self.min_crossing = own.min(rtt);
+        }
         let min_rtt = self.min_rtt.map_or(rtt, |m| m.min(rtt));
         self.min_rtt = Some(min_rtt);
+        let path = min_rtt.saturating_sub(self.min_crossing);
         if sent.ahead <= BASELINE_BYTES {
             if let Some(baseline) = self.baseline {
                 self.baseline_confirmed |= rtt <= baseline * 5 / 4 + Duration::from_millis(2);
             }
             self.baseline = Some(self.baseline.map_or(rtt, |b| b.min(rtt)));
         }
-        if rtt <= min_rtt * 8 / 5 + Duration::from_millis(2) {
+        if rtt.saturating_sub(alone) <= path * 8 / 5 + Duration::from_millis(2) {
             self.near_min_at = Some(now);
         } else if self.probe.is_none()
             && self
@@ -308,13 +342,21 @@ impl LinkWindow {
         }
         self.rates.push_back((now, sample));
         let peak = self.rates.iter().map(|&(_, r)| r).fold(0.0, f64::max);
-        let rtt_s = min_rtt.as_secs_f64();
+        // A burst's spread is the link's own rate, whatever holds the sender back, except just
+        // after a drain, when a buffer along the way hands over its first bytes faster. Any
+        // rate past the link's may be a link that sped up; smoothing bounds such a buffer's.
+        let faster = self.link_rate.is_some_and(|r| rate > r);
+        let seen = train.filter(|_| !self.startup).or(faster.then_some(rate));
+        if let Some(seen) = seen {
+            self.link_rate = Some(self.link_rate.map_or(seen, |r| r + (seen - r) / 4.0));
+        }
+        let rtt_s = path.as_secs_f64();
         let mut target = if draining { rate } else { GAIN * peak } * rtt_s;
         // Grown blind only while the window is what holds the sender back.
         if self.startup && !queued && sent.full {
             target = target.max(STARTUP_GAIN * rate * rtt_s);
         }
-        let target = (target as u64).clamp(LINK_FLOOR, LINK_MAX);
+        let target = (target as u64).clamp(self.floor(), LINK_MAX);
         if sent.full {
             self.last_full = now;
         }
