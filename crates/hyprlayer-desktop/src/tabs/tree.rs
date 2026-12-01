@@ -333,6 +333,12 @@ impl WsTabs {
         Some(tab)
     }
 
+    /// `unarchiveShellState`: that archived tab, back in the focused pane.
+    pub fn unarchive(&mut self, id: u32) -> Option<u32> {
+        let at = self.archived.iter().position(|a| a.id == id)?;
+        Some(self.restore(at))
+    }
+
     pub fn reopen(&mut self) -> Option<u32> {
         (!self.archived.is_empty()).then(|| self.restore(0))
     }

@@ -148,6 +148,12 @@ impl Desktop {
             navigation.downgrade(),
         );
         kinds::register(SESSION, tabs, cx);
+        crate::features::session_extras::register(
+            connection.clone(),
+            io.clone(),
+            navigation.downgrade(),
+            cx,
+        );
         terminal::register(connection.clone(), io.clone(), cx);
         web::register(cx);
         let subscriptions = vec![
@@ -334,6 +340,7 @@ impl Desktop {
                 "sessions": self.sessions.read(cx).fetches(),
             },
             "session": self.session_tab(cx).map(|tab| tab.read(cx).dump(cx)),
+            "extras": crate::features::session_extras::dump(self, cx),
             "watches": self.watch.read(cx).sends(),
             "painted": painted,
             "renders": self.renders,

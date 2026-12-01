@@ -41,6 +41,7 @@ use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
 use crate::features::session::tasks;
+use crate::features::session_extras;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::features::system::System;
@@ -175,7 +176,6 @@ pub struct Navigation {
     shown: Option<(String, u32)>,
     pub overlay: Option<Overlay>,
     pub status_open: bool,
-    pub sessions_open: bool,
     /// Each pane's tab scroller and the tab it last scrolled to.
     pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
     /// The status bar's session controls.
@@ -378,7 +378,6 @@ impl Navigation {
             views: HashMap::new(),
             overlay: None,
             status_open: false,
-            sessions_open: false,
             tab_scroll: HashMap::new(),
             controls: Default::default(),
             toast: None,
@@ -536,7 +535,6 @@ impl Navigation {
         self.overlay = None;
         self.project_picker = false;
         self.status_open = false;
-        self.sessions_open = false;
         self.follow_project(cx);
         cx.notify();
     }
@@ -872,7 +870,7 @@ impl Navigation {
         self.overlay = None;
         self.project_picker = false;
         self.status_open = false;
-        self.sessions_open = false;
+        session_extras::sessions::close(cx);
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -898,7 +896,7 @@ impl Navigation {
         let nav = cx.entity().downgrade();
         let palette = cx.new(|cx| SearchPalette::new(nav, window, cx));
         self.status_open = false;
-        self.sessions_open = false;
+        session_extras::sessions::close(cx);
         self.overlay = Some(Overlay::Search(palette));
         cx.notify();
     }
@@ -1275,6 +1273,9 @@ impl Render for Navigation {
                     }))
                     .on_action(cx.listener(Self::on_cycle_stage))
                     .on_action(cx.listener(Self::on_terminal_open))
+                    .on_action(|_: &ToggleArchivedAgents, window, cx| {
+                        session_extras::sessions::toggle_archived(window, cx)
+                    })
                     .on_action(cx.listener(Self::on_scripts_run))
                     .on_action(cx.listener(Self::on_dock_full_height))
                     .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
