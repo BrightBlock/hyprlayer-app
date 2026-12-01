@@ -84,7 +84,7 @@ impl Kind {
     }
 
     /// A shell or agent PTY is the tab's own, so closing the tab ends it.
-    fn owns_pty(&self) -> bool {
+    pub(super) fn owns_pty(&self) -> bool {
         matches!(self, Self::Shell { .. } | Self::Agent { .. })
     }
 }

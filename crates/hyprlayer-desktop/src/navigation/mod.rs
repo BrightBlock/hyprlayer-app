@@ -116,19 +116,19 @@ pub struct Toast {
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
-/// A pane's tab scroller. Its extent is only known once painted, so a render that adds or drops
-/// a tab asks for one more frame to measure, and one that reads a new overflow asks again.
+/// A pane's tab scroller and the tab it last brought into view.
 #[derive(Default)]
 pub(crate) struct TabScroll {
     pub(crate) handle: gpui::ScrollHandle,
-    /// The tab it last brought into view.
     pub(crate) shown: Option<u32>,
-    /// Whether anything lies left and right of the viewport.
-    pub(crate) edges: (bool, bool),
-    /// How many tabs it last laid out.
-    pub(crate) count: usize,
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
+
+/// What a tab pill draws of its tab: its session's dot, and its composer's mode.
+type Pill = (
+    Option<(SessionState, bool)>,
+    Option<hyprlayer_models::Stage>,
+);
 
 /// What a tab kind's view reaches the server and the shell through: `TabKind::open` runs while
 /// `Navigation` renders, so it can't read it.
@@ -191,8 +191,8 @@ pub struct Navigation {
     pub sessions_open: bool,
     /// Each pane's tab scroller.
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
-    /// The dot each open agent tab last painted, so only a change re-renders the shell.
-    tab_dots: HashMap<(String, u32), (SessionState, bool)>,
+    /// What each open agent tab's pill last painted, so only a change re-renders the shell.
+    tab_pills: HashMap<(String, u32), Pill>,
     pub toast: Option<Toast>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -345,7 +345,7 @@ impl Navigation {
             status_open: false,
             sessions_open: false,
             tab_scroll: HashMap::new(),
-            tab_dots: HashMap::new(),
+            tab_pills: HashMap::new(),
             toast: None,
             lost_at: None,
             pending_stage: None,
@@ -626,10 +626,9 @@ impl Navigation {
             .tabs
             .get(workstream)
             .is_some_and(|t| t.archived.iter().any(|a| a.id == tab.id));
-        // A tab the shell restored but never showed has no view, and its session still runs, so
-        // its kind hears of the close either way.
+        // A restored tab never shown has no view, yet still runs, so its kind always hears.
         let view = self.views.remove(&(workstream.to_string(), tab.id));
-        self.tab_dots.remove(&(workstream.to_string(), tab.id));
+        self.tab_pills.remove(&(workstream.to_string(), tab.id));
         let project = self
             .workstream(workstream, cx)
             .map(|w| w.item.project_path)
@@ -698,9 +697,7 @@ impl Navigation {
             .map(|composer| composer.read(cx).stage())
     }
 
-    /// An agent tab's session state and whether it streams, for its tab pill's dot. The tab's own
-    /// model carries both; a tab never opened falls back to the sessions list, which has no
-    /// streaming flag and lists only live sessions.
+    /// An agent tab's state and streaming, for its dot; a tab never opened has only the row's.
     pub(crate) fn tab_session(
         &self,
         workstream: &str,
@@ -823,18 +820,16 @@ impl Navigation {
             spec: tab.spec.clone(),
         };
         let view = kinds::open(&place, window, cx);
-        // A background tab's pill is the shell's, not the tab's, so its dot needs the shell told.
-        // Only a change does, since a streaming session notifies for every chunk.
+        // The shell paints the pill, and notifies per chunk and keystroke, so only a change may.
         if let Some(session) = SessionTab::of(&view) {
             let at = key.clone();
             cx.observe(&session, move |this, session, cx| {
-                let now = (session.read(cx).model())
+                let tab = session.read(cx);
+                let dot = (tab.model())
                     .and_then(|m| m.read(cx).entry().map(|e| (e.view.state, e.view.streaming)));
-                match now {
-                    // A started tab streams, so only a change of dot repaints the shell.
-                    Some(now) if this.tab_dots.insert(at.clone(), now) == Some(now) => {}
-                    // An unstarted one notifies rarely, and its badge follows its composer.
-                    _ => cx.notify(),
+                let pill = (dot, tab.composer(cx).map(|c| c.read(cx).stage()));
+                if this.tab_pills.insert(at.clone(), pill) != Some(pill) {
+                    cx.notify();
                 }
             })
             .detach();
@@ -970,8 +965,7 @@ impl Navigation {
         }
     }
 
-    /// `closePane`: the pane goes, and each of its tabs ends its session unless it detaches, as
-    /// `endOrDetach` does. No confirm, as Tauri asks for none.
+    /// `closePane`: the pane goes and each tab ends unless it detaches (`endOrDetach`); no confirm.
     pub(crate) fn close_pane(&mut self, pane: u32, cx: &mut Context<Self>) {
         self.with_tabs(cx, |t, closed| match t.close_pane(pane) {
             Some(tabs) => {

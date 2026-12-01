@@ -422,8 +422,7 @@ impl Navigation {
         }
     }
 
-    /// A tab's doc chips: the workstream's plans, less the ones detached from this tab. A chip's
-    /// title is its open tab's once read, else the file name.
+    /// A tab's chips: the workstream's plans, less the ones detached from it; titled by its tab.
     pub fn tab_doc_chips(&self, id: &str, tab: u32, cx: &gpui::App) -> Vec<DocChip> {
         let Some(tabs) = self.state.tabs.get(id) else {
             return Vec::new();

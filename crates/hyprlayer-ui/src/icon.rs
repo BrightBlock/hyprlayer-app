@@ -327,8 +327,7 @@ pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
         .with_timed_transformation(pulse())
 }
 
-/// `AgentStateDot` and `SessionTabDot`: a filled dot, pulsing while the agent works. An `svg`
-/// rather than a round `div`, since only an `svg` takes a timed transformation.
+/// `AgentStateDot`: a filled dot, pulsing while the agent works; an `svg`, as only it animates.
 pub fn dot(size: Rems, color: Hsla, working: bool) -> impl IntoElement {
     let dot = svg()
         .data(CIRCLE_FILLED)

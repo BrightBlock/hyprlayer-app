@@ -432,8 +432,10 @@ fn gpui_agent_tab() {
         .expect("list_pty_agents");
     let shown = open(&mut shell, &running);
     let attach = format!("attach@{terminal}");
+    // An `attach@` key names no engine, so a glyph here came from the listed PTY agent row.
     let (attached, d) = shell.wait(SETTLE, |d| {
         tabs(d) == [("terminal".to_string(), Some(attach.clone()))]
+            && tab_engine(d).as_deref() == Some("claude-code")
     });
     let after = io
         .handle()
@@ -442,7 +444,12 @@ fn gpui_agent_tab() {
     j.guard(
         "its one tab attaches the running PTY, which stays the workstream's only one",
         shown && attached && listed.len() == 1 && after.len() == 1,
-        json!({ "tabs": tabs(&d).len(), "listed": listed.len(), "after": after.len() }),
+        json!({
+            "tabs": tabs(&d).len(),
+            "listed": listed.len(),
+            "after": after.len(),
+            "engine": tab_engine(&d),
+        }),
     );
 
     j.step("a closed adopted tab stays closed after a relaunch");

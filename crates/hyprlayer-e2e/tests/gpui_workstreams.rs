@@ -11,6 +11,7 @@ use std::rc::Rc;
 use gpui::{div, AnyView, App, AppContext as _, Context, IntoElement, Render, Window};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
+use hyprlayer_desktop::tabs::tree::{Dir, TabSpec};
 use hyprlayer_e2e::desktop::{active_title, page, painted, panes, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
@@ -277,17 +278,29 @@ fn gpui_workstreams() {
         json!({ "panes": d["shell"]["tabs"]["panes"] }),
     );
 
-    j.step("the strip's close-pane button drops a split pane with its tabs");
-    let (split, d) = press(&mut shell, &mut chords, "tab.toggleSplit");
+    j.step("the strip's close-pane button drops a split pane, ending the agents of tabs it never showed");
+    // "Hidden" is never a pane's active tab, so it never renders and holds no view.
+    let pane_ws = ws.clone();
+    shell.nav(move |n, _, cx| {
+        let tabs = n.tabs(&pane_ws);
+        tabs.split(Dir::Row, TabSpec::agent("Hidden"));
+        tabs.append(TabSpec::agent("Shown"));
+        n.save();
+        cx.notify();
+    });
+    let (split, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4, 2]);
     let pane = d["shell"]["tabs"]["focused"].as_u64().unwrap_or_default();
     let button = format!("tab-close-pane:{pane}");
     let (offered, _) = shell.wait(SETTLE, |d| painted(d, &button));
+    let before = closed_tabs.borrow().len();
     let clicked = shell.click(&button);
     let (gone, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);
+    let ended: Vec<(String, bool)> = closed_tabs.borrow()[before..].to_vec();
+    let both = |title: &str| ended.iter().any(|(t, archived)| t == title && !archived);
     j.guard(
-        "it closes the pane and takes its tab, where pane.close kept them",
-        split && offered && clicked && gone && !painted(&d, &button),
-        json!({ "panes": d["shell"]["tabs"]["panes"] }),
+        "both tabs end, the one that never rendered included, and the pane goes",
+        split && offered && clicked && gone && both("Hidden") && both("Shown"),
+        json!({ "ended": ended, "panes": d["shell"]["tabs"]["panes"] }),
     );
 
     j.step("an overflowing tab strip scrolls by its chevrons");

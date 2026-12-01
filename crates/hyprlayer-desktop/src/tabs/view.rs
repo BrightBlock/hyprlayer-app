@@ -24,8 +24,7 @@ use crate::navigation::Navigation;
 use crate::tabs::seed;
 use crate::tabs::tree::{Dir, Layout, Tab, SESSION};
 
-/// A tab dot's tone, named so a test reads it off what was painted. `Working` is
-/// `--color-working`, which holds `--color-research`'s value in both themes, and pulses.
+/// A dot's tone, named for the paint. `Working` pulses, in `--color-working` (`--color-research`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
     Working,
@@ -48,8 +47,7 @@ impl Tone {
         }
     }
 
-    /// `toAgentState`. Tauri's `started` is sticky in its runtime; the server's `last_reply`
-    /// stands in for it, so an idle agent that has replied reads done.
+    /// `toAgentState`; `last_reply` stands in for Tauri's sticky `started`.
     fn of_pty(agent: &PtyAgent) -> Self {
         match agent.state {
             PtyAgentState::Working => Self::Working,
@@ -80,8 +78,7 @@ impl Tone {
     }
 }
 
-/// The pill's dot, after the title; `SessionTabDot` carries `ml-0.5`, `PtyTabDot` nothing. Its
-/// id names the tone, so a guard reads the dot the user saw.
+/// The pill's dot; `SessionTabDot` carries `ml-0.5`, `PtyTabDot` nothing. Its id names the tone.
 fn tab_dot(tone: Tone, pane: u32, tab: u32, nudge: bool, t: &Tokens) -> AnyElement {
     let id = format!("tab-dot:{pane}:{tab}:{}", tone.name());
     tracked(
@@ -95,8 +92,7 @@ fn tab_dot(tone: Tone, pane: u32, tab: u32, nudge: bool, t: &Tokens) -> AnyEleme
     .into_any_element()
 }
 
-/// `EngineGlyph`: the engine's own character, in the colour its `accentToken` names. Its id names
-/// the engine, so a guard reads the glyph the user saw.
+/// `EngineGlyph`: the engine's character in its `accentToken`'s colour; its id names the engine.
 fn engine_glyph(engine: &Engine, tab: u32, t: &Tokens) -> AnyElement {
     let color = match engine.accent_token.as_str() {
         "--color-validate" => t.stages.validate,
@@ -159,7 +155,6 @@ impl Navigation {
                     .or_else(|| self.tab_stage(workstream, tab, cx))
                     .unwrap_or(Stage::General);
                 let (bg, ink) = composer::mode_tone(stage, &t);
-                // The id names the mode, so a guard reads the badge the user saw.
                 tracked(
                     format!("tab-mode:{}:{}", tab.id, stage.as_str()),
                     div()
@@ -316,9 +311,8 @@ impl Navigation {
             self.follow_focus(workstream, tab.as_ref(), body.as_ref(), window, cx);
         }
         let closable = tabs.layout.leaves().len() > 1 || tabs.in_pane(pane).len() > 1;
-        // `ScrollableTabStrip` brings the active tab into view when it changes. Its overflow is
-        // last paint's, so a render that finds it changed asks for one more and settles there.
-        let (scroll, edges) = {
+        // `ScrollableTabStrip` brings the active tab into view when it changes.
+        let scroll = {
             let scroller = self
                 .tab_scroll
                 .entry((workstream.to_string(), pane))
@@ -329,18 +323,14 @@ impl Navigation {
                     scroller.handle.scroll_to_item(at);
                 }
             }
-            let (at, span) = (scroller.handle.offset().x, scroller.handle.max_offset().x);
-            let edges = (f32::from(at) < -1.0, f32::from(span + at) > 1.0);
-            let count = tabs.in_pane(pane).len();
-            // A tab added or dropped changes the extent, which only this frame's paint measures.
-            let measure = scroller.count != count;
-            scroller.count = count;
-            if measure || scroller.edges != edges {
-                scroller.edges = edges;
-                window.on_next_frame(move |_, cx| cx.refresh_windows());
-            }
-            (scroller.handle.clone(), edges)
+            scroller.handle.clone()
         };
+        let overflow = |handle: &gpui::ScrollHandle| {
+            let (at, span) = (handle.offset().x, handle.max_offset().x);
+            (f32::from(at) < -1.0, f32::from(span + at) > 1.0)
+        };
+        // Read before the strip lays out, so it is the last frame's.
+        let edges = overflow(&scroll);
         let first = tabs.layout.leaves().first() == Some(&pane);
         let strip: Vec<_> = tabs
             .in_pane(pane)
@@ -465,7 +455,20 @@ impl Navigation {
                 .child(icon(Key::Globe, Size::Md)),
         );
         // `ScrollableTabStrip`'s chevrons, over each overflowing edge. `max_offset` is last
-        // paint's, so `edges` settles them over the next frame.
+        // paint's, so this measures again after the strip lays out and repaints on a change.
+        let settle = {
+            let handle = scroll.clone();
+            gpui::canvas(
+                move |_, _, cx: &mut App| {
+                    if overflow(&handle) != edges {
+                        cx.refresh_windows();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
         let chevrons: Vec<AnyElement> = [(true, Key::ChevronLeft), (false, Key::ChevronRight)]
             .into_iter()
             .filter(|(back, _)| if *back { edges.0 } else { edges.1 })
@@ -576,6 +579,7 @@ impl Navigation {
                                                 .track_scroll(&scroll)
                                                 .children(strip),
                                         )
+                                        .child(settle)
                                         .children(chevrons),
                                 )
                                 .child(new_tab)

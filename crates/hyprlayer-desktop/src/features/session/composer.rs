@@ -460,8 +460,7 @@ impl Composer {
         self.stage
     }
 
-    /// `WorkstreamDocChips`' docs: an unstarted tab's, less any the composer already stages, as
-    /// `suggestDocToShell` leaves out a doc that is staged.
+    /// `WorkstreamDocChips`' docs, less any the composer already stages (`suggestDocToShell`).
     fn chips(&self, cx: &App) -> Vec<DocChip> {
         match (&self.session, &self.docs) {
             (None, Some(source)) => source(cx)

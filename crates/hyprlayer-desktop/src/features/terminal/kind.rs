@@ -85,14 +85,12 @@ pub fn tab_engine(spec: &TabSpec) -> Option<&str> {
     what(spec)?.strip_prefix("agent:")
 }
 
-/// `isLivePty`: a tab that runs or watches a PTY agent, so it carries a state dot even before
-/// the agent launches. A shell or script tab does not.
+/// `isLivePty`: a tab that runs or watches a PTY agent, so it has a dot before one launches.
 pub fn is_agent_tab(spec: &TabSpec) -> bool {
     spec.kind == TERMINAL && what(spec).is_some_and(|w| w.starts_with("agent:") || w == "attach")
 }
 
-/// `resolveEngine`: the engine as configured, else its builtin, else a generic one; an empty
-/// glyph or accent token falls back the same way.
+/// `resolveEngine`: as configured, else its builtin, else generic; an empty field falls back too.
 pub fn engine(id: &str, settings: Option<&hyprlayer_core::settings::AppSettings>) -> Engine {
     let configured = (settings
         .map(|s| &s.multiplexer.engines)
@@ -173,10 +171,21 @@ impl TabKind for TerminalKind {
         true
     }
 
-    fn close(&self, _: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
+    fn close(&self, place: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
         if let Some(Ok(view)) = view.map(|v| v.clone().downcast::<TerminalView>()) {
-            view.update(cx, |view, cx| view.close(cx));
+            return view.update(cx, |view, cx| view.close(cx));
         }
+        // No view means the shell restored it and never showed it; an attached PTY still detaches.
+        let owned = (place.spec.key.as_deref())
+            .and_then(|key| parse(&place.workstream, key))
+            .filter(|(kind, _)| kind.owns_pty())
+            .and_then(|(_, terminal)| terminal);
+        let (Some(terminal), Some(client)) = (owned, self.connection.read(cx).client()) else {
+            return;
+        };
+        self.io.handle().spawn(async move {
+            let _ = client.terminal_close(terminal).await;
+        });
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {

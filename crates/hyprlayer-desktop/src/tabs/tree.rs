@@ -37,8 +37,7 @@ impl TabSpec {
         }
     }
 
-    /// `detachDoc`: the chip goes from this tab and stays gone, leaving the workstream's own
-    /// attachment alone.
+    /// `detachDoc`: the chip goes from this tab for good, leaving the workstream's own alone.
     pub fn detach_doc(&mut self, path: &str) {
         if !self.dismissed_docs.iter().any(|p| p == path) {
             self.dismissed_docs.push(path.to_string());
