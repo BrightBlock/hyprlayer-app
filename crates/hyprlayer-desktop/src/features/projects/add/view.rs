@@ -54,7 +54,7 @@ fn spinner(size: IconSize, cx: &App) -> Div {
         .child(icon(Key::Loading, size))
 }
 
-/// `RepoAvatar`'s initial tile; the GitHub avatar image would need the network (ADR-0008).
+/// `RepoAvatar`'s initial tile; fetching the GitHub avatar would put HTTP in the shell (ADR-0008).
 fn avatar(name: &str, size: f32, cx: &App) -> Div {
     let t = tokens(cx);
     let initial = name

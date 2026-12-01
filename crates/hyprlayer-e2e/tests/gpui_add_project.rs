@@ -130,8 +130,12 @@ fn gpui_add_project() {
 
     j.step("the sidebar's add button opens the wizard on Clone, at the server's repos root");
     shell.click("projects-add");
+    // Location arrives with the bootstrap read.
     let (opened, d) = shell.wait(SETTLE, |d| {
-        phase(d) == "repository" && add(d)["mode"] == json!("clone") && painted(d, "add-url")
+        phase(d) == "repository"
+            && add(d)["mode"] == json!("clone")
+            && painted(d, "add-url")
+            && add(d)["location"] == json!(root)
     });
     j.guard(
         "step 1 of 2, Clone selected, Location prefilled with the server's root, Next disabled",
