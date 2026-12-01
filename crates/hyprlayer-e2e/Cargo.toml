@@ -89,6 +89,14 @@ name = "gpui_doc_preview"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_thoughts_sync"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_plan_library"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_quick_settings"
 required-features = ["gpui"]
 
