@@ -231,6 +231,19 @@
           }
         }
       ]
+    },
+    {
+      "step": "on a local server the apps come from detection",
+      "guards": [
+        {
+          "guard": "the list holds the file manager and ends in Copy path",
+          "ok": true,
+          "evidence": {
+            "files": true,
+            "copyPathLast": true
+          }
+        }
+      ]
     }
   ]
 }

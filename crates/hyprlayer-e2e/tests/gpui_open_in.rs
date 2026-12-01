@@ -2,7 +2,7 @@
 //! project shows no trigger; the board's trigger shows the default app and the project path; the
 //! menu lists the default first, the rest in order, then Copy path, numbered; a click, a digit
 //! and Copy path each record one effect and close it; a workstream opens its worktree; a failed
-//! open still closes. Needs `--features gpui`.
+//! open still closes; a local server's list comes from detection. Needs `--features gpui`.
 
 use std::time::Duration;
 
@@ -316,7 +316,28 @@ fn gpui_open_in() {
         json!({ "opened": again, "closed": shut }),
     );
 
+    // The host's own apps vary, so this checks only what `detect` always lists.
+    j.step("on a local server the apps come from detection");
     shell.quit();
+    let mut detected = Shell::open_as(&io, &sandbox, "detect", |c| Config {
+        editors: Editors::Detect,
+        ..c
+    });
+    let listed = |d: &Value| {
+        let keys: Vec<Value> = items(d).iter().map(|i| i[0].clone()).collect();
+        (
+            keys.contains(&json!("files")),
+            keys.last() == Some(&json!("copy-path")),
+        )
+    };
+    let (found, d) = detected.wait(SETTLE, |d| listed(d) == (true, true));
+    j.guard(
+        "the list holds the file manager and ends in Copy path",
+        found,
+        json!({ "files": listed(&d).0, "copyPathLast": listed(&d).1 }),
+    );
+
+    detected.quit();
     drop(server);
     j.finish();
 }
