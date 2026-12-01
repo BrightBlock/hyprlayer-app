@@ -42,6 +42,7 @@ pub enum Key {
     More,
     Permissions,
     Pin,
+    Prompt,
     Pull,
     Question,
     Queued,
@@ -55,6 +56,7 @@ pub enum Key {
     Server,
     Settings,
     Sidebar,
+    Star,
     Stop,
     Tasks,
     Validate,
@@ -104,6 +106,9 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
+const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -128,8 +133,7 @@ impl Key {
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
             Self::Doc => IconName::FileText,
-            // The bundled subset has no pen; `edit` opens a check's settings.
-            Self::Edit => IconName::Settings2,
+            Self::Edit => return Icon::default().data(PEN_LINE),
             Self::Folder => IconName::Folder,
             Self::Goal => return Icon::default().data(TARGET),
             Self::Home => IconName::LayoutDashboard,
@@ -140,9 +144,10 @@ impl Key {
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Icon::default().data(LOCK),
             Self::Trash => return Icon::default().data(TRASH),
-            Self::More => IconName::Ellipsis,
+            Self::More => IconName::EllipsisVertical,
             Self::Permissions => IconName::CircleAlert,
             Self::Pin => IconName::Star,
+            Self::Prompt => return Icon::default().data(ZAP),
             Self::Pull => IconName::ArrowDown,
             Self::Question => IconName::CircleAlert,
             Self::Queued => IconName::Inbox,
@@ -153,9 +158,10 @@ impl Key {
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
             Self::Send => IconName::ArrowRight,
-            Self::Server => IconName::HardDrive,
+            Self::Server => return Icon::default().data(SERVER),
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
+            Self::Star => IconName::Star,
             Self::Stop => IconName::Square,
             Self::Tasks => return Icon::default().data(LIST_CHECKS),
             Self::Validate => return Icon::default().data(CIRCLE_CHECK),
