@@ -459,19 +459,27 @@ impl Navigation {
         }
         self.tabs(id);
         self.follow_docs(id, cx);
+        // The review and the panes replace each other, dropping whichever held focus; the page's
+        // chords need it back.
+        if std::mem::take(&mut self.refocus) {
+            cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
+        }
+        let aside = crate::features::changes::aside(self, id, window, cx);
+        let body = match crate::features::review::workspace(self, id, window, cx) {
+            Some(review) => div().size_full().child(review),
+            None => div()
+                .size_full()
+                .flex()
+                .child(self.render_panes(id, window, cx))
+                .children(aside),
+        };
         div()
             .id(SharedString::from(format!("workstream:{id}")))
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_panes(id, window, cx))
-                    .children(crate::features::changes::aside(self, id, window, cx)),
-            )
+            .on_drag_move(cx.listener(crate::features::changes::resize))
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 }

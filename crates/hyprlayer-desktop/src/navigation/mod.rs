@@ -140,6 +140,11 @@ pub struct Navigation {
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
+    /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
+    pub reviewing: Option<String>,
+    pub review: Option<Entity<crate::features::review::ReviewTab>>,
+    /// Set when the review opens or closes: the next render focuses the page.
+    pub refocus: bool,
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
@@ -164,7 +169,7 @@ pub struct Navigation {
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -201,7 +206,8 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) -> Self {
         let hosts = crate::features::hosts::new(&connection, &io, cx);
-        let state = store.get();
+        let mut state = store.get();
+        crate::features::review::drop_saved_tabs(&mut state.tabs);
         let appearance = store.appearance();
         let settings_store = {
             let (connection, io) = (connection.clone(), io.clone());
@@ -269,7 +275,6 @@ impl Navigation {
         });
         crate::features::files::register(cx);
         crate::features::library::register(cx);
-        crate::features::review::register(cx);
         Self {
             connection,
             hosts,
@@ -285,6 +290,9 @@ impl Navigation {
             lead_ask: None,
             docs: None,
             changes: None,
+            reviewing: None,
+            review: None,
+            refocus: false,
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -422,6 +430,7 @@ impl Navigation {
         let previous = std::mem::replace(&mut self.route, route);
         self.back.push(previous);
         self.overlay = None;
+        self.reviewing = None;
         self.status_open = false;
         self.sessions_open = false;
         self.follow_project(cx);
@@ -968,6 +977,13 @@ impl Navigation {
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
+            "aside": json!({
+                "hidden": self.state.changes_hidden,
+                "width": self.state.diff_width.get(),
+            }),
+            "review": crate::features::review::shown(self)
+                .then(|| self.review.as_ref().map(|r| r.read(cx).dump(cx)))
+                .flatten(),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
             "archived": self.archived.read(cx).current(cx).map(|list| {
@@ -1145,7 +1161,7 @@ impl Render for Navigation {
                         this.on_terminal_zoom(None, cx)
                     }))
                     .on_action(cx.listener(|this, _: &WsReview, _, cx| {
-                        crate::features::review::open(this, cx)
+                        crate::features::review::toggle(this, cx)
                     }))
             })
             .child(self.render_title_bar(window, cx))

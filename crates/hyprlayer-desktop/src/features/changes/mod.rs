@@ -41,7 +41,7 @@ use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::note::{dismissible, error_note};
 use hyprlayer_ui::popover::{popover, trigger};
 use hyprlayer_ui::rows::{row, Tier};
-use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
@@ -56,9 +56,9 @@ use crate::features::session::tools::doc_title;
 use crate::features::session::transcript::harness_label;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
+use crate::state::AsideWidth;
 use crate::tabs::tree::TabSpec;
 
-pub const WIDTH: f32 = 420.;
 /// `NARROW_WIDTH`, in CSS px.
 const NARROW: f32 = 900.;
 /// `list_workstream_commits` stops here.
@@ -269,35 +269,64 @@ pub fn aside(
         let (ws, sessions) = (workstream.to_string(), nav.sessions.clone());
         nav.changes = Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, cx)));
     }
-    // `review=files` takes the sidebar's place too.
-    let reviewing = nav
-        .state
-        .tabs
-        .get(workstream)
-        .and_then(|t| t.active_tab())
-        .is_some_and(|t| t.spec.kind == crate::features::review::KIND);
-    // `isNarrow`: below 900px Tauri moves the sidebar into a drawer, off the page.
-    let narrow = window.viewport_size().width < zpx(NARROW).to_pixels(window.rem_size());
-    if nav.state.changes_hidden || reviewing || narrow {
+    if !shows(nav, window) {
         return None;
     }
     let t = tokens(cx);
     let panel = nav.changes.clone()?;
+    // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
+    let handle = div()
+        .id("changes-resize")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(zpx(-5.))
+        .w(zpx(8.))
+        .cursor_col_resize()
+        .hover(move |s| s.bg(t.edge.opacity(0.6)))
+        .on_drag(Resize, |_, _, _, cx| cx.new(|_| gpui::Empty));
     Some(
         tracked(
             "changes",
             div()
                 .relative()
-                .w(zpx(WIDTH))
+                .w(zpx(nav.state.diff_width.get()))
                 .flex_none()
                 .h_full()
                 .border_l_1()
                 .border_color(t.edge)
                 .bg(t.panel)
-                .child(panel),
+                .child(panel)
+                .child(tracked("changes-resize", handle)),
         )
         .into_any_element(),
     )
+}
+
+/// The resize handle's drag.
+pub struct Resize;
+
+/// Whether the aside shows: `!diffHidden`, and not `isNarrow`, where Tauri moves it into a drawer.
+pub fn shows(nav: &Navigation, window: &Window) -> bool {
+    !nav.state.changes_hidden
+        && window.viewport_size().width >= zpx(NARROW).to_pixels(window.rem_size())
+}
+
+/// The aside's right edge is the window's, so its width is what lies right of the pointer.
+pub fn resize(
+    nav: &mut Navigation,
+    event: &gpui::DragMoveEvent<Resize>,
+    window: &mut Window,
+    cx: &mut Context<Navigation>,
+) {
+    let css = |p: gpui::Pixels| f32::from(p) / f32::from(window.rem_size()) * BASE_REM;
+    let width = css(window.viewport_size().width) - css(event.event.position.x);
+    let next = AsideWidth::new(width);
+    if next != nav.state.diff_width {
+        nav.state.diff_width = next;
+        nav.save();
+        cx.notify();
+    }
 }
 
 /// `view.toggleChangesSidebar`, on a workstream page.

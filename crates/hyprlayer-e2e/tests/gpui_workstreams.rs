@@ -91,6 +91,34 @@ fn gpui_workstreams() {
         json!({}),
     );
 
+    j.step("the title bar hides and shows the aside, and its edge resizes it within 380 to 700");
+    shell.resize(1180.0, 620.0);
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, "changes-resize"));
+    shell.click("titlebar-changes");
+    let (hidden, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["aside"]["hidden"] == true && !painted(d, "changes")
+    });
+    shell.click("titlebar-changes");
+    let (back, _) = shell.wait(SETTLE, |d| painted(d, "changes-resize"));
+    let width = |d: &Value| d["shell"]["aside"]["width"].as_f64().unwrap_or_default();
+    let mut drag_to = |dx: f32| {
+        let edge = shell
+            .bounds_of("changes-resize")
+            .expect("the resize handle");
+        let (x, y) = (f32::from(edge.center().x), f32::from(edge.center().y));
+        shell.ask(
+            json!({ "op": "drag", "from": { "x": x, "y": y }, "to": { "x": x + dx, "y": y } }),
+        );
+        shell.dump()
+    };
+    let wider = width(&drag_to(-100.0));
+    let floor = width(&drag_to(400.0));
+    j.guard(
+        "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380",
+        shown && hidden && back && wider == 520.0 && floor == 380.0,
+        json!({ "wider": wider, "floor": floor }),
+    );
+
     j.step("every tab chord acts on the focused pane");
     let mut chords = serde_json::Map::new();
     let (_, dump) = press(&mut shell, &mut chords, "tab.new");

@@ -40,6 +40,30 @@ impl From<DiffMode> for hyprlayer_ui::diff::Mode {
     }
 }
 
+/// Tauri's `diffWidth`: the workstream aside's width in CSS px, `DIFF_SIDEBAR_MIN`..`MAX`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AsideWidth(f32);
+
+impl AsideWidth {
+    const MIN: f32 = 380.;
+    const MAX: f32 = 700.;
+
+    pub fn new(width: f32) -> Self {
+        Self(width.clamp(Self::MIN, Self::MAX))
+    }
+
+    pub fn get(self) -> f32 {
+        Self::new(self.0).0
+    }
+}
+
+impl Default for AsideWidth {
+    fn default() -> Self {
+        Self(420.)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HostState {
@@ -54,6 +78,7 @@ pub struct HostState {
     pub diff_mode: DiffMode,
     /// Tauri's `diffHidden`: the workstream page's changes sidebar.
     pub changes_hidden: bool,
+    pub diff_width: AsideWidth,
     /// Tauri's `docsCollapsed`: that sidebar's Documents card.
     pub docs_collapsed: bool,
     pub tabs: BTreeMap<String, WsTabs>,

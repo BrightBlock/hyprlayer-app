@@ -1371,20 +1371,17 @@ fn gpui_session() {
     );
     compare(&mut j, "ready.built", &built);
 
-    j.step("the card's Ship is ready once the PR lookup settles, and its Review changes opens the review tab");
+    j.step("the card's Ship is ready once the PR lookup settles, and its Review changes opens the review");
     let (gated, dump) = run.wait(SETTLE, |d| {
         painted(d, "ready-ship") && !d["shell"]["changes"]["ship"].is_null()
     });
     let ship = dump["shell"]["changes"]["ship"].clone();
     let pressed = run.press("ready-review");
     let (reviewing, dump) = run.wait(SETTLE, |d| {
-        panes(d)
-            .iter()
-            .any(|(_, titles, active)| active.is_some() && titles.iter().any(|t| t == "Review"))
-            && painted(d, "review-submit")
+        d["shell"]["review"]["loaded"] == true && painted(d, "review-submit")
     });
     j.guard(
-        "with work and no GitHub remote Ship is ready, and the review opens on its tab",
+        "with work and no GitHub remote Ship is ready, and the review opens over the panes",
         gated && ship["ready"] == true && ship["livePr"] == false && pressed && reviewing,
         json!({ "ship": ship, "tabs": panes(&dump).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>() }),
     );

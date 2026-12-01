@@ -6,6 +6,7 @@ use gpui::{
     MouseButton, ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
+use gpui_component::tooltip::Tooltip;
 use gpui_component::TitleBar;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -244,6 +245,24 @@ impl Navigation {
             }
             _ => None,
         };
+        let shown_label = match self.state.changes_hidden {
+            true => "Show changes sidebar",
+            false => "Hide changes sidebar",
+        };
+        let changes_toggle =
+            matches!(self.route, Route::Project { item: Some(_), .. }).then(|| {
+                tracked(
+                    "titlebar-changes",
+                    control("titlebar-changes", t)
+                        .tooltip(move |window, cx| Tooltip::new(shown_label).build(window, cx))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| {
+                                crate::features::changes::toggle(this, cx)
+                            }),
+                        )
+                        .child(icon(Key::Panels, Size::Md)),
+                )
+            });
         div()
             .flex_none()
             .flex()
@@ -251,6 +270,7 @@ impl Navigation {
             .gap(zpx(8.0))
             .children(ahead_behind)
             .children(lead_toggle)
+            .children(changes_toggle)
             .into_any_element()
     }
 }

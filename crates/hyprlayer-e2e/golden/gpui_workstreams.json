@@ -81,6 +81,19 @@
       ]
     },
     {
+      "step": "the title bar hides and shows the aside, and its edge resizes it within 380 to 700",
+      "guards": [
+        {
+          "guard": "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380",
+          "ok": true,
+          "evidence": {
+            "wider": 520.0,
+            "floor": 380.0
+          }
+        }
+      ]
+    },
+    {
       "step": "every tab chord acts on the focused pane",
       "guards": [
         {

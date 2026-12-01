@@ -1,5 +1,5 @@
-//! The `review` tab (`ReviewWorkspace`): the branch's changed files, a diff with the comment
-//! gutter and threads, and a submitted round delivered to the implement agent.
+//! `ReviewWorkspace`: the branch's changed files, a diff with the comment gutter and threads, and a
+//! submitted round delivered to the implement agent. It takes the place of the panes and the aside.
 
 mod deliver;
 mod model;
@@ -36,51 +36,87 @@ use crate::features::session::transcript::harness_label;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Query};
 use crate::state::DiffMode;
-use crate::tabs::kinds::{self, TabKind, TabPlace};
-use crate::tabs::tree::TabSpec;
+use crate::tabs::tree::WsTabs;
 
 use model::{Compose, Item, Placement};
 use slots::Slot;
 use submit::Submit;
 
-pub const KIND: &str = "review";
+/// The tab kind a review used to open as; a saved one is dropped on load.
+const KIND: &str = "review";
 
-pub fn register(cx: &mut App) {
-    kinds::register(KIND, Kind, cx);
+/// Drops review tabs saved before the review left the tab strip.
+pub fn drop_saved_tabs(tabs: &mut BTreeMap<String, WsTabs>) {
+    tabs.values_mut().for_each(|ws| {
+        let ids: Vec<u32> = ws
+            .tabs
+            .iter()
+            .filter(|t| t.spec.kind == KIND)
+            .map(|t| t.id)
+            .collect();
+        ids.into_iter().for_each(|id| {
+            ws.close(id);
+        });
+    });
 }
 
-struct Kind;
-
-impl TabKind for Kind {
-    fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
-        let services = cx.global::<Services>().clone();
-        let place = place.clone();
-        cx.new(|cx| ReviewTab::new(place, services, window, cx))
-            .into()
-    }
-
-    fn dump(&self, view: &AnyView, cx: &App) -> Value {
-        view.clone()
-            .downcast::<ReviewTab>()
-            .map(|v| v.read(cx).dump(cx))
-            .unwrap_or(Value::Null)
-    }
+/// Whether `workstream` shows its review; a folder workstream has none.
+fn reviewable(nav: &Navigation, workstream: &str, cx: &App) -> bool {
+    nav.workstream(workstream, cx)
+        .is_some_and(|w| w.item.worktree_mode != WorktreeMode::Folder)
 }
 
-/// `ws.review`: opens or focuses the shown workstream's review; a folder workstream has none.
+/// `openReview`: the shown workstream's review.
 pub fn open(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     let Some(id) = nav.route.item().map(str::to_string) else {
         return;
     };
-    if nav
-        .workstream(&id, cx)
-        .is_none_or(|w| w.item.worktree_mode == WorktreeMode::Folder)
-    {
-        return;
+    if reviewable(nav, &id, cx) {
+        nav.reviewing = Some(id);
+        nav.refocus = true;
+        cx.notify();
     }
-    nav.tabs(&id).open(spec(&id));
-    nav.save();
+}
+
+/// `closeReview`: back to the panes.
+pub fn close(nav: &mut Navigation, cx: &mut Context<Navigation>) {
+    nav.reviewing = None;
+    nav.refocus = true;
     cx.notify();
+}
+
+/// `ws.review`, as `toggleReview`.
+pub fn toggle(nav: &mut Navigation, cx: &mut Context<Navigation>) {
+    match shown(nav) {
+        true => close(nav, cx),
+        false => open(nav, cx),
+    }
+}
+
+/// Whether the shown workstream's review is open.
+pub fn shown(nav: &Navigation) -> bool {
+    nav.reviewing.is_some() && nav.reviewing.as_deref() == nav.route.item()
+}
+
+/// The review in the panes' and aside's place, built on its first show.
+pub fn workspace(
+    nav: &mut Navigation,
+    workstream: &str,
+    window: &mut Window,
+    cx: &mut Context<Navigation>,
+) -> Option<AnyView> {
+    if !shown(nav) || !reviewable(nav, workstream, cx) {
+        return None;
+    }
+    if nav
+        .review
+        .as_ref()
+        .is_none_or(|r| r.read(cx).ws != workstream)
+    {
+        let (services, ws) = (cx.global::<Services>().clone(), workstream.to_string());
+        nav.review = Some(cx.new(|cx| ReviewTab::new(ws, services, window, cx)));
+    }
+    nav.review.clone().map(Into::into)
 }
 
 /// Where another surface sends the review: `openReview`'s file and line, and
@@ -103,17 +139,11 @@ pub fn request_open_at(workstream: &Workstream, goto: Goto, cx: &mut App) {
     cx.default_global::<Gotos>()
         .0
         .insert(workstream.id.clone(), goto);
-    let place = TabPlace {
-        workstream: workstream.id.clone(),
-        project: workstream.project_path.clone(),
-        tab: 0,
-        spec: spec(&workstream.id),
-    };
-    kinds::request(&place, kinds::Change::Open(place.spec.clone()), cx);
-}
-
-fn spec(workstream: &str) -> TabSpec {
-    TabSpec::keyed(KIND, workstream, "Review")
+    let nav = cx.global::<Services>().nav.clone();
+    // A click inside a view the shell renders: Navigation may be updating.
+    cx.defer(move |cx| {
+        let _ = nav.update(cx, open);
+    });
 }
 
 /// The file the diff pane shows, and the sides read for its `content_oid`.
@@ -173,13 +203,7 @@ pub struct ReviewTab {
 }
 
 impl ReviewTab {
-    fn new(
-        place: TabPlace,
-        services: Services,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let ws = place.workstream.clone();
+    fn new(ws: String, services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
         // Created on this explicit open: the first read makes the review row and its git exclude.
         let review = cx.new(|cx| {

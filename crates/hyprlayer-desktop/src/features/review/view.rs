@@ -284,6 +284,7 @@ impl ReviewTab {
                     .flex()
                     .items_center()
                     .gap(zpx(12.))
+                    .child(back(self.services.nav.clone(), &t))
                     .child(
                         div()
                             .min_w_0()
@@ -845,4 +846,29 @@ fn files_strip(count: usize, t: &Tokens) -> impl IntoElement {
                         .child(count.to_string()),
                 ),
         )
+}
+
+/// `closeReview`: back to the chat.
+fn back(nav: gpui::WeakEntity<crate::navigation::Navigation>, t: &Tokens) -> impl IntoElement {
+    let (ink, ink_dim) = (t.ink, t.ink_dim);
+    tracked(
+        "review-back",
+        div()
+            .id("review-back")
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(zpx(2.))
+            .cursor_pointer()
+            .typed(Type::Ui)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(ink_dim)
+            .hover(move |s| s.text_color(ink))
+            .on_click(move |_, _, cx| {
+                let _ = nav.update(cx, super::close);
+            })
+            .child(icon(Key::ChevronLeft, IconSize::Sm))
+            .child("Chat"),
+    )
 }

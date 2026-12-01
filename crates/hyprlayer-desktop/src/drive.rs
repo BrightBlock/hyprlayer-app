@@ -482,14 +482,18 @@ fn drag(
         }),
         cx,
     );
-    window.dispatch_event(
-        PlatformInput::MouseMove(MouseMoveEvent {
-            position: to,
-            pressed_button: Some(button),
-            modifiers,
-        }),
-        cx,
-    );
+    // gpui starts a drag on the first move and reports it to `on_drag_move` from the next.
+    let midway = gpui::point((from.x + to.x) / 2., (from.y + to.y) / 2.);
+    [midway, to].into_iter().for_each(|position| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            cx,
+        );
+    });
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
             button,
