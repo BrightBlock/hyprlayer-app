@@ -12,7 +12,12 @@ use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 use hyprlayer_server::rpc::Request;
 
 const SETTLE: Duration = Duration::from_secs(30);
-const MENU: [&str; 3] = ["menu:open", "menu:new-workstream", "menu:remove-project"];
+const MENU: [&str; 4] = [
+    "menu:open",
+    "menu:new-workstream",
+    "menu:project-settings",
+    "menu:remove-project",
+];
 
 fn remove(d: &Value) -> &Value {
     &d["shell"]["removeProject"]
@@ -136,7 +141,7 @@ fn gpui_project_remove() {
         d["connection"]["state"] == json!("connected") && rows.iter().all(|r| painted(d, r))
     });
 
-    j.step("a project's context menu offers Open, New workstream… and Remove project…, in order");
+    j.step("a project's context menu offers Open, New workstream…, Project settings… and Remove project…, in order");
     let opened = shell.right_click(&rows[0]);
     let (shown, _) = shell.wait(SETTLE, |d| MENU.iter().all(|id| painted(d, id)));
     let git_menu = menu_order(&mut shell);
@@ -167,6 +172,22 @@ fn gpui_project_remove() {
         open,
         json!({ "route": shell.dump()["shell"]["route"] }),
     );
+
+    j.step("Project settings… opens that project's settings");
+    shell.right_click(&rows[0]);
+    shell.wait(SETTLE, |d| painted(d, "menu:project-settings"));
+    shell.click("menu:project-settings");
+    let (settings, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["projectSettings"]["title"] == json!("Project settings: alpha")
+            && painted(d, "psettings-title")
+    });
+    j.guard(
+        "the menu item opens the Project settings dialog on the project right-clicked",
+        settings && d["shell"]["projectSettings"]["path"] == json!(a),
+        json!({ "settings": d["shell"]["projectSettings"]["path"], "title": d["shell"]["projectSettings"]["title"] }),
+    );
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["projectSettings"].is_null());
 
     j.step("an empty repository's board is the blank state, with its restore offer");
     shell.click(&rows[1]);
