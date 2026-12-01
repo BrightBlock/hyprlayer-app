@@ -163,10 +163,8 @@ pub fn skill_scope(s: &SkillFile) -> SkillScope {
 
 /// `skillSourceLabel`: bundle skills live under the user root, so `managed` wins over `source`.
 pub fn source_label(s: &SkillFile) -> String {
-    if s.managed {
-        return "Hyprlayer".into();
-    }
     match s.source.as_str() {
+        _ if s.managed => "Hyprlayer".into(),
         "project" => "Project".into(),
         "user" => "Personal".into(),
         _ => s.plugin.clone().unwrap_or_else(|| "Plugin".into()),
@@ -245,27 +243,20 @@ pub fn skill_meta(s: &SkillFile) -> String {
 
 /// `skillBody`: the frontmatter shows as fields, so the Instructions tab shows what follows it.
 pub fn skill_body(text: &str) -> &str {
-    let Some(rest) = text
-        .strip_prefix("---\n")
+    text.strip_prefix("---\n")
         .or_else(|| text.strip_prefix("---\r\n"))
-    else {
-        return text;
-    };
-    let mut from = 0;
-    while let Some(at) = rest[from..].find("\n---") {
-        let tail = rest[from + at + 4..].trim_start_matches([' ', '\t']);
-        if tail.is_empty() {
-            return tail;
-        }
-        if let Some(body) = tail
-            .strip_prefix("\r\n")
-            .or_else(|| tail.strip_prefix('\n'))
-        {
-            return body;
-        }
-        from += at + 1;
-    }
-    text
+        .and_then(|rest| {
+            rest.match_indices("\n---").find_map(|(at, _)| {
+                let tail = rest[at + 4..].trim_start_matches([' ', '\t']);
+                match tail {
+                    "" => Some(tail),
+                    _ => tail
+                        .strip_prefix("\r\n")
+                        .or_else(|| tail.strip_prefix('\n')),
+                }
+            })
+        })
+        .unwrap_or(text)
 }
 
 pub fn frontmatter_value<'a>(s: &'a SkillFile, key: &str) -> Option<&'a str> {
@@ -281,22 +272,25 @@ pub fn preapproved_tools(s: &SkillFile) -> Vec<String> {
     let Some(raw) = frontmatter_value(s, "allowed-tools") else {
         return Vec::new();
     };
-    if raw.starts_with('[') {
-        if let Ok(serde_json::Value::Array(list)) = serde_json::from_str::<Value>(raw) {
-            return list
-                .iter()
-                .map(|v| match v {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                })
-                .filter(|s| !s.is_empty())
-                .collect();
-        }
+    let list = raw
+        .starts_with('[')
+        .then(|| serde_json::from_str::<Value>(raw).ok())
+        .flatten();
+    match list {
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => raw
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect(),
     }
-    raw.split(',')
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .collect()
 }
 
 pub struct FileRow {
@@ -309,38 +303,38 @@ pub struct FileRow {
 
 /// `skillFileRows`: SKILL.md, then each asset under its folders.
 pub fn file_rows(s: &SkillFile) -> Vec<FileRow> {
-    let mut rows = vec![FileRow {
+    let skill_md = FileRow {
         path: "SKILL.md".into(),
         name: "SKILL.md".into(),
         depth: 0,
         dir: false,
         bytes: Some(s.bytes),
-    }];
-    let mut seen = BTreeSet::new();
-    for asset in &s.assets {
+    };
+    let assets = s.assets.iter().flat_map(|asset| {
         let parts: Vec<&str> = asset.rel_path.split('/').collect();
-        for i in 0..parts.len().saturating_sub(1) {
-            let dir = parts[..=i].join("/");
-            if !seen.insert(dir.clone()) {
-                continue;
-            }
-            rows.push(FileRow {
-                path: dir,
+        let depth = parts.len().saturating_sub(1);
+        let file = FileRow {
+            path: asset.rel_path.clone(),
+            name: parts.last().copied().unwrap_or_default().to_string(),
+            depth,
+            dir: false,
+            bytes: Some(asset.bytes),
+        };
+        (0..depth)
+            .map(move |i| FileRow {
+                path: parts[..=i].join("/"),
                 name: parts[i].to_string(),
                 depth: i,
                 dir: true,
                 bytes: None,
-            });
-        }
-        rows.push(FileRow {
-            path: asset.rel_path.clone(),
-            name: parts.last().copied().unwrap_or_default().to_string(),
-            depth: parts.len().saturating_sub(1),
-            dir: false,
-            bytes: Some(asset.bytes),
-        });
-    }
-    rows
+            })
+            .chain(std::iter::once(file))
+    });
+    let mut seen = BTreeSet::new();
+    std::iter::once(skill_md)
+        .chain(assets)
+        .filter(|row| !row.dir || seen.insert(row.path.clone()))
+        .collect()
 }
 
 pub const MAX_SKILL_ASSETS: usize = 200;
@@ -401,27 +395,27 @@ pub fn compact_count(n: f64) -> String {
 /// `n.toLocaleString()` in en-US.
 pub fn grouped(n: f64) -> String {
     let digits = (n.max(0.0).round() as u64).to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    digits
+        .chars()
+        .enumerate()
+        .flat_map(|(i, c)| {
+            let comma = i > 0 && (digits.len() - i).is_multiple_of(3);
+            comma.then_some(',').into_iter().chain([c])
+        })
+        .collect()
 }
 
 /// `formatElapsed`.
 pub fn format_elapsed(ms: f64) -> String {
     let total = ms.max(0.0) / 1000.0;
-    if total < 60.0 {
-        return format!("{total:.1}s");
-    }
     let minutes = (total / 60.0).floor() as u64;
-    if minutes < 60 {
-        return format!("{minutes}m {:02}s", (total % 60.0).floor() as u64);
+    if total < 60.0 {
+        format!("{total:.1}s")
+    } else if minutes < 60 {
+        format!("{minutes}m {:02}s", (total % 60.0).floor() as u64)
+    } else {
+        format!("{}h {:02}m", minutes / 60, minutes % 60)
     }
-    format!("{}h {:02}m", minutes / 60, minutes % 60)
 }
 
 /// `formatRelativeTime`.
@@ -1053,12 +1047,16 @@ impl SkillLibrary {
         if self.restoring {
             return;
         }
-        let mut scopes: Vec<SkillScope> = Vec::new();
-        for l in self.locks.read(cx).last().into_iter().flatten() {
-            if l.state != SkillLockState::Ok && !scopes.contains(&l.scope) {
-                scopes.push(l.scope);
-            }
-        }
+        let mut seen = BTreeSet::new();
+        let scopes: Vec<SkillScope> = self
+            .locks
+            .read(cx)
+            .last()
+            .into_iter()
+            .flatten()
+            .filter(|l| l.state != SkillLockState::Ok && seen.insert(l.scope))
+            .map(|l| l.scope)
+            .collect();
         self.restoring = true;
         self.restore_run += 1;
         self.error = None;
@@ -1183,18 +1181,15 @@ impl SkillLibrary {
         let has_installed = all.iter().any(|s| s.installed);
         let outdated = self.outdated();
         let checking = matches!(self.updates, Updates::Checking);
-        let mut actions: Vec<AnyElement> = Vec::new();
-        if has_installed {
-            actions.push(
+        let actions: Vec<AnyElement> = [
+            has_installed.then(|| {
                 Btn::new("skills-check-updates", "Check for updates")
                     .small()
                     .busy(checking)
                     .render(cx.listener(|this, _, _, cx| this.check_updates(cx)), cx)
-                    .into_any_element(),
-            );
-        }
-        if has_installed && !outdated.is_empty() {
-            actions.push(
+                    .into_any_element()
+            }),
+            (has_installed && !outdated.is_empty()).then(|| {
                 Btn::new("skills-update-all", "Update all")
                     .small()
                     .busy(self.updating)
@@ -1208,11 +1203,9 @@ impl SkillLibrary {
                         }),
                         cx,
                     )
-                    .into_any_element(),
-            );
-        }
-        if self.needs_restore(cx) {
-            actions.push(
+                    .into_any_element()
+            }),
+            self.needs_restore(cx).then(|| {
                 Btn::new("skills-restore", "Restore")
                     .small()
                     .busy(self.restoring)
@@ -1220,9 +1213,12 @@ impl SkillLibrary {
                         cx.listener(|this, _, window, cx| this.run_restore(window, cx)),
                         cx,
                     )
-                    .into_any_element(),
-            );
-        }
+                    .into_any_element()
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let header = list_header(
             format!(
                 "{} · {}",
@@ -1238,20 +1234,27 @@ impl SkillLibrary {
             }),
             cx,
         );
-        let mut notes: Vec<AnyElement> = Vec::new();
-        if let Some(e) = self.scope.skills.read(cx).error() {
-            notes.push(error_note("skills-list-error", e, None, cx));
-        }
-        if let Updates::Failed(e) = &self.updates {
-            notes.push(error_note("skills-updates-error", e, None, cx));
-        }
-        if let Some(e) = &self.error {
-            let dismiss = cx.listener(|this, _, _, cx| {
-                this.error = None;
-                cx.notify();
-            });
-            notes.push(error_note("skills-error", e, Some(Box::new(dismiss)), cx));
-        }
+        let notes: Vec<AnyElement> = [
+            self.scope
+                .skills
+                .read(cx)
+                .error()
+                .map(|e| error_note("skills-list-error", e, None, cx)),
+            match &self.updates {
+                Updates::Failed(e) => Some(error_note("skills-updates-error", e, None, cx)),
+                _ => None,
+            },
+            self.error.as_ref().map(|e| {
+                let dismiss = cx.listener(|this, _, _, cx| {
+                    this.error = None;
+                    cx.notify();
+                });
+                error_note("skills-error", e, Some(Box::new(dismiss)), cx)
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let rows: Vec<AnyElement> = visible.iter().map(|s| self.render_row(s, cx)).collect();
         let empty = visible.is_empty()
             && self.scope.skills.read(cx).error().is_none()
@@ -1305,20 +1308,14 @@ impl SkillLibrary {
 
     fn render_row(&self, s: &SkillFile, cx: &mut Context<Self>) -> AnyElement {
         let id = format!("skill-row:{}", s.path);
-        let mut badges = vec![badge(source_label(s), Tone::Dim, cx)];
-        if s.user_only {
-            badges.push(badge("User-only", Tone::Dim, cx));
-        }
-        if s.installed {
-            badges.extend(
-                s.targets
-                    .iter()
-                    .map(|t| badge(target_badge(*t), Tone::Dim, cx)),
+        let targets = s.installed.then_some(&s.targets).into_iter().flatten();
+        let badges = std::iter::once(badge(source_label(s), Tone::Dim, cx))
+            .chain(s.user_only.then(|| badge("User-only", Tone::Dim, cx)))
+            .chain(targets.map(|t| badge(target_badge(*t), Tone::Dim, cx)))
+            .chain(
+                self.has_update(s)
+                    .then(|| badge("Update", Tone::Accent, cx)),
             );
-        }
-        if self.has_update(s) {
-            badges.push(badge("Update", Tone::Accent, cx));
-        }
         let card = Card {
             title: s.name.clone().into(),
             badges: Some(
@@ -1396,15 +1393,13 @@ fn restore_body(library: &Entity<SkillLibrary>, cx: &App) -> AnyElement {
         return div().into_any_element();
     };
     let t = tokens(cx);
-    let mut sections: Vec<AnyElement> = Vec::new();
-    for report in &restore.reports {
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for e in &report.entries {
+    let sections = restore.reports.iter().map(|report| {
+        let rows = report.entries.iter().map(|e| {
             let key = update_key(report.scope, &e.name);
             let pending = e.outcome == SkillRestoreOutcome::NeedsApproval
                 && e.preview.is_some()
                 && !restore.approved.contains(&key);
-            rows.push(match (&e.preview, pending) {
+            match (&e.preview, pending) {
                 (Some(preview), true) => {
                     let (library, preview, scope) =
                         (library.downgrade(), preview.clone(), report.scope);
@@ -1449,25 +1444,22 @@ fn restore_body(library: &Entity<SkillLibrary>, cx: &App) -> AnyElement {
                         .into_any_element()
                 }
                 _ => restore_step(report.scope, e, cx),
-            });
-        }
-        sections.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(widgets::dim_label(
-                    if report.scope == SkillScope::Project {
-                        "This project"
-                    } else {
-                        "Global"
-                    },
-                    cx,
-                ))
-                .child(step_list(rows, cx))
-                .into_any_element(),
-        );
-    }
+            }
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(widgets::dim_label(
+                if report.scope == SkillScope::Project {
+                    "This project"
+                } else {
+                    "Global"
+                },
+                cx,
+            ))
+            .child(step_list(rows, cx))
+    });
     div()
         .flex()
         .flex_col()

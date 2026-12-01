@@ -501,19 +501,15 @@ impl SkillDetail {
 
     fn render_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let menu = if self.menu_open {
-            Some(self.render_menu(window, cx))
-        } else {
-            None
-        };
+        let menu = self.menu_open.then(|| self.render_menu(window, cx));
         let s = &self.skill;
-        let mut badges = vec![badge(source_label(s), Tone::Dim, cx)];
-        if s.managed {
-            badges.push(badge("Managed", Tone::Accent, cx));
-        }
-        if s.user_only {
-            badges.push(badge("User-only", Tone::Dim, cx));
-        }
+        let badges = [
+            Some(badge(source_label(s), Tone::Dim, cx)),
+            s.managed.then(|| badge("Managed", Tone::Accent, cx)),
+            s.user_only.then(|| badge("User-only", Tone::Dim, cx)),
+        ]
+        .into_iter()
+        .flatten();
         let error = self.preview_error.as_ref().map(|e| {
             let dismiss = cx.listener(|this, _, _, cx| {
                 this.preview_error = None;
@@ -617,28 +613,33 @@ impl SkillDetail {
             "Show in folder"
         };
         let dir = self.skill.dir.clone();
-        let mut items: Vec<AnyElement> = vec![
-            item("skill-menu:copy", "Copy path", false, true)
-                .on_click(cx.listener(|this, _, _, cx| this.copy_path(cx)))
-                .into_any_element(),
-            item("skill-menu:reveal", reveal_label, false, remote.is_none())
-                .when(remote.is_none(), |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu_open = false;
-                        cx.reveal_path(std::path::Path::new(&dir));
-                        cx.notify();
-                    }))
-                })
-                .into_any_element(),
-        ];
-        if self.skill.installed {
-            items.push(div().my(px(4.0)).h(px(1.0)).bg(t.edge).into_any_element());
-            items.push(
+        let installed = self.skill.installed;
+        let items = [
+            Some(
+                item("skill-menu:copy", "Copy path", false, true)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_path(cx)))
+                    .into_any_element(),
+            ),
+            Some(
+                item("skill-menu:reveal", reveal_label, false, remote.is_none())
+                    .when(remote.is_none(), |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.menu_open = false;
+                            cx.reveal_path(std::path::Path::new(&dir));
+                            cx.notify();
+                        }))
+                    })
+                    .into_any_element(),
+            ),
+            installed.then(|| div().my(px(4.0)).h(px(1.0)).bg(t.edge).into_any_element()),
+            installed.then(|| {
                 item("skill-menu:remove", "Remove…", true, true)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_remove(window, cx)))
-                    .into_any_element(),
-            );
-        }
+                    .into_any_element()
+            }),
+        ]
+        .into_iter()
+        .flatten();
         let size = window.viewport_size();
         let backdrop = deferred(
             anchored().position(gpui::point(px(0.0), px(0.0))).child(
@@ -889,58 +890,55 @@ impl SkillDetail {
     fn render_rail(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = tokens(cx);
         let s = &self.skill;
-        let mut source = Vec::new();
-        if let Some(origin) = &s.origin {
-            source.push(rail_row(
-                "Repository",
-                repo_link(&origin.repo, cx),
-                true,
-                cx,
-            ));
-            if !origin.path.is_empty() {
-                source.push(rail_row("Path", origin.path.clone(), true, cx));
-            }
-            source.push(rail_row(
-                "Commit",
-                div()
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(4.0))
-                            .child(short_sha(&origin.commit).to_string())
-                            .child(div().text_color(t.ink_dim).child(origin.git_ref.clone())),
-                    )
-                    .when(self.update_available, |el| {
-                        el.child(
+        let origin = s.origin.as_ref();
+        let source = [
+            origin.map(|o| rail_row("Repository", repo_link(&o.repo, cx), true, cx)),
+            origin
+                .filter(|o| !o.path.is_empty())
+                .map(|o| rail_row("Path", o.path.clone(), true, cx)),
+            origin.map(|o| {
+                rail_row(
+                    "Commit",
+                    div()
+                        .child(
                             div()
-                                .mt(px(2.0))
-                                .typed(Type::Ui)
-                                .text_color(t.accent)
-                                .child("Update available"),
+                                .flex()
+                                .gap(px(4.0))
+                                .child(short_sha(&o.commit).to_string())
+                                .child(div().text_color(t.ink_dim).child(o.git_ref.clone())),
                         )
-                    }),
+                        .when(self.update_available, |el| {
+                            el.child(
+                                div()
+                                    .mt(px(2.0))
+                                    .typed(Type::Ui)
+                                    .text_color(t.accent)
+                                    .child("Update available"),
+                            )
+                        }),
+                    true,
+                    cx,
+                )
+            }),
+            Some(rail_row(
+                "Location",
+                location(s, self.place.name.as_deref()),
                 true,
                 cx,
-            ));
-        }
-        source.push(rail_row(
-            "Location",
-            location(s, self.place.name.as_deref()),
-            true,
-            cx,
-        ));
-        if s.installed && !s.targets.is_empty() {
-            source.push(rail_row(
-                "For",
-                div().flex().flex_wrap().gap(px(4.0)).children(
-                    s.targets
-                        .iter()
-                        .map(|t| badge(target_badge(*t), Tone::Dim, cx)),
-                ),
-                false,
-                cx,
-            ));
-        }
+            )),
+            (s.installed && !s.targets.is_empty()).then(|| {
+                rail_row(
+                    "For",
+                    div().flex().flex_wrap().gap(px(4.0)).children(
+                        s.targets
+                            .iter()
+                            .map(|t| badge(target_badge(*t), Tone::Dim, cx)),
+                    ),
+                    false,
+                    cx,
+                )
+            }),
+        ];
         let loaded = if self.attached.is_empty() {
             vec![div()
                 .typed(Type::Ui)
@@ -997,8 +995,8 @@ impl SkillDetail {
                 .into_any_element()
         };
         let bytes = s.assets.iter().map(|a| a.bytes).sum::<f64>() + s.bytes;
-        let mut invocation = vec![
-            rail_row(
+        let invocation = [
+            Some(rail_row(
                 "Invoked by",
                 if s.user_only {
                     "User only"
@@ -1007,22 +1005,21 @@ impl SkillDetail {
                 },
                 false,
                 cx,
-            ),
-            rail_row("Slash", format!("/{}", s.slash_name), true, cx),
+            )),
+            Some(rail_row("Slash", format!("/{}", s.slash_name), true, cx)),
+            frontmatter_value(s, "argument-hint")
+                .map(|arg| rail_row("Argument", arg.to_string(), true, cx)),
+            Some(rail_row(
+                "Model",
+                frontmatter_value(s, "model")
+                    .unwrap_or("Inherit")
+                    .to_string(),
+                false,
+                cx,
+            )),
         ];
-        if let Some(arg) = frontmatter_value(s, "argument-hint") {
-            invocation.push(rail_row("Argument", arg.to_string(), true, cx));
-        }
-        invocation.push(rail_row(
-            "Model",
-            frontmatter_value(s, "model")
-                .unwrap_or("Inherit")
-                .to_string(),
-            false,
-            cx,
-        ));
         vec![
-            rail_section("Source", source, cx),
+            rail_section("Source", source.into_iter().flatten().collect(), cx),
             rail_section(
                 "Loaded by",
                 vec![div()
@@ -1034,7 +1031,7 @@ impl SkillDetail {
                     .into_any_element()],
                 cx,
             ),
-            rail_section("Invocation", invocation, cx),
+            rail_section("Invocation", invocation.into_iter().flatten().collect(), cx),
             rail_section("Access", vec![rail_row("Pre-approved", pre, false, cx)], cx),
             rail_section(
                 "Size",

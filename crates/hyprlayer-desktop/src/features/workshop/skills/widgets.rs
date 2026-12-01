@@ -13,23 +13,20 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 pub fn step_list(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
     let t = tokens(cx);
-    let mut list = div()
+    div()
         .flex()
         .flex_col()
         .rounded(px(6.0))
         .border_1()
         .border_color(t.edge)
-        .bg(t.panel_2.opacity(0.4));
-    for (i, row) in rows.into_iter().enumerate() {
-        list = list.child(
+        .bg(t.panel_2.opacity(0.4))
+        .children(rows.into_iter().enumerate().map(|(i, row)| {
             div()
                 .when(i > 0, |el| {
                     el.border_t_1().border_color(t.edge.opacity(0.6))
                 })
-                .child(row),
-        );
-    }
-    list
+                .child(row)
+        }))
 }
 
 /// `StepRow`: a failed or skipped step says so in place of its detail.
@@ -140,23 +137,14 @@ pub fn preview_file_row(
     cx: &App,
 ) -> Div {
     let t = tokens(cx);
-    let mark: Option<AnyElement> = if flagged {
-        Some(
-            div()
-                .text_color(t.warn_ink)
-                .child(icon(Key::Warning, Size::Sm))
-                .into_any_element(),
-        )
-    } else if icon_when_clean {
-        Some(
-            div()
-                .text_color(t.ink_dim)
-                .child(icon(Key::Doc, Size::Sm))
-                .into_any_element(),
-        )
-    } else {
-        None
-    };
+    let mark = (flagged || icon_when_clean).then(|| {
+        let (color, glyph) = if flagged {
+            (t.warn_ink, Key::Warning)
+        } else {
+            (t.ink_dim, Key::Doc)
+        };
+        div().text_color(color).child(icon(glyph, Size::Sm))
+    });
     div()
         .h(px(32.0))
         .flex()
