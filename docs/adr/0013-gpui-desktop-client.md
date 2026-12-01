@@ -95,7 +95,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `type {text}` | text typed into the open session's composer, which it focuses |
 | `paste` | the composer's paste with the clipboard's contents: an image or a copied file attaches, text is typed |
 | `clipboard {image?, text?}` | puts an image file or text on the clipboard, overwriting it, and answers what it holds |
-| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
+| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`, the recorded `effects`), the window's `bounds` and whether it is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
@@ -113,6 +113,11 @@ A terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` puts the grid's pai
 `size`, `fit`, `cell` (its pixel size), `fontSize`, `owner`, `selection`, `viewportTop`, `history`,
 `frames` and `resumes`. The terminal's own tracked ids are `terminal-grid` and `terminal-take-size`;
 its tab is the shell's `tab:<pane>:<id>`.
+
+Outside effects (clipboard, open a path or URL, reveal, sound, notification, quit) go through
+`effects::run`. A drive build launched with `HYPRLAYER_EFFECTS=record`, and every E2E shell,
+records them in `state.effects` instead of performing them, so a live check never writes the
+user's clipboard or opens their browser; `effects` is `null` when they are performed.
 
 Tracked ids are cleared at the top of each root render and recorded in prepaint, clipped to the
 content mask, so `ids` lists what the last frame painted. On Wayland a synthetic in-app key has
