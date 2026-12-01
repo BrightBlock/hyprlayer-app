@@ -1,6 +1,6 @@
 //! Floating panels are a `Popover` (ADR-0006 "Floating panels"): one anchor and one offset.
 
-use gpui::{px, Anchor, App, Div, ElementId, IntoElement, RenderOnce, Stateful, Window};
+use gpui::{px, Anchor, AnyElement, App, ElementId, IntoElement, RenderOnce, Window};
 use gpui_component::popover::Popover;
 use gpui_component::Selectable;
 
@@ -8,14 +8,12 @@ pub fn popover(id: impl Into<ElementId>) -> Popover {
     Popover::new(id).anchor(Anchor::TopLeft).offset(px(4.0))
 }
 
-/// An element a `Popover` opens from, when its owner holds the open state.
+/// Any element as a `Popover::trigger`, which takes only a `Selectable`.
 #[derive(IntoElement)]
-pub struct Trigger(Stateful<Div>, bool);
+pub struct Trigger(AnyElement, bool);
 
-impl Trigger {
-    pub fn new(el: Stateful<Div>) -> Self {
-        Self(el, false)
-    }
+pub fn trigger(el: impl IntoElement) -> Trigger {
+    Trigger(el.into_any_element(), false)
 }
 
 impl Selectable for Trigger {

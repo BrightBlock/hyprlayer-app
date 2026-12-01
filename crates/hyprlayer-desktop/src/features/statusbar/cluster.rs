@@ -21,7 +21,7 @@ use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::popover::{popover, Trigger};
+use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -306,7 +306,7 @@ impl Navigation {
             })
             .p(zpx(4.))
             .rounded(zpx(5.))
-            .trigger(Trigger::new(trigger))
+            .trigger(popover::trigger(trigger))
     }
 
     fn context_meter(&self, usage: ContextUse, cx: &mut Context<Self>) -> AnyElement {
