@@ -270,7 +270,7 @@ pub fn aside(
         return None;
     }
     let t = tokens(cx);
-    let panel = nav.changes.clone()?;
+    let panel = column(nav, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
     let handle = div()
         .id("changes-resize")
@@ -297,6 +297,24 @@ pub fn aside(
                 .child(tracked("changes-resize", handle)),
         )
         .into_any_element(),
+    )
+}
+
+/// The aside's column: the changes panel, then the focused tab's session tasks
+/// (`SidebarTasksPanel`), which take the room they need below it.
+pub fn column(nav: &Navigation, cx: &App) -> Option<gpui::Div> {
+    let panel = nav.changes.clone()?;
+    let session = (nav.active_view())
+        .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
+        .and_then(|tab| tab.read(cx).model().cloned());
+    let tasks = session.and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx));
+    Some(
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(panel))
+            .children(tasks),
     )
 }
 

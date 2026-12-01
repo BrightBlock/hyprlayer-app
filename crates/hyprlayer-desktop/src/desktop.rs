@@ -52,9 +52,6 @@ pub struct Desktop {
     /// The drive bridge's type specimen, shown in place of the page for parity captures.
     #[cfg(any(debug_assertions, feature = "drive-bridge"))]
     pub specimen: bool,
-    /// The drive bridge's `tasks` op: the focused session's tasks panel in a stand-in aside.
-    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-    pub tasks_aside: bool,
     _subscriptions: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
 }
@@ -206,8 +203,6 @@ impl Desktop {
             lights_zoom: 1.0,
             #[cfg(any(debug_assertions, feature = "drive-bridge"))]
             specimen: false,
-            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-            tasks_aside: false,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
@@ -394,14 +389,6 @@ impl Render for Desktop {
                         .flex_col()
                         .child(crate::drive::specimen(t)),
                 )
-                .child(self.hosts_layer.clone());
-        }
-        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-        if self.tasks_aside {
-            let model = (self.session_tab(cx)).and_then(|tab| tab.read(cx).model().cloned());
-            let page = self.navigation.clone().into_any_element();
-            return root(t)
-                .child(crate::drive::tasks_aside(page, model, cx))
                 .child(self.hosts_layer.clone());
         }
         root(t)

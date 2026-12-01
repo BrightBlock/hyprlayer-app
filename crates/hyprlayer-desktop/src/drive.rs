@@ -25,8 +25,6 @@ use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
 use crate::features::files::editor::TextEditor;
-use crate::features::session::model::SessionModel;
-use crate::features::session::tasks;
 use crate::features::terminal::{self, Kind};
 use crate::io::Io;
 use crate::navigation::Navigation;
@@ -148,14 +146,6 @@ fn answer(
                 cx.notify();
             });
             json!({ "ok": true, "on": on, "rows": specimen_rows() })
-        }
-        "tasks" => {
-            let on = request.get("on").and_then(Value::as_bool).unwrap_or(true);
-            desktop.update(cx, |d, cx| {
-                d.tasks_aside = on;
-                cx.notify();
-            });
-            json!({ "ok": true, "on": on })
         }
         "find" => match Tracker::find(cx, id) {
             Some(b) => json!({ "ok": true, "id": id, "bounds": bounds(b) }),
@@ -418,7 +408,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, tasks, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, quit"
         )),
     })
 }
@@ -638,33 +628,6 @@ fn specimen_rows() -> Value {
             json!({ "token": format!("{token:?}"), "weight": weight, "tabular": tabular, "text": text })
         })
         .collect()
-}
-
-/// A stand-in for the right aside that will hold the focused session's tasks panel, beside
-/// the page so the session tab keeps focus and its chords.
-pub fn tasks_aside(
-    page: gpui::AnyElement,
-    session: Option<Entity<SessionModel>>,
-    cx: &App,
-) -> gpui::AnyElement {
-    use gpui::{IntoElement as _, ParentElement as _, Styled as _};
-    let t = hyprlayer_ui::theme::tokens(cx);
-    let panel = session.and_then(|s| tasks::tasks_panel(&s, cx));
-    gpui::div()
-        .size_full()
-        .flex()
-        .child(gpui::div().flex_1().min_w_0().flex().flex_col().child(page))
-        .child(
-            gpui::div()
-                .w(hyprlayer_ui::scale::zpx(320.))
-                .flex()
-                .flex_col()
-                .border_l_1()
-                .border_color(t.edge)
-                .child(gpui::div().flex_1())
-                .children(panel),
-        )
-        .into_any_element()
 }
 
 pub fn specimen(t: Tokens) -> gpui::AnyElement {
