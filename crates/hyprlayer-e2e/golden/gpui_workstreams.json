@@ -107,6 +107,7 @@
               "lead_panel_hidden",
               "pins",
               "pins_collapsed",
+              "show_dot_files",
               "sidebar_collapsed",
               "tabs",
               "tasks_collapsed"
