@@ -6,7 +6,7 @@
 # groups
 "@gpui" = ["gpui_add_project", "gpui_agent_tab", "gpui_archive", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_remove", "gpui_project_settings", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams"]
 "@window" = ["gpui_add_project", "gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_remove", "gpui_project_settings", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams"]
-"@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams"]
+"@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_remove", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams"]
 "@workstream_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams"]
 "@goal_stub" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap"]
 
