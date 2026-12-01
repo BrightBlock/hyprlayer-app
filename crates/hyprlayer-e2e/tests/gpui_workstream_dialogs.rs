@@ -326,6 +326,15 @@ fn gpui_workstream_dialogs() {
     );
     shell.click("create-prefix:feat/");
     shell.click("create-base");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, "create-base:develop"));
+    shell.key("escape");
+    let (shut, d) = shell.wait(SETTLE, |d| !painted(d, "create-base:develop"));
+    j.guard(
+        "Escape closes the open Branched from list and keeps the dialog and its title",
+        listed && shut && form(&d)["title"] == json!("Fix the login crash"),
+        json!({ "title": form(&d)["title"] }),
+    );
+    shell.click("create-base");
     shell.wait(SETTLE, |d| painted(d, "create-base:develop"));
     shell.click("create-base:develop");
     let d = shell.dump();

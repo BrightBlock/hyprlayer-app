@@ -6,6 +6,7 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, Window,
 };
+use gpui_component::dialog::Cancel;
 use gpui_component::input::Input;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::WindowExt as _;
@@ -721,6 +722,17 @@ impl Render for CreateWorkstream {
                 .id("create-workstream")
                 .relative()
                 .track_focus(&self.focus)
+                // `DropdownSelect`: Escape closes only the open list.
+                .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+                    if this.menus.read(cx).open.is_some() {
+                        this.menus.update(cx, |m, cx| {
+                            m.open = None;
+                            cx.notify();
+                        });
+                    } else {
+                        cx.propagate();
+                    }
+                }))
                 .w_full()
                 .pt(zpx(20.0))
                 .flex()

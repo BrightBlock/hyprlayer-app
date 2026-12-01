@@ -96,6 +96,13 @@
           "evidence": {}
         },
         {
+          "guard": "Escape closes the open Branched from list and keeps the dialog and its title",
+          "ok": true,
+          "evidence": {
+            "title": "Fix the login crash"
+          }
+        },
+        {
           "guard": "the picks replace the suggestion and the default",
           "ok": true,
           "evidence": {
