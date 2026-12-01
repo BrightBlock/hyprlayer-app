@@ -48,8 +48,49 @@ pub struct Tokens {
     pub brand: Hsla,
     pub brand_soft: Hsla,
     pub attention: Hsla,
+    /// `--color-handoff`: a handoff doc's tone.
+    pub handoff: Hsla,
     pub stages: Stages,
+    pub nebula: Nebula,
     pub tints: Tints,
+}
+
+/// `--color-nebula-*`: the knowledge graph's backdrop and its five hues.
+#[derive(Clone, Copy, Debug)]
+pub struct Nebula {
+    pub bg_0: Hsla,
+    pub bg_1: Hsla,
+    pub hues: [Hsla; 5],
+}
+
+impl Nebula {
+    /// `bg-0`, `bg-1`, then `nebula-1` to `nebula-5`.
+    pub fn of(v: [[u8; 3]; 7]) -> Self {
+        Self {
+            bg_0: rgb3(v[0]),
+            bg_1: rgb3(v[1]),
+            hues: [rgb3(v[2]), rgb3(v[3]), rgb3(v[4]), rgb3(v[5]), rgb3(v[6])],
+        }
+    }
+}
+
+const NEBULA_DARK: [u32; 7] = [
+    0x151a26, 0x0c0d11, 0x7dd3fc, 0x93c5fd, 0x60a5fa, 0x818cf8, 0xa78bfa,
+];
+const NEBULA_LIGHT: [u32; 7] = [
+    0xedf0f7, 0xe8e6df, 0x0284c7, 0x2563eb, 0x4f46e5, 0x7c3aed, 0x9333ea,
+];
+
+const fn hex7(v: [u32; 7]) -> [[u8; 3]; 7] {
+    [
+        hex3(v[0]),
+        hex3(v[1]),
+        hex3(v[2]),
+        hex3(v[3]),
+        hex3(v[4]),
+        hex3(v[5]),
+        hex3(v[6]),
+    ]
 }
 
 /// The status tints and diff inks `index.css` derives with `color-mix()`.
@@ -144,7 +185,9 @@ impl Tokens {
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
             attention: c(0xd4a056),
+            handoff: c(0xfb923c),
             stages: Stages::dark(),
+            nebula: Nebula::of(hex7(NEBULA_DARK)),
             tints: Tints {
                 diff_add: c(0x6ccf45),
                 diff_del: c(0xff7389),
@@ -186,7 +229,9 @@ impl Tokens {
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
             attention: c(0xb45309),
+            handoff: c(0xc2410c),
             stages: Stages::light(),
+            nebula: Nebula::of(hex7(NEBULA_LIGHT)),
             tints: Tints::light(),
         }
     }
@@ -216,6 +261,8 @@ pub struct Palette {
     pub bad: [u8; 3],
     pub brand: [u8; 3],
     pub brand_soft: [u8; 3],
+    /// `--color-nebula-bg-0`, `-bg-1`, then `-1` to `-5`.
+    pub nebula: [[u8; 3]; 7],
 }
 
 /// `color-mix(in srgb, a p, b)`.
@@ -232,7 +279,7 @@ const fn hex3(v: u32) -> [u8; 3] {
     [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
 
-const fn palette(v: [u32; 13]) -> Palette {
+const fn palette(v: [u32; 13], nebula: [u32; 7]) -> Palette {
     Palette {
         surface: hex3(v[0]),
         panel: hex3(v[1]),
@@ -247,6 +294,7 @@ const fn palette(v: [u32; 13]) -> Palette {
         bad: hex3(v[10]),
         brand: hex3(v[11]),
         brand_soft: hex3(v[12]),
+        nebula: hex7(nebula),
     }
 }
 
@@ -263,22 +311,42 @@ impl Named {
     pub fn palette(self) -> Palette {
         match self {
             // Claude's edge is rgba(245, 244, 238, 0.1), flattened over its panel.
-            Self::Claude => palette([
-                0x1f1e1d, 0x262624, 0x2a2926, 0x3a3a37, 0xf5f4ee, 0xb0a89a, 0xd97757, 0x0c0c0c,
-                0x8fb579, 0xd4a056, 0xef5350, 0x5ba3a0, 0xc89a78,
-            ]),
-            Self::Cobalt => palette([
-                0x193549, 0x1f4662, 0x234a6a, 0x4a7ba8, 0xe1efff, 0xaacdee, 0x66c4ff, 0x0c0c0c,
-                0xa5ff90, 0xff628c, 0xef5350, 0xffc600, 0x9effff,
-            ]),
-            Self::Matrix => palette([
-                0x050905, 0x0d130d, 0x161e16, 0x2a322a, 0xc8cdc4, 0x8b918a, 0x3fb950, 0x0c0c0c,
-                0x7ee787, 0xd4ec78, 0xef5350, 0x56d364, 0xaff5b4,
-            ]),
-            Self::Solarized => palette([
-                0x002b36, 0x073642, 0x0a4756, 0x1c5566, 0x93a1a1, 0x839496, 0xcb4b16, 0xffffff,
-                0x2aa198, 0xd33682, 0xdc322f, 0x268bd2, 0x6c71c4,
-            ]),
+            Self::Claude => palette(
+                [
+                    0x1f1e1d, 0x262624, 0x2a2926, 0x3a3a37, 0xf5f4ee, 0xb0a89a, 0xd97757, 0x0c0c0c,
+                    0x8fb579, 0xd4a056, 0xef5350, 0x5ba3a0, 0xc89a78,
+                ],
+                [
+                    0x252019, 0x171410, 0x5ba3a0, 0x8fb579, 0xc89a78, 0xd4a056, 0xd97757,
+                ],
+            ),
+            Self::Cobalt => palette(
+                [
+                    0x193549, 0x1f4662, 0x234a6a, 0x4a7ba8, 0xe1efff, 0xaacdee, 0x66c4ff, 0x0c0c0c,
+                    0xa5ff90, 0xff628c, 0xef5350, 0xffc600, 0x9effff,
+                ],
+                [
+                    0x1c3a55, 0x102538, 0x9effff, 0x66c4ff, 0x5b8aff, 0x7d6bff, 0xa06bff,
+                ],
+            ),
+            Self::Matrix => palette(
+                [
+                    0x050905, 0x0d130d, 0x161e16, 0x2a322a, 0xc8cdc4, 0x8b918a, 0x3fb950, 0x0c0c0c,
+                    0x7ee787, 0xd4ec78, 0xef5350, 0x56d364, 0xaff5b4,
+                ],
+                [
+                    0x0c150c, 0x050a05, 0xaff5b4, 0x7ee787, 0x56d364, 0x3fb950, 0x2ea043,
+                ],
+            ),
+            Self::Solarized => palette(
+                [
+                    0x002b36, 0x073642, 0x0a4756, 0x1c5566, 0x93a1a1, 0x839496, 0xcb4b16, 0xffffff,
+                    0x2aa198, 0xd33682, 0xdc322f, 0x268bd2, 0x6c71c4,
+                ],
+                [
+                    0x04313e, 0x002028, 0x2aa198, 0x268bd2, 0x6c71c4, 0xa05cbf, 0xd33682,
+                ],
+            ),
         }
     }
 }
@@ -363,11 +431,13 @@ impl Tokens {
             brand: rgb3(p.brand),
             brand_soft: rgb3(p.brand_soft),
             attention: rgb3(attention),
+            handoff: rgb3(hex3(if light { 0xc2410c } else { 0xfb923c })),
             stages: if light {
                 Stages::light()
             } else {
                 Stages::dark()
             },
+            nebula: Nebula::of(p.nebula),
             tints: if light {
                 Tints::light()
             } else {

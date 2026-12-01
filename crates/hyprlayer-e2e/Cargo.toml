@@ -175,3 +175,4 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_dashboard"
 required-features = ["gpui"]
+

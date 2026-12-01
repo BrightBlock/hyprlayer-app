@@ -1047,7 +1047,7 @@ impl Navigation {
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
-            "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump()),
+            "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump(cx)),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "quickSettings": self.quick_settings.read(cx).dump(cx),
             "account": self.account.read(cx).dump(cx),

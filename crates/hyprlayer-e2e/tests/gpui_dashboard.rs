@@ -1,11 +1,12 @@
 //! The GPUI Home page against the real server: Get set up before onboarding, the greeting, the
-//! status line, the stat pills from linked docs, Latest activity with a merged PR's archive, its View all and row clicks, an agent
-//! waiting on a permission going live and ending in review, and an idle Home drawing no frames
-//! but its slow clock's. Needs `--features gpui`.
+//! status line, the stat pills from linked docs, the knowledge graph's layout, hover, drag, pan,
+//! zoom and doc click, Latest activity with a merged PR's archive, its View all and row clicks, an
+//! agent waiting on a permission going live and ending in review, and an idle Home drawing no
+//! frames but its slow clock's and, while the window is active, the hub's pulse. Needs `--features gpui`.
 // windows: the agent is a `#!/bin/sh` stub.
 #![cfg(unix)]
 
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use hyprlayer_core::index::indexer::ThoughtQuery;
 use hyprlayer_core::{Harness, Stage};
@@ -49,6 +50,18 @@ fn ticks(dump: &Value) -> u64 {
     dump["shell"]["dashboard"]["ticks"].as_u64().unwrap_or(0)
 }
 
+fn graph(dump: &Value) -> &Value {
+    &dump["shell"]["dashboard"]["graph"]
+}
+
+fn pulses(dump: &Value) -> u64 {
+    graph(dump)["pulses"].as_u64().unwrap_or(0)
+}
+
+fn node(id: &str) -> String {
+    format!("graph:node:{id}")
+}
+
 /// Waits until the page stops drawing (a read a click set off can still land), up to 20 s.
 fn settle(shell: &mut Shell) {
     let mut last = renders(&shell.dump());
@@ -61,13 +74,14 @@ fn settle(shell: &mut Shell) {
     }
 }
 
-/// Frames drawn and slow-clock ticks over `within`, which advances GPUI's clock too.
-fn frames(shell: &mut Shell, within: Duration) -> (u64, u64) {
+/// Frames drawn, slow-clock ticks and hub pulses over `within`, which advances GPUI's clock too.
+fn frames(shell: &mut Shell, within: Duration) -> (u64, u64, u64) {
     let before = shell.dump();
     let (_, after) = shell.wait(within, |_| false);
     (
         renders(&after) - renders(&before),
         ticks(&after) - ticks(&before),
+        pulses(&after) - pulses(&before),
     )
 }
 
@@ -127,6 +141,12 @@ fn gpui_dashboard() {
             && h["pins"] == json!([])
             && painted(&d, "dashboard:hero-search"),
         json!({ "setup": h["setup"], "status": h["status"] }),
+    );
+    let g = graph(&d).clone();
+    j.guard(
+        "the graph behind it lies empty",
+        g["nodes"] == json!(0) && g["hub"].is_null() && g["pulse"].is_null(),
+        json!({ "nodes": g["nodes"], "hub": g["hub"] }),
     );
     shell.click("dashboard:setup");
     let d = shell.dump();
@@ -193,10 +213,16 @@ fn gpui_dashboard() {
     let shared = io
         .handle()
         .block_on(shared_thoughts(&mut j, &client, &project));
-    for (rel, body) in DOCS {
+    // Pinned mtimes fix the docs' order, and with it the graph's layout and which node is uncovered.
+    for (i, (rel, body)) in (0u64..).zip(DOCS) {
         let path = shared.join(rel);
         std::fs::create_dir_all(path.parent().expect("a doc dir")).expect("create the doc dir");
         std::fs::write(&path, body).expect("write a doc");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i * 60)))
+            .expect("pin the doc's mtime");
     }
     let total = io.handle().block_on(async {
         let deadline = tokio::time::Instant::now() + SETTLE;
@@ -308,15 +334,155 @@ fn gpui_dashboard() {
         json!({ "pins": pins }),
     );
 
-    j.step("the idle Home draws no frames but its slow clock's");
+    j.step("the knowledge graph lays out the three linked docs behind Home");
+    let doc_ids: Vec<(String, String)> = io.handle().block_on(async {
+        let read = client.query_docs(ThoughtQuery::default()).await.ok();
+        read.into_iter()
+            .flat_map(|r| r.items)
+            .filter_map(|d| Some((d.fm.title?, d.id)))
+            .collect()
+    });
+    let id_of = |title: &str| {
+        doc_ids
+            .iter()
+            .find(|(t, _)| t == title)
+            .map(|(_, id)| id.clone())
+            .unwrap_or_default()
+    };
+    let (plan_doc, research_doc, note_doc) = (
+        id_of("Dashboard plan"),
+        id_of("Dashboard research"),
+        id_of("Dashboard note"),
+    );
+    for (id, alias) in [
+        (&plan_doc, "$PLAN_DOC"),
+        (&research_doc, "$RESEARCH_DOC"),
+        (&note_doc, "$NOTE_DOC"),
+    ] {
+        j.alias(id, alias);
+    }
+    let docs = [plan_doc.clone(), research_doc.clone(), note_doc.clone()];
+    // A test window opens unfocused; the user's comes up in front.
+    shell.set_active(true);
+    let (laid, d) = shell.wait(SETTLE, |d| {
+        graph(d)["laidOut"] == json!(true) && docs.iter().all(|id| painted(d, &node(id)))
+    });
+    let g = graph(&d).clone();
+    j.guard(
+        "its three nodes and two links paint, the twice-linked research doc as the hub, and none glows",
+        laid && g["nodes"] == json!(3)
+            && g["edges"] == json!(2)
+            && g["hub"] == json!(research_doc)
+            && g["glow"] == json!(0),
+        json!({ "nodes": g["nodes"], "edges": g["edges"], "hub": g["hub"], "glow": g["glow"] }),
+    );
+    // Tauri masks each edge by the vignette per pixel: a link between two faded corner nodes
+    // still shows across the middle.
+    let peak = g["edgePeak"].as_f64().unwrap_or(0.0);
+    j.guard(
+        "a link paints with visible alpha though its ends sit in the vignette",
+        peak > 0.1,
+        json!({ "visible": peak > 0.1 }),
+    );
+    j.guard(
+        "the hub pulses while the window is active",
+        g["pulse"] == json!("running"),
+        json!({ "pulse": g["pulse"] }),
+    );
+
+    j.step("a node under the pointer is hovered, and the empty backdrop clears it");
+    // The bottom of the stage sits under the panels, which take the pointer as Tauri's do.
+    let free = docs.iter().find(|id| {
+        shell.hover(&node(id));
+        graph(&shell.dump())["hovered"] == json!(id)
+    });
+    let free = free.cloned().unwrap_or_default();
+    let page_box = shell.bounds_of("dashboard").expect("the page is painted");
+    // Outside the stage's nodes, whichever way the page's shape leaves its margin.
+    let corner = page_box.origin + gpui::point(gpui::px(2.0), gpui::px(2.0));
+    shell.move_to(corner);
+    let cleared = graph(&shell.dump())["hovered"].is_null();
+    j.guard(
+        "an uncovered node hovers, and the backdrop clears it",
+        !free.is_empty() && cleared,
+        json!({ "hovered": free, "cleared": cleared }),
+    );
+
+    j.step("dragging moves a node without opening it, the backdrop pans, the wheel zooms and a double-click resets");
+    let at = shell
+        .bounds_of(&node(&free))
+        .expect("the node is painted")
+        .center();
+    shell.drag(at, at + gpui::point(gpui::px(30.0), gpui::px(20.0)));
+    let d = shell.dump();
+    j.guard(
+        "the node moves and Home stays",
+        graph(&d)["dragged"] == json!(1) && graph(&d)["opened"].is_null() && page(&d) == "home",
+        json!({ "dragged": graph(&d)["dragged"], "page": page(&d) }),
+    );
+    shell.drag(corner, corner + gpui::point(gpui::px(40.0), gpui::px(0.0)));
+    let view = graph(&shell.dump())["view"].clone();
+    let panned = view["tx"].as_f64().is_some_and(|tx| tx > 0.0) && view["ty"] == json!(0.0);
+    shell.scroll(corner, 3.0);
+    let view = graph(&shell.dump())["view"].clone();
+    let zoomed = view["scale"].as_f64().is_some_and(|s| s > 1.0);
+    shell.double_click(corner);
+    let d = shell.dump();
+    let reset = graph(&d)["view"] == json!({ "scale": 1.0, "tx": 0.0, "ty": 0.0 });
+    j.guard(
+        "the pan moves the view across, the wheel zooms in, and a double-click puts the view back but not the node",
+        panned && zoomed && reset && graph(&d)["dragged"] == json!(1),
+        json!({ "panned": panned, "zoomed": zoomed, "reset": reset, "dragged": graph(&d)["dragged"] }),
+    );
+
+    j.step("a node's click opens its doc in the Library, and Home comes back as a fresh mount");
+    // The drag may have carried the first node under the search, so pick an uncovered one again.
+    let free = docs
+        .iter()
+        .find(|id| {
+            shell.hover(&node(id));
+            graph(&shell.dump())["hovered"] == json!(id)
+        })
+        .cloned()
+        .unwrap_or_default();
+    shell.click(&node(&free));
+    let (library, _) = shell.wait(SETTLE, |d| page(d) == "library");
+    shell.chord("nav.back");
+    let (back, d) = shell.wait(SETTLE, |d| page(d) == "home" && painted(d, &node(&free)));
+    let g = graph(&d).clone();
+    j.guard(
+        "the Library shows, and back Home the graph has no drags, pan or zoom",
+        library
+            && back
+            && g["opened"] == json!(free)
+            && g["dragged"] == json!(0)
+            && g["view"] == json!({ "scale": 1.0, "tx": 0.0, "ty": 0.0 }),
+        json!({ "library": library, "opened": g["opened"], "dragged": g["dragged"] }),
+    );
+
+    j.step("with the window inactive the idle Home draws no frames but its slow clock's");
+    shell.set_active(false);
     settle(&mut shell);
     // The 30 s tick may land inside.
-    let (drawn, ticked) = frames(&mut shell, IDLE);
+    let (drawn, ticked, pulsed) = frames(&mut shell, IDLE);
+    let d = shell.dump();
     j.guard(
-        "every frame drawn is a tick's",
-        drawn == ticked,
-        json!({ "untickedFrames": drawn.saturating_sub(ticked) }),
+        "the hub's pulse pauses, and every frame drawn is a tick's",
+        graph(&d)["pulse"] == json!("paused") && pulsed == 0 && drawn == ticked,
+        json!({ "pulse": graph(&d)["pulse"], "untickedFrames": drawn.saturating_sub(ticked) }),
     );
+
+    j.step("active again, the hub pulses at no more than 30 frames a second");
+    shell.set_active(true);
+    let (drawn, ticked, pulsed) = frames(&mut shell, QUIET);
+    let cap = QUIET.as_secs() * 30 + 1;
+    j.guard(
+        "the pulse draws its own frames, capped, and nothing else draws",
+        pulsed > 0 && pulsed <= cap && drawn <= ticked + pulsed,
+        json!({ "pulses": pulsed > 0, "capped": pulsed <= cap, "unaccounted": drawn.saturating_sub(ticked + pulsed) }),
+    );
+    // The fleet's own frames are measured below with the pulse paused.
+    shell.set_active(false);
 
     j.step("the hero search opens the palette");
     shell.click("dashboard:hero-search");
@@ -407,7 +573,7 @@ fn gpui_dashboard() {
             "pin": { "label": h["pins"][0]["label"], "border": h["pins"][0]["border"] },
         }),
     );
-    let (drawn, ticked) = frames(&mut shell, QUIET);
+    let (drawn, ticked, _) = frames(&mut shell, QUIET);
     j.guard(
         "the pulsing dots draw frames of their own",
         drawn > ticked,
@@ -464,10 +630,10 @@ fn gpui_dashboard() {
         json!({ "status": home(&d)["status"], "card": { "activity": card["activity"], "badge": card["badge"], "detail": card["detail"] } }),
     );
     settle(&mut shell);
-    let (drawn, ticked) = frames(&mut shell, IDLE);
+    let (drawn, ticked, pulsed) = frames(&mut shell, IDLE);
     j.guard(
         "with no pulse left, every frame drawn is a tick's",
-        drawn == ticked,
+        drawn == ticked && pulsed == 0,
         json!({ "untickedFrames": drawn.saturating_sub(ticked) }),
     );
 
