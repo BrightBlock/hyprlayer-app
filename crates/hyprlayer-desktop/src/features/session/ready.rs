@@ -23,9 +23,18 @@ use super::tools;
 use crate::connection::{Connection, Notice};
 use crate::io::Io;
 
+/// `AfterImplement`'s card. The validation layer adds its `Validate the plan`, `Validation found N
+/// issues` and `Validating in a new agent` cards here (ReadyForReviewCard.tsx:80-133).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Review,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {
+    #[serde(skip)]
+    pub phase: Phase,
     pub title: String,
     pub branch: String,
     pub base: String,
@@ -208,6 +217,7 @@ fn card(plan: &Plan, branch: &str, review: &ReviewView, doc: Option<Document>) -
         }
     };
     Some(Card {
+        phase: Phase::Review,
         title,
         branch: branch.to_string(),
         base: review.files.base.clone(),

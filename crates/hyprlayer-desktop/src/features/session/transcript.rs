@@ -1263,8 +1263,14 @@ impl Transcript {
     }
 }
 
-/// `ReviewCard`: the diff and notes the review holds, `Review changes` and Ship.
 fn ready_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
+    match card.phase {
+        ready::Phase::Review => review_card(card, workstream, cx),
+    }
+}
+
+/// `ReviewCard`: the diff and notes the review holds, `Review changes` and Ship.
+fn review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let stat = |label: &'static str, value: String| {
         div()
@@ -1282,7 +1288,7 @@ fn ready_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
             .flex()
             .flex_col()
             .gap(zpx(10.))
-            .rounded(zpx(10.))
+            .rounded(zpx(5.))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
@@ -1307,10 +1313,15 @@ fn ready_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
                             .flex()
                             .gap(zpx(4.))
                             .typed(Type::Meta)
-                            .child(div().text_color(t.ok).child(format!("+{}", card.additions)))
+                            .tabular()
                             .child(
                                 div()
-                                    .text_color(t.bad)
+                                    .text_color(t.diff_add)
+                                    .child(format!("+{}", card.additions)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(t.diff_del)
                                     .child(format!("−{}", card.deletions)),
                             ),
                     ),
