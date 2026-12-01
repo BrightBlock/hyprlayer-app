@@ -98,9 +98,9 @@ use hyprlayer_core::{
 use hyprlayer_models::{
     AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, HostStats, LeadQueueItem, LeadView,
-    MessageDelivery, PtyAgent, PtyControlOutcome, RevealTarget, ScriptRuntime, SessionRev,
-    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
-    WaitOutcome, WaitUntil, Wake, WakeCondition,
+    MessageDelivery, PendingPrompt, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget,
+    ScreenPrompt, ScriptRuntime, SessionRev, SessionTurns, SpawnPtyAgentRequest,
+    SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
@@ -1680,11 +1680,23 @@ impl Dispatch for Server {
         request_id: String,
         answers: QuestionAnswers,
     ) -> Result<(), WireError> {
-        self.runtime
-            .sessions()
-            .answer(&session_id, &request_id, answers)
-            .await
-            .wire()
+        match self.agent_token() {
+            // An agent answers only a question still pending, in its own name.
+            Some(_) => {
+                let identity = self.agent_identity("answer_question")?;
+                self.runtime
+                    .agent_control()
+                    .answer_session_question(&identity, &session_id, &request_id, answers)
+                    .await
+            }
+            None => {
+                self.runtime
+                    .sessions()
+                    .answer(&session_id, &request_id, answers)
+                    .await
+            }
+        }
+        .wire()
     }
 
     async fn interrupt_session(&self, session_id: String) -> Result<(), WireError> {
@@ -2588,6 +2600,36 @@ impl Dispatch for Server {
         self.runtime
             .agent_control()
             .read_terminal(&identity, &terminal_id, lines)
+            .await
+            .wire()
+    }
+
+    async fn read_session_prompts(
+        &self,
+        session_id: String,
+    ) -> Result<Vec<PendingPrompt>, WireError> {
+        let identity = self.agent_identity("read_session_prompts")?;
+        self.runtime
+            .agent_control()
+            .read_session_prompts(&identity, &session_id)
+            .await
+            .wire()
+    }
+
+    async fn read_pty_prompt(&self, terminal_id: String) -> Result<ScreenPrompt, WireError> {
+        let identity = self.agent_identity("read_pty_prompt")?;
+        self.runtime
+            .agent_control()
+            .read_pty_prompt(&identity, &terminal_id)
+            .await
+            .wire()
+    }
+
+    async fn answer_prompt(&self, answer: PromptAnswer) -> Result<(), WireError> {
+        let identity = self.agent_identity("answer_prompt")?;
+        self.runtime
+            .agent_control()
+            .answer_prompt(&identity, answer)
             .await
             .wire()
     }

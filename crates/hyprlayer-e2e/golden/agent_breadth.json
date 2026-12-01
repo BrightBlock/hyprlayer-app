@@ -82,7 +82,7 @@
       "guards": [
         {
           "evidence": {
-            "refusal": "agent_control_denied: agent control refused this: that agent is asking its user something, and a message now would answer it",
+            "refusal": "agent_control_denied: agent control refused this: that agent is asking its user something, and a message now would answer it; read_prompt shows the prompt and answer_prompt answers it",
             "typedSince": 0,
             "waited": "needs_you"
           },

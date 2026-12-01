@@ -554,3 +554,68 @@ pub enum MessageDelivery {
     /// The running turn was stopped, and the message is the agent's next turn.
     Interrupted,
 }
+
+/// An ask a spawned composer session is waiting on, as its spawner reads it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PendingPrompt {
+    Permission {
+        request_id: String,
+        tool: String,
+        input: String,
+    },
+    Question {
+        request_id: String,
+        questions: Vec<crate::session::Question>,
+    },
+}
+
+/// A PTY agent's prompt as its screen draws it; `prompt_id` names this exact prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenPrompt {
+    pub kind: ScreenAsk,
+    pub prompt_id: String,
+    pub tool: Option<String>,
+    pub text: String,
+    pub options: Vec<PromptOption>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScreenAsk {
+    Permission,
+    Question,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptOption {
+    pub number: u32,
+    pub label: String,
+}
+
+/// A spawner's answer: a composer permission ask by request id, or a PTY prompt by the id it read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PromptAnswer {
+    Permission {
+        session_id: String,
+        request_id: String,
+        allow: bool,
+        message: Option<String>,
+    },
+    Screen {
+        terminal_id: String,
+        prompt_id: String,
+        option: u32,
+    },
+}

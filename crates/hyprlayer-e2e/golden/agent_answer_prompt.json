@@ -1,0 +1,140 @@
+{
+  "scenario": "agent_answer_prompt",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "firstTurnDone": true,
+            "sessionId": true
+          },
+          "guard": "the child is a session and finishes its first turn",
+          "ok": true
+        }
+      ],
+      "step": "the lead spawns a composer child"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": true,
+            "error": null,
+            "prompts": [
+              {
+                "input": "{\"command\":\"echo hi\"}",
+                "kind": "permission",
+                "requestId": "perm-2",
+                "tool": "Bash"
+              }
+            ]
+          },
+          "guard": "one Bash permission prompt with its request id and input",
+          "ok": true
+        }
+      ],
+      "step": "read_prompt shows the child's pending permission ask"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "aboveCeiling": "agent_control_denied",
+            "permissionAsQuestion": "prompt_not_found",
+            "stillOpen": true,
+            "unknown": "prompt_not_found",
+            "unknownQuestion": "prompt_not_found"
+          },
+          "guard": "a default-mode lead can't approve; perm-99 and q-99 don't exist; answer_question won't approve a permission; the ask stays open",
+          "ok": true
+        }
+      ],
+      "step": "refusals: above the ceiling, an unknown id, and a permission sent as a question"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "again": "prompt_answered",
+            "allow": true,
+            "answered": "\"answered\"",
+            "by": {
+              "clientId": "agent:$LEAD",
+              "device": "Lead"
+            },
+            "turnDone": true
+          },
+          "guard": "the ask resolves allowed by the lead's agent ref, the turn ends, and a second answer is already answered",
+          "ok": true
+        }
+      ],
+      "step": "an auto-mode lead approves, and the child's log names it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allow": true,
+            "by": null,
+            "late": "prompt_answered"
+          },
+          "guard": "the person's allow stands with no agent named, and the lead's deny is refused as already answered",
+          "ok": true
+        }
+      ],
+      "step": "the person answers first, and the lead hears it was already answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allow": false,
+            "answered": "\"answered\"",
+            "by": {
+              "clientId": "agent:$LEAD",
+              "device": "Lead"
+            }
+          },
+          "guard": "the ask resolves denied by the lead",
+          "ok": true
+        }
+      ],
+      "step": "the lead denies, and the child's log names it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answerPrompt": "prompt_not_found",
+            "answered": "\"answered\"",
+            "by": {
+              "clientId": "agent:$LEAD",
+              "device": "Lead"
+            },
+            "kind": "question",
+            "question": "Ship it?"
+          },
+          "guard": "the question reads with its options; answer_prompt points at answer_question; answer_question closes it in the lead's name",
+          "ok": true
+        }
+      ],
+      "step": "the lead reads and answers the child's question"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answer": "agent_control_denied",
+            "asking": true,
+            "question": "agent_control_denied",
+            "read": "agent_control_denied",
+            "stillOpen": true
+          },
+          "guard": "read_prompt, answer_prompt and answer_question on the person's session are refused, and its ask stays open",
+          "ok": true
+        }
+      ],
+      "step": "a session the person started is not the lead's to read or answer"
+    }
+  ]
+}
