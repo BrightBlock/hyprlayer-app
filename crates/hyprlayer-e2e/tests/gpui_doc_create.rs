@@ -194,6 +194,8 @@ fn gpui_doc_create() {
     shell.wait(SETTLE, open);
     shell.fill("create-doc-title", TITLE);
     pick(&mut shell, "create-doc-type", "plan");
+    // The ticket is part of the file name.
+    shell.fill("create-doc-ticket", "ENG-42");
     shell.click("create-doc-submit");
     let (refused, d) = shell.wait(SETTLE, |d| form(d)["error"]["code"].is_string());
     j.guard(
