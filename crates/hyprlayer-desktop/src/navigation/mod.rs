@@ -673,7 +673,6 @@ impl Navigation {
         view
     }
 
-    /// The focused pane's active tab's view, once it has been shown.
     // Async calls
 
     /// Runs `call` on the io thread with the live client, then `done` on the foreground.
