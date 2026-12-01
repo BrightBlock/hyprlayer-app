@@ -259,7 +259,7 @@ impl GoalView {
                 plan_path: start.plan.clone(),
                 phases: start.phases.clone(),
                 research_path: None,
-                findings: Vec::new(),
+                findings: start.findings.clone(),
             };
             let query = self.services.query(
                 request,
@@ -297,7 +297,16 @@ impl GoalView {
                 Some(Target::Session { .. }) => RunIn::This,
                 _ => RunIn::New,
             };
-            self.form = Some(GoalForm::new(spec, run_in, Some(settings)));
+            let validation = self
+                .start()
+                .filter(|s| s.with_validation)
+                .and_then(|s| s.plan.clone());
+            self.form = Some(GoalForm::new(
+                spec,
+                run_in,
+                validation.as_deref(),
+                Some(settings),
+            ));
         }
         self.follow_plan(cx);
         cx.notify();
@@ -1601,10 +1610,14 @@ impl GoalView {
             );
         }
         let checks = form.checks();
+        let start = self.start();
         json!({
             "mode": mode,
             "title": self.title(),
             "ready": true,
+            "source": self.spec.as_ref().map(|s| s.source).or(start.map(|s| s.source)),
+            "findings": start.map(|s| s.findings.clone()).unwrap_or_default(),
+            "withValidation": start.is_some_and(|s| s.with_validation),
             "page": match &page {
                 Page::Goal => "goal".to_string(),
                 Page::Phase(id) => format!("phase:{id}"),

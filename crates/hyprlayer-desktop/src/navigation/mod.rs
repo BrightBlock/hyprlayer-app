@@ -23,6 +23,7 @@ use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use serde_json::{json, Value};
+use tokio::sync::broadcast;
 
 use crate::appearance::{self, Appearance};
 use crate::connection::{Connection, Notice, Status};
@@ -31,6 +32,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::account::AccountButton;
 use crate::features::archive::ArchivePanel;
+use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::open_in::OpenIn;
 use crate::features::quick_settings::QuickSettings;
@@ -156,6 +158,7 @@ pub struct Navigation {
     pub settings_view: Option<Entity<SettingsPage>>,
     /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
     pub settings_store: Entity<Settings>,
+    pub dashboard: Entity<Dashboard>,
     pub quick_settings: Entity<QuickSettings>,
     pub account: Entity<AccountButton>,
     pub open_in: Entity<OpenIn>,
@@ -268,6 +271,7 @@ impl Navigation {
             &io,
             cx,
         );
+        let dashboard = dashboard::new(&connection, &io, &settings_store, cx);
         let subscriptions = vec![
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -314,20 +318,21 @@ impl Navigation {
         crate::features::library::register(cx);
         crate::features::review::register(cx);
         let mut clicks = crate::notify::clicks();
-        cx.spawn(async move |this, cx| {
-            while let Ok(workstream_id) = clicks.recv().await {
-                if this
-                    .update(cx, |this, cx| {
-                        this.open_workstream(&workstream_id, cx);
-                        cx.activate(true);
-                        if let Some(win) = cx.active_window() {
-                            let _ = win.update(cx, |_, window, _| window.activate_window());
-                        }
-                    })
-                    .is_err()
-                {
-                    return;
+        cx.spawn(async move |this, cx| loop {
+            let workstream_id = match clicks.recv().await {
+                Ok(id) => id,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            let opened = this.update(cx, |this, cx| {
+                this.open_workstream(&workstream_id, cx);
+                cx.activate(true);
+                if let Some(win) = cx.active_window() {
+                    let _ = win.update(cx, |_, window, _| window.activate_window());
                 }
+            });
+            if opened.is_err() {
+                return;
             }
         })
         .detach();
@@ -354,6 +359,7 @@ impl Navigation {
             omarchy: None,
             settings_view: None,
             settings_store,
+            dashboard,
             quick_settings,
             account,
             open_in,
@@ -680,6 +686,13 @@ impl Navigation {
         Some(tab)
     }
 
+    /// Open tabs' views in (workstream, tab id) order.
+    pub fn tab_views(&self) -> Vec<&AnyView> {
+        let mut views: Vec<_> = self.views.iter().collect();
+        views.sort_by(|a, b| a.0.cmp(b.0));
+        views.into_iter().map(|(_, view)| view).collect()
+    }
+
     /// The shown workstream's focused tab's view, once it has rendered.
     pub fn active_view(&self) -> Option<AnyView> {
         let (workstream, tabs) = self.current_tabs()?;
@@ -809,6 +822,16 @@ impl Navigation {
             let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
         })
         .detach();
+    }
+
+    /// What a feature's own entity reads and calls the server through.
+    pub fn services(&self) -> crate::services::Services {
+        crate::services::Services {
+            connection: self.connection.clone(),
+            io: self.io.clone(),
+            workstreams: self.workstreams.clone(),
+            sessions: self.sessions.clone(),
+        }
     }
 
     pub fn fail(&mut self, error: &UiError, cx: &mut Context<Self>) {
@@ -1062,6 +1085,7 @@ impl Navigation {
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
+            "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump(cx)),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "quickSettings": self.quick_settings.read(cx).dump(cx),
             "account": self.account.read(cx).dump(cx),
@@ -1082,7 +1106,7 @@ impl Navigation {
 impl Navigation {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match self.route.clone() {
-            Route::Home => self.render_home(cx),
+            Route::Home => self.dashboard.clone().into_any_element(),
             Route::Library => placeholder("Library", cx),
             Route::Settings => self.settings_page(cx).into_any_element(),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),

@@ -38,6 +38,8 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs.workspace = true
 ghostty-vt.workspace = true
+# `RenderImage` frames for the knowledge graph's backdrop and grain; gpui-pre already builds it.
+image = { version = "0.25", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

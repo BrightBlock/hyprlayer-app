@@ -221,7 +221,7 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let id = self.id.clone();
@@ -234,7 +234,10 @@ impl Render for Picker {
                 .gap(zpx(8.0))
                 .child(tracked(
                     format!("{id}:custom"),
-                    div().relative().flex_1().child(ui::input(&input, cx)),
+                    div()
+                        .relative()
+                        .flex_1()
+                        .child(ui::input(&input, window, cx)),
                 ))
                 .child(ui::button(
                     format!("{id}:custom:add"),

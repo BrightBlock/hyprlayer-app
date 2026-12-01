@@ -15,7 +15,7 @@ function sync(over: Partial<SyncState> = {}): SyncState {
     resetRev: 0,
     phase: "behind",
     pendingTurns: [],
-    authorDevice: "jons-macbook-pro",
+    authorDevice: "example-laptop",
     workingDevice: null,
     flushable: false,
     draft: false,
@@ -48,7 +48,7 @@ describe("syncNotice", () => {
   });
 
   it("counts the revisions behind, the number a refusal reports, and names the device", () => {
-    expect(syncNotice(sync(), false, false)).toEqual({ kind: "behind", count: 2, device: "jons-macbook-pro", at: null });
+    expect(syncNotice(sync(), false, false)).toEqual({ kind: "behind", count: 2, device: "example-laptop", at: null });
   });
 
   it("carries when the newest held turn arrived", () => {
@@ -72,7 +72,7 @@ describe("syncNotice", () => {
     expect(syncNotice(sync({ remoteRev: 41, flushable: true }), false, false)).toEqual({
       kind: "behind",
       count: 0,
-      device: "jons-macbook-pro",
+      device: "example-laptop",
       at: null,
     });
   });
@@ -89,9 +89,9 @@ describe("syncNotice", () => {
 
   it("keeps the guard card through a pull started from it", () => {
     const guard = syncNotice(sync({ phase: "guard", draft: true }), false, false);
-    expect(guard).toEqual({ kind: "guard", count: 2, device: "jons-macbook-pro", syncing: false });
+    expect(guard).toEqual({ kind: "guard", count: 2, device: "example-laptop", syncing: false });
     const pulling = syncNotice(sync({ phase: "syncing", draft: true }), false, false);
-    expect(pulling).toEqual({ kind: "guard", count: 2, device: "jons-macbook-pro", syncing: true });
+    expect(pulling).toEqual({ kind: "guard", count: 2, device: "example-laptop", syncing: true });
   });
 
   it("falls back to a capitalized device when a refusal named none", () => {
@@ -100,8 +100,8 @@ describe("syncNotice", () => {
   });
 
   it("reports the device a finished pull synced with", () => {
-    const done = sync({ phase: "inSync", localRev: 43, syncedWith: "jons-macbook-pro" });
-    expect(syncNotice(done, false, false)).toEqual({ kind: "synced", device: "jons-macbook-pro" });
+    const done = sync({ phase: "inSync", localRev: 43, syncedWith: "example-laptop" });
+    expect(syncNotice(done, false, false)).toEqual({ kind: "synced", device: "example-laptop" });
   });
 });
 
@@ -135,28 +135,28 @@ describe("SyncComposerNotice", () => {
 
   it("pluralizes the new-turns strip, loads on Load, and dismisses", () => {
     const one = renderNotice(sync({ remoteRev: 42 }));
-    expect(status().textContent).toContain("1 new turn from jons-macbook-pro");
+    expect(status().textContent).toContain("1 new turn from example-laptop");
     fireEvent.click(screen.getByRole("button", { name: "Load" }));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(one.onPull).toHaveBeenCalledTimes(1);
     expect(one.onDismiss).toHaveBeenCalledTimes(1);
     cleanup();
     renderNotice(sync());
-    expect(status().textContent).toContain("2 new turns from jons-macbook-pro");
+    expect(status().textContent).toContain("2 new turns from example-laptop");
   });
 
   it("dates the strip by the newest held turn", () => {
     const at = Date.now() - 2 * 60_000;
     const handlers = { onPull: vi.fn(), onSendAnyway: vi.fn(), onLoad: vi.fn(), onDismiss: vi.fn() };
     render(<SyncComposerNotice notice={syncNotice(sync(), false, false, false, { at, dismissedRev: null })} {...handlers} />);
-    expect(status().textContent).toContain("2 new turns from jons-macbook-pro · 2m ago");
+    expect(status().textContent).toContain("2 new turns from example-laptop · 2m ago");
   });
 
   it("renders the guard copy with both actions as buttons", () => {
     const handlers = renderNotice(sync({ phase: "guard", draft: true }));
     expect(status().textContent).toContain("This session moved on from another client");
     expect(status().textContent).toContain(
-      "jons-macbook-pro added 2 turns while you were drafting. Pull them in first so your message answers the latest state. Your draft stays.",
+      "example-laptop added 2 turns while you were drafting. Pull them in first so your message answers the latest state. Your draft stays.",
     );
     expect(status().textContent).toContain("draft kept · ⏎ send");
     fireEvent.click(screen.getByRole("button", { name: "Pull 2 turns" }));

@@ -183,7 +183,13 @@ pub fn model_choices(settings: Option<&AppSettings>, harness: Harness) -> Vec<St
 }
 
 impl GoalForm {
-    pub fn new(spec: &GoalSpec, run_in: RunIn, settings: Option<&AppSettings>) -> Self {
+    /// `validation` is the plan path a "until validated" request adds the Validation check for.
+    pub fn new(
+        spec: &GoalSpec,
+        run_in: RunIn,
+        validation: Option<&str>,
+        settings: Option<&AppSettings>,
+    ) -> Self {
         let mut rows: Vec<CheckRow> = spec
             .checks
             .iter()
@@ -204,6 +210,20 @@ impl GoalForm {
                 id: rows.len() as u32,
                 check: GoalCheck::Evaluator { model: None },
                 on: false,
+                added: false,
+            });
+        }
+        let validated = spec
+            .checks
+            .iter()
+            .any(|c| matches!(c, GoalCheck::Validation { .. }));
+        if let Some(plan_path) = validation.filter(|_| !validated) {
+            rows.push(CheckRow {
+                id: rows.len() as u32,
+                check: GoalCheck::Validation {
+                    plan_path: plan_path.to_string(),
+                },
+                on: true,
                 added: false,
             });
         }

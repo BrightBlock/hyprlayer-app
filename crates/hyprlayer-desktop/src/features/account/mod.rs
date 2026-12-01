@@ -283,30 +283,29 @@ impl AccountButton {
         });
         // The browser opens here, on the foreground, through the effects seam.
         let task = cx.spawn(async move |this, cx| {
-            let mut open_error = None;
-            if let Ok(url) = url_rx.await {
-                if let Err(e) =
-                    cx.update(|cx| effects::try_run(Effect::OpenUrl { url, browser: None }, cx))
-                {
-                    open_error = Some(e);
-                    cancel_for_open.notify_one();
-                }
+            let open_error = match url_rx.await {
+                Ok(url) => cx
+                    .update(|cx| effects::try_run(Effect::OpenUrl { url, browser: None }, cx))
+                    .err(),
+                Err(_) => None,
+            };
+            if open_error.is_some() {
+                cancel_for_open.notify_one();
             }
             let outcome = leg.await;
             let _ = this.update(cx, |this, cx| {
-                this.sign_in = if let Some(e) = open_error {
-                    Op::Failed(AppError::internal(format!("Couldn't open the browser: {e}")).into())
-                } else {
-                    match outcome {
-                        Ok(Ok(status)) => {
-                            this.status.update(cx, |q, cx| q.set(status, cx));
-                            Op::Idle
-                        }
-                        // A cancel is the user's own doing, not a failure.
-                        Ok(Err(e)) if e.code == CANCELLED => Op::Idle,
-                        Ok(Err(e)) => Op::Failed(e.into()),
-                        Err(_) => Op::Idle,
+                this.sign_in = match (open_error, outcome) {
+                    (Some(e), _) => Op::Failed(
+                        AppError::internal(format!("Couldn't open the browser: {e}")).into(),
+                    ),
+                    (None, Ok(Ok(status))) => {
+                        this.status.update(cx, |q, cx| q.set(status, cx));
+                        Op::Idle
                     }
+                    // A cancel is the user's own doing, not a failure.
+                    (None, Ok(Err(e))) if e.code == CANCELLED => Op::Idle,
+                    (None, Ok(Err(e))) => Op::Failed(e.into()),
+                    (None, Err(_)) => Op::Idle,
                 };
                 this.settle(cx);
             });
