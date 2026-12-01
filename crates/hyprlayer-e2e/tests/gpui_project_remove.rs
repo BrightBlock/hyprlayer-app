@@ -211,7 +211,7 @@ fn gpui_project_remove() {
     shell.click(&rows[2]);
     let (shown, d) = shell.wait(SETTLE, |d| on_board(d, &c) && painted(d, "board-blank-new"));
     j.guard(
-        "the folder copy and New session, with no restore offer for a folder",
+        "the folder copy and New session; nothing archived, so no restore offer",
         shown
             && blank(&d)["title"] == json!("Start the first session.")
             && blank(&d)["action"] == json!("New session")
