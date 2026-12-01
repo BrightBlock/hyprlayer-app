@@ -168,8 +168,8 @@ impl Size {
 /// SVG bytes for `key` at `size`, with stroke width matching `Icon.tsx` (`1.8` at `xs`, `1.5` above).
 /// Memoised because icons rebuild every frame; the set is bounded by keys × two widths.
 pub fn svg_data(key: Key, size: Size) -> &'static [u8] {
-    static CACHE: LazyLock<Mutex<HashMap<(Key, &'static str), &'static [u8]>>> =
-        LazyLock::new(Default::default);
+    type Glyphs = HashMap<(Key, &'static str), &'static [u8]>;
+    static CACHE: LazyLock<Mutex<Glyphs>> = LazyLock::new(Default::default);
     let width = size.stroke_width();
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     cache.entry((key, width)).or_insert_with(|| {
