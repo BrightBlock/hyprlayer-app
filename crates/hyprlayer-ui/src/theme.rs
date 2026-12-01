@@ -482,10 +482,10 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         colors.popover = t.panel;
         colors.popover_foreground = t.ink;
         colors.muted = t.panel_2;
-        // `Dialog`'s `bg-surface/70` backdrop, less its blur.
-        colors.overlay = t.surface.opacity(0.7);
         // Input placeholders paint in it; Tauri's are `text-ink-dim/70` (`ui.tsx:170`).
         colors.muted_foreground = t.ink_dim.opacity(0.7);
+        // `Dialog`'s scrim, `bg-surface/70` (`ui.tsx:658`); GPUI has no backdrop blur.
+        colors.overlay = t.surface.opacity(0.7);
         theme.highlight_theme = code::highlight_theme(mode, &t);
     });
 }
