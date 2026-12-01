@@ -532,7 +532,7 @@ impl Navigation {
                     .min_h_0()
                     .flex()
                     .child(self.render_panes(id, window, cx))
-                    .children(crate::features::changes::aside(self, id, cx)),
+                    .children(crate::features::changes::aside(self, id, window, cx)),
             )
             .into_any_element()
     }

@@ -59,6 +59,8 @@ use crate::query::{fetch, Fetch, Query};
 use crate::tabs::tree::TabSpec;
 
 pub const WIDTH: f32 = 420.;
+/// `NARROW_WIDTH`, in CSS px.
+const NARROW: f32 = 900.;
 /// `list_workstream_commits` stops here.
 const LISTED_COMMITS: usize = 200;
 
@@ -253,6 +255,7 @@ pub struct ChangesPanel {
 pub fn aside(
     nav: &mut Navigation,
     workstream: &str,
+    window: &Window,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
     let view = nav.workstream(workstream, cx)?;
@@ -273,7 +276,9 @@ pub fn aside(
         .get(workstream)
         .and_then(|t| t.active_tab())
         .is_some_and(|t| t.spec.kind == crate::features::review::KIND);
-    if nav.state.changes_hidden || reviewing {
+    // `isNarrow`: below 900px Tauri moves the sidebar into a drawer, off the page.
+    let narrow = window.viewport_size().width < zpx(NARROW).to_pixels(window.rem_size());
+    if nav.state.changes_hidden || reviewing || narrow {
         return None;
     }
     let t = tokens(cx);
