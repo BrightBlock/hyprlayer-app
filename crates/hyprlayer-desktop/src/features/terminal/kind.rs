@@ -3,7 +3,7 @@
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity, Focusable as _, Global, Window};
 use hyprlayer_core::settings::Engine;
-use hyprlayer_models::ScriptKind;
+use hyprlayer_models::{PtyAgent, ScriptKind};
 use serde_json::Value;
 
 use super::view::{Kind, TerminalView};
@@ -88,6 +88,16 @@ pub fn tab_engine(spec: &TabSpec) -> Option<&str> {
 /// `isLivePty`: a tab that runs or watches a PTY agent, so it has a dot before one launches.
 pub fn is_agent_tab(spec: &TabSpec) -> bool {
     spec.kind == TERMINAL && what(spec).is_some_and(|w| w.starts_with("agent:") || w == "attach")
+}
+
+/// The glyph's engine: the tab's own, else the PTY agent it watches. Tauri reads `isTerminalShell`
+/// first, so a shell or script tab keeps the terminal icon whatever PTY its key names.
+pub fn glyph_engine(spec: &TabSpec, agent: Option<&PtyAgent>) -> Option<String> {
+    tab_engine(spec).map(str::to_string).or_else(|| {
+        agent
+            .filter(|_| is_agent_tab(spec))
+            .map(|a| a.engine_id.clone())
+    })
 }
 
 /// `resolveEngine`: as configured, else its builtin, else generic; an empty field falls back too.

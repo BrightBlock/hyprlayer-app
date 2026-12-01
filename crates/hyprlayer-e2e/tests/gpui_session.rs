@@ -45,6 +45,7 @@ use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
 use hyprlayer_e2e::desktop::panes;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{
     claude_stubs, eventually, json, text, Journey, Request, Sandbox, Server, Value,
@@ -669,6 +670,32 @@ fn painted(dump: &Value, id: &str) -> bool {
 }
 
 /// Idle on a live stream: nothing queued, asked or held.
+/// The focused pane's active tab's dot, as the shell reports it.
+fn active_dot(dump: &Value) -> Value {
+    let tabs = &dump["shell"]["tabs"];
+    let focused = tabs["focused"].as_u64();
+    let pane = (tabs["panes"].as_array().into_iter().flatten())
+        .find(|p| p["id"].as_u64() == focused && focused.is_some());
+    let active = pane.and_then(|p| p["active"].as_u64());
+    (pane
+        .into_iter()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten()))
+    .find(|t| t["id"].as_u64() == active && active.is_some())
+    .map_or(Value::Null, |t| t["dot"].clone())
+}
+
+/// The origin the tab holding `session` kept, as `agentTabsSeen` keeps it.
+fn tab_origin(dump: &Value, session: &str) -> Option<String> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+    .find(|t| t["key"].as_str() == Some(session))?["origin"]
+        .as_str()
+        .map(str::to_string)
+}
+
 fn at_rest(s: &Value) -> bool {
     s["link"] == "attached"
         && s["streaming"] == false
@@ -1144,7 +1171,13 @@ fn gpui_session() {
     let child = run.spawn_child(&sandbox, &parent);
     j.alias(&child, "$CHILD");
     run.worktrees.insert(child.clone(), worktree);
-    let (opened, _) = run.open(&child);
+    let (opened, spawned) = run.open(&child);
+    let origin = tab_origin(&spawned, &child);
+    j.guard(
+        "the spawned session's tab keeps `agent` as its origin, so closing it needs no listed row",
+        origin.as_deref() == Some("agent"),
+        json!({ "origin": origin }),
+    );
     let closed = run.chord("tab.close") && run.dump()["session"].is_null();
     let live = run.live().contains(&child);
     j.guard(
@@ -1386,6 +1419,70 @@ fn gpui_session() {
         json!({ "ship": ship, "tabs": panes(&dump).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>() }),
     );
 
+    // the aside's Plan/Changes switcher
+    let shared = io
+        .handle()
+        .block_on(shared_thoughts(&mut j, &client, &project));
+    let plan = shared.join("plans").join("aside.md");
+    std::fs::create_dir_all(plan.parent().expect("a plans dir")).expect("create the plans dir");
+    std::fs::write(&plan, PLAN).expect("write the plan");
+    let (ws, worktree) = run.workstream(&mut j, &project, "Plan aside");
+    // Attached, as a composer's plan chip sends it: the prompt's "Relevant documents" names it.
+    let s_aside = io.handle().block_on(async {
+        let (session, _prompt, _stream, events) = client
+            .start_stage_session_stream(
+                ws.clone(),
+                Stage::Implement,
+                "E2E_PLAN".into(),
+                vec![plan.display().to_string()],
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        drop(events);
+        session.id
+    });
+    run.worktrees.insert(s_aside.clone(), worktree);
+    j.alias(&s_aside, "$SESSION_ASIDE");
+
+    j.step("a session handed a plan file offers the aside's Plan segment, which shows that plan");
+    let (opened, _) = run.open(&s_aside);
+    run.settle(&s_aside, at_rest);
+    run.draw();
+    let before = run.dump()["shell"]["aside"].clone();
+    let picked = run.press("aside-view:plan");
+    let (switched, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
+    let aside = dump["shell"]["aside"].clone();
+    j.guard(
+        "the switcher offers Plan beside Changes, starts on Changes, and Plan reads the plan's phases",
+        opened
+            && before["segments"] == json!(["plan", "changes"])
+            && before["view"] == "changes"
+            && picked
+            && switched
+            && aside["plan"]["file"] == "aside.md"
+            && aside["plan"]["phases"].as_array().map(Vec::len) == Some(4),
+        json!({
+            "segments": before["segments"],
+            "started": before["view"],
+            "view": aside["view"],
+            "file": aside["plan"]["file"],
+            "status": aside["plan"]["status"],
+            "progressLabel": aside["plan"]["progressLabel"],
+        }),
+    );
+
     // mid_turn_messages
     restage(&claude, claude_stubs::MID_TURN);
     let (ws, worktree) = run.workstream(&mut j, &project, "Steer work");
@@ -1398,12 +1495,19 @@ fn gpui_session() {
     run.settle(&s5, at_rest);
     let sent = run.compose("E2E_STEER run the slow tool");
     // The stub's tool holds the turn open until the next line arrives.
-    let (running, _) = run.wait(SETTLE, |d| {
+    let (running, held) = run.wait(SETTLE, |d| {
         d["session"]["streaming"] == true
             && d["session"]["kinds"]
                 .as_array()
                 .is_some_and(|k| k.iter().any(|k| k == "tool"))
     });
+    // `SessionTabDot` carries no `animate-work-pulse`; only `PtyTabDot` pulses.
+    let dot = active_dot(&held);
+    j.guard(
+        "mid-turn the session tab's dot reads working and holds still",
+        dot == json!({ "tone": "working", "pulse": false }),
+        json!({ "dot": dot }),
+    );
     let dump = run.steer("E2E_MIDTURN also mention lemons");
     let chip = &dump["session"]["queued"];
     let id = chip[0]["clientMessageId"]

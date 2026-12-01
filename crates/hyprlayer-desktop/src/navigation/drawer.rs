@@ -115,6 +115,48 @@ impl Navigation {
         };
         let t = tokens(cx);
         let left = RAIL + self.sidebar_width().unwrap_or(0.);
+        let panel = match open {
+            // The rail's projects panel, which is no project page's: it shows wherever the route
+            // keeps it, and `toggleSidebar` on Library or Settings opens no projects drawer.
+            Drawer::Project if self.route.shows_drawer(open) => Some(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(zpx(RAIL))
+                    .w(zpx(drawer_width(SIDEBAR_NARROW, self.viewport.0 - RAIL)))
+                    .shadow_lg()
+                    .occlude()
+                    .child(self.render_panel(SIDEBAR_NARROW, cx)),
+            ),
+            Drawer::Project => None,
+            Drawer::Diff => {
+                let page = self.viewport.0 - left;
+                let width = drawer_width(self.aside_width.get(), page);
+                let item = (self.route.item().map(str::to_string))
+                    .filter(|_| !crate::features::review::shown(self));
+                (item.and_then(|ws| crate::features::changes::panel(self, &ws, cx))).map(|panel| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom(zpx(STATUS_BAR))
+                        .w(zpx(width))
+                        .border_l_1()
+                        .border_color(t.edge)
+                        .bg(t.panel)
+                        .shadow_lg()
+                        .occlude()
+                        .child(panel)
+                })
+            }
+        };
+        // A drawer with nothing to show draws no scrim and does not stay open: a lone scrim
+        // would swallow the page, and a drawer no one can see would eat the next Escape.
+        let Some(panel) = panel else {
+            self.drawer = None;
+            return Vec::new();
+        };
         let scrim = tracked(
             "drawer-scrim",
             div()
@@ -124,48 +166,17 @@ impl Navigation {
                 .bottom_0()
                 .right_0()
                 .left(zpx(left))
+                .occlude()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.drawer = None;
                     cx.notify();
                 })),
         )
         .into_any_element();
-        let panel = match open {
-            Drawer::Project if self.route.project_path().is_some() => Some(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(zpx(RAIL))
-                    .w(zpx(drawer_width(SIDEBAR_NARROW, self.viewport.0 - RAIL)))
-                    .shadow_lg()
-                    .child(self.render_panel(SIDEBAR_NARROW, cx)),
-            ),
-            Drawer::Diff => {
-                let page = self.viewport.0 - left;
-                let width = drawer_width(self.state.diff_width.get(), page);
-                (self.route.item().is_some() && !crate::features::review::shown(self))
-                    .then(|| crate::features::changes::column(self, cx))
-                    .flatten()
-                    .map(|panel| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .bottom(zpx(STATUS_BAR))
-                            .w(zpx(width))
-                            .border_l_1()
-                            .border_color(t.edge)
-                            .bg(t.panel)
-                            .shadow_lg()
-                            .child(panel)
-                    })
-            }
-            Drawer::Project => None,
-        };
-        std::iter::once(scrim)
-            .chain(panel.map(|p| tracked(format!("drawer:{}", open.name()), p).into_any_element()))
-            .collect()
+        vec![
+            scrim,
+            tracked(format!("drawer:{}", open.name()), panel).into_any_element(),
+        ]
     }
 }
 

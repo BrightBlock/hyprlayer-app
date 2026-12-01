@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use hyprlayer_core::models::PtyLaunchSession;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
@@ -45,6 +46,18 @@ fn mode_badge(dump: &Value) -> Option<String> {
 /// The engine the tab pill's glyph drew.
 fn tab_engine(dump: &Value) -> Option<String> {
     drawn(dump, "tab-engine:")
+}
+
+/// Every painted id under `prefix`, so one tab's paint is read without another's.
+fn under(dump: &Value, prefix: &str) -> Vec<String> {
+    dump["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+        .filter(|p| p.starts_with(prefix))
+        .map(str::to_string)
+        .collect()
 }
 
 /// The shown workstream's tabs as (kind, key).
@@ -206,6 +219,32 @@ fn gpui_agent_tab() {
         "the started session's composer then takes typing, still with no click",
         attached && refocused,
         json!({ "attached": attached, "refocused": refocused }),
+    );
+
+    j.step("Escape closes an open drawer while the composer holds focus, as `useEscape` does");
+    let window = shell.bounds().size;
+    shell.resize(1180.0, 620.0);
+    for _ in 0..4 {
+        shell.chord("view.zoomIn");
+    }
+    let (compact, _) = shell.wait(SETTLE, |d| d["shell"]["compact"] == true);
+    // Only compact does the button open a drawer; otherwise it would collapse the sidebar.
+    let (drawered, gone, d) = match compact {
+        true => {
+            shell.click("titlebar-sidebar");
+            let (open, _) = shell.wait(SETTLE, |d| d["shell"]["drawer"] == json!("project"));
+            shell.key("escape");
+            let (shut, d) = shell.wait(SETTLE, |d| d["shell"]["drawer"].is_null());
+            (open, shut, d)
+        }
+        false => (false, false, shell.dump()),
+    };
+    shell.chord("view.zoomReset");
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    j.guard(
+        "the drawer closes though the focused composer takes Escape for its own turn",
+        compact && drawered && gone,
+        json!({ "drawer": d["shell"]["drawer"], "composer": d["session"]["composer"]["text"] }),
     );
 
     j.step("a workstream with a live session adopts it as its tab, not a fresh composer");
@@ -450,6 +489,31 @@ fn gpui_agent_tab() {
             "after": after.len(),
             "engine": tab_engine(&d),
         }),
+    );
+
+    // `isTerminalShell` comes first in Tauri, so a shell tab stays one however its key reads.
+    let shell_key = format!("shell@{terminal}");
+    let spec = TabSpec {
+        kind: "terminal".into(),
+        key: Some(shell_key.clone()),
+        title: "Shell".into(),
+        ..Default::default()
+    };
+    let (ws_pty, keyed) = (running.clone(), shell_key.clone());
+    let tab_id = shell
+        .nav(move |n, _, cx| n.open_tab(&ws_pty, spec, cx))
+        .unwrap_or_default();
+    let (added, d) = shell.wait(SETTLE, |d| {
+        tabs(d)
+            .iter()
+            .any(|(kind, key)| kind == "terminal" && key.as_deref() == Some(keyed.as_str()))
+    });
+    let glyphs = under(&d, &format!("tab-engine:{tab_id}:"));
+    let dots = under(&d, &format!("tab-dot:1:{tab_id}:"));
+    j.guard(
+        "a shell tab whose key names that PTY draws no engine glyph and takes no dot",
+        added && glyphs.is_empty() && dots.is_empty(),
+        json!({ "glyphs": glyphs, "dots": dots }),
     );
 
     j.step("a closed adopted tab stays closed after a relaunch");

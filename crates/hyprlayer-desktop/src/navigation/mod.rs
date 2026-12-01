@@ -20,7 +20,9 @@ use hyprlayer_core::runtime::avatars::{github_owner, AvatarFormat};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_models::{LeadQueueItem, LeadView, PtyAgent, SessionState, WorkstreamDoc};
+use hyprlayer_models::{
+    LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState, WorkstreamDoc,
+};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
@@ -47,7 +49,7 @@ use crate::features::system::System;
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
-use crate::state::{ClientState, HostState, Toggles};
+use crate::state::{AsideWidth, ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
@@ -173,6 +175,10 @@ pub struct Navigation {
     pub pty_agents: Option<(String, PtyAgents, Subscription)>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
+    /// `diffWidth`, which the webview keeps for the run only.
+    pub aside_width: AsideWidth,
+    /// The aside's Plan panel, kept while it stays the focused session's plan: (workstream, path).
+    pub plan_aside: Option<(String, String, AnyView)>,
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
     pub reviewing: Option<String>,
     pub review: Option<Entity<crate::features::review::ReviewTab>>,
@@ -395,6 +401,8 @@ impl Navigation {
             docs: None,
             pty_agents: None,
             changes: None,
+            aside_width: AsideWidth::default(),
+            plan_aside: None,
             reviewing: None,
             review: None,
             refocus: false,
@@ -587,6 +595,7 @@ impl Navigation {
                 }
             }
             self.route = route;
+            self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
             self.follow_project(cx);
             cx.notify();
         }
@@ -768,14 +777,23 @@ impl Navigation {
         title: &str,
         cx: &mut Context<Self>,
     ) {
+        let origin = self.session_origin(session, cx);
         self.tabs(workstream).open(TabSpec {
             kind: crate::tabs::tree::SESSION.into(),
             key: Some(session.to_string()),
             title: title.to_string(),
+            origin,
             ..Default::default()
         });
         self.save();
         cx.notify();
+    }
+
+    /// A listed session's origin, which its tab keeps so closing it never ends another desktop's.
+    pub(crate) fn session_origin(&self, session: &str, cx: &App) -> Option<SessionOrigin> {
+        let listed = self.sessions.read(cx).last()?;
+        let row = listed.iter().find(|a| a.session.id == session)?;
+        Some(row.session.origin)
     }
 
     /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.
@@ -875,6 +893,7 @@ impl Navigation {
                 Change::Update(update) => {
                     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
                         tab.spec.key = update.key.or(tab.spec.key.take());
+                        tab.spec.origin = update.origin.or(tab.spec.origin);
                         if let Some(title) = update.title {
                             tab.spec.title = title;
                         }
@@ -889,6 +908,7 @@ impl Navigation {
                     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
                         tab.spec.key = None;
                         tab.spec.adopted = false;
+                        tab.spec.origin = None;
                     }
                     None
                 }
@@ -1174,8 +1194,12 @@ impl Navigation {
         }
     }
 
+    /// `useEscape`: an open drawer closes first, as Tauri's handler takes it before the rest.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlay(window, cx);
+        match self.drawer.take() {
+            Some(_) => cx.notify(),
+            None => self.close_overlay(window, cx),
+        }
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -1193,6 +1217,9 @@ impl Navigation {
                             "title": tab.spec.title,
                             "kind": tab.spec.kind,
                             "key": tab.spec.key,
+                            "origin": tab.spec.origin.map(hyprlayer_models::SessionOrigin::as_str),
+                            "dot": crate::tabs::view::tab_dot_paint(self, ws, tab, cx)
+                                .map(|(tone, pulse)| json!({ "tone": tone.name(), "pulse": pulse })),
                             "view": self.views.get(&(ws.to_string(), tab.id)).and_then(|v| {
                                 kinds::get(&tab.spec.kind, cx).map(|k| k.dump(v, cx))
                             }),
@@ -1234,10 +1261,7 @@ impl Navigation {
             "system": self.system.read(cx).dump(),
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
-            "aside": json!({
-                "hidden": self.state.changes_hidden,
-                "width": self.state.diff_width.get(),
-            }),
+            "aside": crate::features::changes::dump(self, cx),
             "review": crate::features::review::shown(self)
                 .then(|| self.review.as_ref().map(|r| r.read(cx).dump(cx)))
                 .flatten(),
@@ -1339,6 +1363,16 @@ impl Render for Navigation {
             )
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
+            // `useKeybindings` takes bare Escape before the focused field does, so a drawer
+            // closes while a composer holds focus; the turn's own Escape only runs after.
+            .capture_action(
+                cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
+                    if this.drawer.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &WsCommit, window, cx| {
                 crate::features::changes::commit(this, window, cx)
             }))

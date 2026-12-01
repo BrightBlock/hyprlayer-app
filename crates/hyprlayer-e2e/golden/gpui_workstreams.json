@@ -59,6 +59,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -90,6 +92,28 @@
             "wider": 520.0,
             "floor": 380.0
           }
+        },
+        {
+          "guard": "the dragged width is the run's own: the saved state keeps nothing about it",
+          "ok": true,
+          "evidence": {
+            "width": 380.0,
+            "savedKeys": [
+              "aside_view",
+              "board_view",
+              "changes_hidden",
+              "collapsed_parents",
+              "collapsed_projects",
+              "diff_mode",
+              "docs_collapsed",
+              "lead_panel_hidden",
+              "pins",
+              "pins_collapsed",
+              "sidebar_collapsed",
+              "tabs",
+              "tasks_collapsed"
+            ]
+          }
         }
       ]
     },
@@ -111,6 +135,25 @@
       ]
     },
     {
+      "step": "the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page",
+      "guards": [
+        {
+          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library keeps none, the rail opens it, and going back drops it",
+          "ok": true,
+          "evidence": {
+            "occluded": true,
+            "held": "Agent 2",
+            "escaped": true,
+            "onHome": true,
+            "onLibrary": true,
+            "notOnLibrary": true,
+            "fromRail": true,
+            "wentBack": true
+          }
+        }
+      ]
+    },
+    {
       "step": "every tab chord acts on the focused pane",
       "guards": [
         {
@@ -127,6 +170,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -134,6 +179,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -141,6 +188,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -213,6 +262,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -220,6 +271,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -227,6 +280,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -240,6 +295,8 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -286,6 +343,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -293,6 +352,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -300,6 +361,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -313,6 +376,8 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -334,6 +399,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -341,6 +408,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -348,6 +417,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -355,6 +426,8 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -391,6 +464,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -398,6 +473,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -405,6 +482,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -412,6 +491,8 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -449,6 +530,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -456,6 +539,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -463,6 +548,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -470,6 +557,8 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -512,6 +601,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -519,6 +610,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -526,6 +619,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -533,6 +628,8 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]

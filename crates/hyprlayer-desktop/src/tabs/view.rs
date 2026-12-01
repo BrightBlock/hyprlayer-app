@@ -24,9 +24,9 @@ use crate::navigation::Navigation;
 use crate::tabs::seed;
 use crate::tabs::tree::{Dir, Layout, Tab, SESSION};
 
-/// A dot's tone, named for the paint. `Working` pulses, in `--color-working` (`--color-research`).
+/// A dot's tone, named for the paint. `Working` is `--color-working` (`--color-research`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tone {
+pub(crate) enum Tone {
     Working,
     Ok,
     Warn,
@@ -57,7 +57,7 @@ impl Tone {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Working => "working",
             Self::Ok => "ok",
@@ -79,7 +79,8 @@ impl Tone {
 }
 
 /// The pill's dot; `SessionTabDot` carries `ml-0.5`, `PtyTabDot` nothing. Its id names the tone.
-fn tab_dot(tone: Tone, pane: u32, tab: u32, nudge: bool, t: &Tokens) -> AnyElement {
+fn tab_dot(paint: (Tone, bool), pane: u32, tab: u32, nudge: bool, t: &Tokens) -> AnyElement {
+    let (tone, pulse) = paint;
     let id = format!("tab-dot:{pane}:{tab}:{}", tone.name());
     tracked(
         id,
@@ -87,9 +88,30 @@ fn tab_dot(tone: Tone, pane: u32, tab: u32, nudge: bool, t: &Tokens) -> AnyEleme
             .relative()
             .flex_none()
             .when(nudge, |el| el.ml(zpx(2.0)))
-            .child(dot(zpx(6.0), tone.color(t), tone == Tone::Working)),
+            .child(dot(zpx(6.0), tone.color(t), pulse)),
     )
     .into_any_element()
+}
+
+/// What a tab's dot paints: its tone, and whether it pulses. Only `PtyTabDot` carries
+/// `animate-work-pulse`; `SessionTabDot` is a still dot in the state's colour.
+pub(crate) fn tab_dot_paint(
+    nav: &Navigation,
+    workstream: &str,
+    tab: &Tab,
+    cx: &App,
+) -> Option<(Tone, bool)> {
+    match tab.spec.kind.as_str() {
+        SESSION => (nav.tab_session(workstream, tab, cx))
+            .map(|(state, streaming)| (Tone::of(state, streaming), false)),
+        // `PtyTabDot` falls back to idle, so an agent tab has a dot before it launches.
+        TERMINAL if terminal::is_agent_tab(&tab.spec) => {
+            let tone =
+                (nav.tab_pty_agent(workstream, tab, cx)).map_or(Tone::Idle, |a| Tone::of_pty(&a));
+            Some((tone, tone == Tone::Working))
+        }
+        _ => None,
+    }
 }
 
 /// `EngineGlyph`: the engine's character in its `accentToken`'s colour; its id names the engine.
@@ -168,17 +190,16 @@ impl Navigation {
                 )
                 .into_any_element()
             }
-            // An attached tab's key names no engine, so its agent row does.
-            TERMINAL => match terminal::tab_engine(spec)
-                .map(str::to_string)
-                .or_else(|| self.tab_pty_agent(workstream, tab, cx).map(|a| a.engine_id))
-            {
-                Some(id) => {
-                    let engine = terminal::engine(&id, self.settings.read(cx).last());
-                    engine_glyph(&engine, tab.id, &t)
+            TERMINAL => {
+                match terminal::glyph_engine(spec, self.tab_pty_agent(workstream, tab, cx).as_ref())
+                {
+                    Some(id) => {
+                        let engine = terminal::engine(&id, self.settings.read(cx).last());
+                        engine_glyph(&engine, tab.id, &t)
+                    }
+                    None => plain(Key::Terminal),
                 }
-                None => plain(Key::Terminal),
-            },
+            }
             plan::KIND => plain(Key::Doc),
             goals::KIND => plain(Key::Goal),
             _ => plain(Key::Doc),
@@ -337,18 +358,9 @@ impl Navigation {
             .into_iter()
             .map(|tab| {
                 let (id, ws) = (tab.id, workstream.to_string());
-                let dot = match tab.spec.kind.as_str() {
-                    SESSION => (self.tab_session(workstream, tab, cx))
-                        .map(|(state, streaming)| Tone::of(state, streaming))
-                        .map(|tone| tab_dot(tone, pane, id, true, &t)),
-                    // `PtyTabDot` falls back to idle, so an agent tab has a dot before it launches.
-                    TERMINAL if terminal::is_agent_tab(&tab.spec) => {
-                        let tone = (self.tab_pty_agent(workstream, tab, cx))
-                            .map_or(Tone::Idle, |a| Tone::of_pty(&a));
-                        Some(tab_dot(tone, pane, id, false, &t))
-                    }
-                    _ => None,
-                };
+                let nudge = tab.spec.kind == SESSION;
+                let dot = (tab_dot_paint(self, workstream, tab, cx))
+                    .map(|paint| tab_dot(paint, pane, id, nudge, &t));
                 let key = format!("tab:{pane}:{id}");
                 let selected = active == Some(id);
                 let group = SharedString::from(key.clone());

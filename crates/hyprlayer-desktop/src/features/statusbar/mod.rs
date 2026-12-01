@@ -151,7 +151,7 @@ impl Navigation {
     ) -> impl IntoElement {
         let t = tokens(cx);
         let floor = (self.route.item().is_some() && crate::features::changes::shows(self))
-            .then(|| self.state.diff_width.get());
+            .then(|| self.aside_width.get());
         let (label, tone) = self.server_label(cx);
         let (updating, outdated) = {
             let h = self.hosts.read(cx);

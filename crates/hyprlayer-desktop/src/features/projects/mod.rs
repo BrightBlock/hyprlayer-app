@@ -21,7 +21,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use crate::navigation::{Navigation, Route};
+use crate::navigation::{Drawer, Navigation, Route};
 
 const RAIL_W: f32 = 48.0;
 
@@ -272,10 +272,15 @@ impl Navigation {
                                 n.toggle_project_sidebar(cx);
                             } else {
                                 n.state.sidebar_collapsed = false;
+                                n.save();
                                 let first =
                                     n.projects.read(cx).last().and_then(|p| p.first().cloned());
                                 if let Some(p) = first {
                                     n.go(Route::project(&p.path), cx);
+                                    // Compact, the panel is a drawer, so the button opens that.
+                                    if n.compact() {
+                                        n.drawer = Some(Drawer::Project);
+                                    }
                                 }
                             }
                         })
