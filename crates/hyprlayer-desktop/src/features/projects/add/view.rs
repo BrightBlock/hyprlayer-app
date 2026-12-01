@@ -7,6 +7,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, WeakEntity, Window,
 };
+use gpui_component::dialog::Cancel;
 use gpui_component::input::InputState;
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::models::{CreateStep, StepStatus};
@@ -1521,6 +1522,17 @@ impl Render for AddProject {
                 .id("add-project")
                 .relative()
                 .track_focus(&self.focus)
+                // `DropdownSelect`: Escape closes only the open list.
+                .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+                    if this.menus.read(cx).open.is_some() {
+                        this.menus.update(cx, |m, cx| {
+                            m.open = None;
+                            cx.notify();
+                        });
+                    } else {
+                        cx.propagate();
+                    }
+                }))
                 .w_full()
                 .pt(zpx(20.0))
                 .flex()

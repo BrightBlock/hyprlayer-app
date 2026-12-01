@@ -332,6 +332,15 @@ fn gpui_add_project() {
     shell.click("add-gitignore");
     shell.wait(SETTLE, |d| painted(d, "add-gitignore-template"));
     shell.click("add-gitignore-template");
+    let (opened, _) = shell.wait(SETTLE, |d| painted(d, "add-gitignore-template:rust"));
+    shell.key("escape");
+    let (shut, d) = shell.wait(SETTLE, |d| !painted(d, "add-gitignore-template:rust"));
+    j.guard(
+        "Escape closes the open template list and keeps the wizard",
+        opened && shut && painted(&d, "add-project") && add(&d)["name"] == json!("aurora"),
+        json!({ "name": add(&d)["name"] }),
+    );
+    shell.click("add-gitignore-template");
     let (listed, _) = shell.wait(SETTLE, |d| painted(d, "add-gitignore-template:rust"));
     shell.click("add-gitignore-template:rust");
     let (ready, d) = shell.wait(SETTLE, |d| {
