@@ -8,8 +8,8 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use hyprlayer_models::{SessionState, Stage};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_models::{PtyAgent, PtyAgentState, SessionState, Stage};
+use hyprlayer_ui::icon::{dot, icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -37,14 +37,26 @@ fn state_tone(state: SessionState, streaming: bool, t: &Tokens) -> Hsla {
     }
 }
 
-/// `SessionTabDot`, after the title; a tab with no session has none.
-fn state_dot(color: Hsla) -> impl IntoElement {
+/// `AgentStateDot`'s tone for a hooked PTY agent (`toAgentState`), and whether it pulses.
+/// Tauri's `started` is sticky in its runtime; the server's `last_reply` stands in for it, so an
+/// idle agent that has replied reads done.
+fn pty_tone(agent: &PtyAgent, t: &Tokens) -> (Hsla, bool) {
+    let started = agent.last_reply.is_some();
+    match agent.state {
+        PtyAgentState::Working => (t.stages.research, true),
+        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion => (t.warn, false),
+        PtyAgentState::Idle if started => (t.ok, false),
+        _ => (t.ink_dim.opacity(0.5), false),
+    }
+}
+
+/// The pill's dot, after the title; `SessionTabDot` carries `ml-0.5`, `PtyTabDot` nothing.
+fn tab_dot(color: Hsla, working: bool, nudge: bool) -> AnyElement {
     div()
         .flex_none()
-        .ml(zpx(2.0))
-        .size(zpx(6.0))
-        .rounded_full()
-        .bg(color)
+        .when(nudge, |el| el.ml(zpx(2.0)))
+        .child(dot(zpx(6.0), color, working))
+        .into_any_element()
 }
 
 /// `IconButton`.
@@ -249,10 +261,15 @@ impl Navigation {
             .into_iter()
             .map(|tab| {
                 let (id, ws) = (tab.id, workstream.to_string());
-                let dot = (tab.spec.kind == SESSION)
-                    .then(|| self.tab_session(workstream, tab, cx))
-                    .flatten()
-                    .map(|(state, streaming)| state_dot(state_tone(state, streaming, &t)));
+                let dot = match tab.spec.kind.as_str() {
+                    SESSION => (self.tab_session(workstream, tab, cx)).map(|(state, streaming)| {
+                        tab_dot(state_tone(state, streaming, &t), false, true)
+                    }),
+                    TERMINAL => (self.tab_pty_agent(workstream, tab, cx))
+                        .map(|agent| pty_tone(&agent, &t))
+                        .map(|(color, working)| tab_dot(color, working, false)),
+                    _ => None,
+                };
                 let key = format!("tab:{pane}:{id}");
                 let selected = active == Some(id);
                 let group = SharedString::from(key.clone());

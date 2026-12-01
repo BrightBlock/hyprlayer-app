@@ -459,6 +459,7 @@ impl Navigation {
         }
         self.tabs(id);
         self.follow_docs(id, cx);
+        self.follow_pty_agents(id, cx);
         // The review and the panes replace each other, dropping whichever held focus; the page's
         // chords need it back.
         if std::mem::take(&mut self.refocus) {

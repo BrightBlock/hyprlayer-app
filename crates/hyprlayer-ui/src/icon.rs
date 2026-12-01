@@ -137,6 +137,7 @@ const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
 /// `Icon.tsx`'s `FILLED`: stop is a solid square.
 const SQUARE_FILLED: &[u8] = include_bytes!("../assets/icons/square-filled.svg");
+const CIRCLE_FILLED: &[u8] = include_bytes!("../assets/icons/circle-filled.svg");
 const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
 const MESSAGE_SQUARE_PLUS: &[u8] = include_bytes!("../assets/icons/message-square-plus.svg");
 const ROCKET: &[u8] = include_bytes!("../assets/icons/rocket.svg");
@@ -306,20 +307,36 @@ pub fn spinner(size: Size, color: Hsla) -> impl IntoElement {
         ))
 }
 
-/// `animate-work-pulse`: the glyph swells to 1.05 and brightens to full every 1.5s. WebKit paints
-/// no `box-shadow` on the SVG, so neither does this.
-pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
+/// `animate-work-pulse`'s swell to 1.05 and brightening to full, every 1.5s.
+fn pulse() -> TimedTransformation {
     let pose =
         |scale: f32, alpha: f32| Transformation::scale(gpui::size(scale, scale)).with_alpha(alpha);
+    TimedTransformation::new(Duration::from_millis(1500))
+        .from(pose(0.95, 0.85))
+        .to(pose(1.05, 1.))
+        .alternate()
+        .with_easing(Easing::EaseInOut)
+}
+
+/// `animate-work-pulse`. WebKit paints no `box-shadow` on the SVG, so neither does this.
+pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
     key.svg()
         .flex_shrink_0()
         .size(size.px())
         .text_color(color)
-        .with_timed_transformation(
-            TimedTransformation::new(Duration::from_millis(1500))
-                .from(pose(0.95, 0.85))
-                .to(pose(1.05, 1.))
-                .alternate()
-                .with_easing(Easing::EaseInOut),
-        )
+        .with_timed_transformation(pulse())
+}
+
+/// `AgentStateDot` and `SessionTabDot`: a filled dot, pulsing while the agent works. An `svg`
+/// rather than a round `div`, since only an `svg` takes a timed transformation.
+pub fn dot(size: Rems, color: Hsla, working: bool) -> impl IntoElement {
+    let dot = svg()
+        .data(CIRCLE_FILLED)
+        .flex_shrink_0()
+        .size(size)
+        .text_color(color);
+    match working {
+        true => dot.with_timed_transformation(pulse()),
+        false => dot,
+    }
 }

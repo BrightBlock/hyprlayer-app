@@ -17,7 +17,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_models::{LeadQueueItem, LeadView, SessionState, WorkstreamDoc};
+use hyprlayer_models::{LeadQueueItem, LeadView, PtyAgent, SessionState, WorkstreamDoc};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
@@ -115,6 +115,7 @@ pub struct Toast {
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
+pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
 /// What a tab kind's view reaches the server and the shell through: `TabKind::open` runs while
 /// `Navigation` renders, so it can't read it.
@@ -143,6 +144,8 @@ pub struct Navigation {
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     /// The shown workstream's docs, for its unstarted composer's plan chips.
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
+    /// The shown workstream's PTY agents, for its terminal tabs' dots and glyphs.
+    pub pty_agents: Option<(String, PtyAgents, Subscription)>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
@@ -306,6 +309,7 @@ impl Navigation {
             lead_queue: None,
             lead_ask: None,
             docs: None,
+            pty_agents: None,
             changes: None,
             reviewing: None,
             review: None,
@@ -501,6 +505,41 @@ impl Navigation {
         self.lead_queue = Some((path, queue));
     }
 
+    /// The shown workstream's PTY agents, for its terminal tabs' state dots and engine glyphs.
+    pub fn follow_pty_agents(&mut self, workstream: &str, cx: &mut Context<Self>) {
+        if self
+            .pty_agents
+            .as_ref()
+            .is_some_and(|(id, ..)| id == workstream)
+        {
+            return;
+        }
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let read =
+            fetch(|c: Arc<RpcClient>, id: String| async move { c.list_pty_agents(Some(id)).await });
+        let topics = &[Topic::PtyAgents, Topic::Workstreams];
+        let agents =
+            cx.new(|cx| Query::new(workstream.to_string(), topics, read, connection, io, cx));
+        let observed = cx.observe(&agents, |_, _, cx| cx.notify());
+        self.pty_agents = Some((workstream.to_string(), agents, observed));
+    }
+
+    /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.
+    pub(crate) fn tab_pty_agent(
+        &self,
+        workstream: &str,
+        tab: &crate::tabs::tree::Tab,
+        cx: &App,
+    ) -> Option<PtyAgent> {
+        let terminal = seed::running(&tab.spec)?;
+        let (_, agents, _) = self
+            .pty_agents
+            .as_ref()
+            .filter(|(id, ..)| id == workstream)?;
+        let listed = agents.read(cx).last()?;
+        listed.iter().find(|a| a.terminal_id == terminal).cloned()
+    }
+
     /// Read-only: a doc counts as a plan by its role or its directory, never by attaching it.
     pub fn follow_docs(&mut self, workstream: &str, cx: &mut Context<Self>) -> WorkstreamDocs {
         if let Some((_, docs, _)) = self.docs.as_ref().filter(|(id, _, _)| id == workstream) {
@@ -642,7 +681,12 @@ impl Navigation {
         let open = (self.views.get(&(workstream.to_string(), tab.id)))
             .and_then(SessionTab::of)
             .and_then(|tab| tab.read(cx).model().cloned())
-            .and_then(|model| model.read(cx).entry().map(|e| (e.view.state, e.view.streaming)));
+            .and_then(|model| {
+                model
+                    .read(cx)
+                    .entry()
+                    .map(|e| (e.view.state, e.view.streaming))
+            });
         open.or_else(|| {
             let listed = self.sessions.read(cx).last()?;
             let row = listed.iter().find(|a| a.session.id == id)?;
