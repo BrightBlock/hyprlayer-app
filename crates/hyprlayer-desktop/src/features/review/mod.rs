@@ -23,7 +23,7 @@ use hyprlayer_core::runtime::reviews::{
     AddReviewCommentRequest, ReviewView, SetReviewFileViewedRequest,
 };
 use hyprlayer_models::review::ReviewSide;
-use hyprlayer_models::{Session, Stage, WorktreeMode};
+use hyprlayer_models::{Session, Stage, Workstream, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::diff::{diff, Diff, DiffView, Side};
 use serde_json::{json, Value};
@@ -79,6 +79,17 @@ pub fn open(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     nav.tabs(&id).open(spec(&id));
     nav.save();
     cx.notify();
+}
+
+/// The ready card's `Review changes`: opens or focuses `workstream`'s review from inside a tab.
+pub fn request_open(workstream: &Workstream, cx: &mut App) {
+    let place = TabPlace {
+        workstream: workstream.id.clone(),
+        project: workstream.project_path.clone(),
+        tab: 0,
+        spec: spec(&workstream.id),
+    };
+    kinds::request(&place, kinds::Change::Open(place.spec.clone()), cx);
 }
 
 fn spec(workstream: &str) -> TabSpec {

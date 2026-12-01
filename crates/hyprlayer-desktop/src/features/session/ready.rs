@@ -1,6 +1,6 @@
 //! `ReadyForReviewCard.tsx`'s "Ready for review" card for an implement session: its plan once the
-//! turn is over, and the review's diff and notes. The validate steps, the plan's tasks, Review
-//! changes and Ship are G10 and G11b surfaces.
+//! turn is over, and the review's diff and notes. The validate steps, the plan's tasks and Ship
+//! aren't ported yet.
 
 use std::sync::{Arc, LazyLock};
 
@@ -100,6 +100,10 @@ impl Ready {
     }
 
     /// `None` while a turn runs, unless the plan already passed validation.
+    pub fn workstream(&self) -> &Workstream {
+        &self.workstream
+    }
+
     pub fn card(&self) -> Option<&Card> {
         self.card.as_ref().filter(|c| c.passed || !self.busy)
     }
