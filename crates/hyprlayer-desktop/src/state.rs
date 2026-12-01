@@ -34,6 +34,7 @@ pub struct HostState {
     pub board_view: BoardView,
     pub lead_panel_hidden: bool,
     pub tabs: BTreeMap<String, WsTabs>,
+    pub scripts: crate::features::scripts::state::Dock,
 }
 
 #[derive(Default, Serialize, Deserialize)]

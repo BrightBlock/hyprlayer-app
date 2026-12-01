@@ -147,7 +147,7 @@ fn version_choices(versions: Option<&AiVersions>) -> Vec<Choice> {
 }
 
 /// `formatRelativeTime` for an epoch in seconds.
-fn relative(epoch_secs: f64) -> String {
+pub(crate) fn relative(epoch_secs: f64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());

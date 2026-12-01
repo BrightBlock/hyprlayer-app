@@ -233,6 +233,7 @@ impl Navigation {
             .text_color(t.ink_dim)
             .children(repo)
             .child(div().flex_1())
+            .children(self.scripts_button(cx))
             .child(
                 div()
                     .h_full()

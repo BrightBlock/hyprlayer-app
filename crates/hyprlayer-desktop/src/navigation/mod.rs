@@ -30,6 +30,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::{Hosts, HostsEvent};
+use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
@@ -123,6 +124,7 @@ pub struct Navigation {
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    pub scripts: Entity<Scripts>,
     /// The shown workstream's docs, for its header's plan chips.
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     pub route: Route,
@@ -211,7 +213,18 @@ impl Navigation {
             &io,
             cx,
         );
+        let focus = cx.focus_handle();
+        let scripts = {
+            let (dock, nav, focus) = (state.scripts.clone(), cx.weak_entity(), focus.clone());
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| Scripts::new(dock, nav, focus, connection, io, cx))
+        };
         let subscriptions = vec![
+            cx.observe(&scripts, |this, scripts, cx| {
+                this.state.scripts = scripts.read(cx).dock.clone();
+                this.save();
+                cx.notify();
+            }),
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |this, _, cx| this.drop_gone_item(cx)),
@@ -257,6 +270,7 @@ impl Navigation {
             seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
+            scripts,
             docs: None,
             route: Route::Home,
             back: Vec::new(),
@@ -274,7 +288,7 @@ impl Navigation {
             lost_at: None,
             pending_stage: None,
             stage_write: None,
-            focus: cx.focus_handle(),
+            focus,
             shown: None,
             _tick: None,
             _subscriptions: subscriptions,
@@ -931,6 +945,7 @@ impl Navigation {
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
+            "scripts": self.scripts.read(cx).dump(self.route.item(), cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
@@ -1085,6 +1100,7 @@ impl Render for Navigation {
                     .on_action(cx.listener(Self::on_cycle_stage))
                     .on_action(cx.listener(Self::on_terminal_open))
                     .on_action(cx.listener(Self::on_scripts_run))
+                    .on_action(cx.listener(Self::on_dock_full_height))
                     .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
                         this.on_terminal_zoom(Some(1), cx)
                     }))

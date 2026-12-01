@@ -13,6 +13,8 @@ pub enum Topic {
     Goals,
     /// Detected binaries, and the probes and CLI state that follow them.
     Binaries,
+    /// A script's runtime and kept output.
+    Scripts,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
@@ -35,6 +37,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             ..
         } => &[Topic::Docs],
         E::GoalChanged { .. } => &[Topic::Goals],
+        E::ScriptRunChanged { .. } => &[Topic::Scripts],
         _ => &[],
     }
 }

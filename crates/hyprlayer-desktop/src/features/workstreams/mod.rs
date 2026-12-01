@@ -526,13 +526,10 @@ impl Navigation {
             .flex()
             .flex_col()
             .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_panes(id, window, cx)),
-            )
+            .child({
+                let panes = self.render_panes(id, window, cx);
+                self.with_scripts_dock(id, panes, window, cx)
+            })
             .into_any_element()
     }
 }

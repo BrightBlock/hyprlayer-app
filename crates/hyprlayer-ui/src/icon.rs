@@ -73,6 +73,11 @@ pub enum Key {
     Hidden,
     Visible,
     Stepper,
+    Panels,
+    Globe,
+    Terminal,
+    PanelBottom,
+    Tool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +114,12 @@ const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
 const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
+const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg");
+const GLOBE: &[u8] = include_bytes!("../assets/icons/globe.svg");
+const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
+const PANEL_BOTTOM: &[u8] = include_bytes!("../assets/icons/panel-bottom.svg");
+const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
+const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -168,7 +179,7 @@ impl Key {
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,
-            Self::External => IconName::ExternalLink,
+            Self::External => return Icon::default().data(ARROW_UP_RIGHT),
             Self::Increase => IconName::Plus,
             Self::Keyboard => IconName::CaseSensitive,
             Self::Notifications => IconName::Bell,
@@ -177,6 +188,11 @@ impl Key {
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,
+            Self::Panels => return Icon::default().data(PANEL_RIGHT),
+            Self::Globe => return Icon::default().data(GLOBE),
+            Self::Terminal => return Icon::default().data(TERMINAL),
+            Self::PanelBottom => return Icon::default().data(PANEL_BOTTOM),
+            Self::Tool => return Icon::default().data(WRENCH),
         };
         Icon::new(name)
     }
