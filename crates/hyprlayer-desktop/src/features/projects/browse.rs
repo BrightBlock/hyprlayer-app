@@ -9,9 +9,11 @@ use gpui::Focusable as _;
 use gpui::{
     div, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::{DirBrowseEntry, DirListing};
@@ -27,10 +29,13 @@ use crate::connection::Connection;
 use crate::error::UiError;
 use crate::features::settings::ui::{self, Tone};
 use crate::io::Io;
+use crate::navigation::Navigation;
 
 /// Eight compact rows; the list scrolls rather than growing the dialog.
 const LIST_H: f32 = 248.0;
 const MAX_ROWS: usize = 200;
+/// Past this the input scrolls its text, which would strand the completion overlay.
+const GHOST_MAX: usize = 56;
 
 pub type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
@@ -68,6 +73,7 @@ struct Picker {
     listed: Option<(Option<String>, DirListing)>,
     error: Option<UiError>,
     dotfiles: bool,
+    nav: WeakEntity<Navigation>,
     pick: Pick,
     _subs: Vec<Subscription>,
 }
@@ -225,6 +231,16 @@ impl Picker {
         }
     }
 
+    fn toggle_dotfiles(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.dotfiles = !self.dotfiles;
+        let shown = self.dotfiles;
+        let _ = self.nav.update(cx, |nav, _| {
+            nav.state.show_dot_files = shown;
+            nav.save();
+        });
+        cx.notify();
+    }
+
     fn complete(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key != "tab" || event.keystroke.modifiers.modified() {
             return;
@@ -272,12 +288,18 @@ fn small(button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let value = self.value(cx);
         let (_, segment) = split(&value);
         let view = self.view(&value);
+        let ghost = view
+            .lead
+            .filter(|_| value.chars().count() <= GHOST_MAX)
+            .and_then(|e| e.name.get(segment.len()..))
+            .filter(|rest| !rest.is_empty())
+            .map(|rest| ghost(rest, value.chars().count(), window, cx));
         let parent = self.listed.as_ref().and_then(|(_, l)| l.parent.clone());
         let on = |f: fn(&mut Picker, &mut Window, &mut Context<Picker>)| {
             let this = this.clone();
@@ -290,13 +312,21 @@ impl Render for Picker {
             .flex()
             .items_center()
             .gap(zpx(8.0))
-            .child(small(ui::button(
-                "browse-up",
-                "Up",
-                parent.is_none(),
-                on(Picker::up),
-                cx,
-            )))
+            .child(
+                small(ui::button(
+                    "browse-up",
+                    "Up",
+                    parent.is_none(),
+                    on(Picker::up),
+                    cx,
+                ))
+                .tooltip(move |window, cx| {
+                    let tip = parent
+                        .as_ref()
+                        .map_or_else(|| "Already at the top".into(), |p| format!("Up to {p}"));
+                    Tooltip::new(tip).build(window, cx)
+                }),
+            )
             .child(tracked(
                 "browse-path",
                 div()
@@ -304,22 +334,28 @@ impl Render for Picker {
                     .flex_1()
                     .min_w_0()
                     .capture_key_down(cx.listener(Picker::complete))
-                    .child(ui::input(&self.input, cx).typed(Type::Meta)),
+                    .child(ui::meta_input(&self.input, cx))
+                    .children(ghost),
             ))
-            .child(small(ui::button(
-                "browse-dotfiles",
-                if self.dotfiles {
-                    "Hide dotfiles"
+            .child({
+                let tip = if self.dotfiles {
+                    "Hide dot files"
                 } else {
-                    "Dotfiles"
-                },
-                false,
-                on(|p, _, cx| {
-                    p.dotfiles = !p.dotfiles;
-                    cx.notify();
-                }),
-                cx,
-            )));
+                    "Show dot files"
+                };
+                small(ui::button(
+                    "browse-dotfiles",
+                    if self.dotfiles {
+                        "Hide dotfiles"
+                    } else {
+                        "Dotfiles"
+                    },
+                    false,
+                    on(Picker::toggle_dotfiles),
+                    cx,
+                ))
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            });
         let error = self
             .error
             .as_ref()
@@ -417,26 +453,58 @@ impl Render for Picker {
                 })
                 .into_any_element()
         };
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(toolbar)
-            .children(error)
-            .child(list)
+        // With the title's 8px gap, `Dialog`'s `py-3` header over its `p-4` body.
+        tracked(
+            "browse",
+            div()
+                .relative()
+                .w_full()
+                .pt(zpx(20.0))
+                .flex()
+                .flex_col()
+                .child(toolbar)
+                .children(error)
+                .child(list),
+        )
     }
+}
+
+/// The rest of the lead's name, laid over the input after the typed text (`1ch` per character).
+fn ghost(rest: &str, typed: usize, window: &Window, cx: &App) -> Div {
+    let t = tokens(cx);
+    let text = window.text_system();
+    let font = text.resolve_font(&gpui::font(Type::Meta.spec().family));
+    let ch = text
+        .advance(font, Type::Meta.size().to_pixels(window.rem_size()), '0')
+        .map_or(gpui::px(0.0), |s| s.width);
+    tracked(
+        "browse-ghost",
+        div()
+            .absolute()
+            .top(zpx(7.0))
+            .left(zpx(11.0).to_pixels(window.rem_size()) + ch * typed as f32)
+            .whitespace_nowrap()
+            .bg(t.accent.opacity(0.35))
+            .typed(Type::Meta)
+            .text_color(t.ink)
+            .child(rest.to_string()),
+    )
 }
 
 /// Opens over the dialog that asked; `pick` gets the chosen folder.
 pub fn open(
     title: &'static str,
     start: Option<String>,
-    connection: Entity<Connection>,
-    io: Io,
+    nav: Entity<Navigation>,
     pick: Pick,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (connection, io, dotfiles) = {
+        let n = nav.read(cx);
+        (n.connection.clone(), n.io.clone(), n.state.show_dot_files)
+    };
+    let nav = nav.downgrade();
     let picker = cx.new(|cx| {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -459,7 +527,8 @@ pub fn open(
             asked: None,
             listed: None,
             error: None,
-            dotfiles: false,
+            dotfiles,
+            nav,
             pick,
             _subs: subs,
         };
@@ -499,13 +568,21 @@ pub fn open(
             let picker = picker.clone();
             ui::click(move |window, cx| picker.update(cx, |p, cx| p.choose(window, cx)))
         };
+        // `Dialog`'s centered panel: a `py-3` header and footer around the body.
         sized(dialog, Size::Lg, window)
+            .centered()
             .close_button(false)
-            .title(hyprlayer_ui::dialog::title(title))
+            .pt(zpx(12.0))
+            .pb(zpx(12.0))
+            .title(tracked(
+                "browse-title",
+                hyprlayer_ui::dialog::title(title).relative(),
+            ))
             .child(picker.clone())
             .footer(
                 div()
                     .w_full()
+                    .pt(zpx(16.0))
                     .flex()
                     .items_center()
                     .justify_between()

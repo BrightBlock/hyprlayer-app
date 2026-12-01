@@ -33,6 +33,8 @@ pub struct HostState {
     pub pins_collapsed: bool,
     pub board_view: BoardView,
     pub lead_panel_hidden: bool,
+    /// The server picker's Dotfiles toggle.
+    pub show_dot_files: bool,
     pub tabs: BTreeMap<String, WsTabs>,
 }
 

@@ -8,6 +8,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, WeakEntity, Window,
 };
 use gpui_component::input::InputState;
+use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::models::{CreateStep, StepStatus};
 use hyprlayer_core::repos::{
     github_repo_name, is_reserved_repo_name, GithubOwner, GithubOwnerKind, GitignoreTemplate,
@@ -366,7 +367,7 @@ impl AddProject {
         disabled: bool,
         cx: &App,
     ) -> Div {
-        path::field(id, input, title, disabled, &self.connection, &self.io, cx)
+        path::field(id, input, title, disabled, &self.nav, cx)
     }
 
     fn render_tabs(&self, pending: bool, cx: &mut Context<Self>) -> Div {
@@ -472,6 +473,7 @@ impl AddProject {
                     .justify_center()
                     .rounded(zpx(3.0))
                     .text_color(t.ink_dim)
+                    .tooltip(|window, cx| Tooltip::new("Refresh recent repos").build(window, cx))
                     .map(|el| {
                         if fetching {
                             el.child(spinner(IconSize::Sm, cx))
