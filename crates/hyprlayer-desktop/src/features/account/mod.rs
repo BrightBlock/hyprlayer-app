@@ -468,13 +468,17 @@ impl AccountButton {
             });
         let sign_out = bar_row("account:sign-out", cx)
             .child("Sign out")
-            .on_click(cx.listener(|this, _, _, cx| this.start_sign_out(cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.start_sign_out(cx);
+                this.focus.focus(window, cx);
+            }));
         let error = match &self.sign_out {
             Op::Failed(e) => {
                 let this = cx.entity().downgrade();
-                let dismiss = click(move |_, cx| {
+                let dismiss = click(move |window, cx| {
                     let _ = this.update(cx, |this, cx| {
                         this.sign_out = Op::Idle;
+                        this.focus.focus(window, cx);
                         cx.notify();
                     });
                 });
@@ -519,7 +523,10 @@ impl AccountButton {
                     .hover(move |s| s.bg(hover))
                     .focus_visible(move |s| s.bg(hover))
                     .child("Cancel")
-                    .on_click(cx.listener(|this, _, _, _| this.cancel_sign_in()));
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.cancel_sign_in();
+                        this.focus.focus(window, cx);
+                    }));
                 tracked(
                     "account:waiting",
                     row(cx)
@@ -542,16 +549,21 @@ impl AccountButton {
                 bar_row("account:sign-in", cx)
                     .child(mark(Brand::GitHub, Size::Sm))
                     .child("Sign in with GitHub")
-                    .on_click(cx.listener(|this, _, _, cx| this.start_sign_in(cx))),
+                    // The clicked row goes away; focus stays in the panel, where Escape binds.
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_sign_in(cx);
+                        this.focus.focus(window, cx);
+                    })),
             )
             .into_any_element(),
         };
         let error = match &self.sign_in {
             Op::Failed(e) => {
                 let this = cx.entity().downgrade();
-                let dismiss = click(move |_, cx| {
+                let dismiss = click(move |window, cx| {
                     let _ = this.update(cx, |this, cx| {
                         this.sign_in = Op::Idle;
+                        this.focus.focus(window, cx);
                         cx.notify();
                     });
                 });
