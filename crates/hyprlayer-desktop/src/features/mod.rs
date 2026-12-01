@@ -11,4 +11,5 @@ pub mod session;
 pub mod settings;
 pub mod statusbar;
 pub mod terminal;
+pub mod web;
 pub mod workstreams;

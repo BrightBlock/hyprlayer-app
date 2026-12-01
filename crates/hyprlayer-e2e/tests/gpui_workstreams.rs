@@ -295,6 +295,67 @@ fn gpui_workstreams() {
         json!({ "closed": last_two }),
     );
 
+    j.step("the globe opens a web tab, and Enter opens the normalized URL in the browser");
+    let pane = shell.dump()["shell"]["tabs"]["focused"]
+        .as_u64()
+        .unwrap_or(1);
+    let clicked = shell.click(&format!("tab-preview:{pane}"));
+    let d = shell.dump();
+    let tab = shown_tab(&d);
+    let id = tab["id"].as_u64().unwrap_or_default();
+    j.guard(
+        "the globe adds a focused web tab titled Web preview, with no URL and its empty state",
+        clicked
+            && tab["kind"] == "web"
+            && tab["title"] == "Web preview"
+            && tab["key"].is_null()
+            && painted(&d, &format!("web-url:{id}"))
+            && painted(&d, &format!("web-empty:{id}")),
+        json!({ "tab": tab }),
+    );
+    shell.type_text("localhost:3000");
+    shell.key("enter");
+    let d = shell.dump();
+    let tab = shown_tab(&d);
+    let browser = shell.cx.opened_url();
+    j.guard(
+        "Enter stores http://localhost:3000/, titles the tab by its host and opens it in the browser",
+        tab["key"] == "http://localhost:3000/"
+            && tab["title"] == "localhost:3000"
+            && tab["view"]["opened"] == json!(["http://localhost:3000/"])
+            && browser.as_deref() == Some("http://localhost:3000/"),
+        json!({ "tab": tab, "browser": browser }),
+    );
+
+    j.step("the web tab survives a relaunch without opening the browser again");
+    // The tab state reaches disk on the io thread.
+    std::thread::sleep(Duration::from_secs(1));
+    shell = shell.reopen(&io, &sandbox);
+    shell
+        .cx
+        .update(|cx| kinds::register("session", Probe::default(), cx));
+    let row = format!("workstreams:{ws}");
+    let reopened = shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row);
+    let (shown, d) = shell.wait(SETTLE, |d| shown_tab(d)["kind"] == "web");
+    let tab = shown_tab(&d);
+    j.guard(
+        "the workstream reopens on the web tab with its URL and title, and nothing opened",
+        reopened
+            && shown
+            && tab["key"] == "http://localhost:3000/"
+            && tab["title"] == "localhost:3000"
+            && tab["view"]["url"] == "http://localhost:3000/"
+            && tab["view"]["opened"] == json!([])
+            && shell.cx.opened_url().is_none(),
+        json!({ "tab": tab }),
+    );
+    let (closed, d) = press(&mut shell, &mut chords_after, "tab.close");
+    j.guard(
+        "tab.close drops the web tab",
+        closed && shown_tab(&d)["kind"] == "session",
+        json!({ "panes": tab_counts(&d) }),
+    );
+
     j.step("search finds the workstream and Enter opens it");
     shell.chord("nav.dashboard");
     shell.chord("search.open");
@@ -416,6 +477,24 @@ impl TabKind for Probe {
             .borrow_mut()
             .push((place.spec.title.clone(), archived));
     }
+}
+
+/// The focused pane's shown tab as the dump lists it.
+fn shown_tab(dump: &Value) -> Value {
+    let tabs = &dump["shell"]["tabs"];
+    tabs["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"] == tabs["focused"])
+        .and_then(|p| {
+            p["tabs"]
+                .as_array()?
+                .iter()
+                .find(|t| t["id"] == p["active"])
+                .cloned()
+        })
+        .unwrap_or(Value::Null)
 }
 
 fn stage_of(dump: &Value, ws: &str) -> Option<String> {

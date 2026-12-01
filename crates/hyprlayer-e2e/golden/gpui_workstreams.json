@@ -435,6 +435,76 @@
       ]
     },
     {
+      "step": "the globe opens a web tab, and Enter opens the normalized URL in the browser",
+      "guards": [
+        {
+          "guard": "the globe adds a focused web tab titled Web preview, with no URL and its empty state",
+          "ok": true,
+          "evidence": {
+            "tab": {
+              "id": 4,
+              "title": "Web preview",
+              "kind": "web",
+              "key": null,
+              "view": {
+                "url": null,
+                "opened": []
+              }
+            }
+          }
+        },
+        {
+          "guard": "Enter stores http://localhost:3000/, titles the tab by its host and opens it in the browser",
+          "ok": true,
+          "evidence": {
+            "tab": {
+              "id": 4,
+              "title": "localhost:3000",
+              "kind": "web",
+              "key": "http://localhost:3000/",
+              "view": {
+                "url": "http://localhost:3000/",
+                "opened": [
+                  "http://localhost:3000/"
+                ]
+              }
+            },
+            "browser": "http://localhost:3000/"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the web tab survives a relaunch without opening the browser again",
+      "guards": [
+        {
+          "guard": "the workstream reopens on the web tab with its URL and title, and nothing opened",
+          "ok": true,
+          "evidence": {
+            "tab": {
+              "id": 4,
+              "title": "localhost:3000",
+              "kind": "web",
+              "key": "http://localhost:3000/",
+              "view": {
+                "url": "http://localhost:3000/",
+                "opened": []
+              }
+            }
+          }
+        },
+        {
+          "guard": "tab.close drops the web tab",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              2
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "search finds the workstream and Enter opens it",
       "guards": [
         {
