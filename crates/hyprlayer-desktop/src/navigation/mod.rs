@@ -171,6 +171,8 @@ pub struct Navigation {
     pub sessions_open: bool,
     /// Each pane's tab scroller and the tab it last scrolled to.
     pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
+    /// The status bar's session controls.
+    pub controls: crate::features::statusbar::ControlsState,
     pub toast: Option<toast::Shown>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -346,6 +348,7 @@ impl Navigation {
             status_open: false,
             sessions_open: false,
             tab_scroll: HashMap::new(),
+            controls: Default::default(),
             toast: None,
             lost_at: None,
             pending_stage: None,
@@ -1043,6 +1046,7 @@ impl Navigation {
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "status": self.status_dump(cx),
+            "controls": self.controls_dump(cx),
             "toast": self.toast.as_ref().map(toast::Shown::dump),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
