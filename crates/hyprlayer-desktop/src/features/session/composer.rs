@@ -426,6 +426,7 @@ impl Composer {
         self._session.clear();
         self.question = None;
         self.dismissed = None;
+        self.hovered = None;
         self.end_walk();
         cx.notify();
     }
@@ -582,6 +583,10 @@ impl Composer {
             }
             None if self.question.is_some() => self.question = None,
             _ => {}
+        }
+        // A hidden stack gets no hover-out, as Tauri's unmounted one keeps no hover.
+        if self.history(cx).is_none() {
+            self.hovered = None;
         }
         cx.notify();
     }
