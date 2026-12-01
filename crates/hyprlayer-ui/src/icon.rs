@@ -43,6 +43,7 @@ pub enum Key {
     Permissions,
     Pin,
     Pull,
+    PullRequest,
     Question,
     Queued,
     Restore,
@@ -104,6 +105,7 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const GIT_PULL_REQUEST: &[u8] = include_bytes!("../assets/icons/git-pull-request.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -144,6 +146,7 @@ impl Key {
             Self::Permissions => IconName::CircleAlert,
             Self::Pin => IconName::Star,
             Self::Pull => IconName::ArrowDown,
+            Self::PullRequest => return Icon::default().data(GIT_PULL_REQUEST),
             Self::Question => IconName::CircleAlert,
             Self::Queued => IconName::Inbox,
             Self::Restore => IconName::Undo2,

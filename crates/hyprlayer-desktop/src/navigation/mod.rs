@@ -677,6 +677,16 @@ impl Navigation {
         .detach();
     }
 
+    /// What a feature's own entity reads and calls the server through.
+    pub fn services(&self) -> crate::services::Services {
+        crate::services::Services {
+            connection: self.connection.clone(),
+            io: self.io.clone(),
+            workstreams: self.workstreams.clone(),
+            sessions: self.sessions.clone(),
+        }
+    }
+
     pub fn fail(&mut self, error: &UiError, cx: &mut Context<Self>) {
         log::warn!("{}: {}", error.code, error.message);
         self.toast = Some(Toast {
