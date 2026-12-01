@@ -20,6 +20,8 @@ drive-bridge = []
 # Lets an E2E test hold Stop's escalation check (`HOLD_STOP_CHECKS`) and the OSC 52 gesture window
 # (`HOLD_USER_GESTURE`).
 test-support = []
+# The drive bridge's `capture {render: true}`: the scene drawn offscreen, for captures while the screen is locked.
+render-capture = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 # Pinned with hyprlayer-ui's gpui-component (ADR-0013).
