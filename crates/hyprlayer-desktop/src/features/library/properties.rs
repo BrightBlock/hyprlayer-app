@@ -627,12 +627,23 @@ impl DocDetail {
         let Some(head) = self.head(cx) else {
             return div().into_any_element();
         };
+        let saving = self.saving(cx);
         let rows = (head.error.is_none() && matches!(self.fm, FmEdit::Fields(_))).then(|| {
             let rows: Vec<AnyElement> = CONTROLS
                 .iter()
                 .map(|(field, label, control)| self.row(*field, label, *control, window, cx))
                 .collect();
-            div().flex().flex_col().gap(zpx(12.0)).children(rows)
+            // `<fieldset disabled>` while a save is in flight.
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(zpx(12.0))
+                .children(rows)
+                .when(saving, |el| {
+                    el.opacity(0.6)
+                        .child(div().id("fm-saving").absolute().inset_0().occlude())
+                })
         });
         div()
             .flex()

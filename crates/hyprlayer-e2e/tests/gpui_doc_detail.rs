@@ -222,6 +222,19 @@ fn gpui_doc_detail() {
         let ids = indexed(&client, &["Detail doc", "Linked doc", "Picker target"])
             .await
             .expect("every seed doc is indexed");
+        // A doc written before the root's first-index baseline reads as read, so set it plainly.
+        let detail = ids
+            .iter()
+            .find(|(t, _)| t == "Detail doc")
+            .expect("detail doc");
+        j.call(
+            &client,
+            Request::MarkDocUnread {
+                id: detail.1.clone(),
+            },
+        )
+        .await
+        .expect("mark_doc_unread");
         (shared, ids)
     });
     let id_of = |title: &str| {
@@ -511,20 +524,43 @@ fn gpui_doc_detail() {
     );
 
     j.step("switching docs with unsaved changes asks first");
+    let linked_row = format!("library-row:{linked_id}");
     shell.fill("fm-project", "elsewhere");
     shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
-    shell.click(&format!("library-row:{linked_id}"));
+    shell.click(&linked_row);
     let (asked, d) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
     j.guard(
         "the Unsaved changes prompt holds the doc open",
         asked && showing(&d, &doc),
         json!({ "selected": library(&d)["selected"] }),
     );
+    shell.key("escape");
+    let (stayed, d) = shell.wait(SETTLE, |d| !painted(d, "doc-unsaved"));
+    j.guard(
+        "Escape closes the prompt and keeps the edit, still unsaved",
+        stayed && showing(&d, &doc) && detail(&d)["dirty"] == json!(true),
+        json!({ "selected": library(&d)["selected"], "dirty": detail(&d)["dirty"] }),
+    );
+    shell.click(&linked_row);
+    shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    shell.click("doc-unsaved-save");
+    let (saved, d) = shell.wait(SETTLE, |d| showing(d, &linked_id));
+    j.guard(
+        "Save writes the edit, then opens the other doc",
+        saved && !painted(&d, "doc-unsaved") && read(&path).contains("project: elsewhere"),
+        json!({ "selected": library(&d)["selected"] }),
+    );
+    shell.click(&doc_row);
+    shell.wait(SETTLE, |d| showing(d, &doc));
+    shell.fill("fm-project", "discarded");
+    shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
+    shell.click(&linked_row);
+    shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
     shell.click("doc-unsaved-discard");
     let (switched, d) = shell.wait(SETTLE, |d| showing(d, &linked_id));
     j.guard(
         "Discard drops the edit and opens the other doc",
-        switched && !painted(&d, "doc-unsaved") && !read(&path).contains("elsewhere"),
+        switched && !painted(&d, "doc-unsaved") && !read(&path).contains("discarded"),
         json!({ "selected": library(&d)["selected"] }),
     );
     shell.click(&doc_row);

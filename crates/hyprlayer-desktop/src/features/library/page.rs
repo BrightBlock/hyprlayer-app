@@ -85,6 +85,13 @@ impl Breadcrumb {
     }
 }
 
+/// Only a save the prompt started moves on when it lands; any other close leaves it asking.
+#[derive(Clone, Debug, PartialEq)]
+enum Prompt {
+    Asking(Option<String>),
+    Saving(Option<String>),
+}
+
 pub struct LibraryPage {
     pub(super) nav: WeakEntity<Navigation>,
     pub search: Search,
@@ -94,8 +101,8 @@ pub struct LibraryPage {
     /// The doc on screen, and the next one while its first read is in flight (`keepPreviousData`).
     detail: Option<(Entity<DocDetail>, Subscription)>,
     next: Option<(Entity<DocDetail>, Subscription)>,
-    /// Where the unsaved-changes prompt goes on a Save or Discard.
-    pending: Option<Option<String>>,
+    /// The unsaved-changes prompt and the doc it would open.
+    pending: Option<Prompt>,
     pages: u32,
     list: Option<(Search, u32, ListQuery)>,
     /// The last list read, shown while a new key loads (`keepPreviousData`).
@@ -306,7 +313,8 @@ impl LibraryPage {
                 self.detail = self.next.take();
             }
             DetailEvent::Saved => {
-                if let Some(target) = self.pending.take() {
+                if let Some(Prompt::Saving(target)) = self.pending.clone() {
+                    self.pending = None;
                     window.close_dialog(cx);
                     self.show(target, true, window, cx);
                 }
@@ -330,7 +338,7 @@ impl LibraryPage {
 
     /// The `useBlocker` prompt: Save, then go; Discard, then go; or stay.
     fn ask(&mut self, target: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending = Some(target);
+        self.pending = Some(Prompt::Asking(target));
         let page = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let t = tokens(cx);
@@ -352,8 +360,14 @@ impl LibraryPage {
                     window.close_dialog(cx);
                 }
             };
+            let closed = {
+                let page = page.clone();
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    page.update(cx, |p, _| p.pending = None);
+                }
+            };
             sized(dialog, Size::Md, window)
-                .overlay_closable(false)
+                .on_close(closed)
                 .title(title("Unsaved changes"))
                 .child(tracked(
                     "doc-unsaved",
@@ -400,10 +414,16 @@ impl LibraryPage {
     }
 
     fn answer(&mut self, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let target = match self.pending.take() {
+            Some(Prompt::Asking(t) | Prompt::Saving(t)) => t,
+            None => return,
+        };
         match (discard, self.detail.as_ref().map(|(d, _)| d.clone())) {
-            (false, Some(detail)) => detail.update(cx, |d, cx| d.save(window, cx)),
+            (false, Some(detail)) => {
+                self.pending = Some(Prompt::Saving(target));
+                detail.update(cx, |d, cx| d.save(window, cx));
+            }
             _ => {
-                let target = self.pending.take().flatten();
                 window.close_dialog(cx);
                 self.show(target, true, window, cx);
             }
