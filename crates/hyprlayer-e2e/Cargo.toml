@@ -118,3 +118,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_dashboard_capture"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_discover"
+required-features = ["gpui"]

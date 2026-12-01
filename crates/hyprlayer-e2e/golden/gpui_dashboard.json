@@ -2,7 +2,7 @@
   "scenario": "gpui_dashboard",
   "steps": [
     {
-      "step": "before thoughts are set up, Home centres the search and offers Get set up",
+      "step": "with a project but thoughts unset, Home centres the search and offers Get set up",
       "guards": [
         {
           "guard": "no pills, pins or panels, and the search alone mid-page",
@@ -29,6 +29,13 @@
           "ok": true,
           "evidence": {
             "toast": "Onboarding isn't available yet."
+          }
+        },
+        {
+          "guard": "restoring the thoughts repo ends setup",
+          "ok": true,
+          "evidence": {
+            "setup": false
           }
         }
       ]
