@@ -7,6 +7,7 @@ use gpui::{AnyView, App, AppContext as _, Window};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::parts;
 use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_core::runtime::library::FrontmatterEdit;
 use hyprlayer_ui::editor::Look;
 use serde_json::Value;
 
@@ -46,11 +47,18 @@ impl Source for WorktreeFile {
                 id: format!("{ws}:{path}"),
                 label: path,
                 title: None,
+                head: None,
             })
         })
     }
 
-    fn write(&self, client: Arc<RpcClient>, text: String, base: Base) -> Fetched<Base> {
+    fn write(
+        &self,
+        client: Arc<RpcClient>,
+        text: String,
+        _: Option<FrontmatterEdit>,
+        base: Base,
+    ) -> Fetched<Base> {
         let (ws, path) = (self.workstream.clone(), self.path.clone());
         Box::pin(async move {
             let mtime = client
@@ -93,7 +101,7 @@ impl TabKind for Kind {
             path: place.spec.key.clone().unwrap_or_default(),
         });
         let place = place.clone();
-        cx.new(|cx| TextEditor::new(source, services, place, window, cx))
+        cx.new(|cx| TextEditor::new(source, services, Some(place), window, cx))
             .into()
     }
 

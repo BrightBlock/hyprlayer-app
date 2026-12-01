@@ -316,6 +316,16 @@ pub struct Memory {
     pub pinned: Vec<String>,
     pub list_width: Option<f32>,
     pub nav_collapsed: bool,
+    /// The open doc, with the last search and with each project's.
+    pub last_doc: Option<String>,
+    pub doc_by_project: BTreeMap<String, String>,
+    /// `docWide` off.
+    pub doc_narrow: bool,
+    /// `docRailOpen` off.
+    pub rail_hidden: bool,
+    pub rail_width: Option<f32>,
+    pub contents_collapsed: bool,
+    pub properties_collapsed: bool,
 }
 
 /// `docTitle`.

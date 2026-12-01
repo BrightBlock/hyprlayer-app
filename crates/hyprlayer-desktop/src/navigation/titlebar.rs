@@ -253,6 +253,7 @@ impl Navigation {
             .items_center()
             .gap(zpx(8.0))
             .children(ahead_behind)
+            .children(crate::features::library::title_actions(self, cx))
             .children(lead_toggle)
             .into_any_element()
     }

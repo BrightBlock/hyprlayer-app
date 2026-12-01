@@ -9,7 +9,8 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, point, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity,
-    IntoElement, ParentElement as _, Pixels, Point, ScrollHandle, Styled as _, Window,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::frontmatter::FmPatch;
@@ -18,20 +19,30 @@ use hyprlayer_core::runtime::library::{Document, FrontmatterEdit};
 use hyprlayer_core::store::ProjectSource;
 use hyprlayer_models::DocStateChange;
 use hyprlayer_ui::editor::Look;
+use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::Value;
 
 use crate::error::UiError;
-use crate::features::files::editor::{self, Base, Source, TextEditor};
+use crate::features::files::editor::{self, Base, Head, Source, TextEditor};
 use crate::navigation::{Navigation, Route, Services};
 use crate::query::Fetched;
 use crate::tabs::kinds::{self, TabKind, TabPlace};
 
 mod blank;
+mod detail;
+mod draft;
 mod list;
 pub mod model;
 mod nav;
+mod outline;
 mod page;
+mod properties;
+mod rail;
+mod related;
 
 pub use page::{Breadcrumb, LibraryPage};
 
@@ -130,17 +141,76 @@ pub fn breadcrumb(nav: &Navigation, cx: &App) -> Option<Breadcrumb> {
         .map(|page| page.read(cx).breadcrumb(cx))
 }
 
-/// The title bar's Library actions.
-pub fn title_actions(_: &Navigation, _: &App) -> Option<AnyElement> {
+/// The title bar's Library actions: "View on GitHub" and the rail toggle while a doc is open.
+pub fn title_actions(nav: &Navigation, cx: &App) -> Option<AnyElement> {
     // TODO(G11a layer 4): `LibrarySyncButton` mounts here.
-    None
+    let page = nav
+        .library
+        .page
+        .as_ref()
+        .filter(|_| nav.route == Route::Library)?;
+    let detail = page.read(cx).shown()?.clone();
+    let t = tokens(cx);
+    let link = detail.read(cx).web_url(cx).map(|url| {
+        let url = url.to_string();
+        tracked(
+            "library-web-url",
+            div()
+                .id("library-web-url")
+                .relative()
+                .flex()
+                .items_center()
+                .gap(zpx(4.0))
+                .typed(Type::Ui)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.ink_dim)
+                .cursor_pointer()
+                .hover(move |s| s.text_color(t.ink))
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .child("View on GitHub")
+                .child(icon(Key::External, Size::Xs)),
+        )
+    });
+    let page = page.clone();
+    let toggle = tracked(
+        "library-rail-toggle",
+        div()
+            .id("library-rail-toggle")
+            .relative()
+            .size(zpx(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(6.0))
+            .text_color(t.ink_dim)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+            .on_click(move |_, _, cx| {
+                page.update(cx, |p, cx| {
+                    p.memory.rail_hidden = !p.memory.rail_hidden;
+                    p.persist(cx);
+                    cx.notify();
+                });
+                detail.update(cx, |_, cx| cx.notify());
+            })
+            .child(icon(Key::Panels, Size::Md)),
+    );
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .children(link)
+            .child(toggle)
+            .into_any_element(),
+    )
 }
 
 /// What the shell keeps for the Library: its page, built on first show, and the search it opens on.
 #[derive(Default)]
 pub struct Library {
     pub page: Option<Entity<LibraryPage>>,
-    arrival: Option<(Search, Option<String>)>,
+    arrival: Option<(Search, Option<String>, Option<String>)>,
 }
 
 impl Navigation {
@@ -156,11 +226,12 @@ impl Navigation {
             Some(p) => {
                 let name = p.thoughts_project.clone();
                 let saved = memory.by_project.get(&name).cloned().unwrap_or_default();
+                let doc = memory.doc_by_project.get(&name).cloned();
                 let search = Search {
                     project: Some(name),
                     ..saved
                 };
-                (search, from)
+                (search, from, doc)
             }
             None => {
                 let known = |n: &&String| projects.iter().any(|p| &p.thoughts_project == *n);
@@ -168,7 +239,7 @@ impl Navigation {
                     project: memory.last_project.as_ref().filter(known).cloned(),
                     ..Search::default()
                 });
-                (search, None)
+                (search, None, memory.last_doc.clone())
             }
         };
         self.library.arrival = Some(arrival);
@@ -213,8 +284,8 @@ impl Navigation {
             .page
             .get_or_insert_with(|| cx.new(|cx| LibraryPage::new(nav, memory.clone(), window, cx)))
             .clone();
-        if let Some((search, from)) = self.library.arrival.take() {
-            page.update(cx, |p, cx| p.arrive(search, from, memory, window, cx));
+        if let Some((search, from, doc)) = self.library.arrival.take() {
+            page.update(cx, |p, cx| p.arrive(search, from, doc, memory, window, cx));
         }
         page.into_any_element()
     }
@@ -245,22 +316,24 @@ pub fn register(cx: &mut App) {
 }
 
 /// Keyed by the id `get_doc` resolves: an indexed id or the doc's path.
-struct Doc {
-    id: String,
+pub(crate) struct Doc {
+    pub id: String,
 }
 
-/// `docTitle(meta)`.
 fn base(doc: Document) -> Base {
-    let title = doc.meta.fm.title.clone().unwrap_or_else(|| {
-        let rel = &doc.meta.rel_path;
-        rel.rsplit('/').next().unwrap_or(rel).to_string()
-    });
+    let head = Head {
+        meta: doc.meta,
+        raw: doc.frontmatter,
+        error: doc.fm_error,
+        keys: doc.fm_keys,
+    };
     Base {
         text: doc.body,
         mtime: doc.mtime_ms,
-        id: doc.meta.id,
-        label: doc.meta.rel_path,
-        title: Some(title),
+        id: head.meta.id.clone(),
+        label: head.meta.rel_path.clone(),
+        title: Some(model::doc_title(&head.meta)),
+        head: Some(Arc::new(head)),
     }
 }
 
@@ -275,17 +348,31 @@ impl Source for Doc {
     }
 
     /// Then re-reads for the mtime and body the server wrote, unless another write beat the read.
-    fn write(&self, client: Arc<RpcClient>, text: String, sent: Base) -> Fetched<Base> {
+    fn write(
+        &self,
+        client: Arc<RpcClient>,
+        text: String,
+        frontmatter: Option<FrontmatterEdit>,
+        sent: Base,
+    ) -> Fetched<Base> {
         let id = self.id.clone();
         Box::pin(async move {
-            let frontmatter = FrontmatterEdit::Patch(FmPatch::default());
+            let frontmatter =
+                frontmatter.unwrap_or_else(|| FrontmatterEdit::Patch(FmPatch::default()));
             let saved = client
                 .save_doc_parts(id.clone(), text.clone(), frontmatter, sent.mtime)
                 .await
                 .map_err(UiError::from)?;
+            let head = sent.head.as_ref().map(|h| {
+                Arc::new(Head {
+                    meta: saved.clone(),
+                    ..Head::clone(h)
+                })
+            });
             let ours = Base {
                 text,
                 mtime: saved.mtime_ms,
+                head,
                 ..sent
             };
             Ok(match client.get_doc(id).await {
@@ -331,7 +418,7 @@ impl TabKind for Kind {
             id: place.spec.key.clone().unwrap_or_default(),
         });
         let place = place.clone();
-        cx.new(|cx| TextEditor::new(source, services, place, window, cx))
+        cx.new(|cx| TextEditor::new(source, services, Some(place), window, cx))
             .into()
     }
 

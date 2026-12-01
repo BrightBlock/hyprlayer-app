@@ -200,14 +200,14 @@ fn panel(id: &'static str, cx: &App) -> gpui::Stateful<gpui::Div> {
 }
 
 impl LibraryPage {
-    fn open_doc(&mut self, id: String, cx: &mut Context<Self>) {
-        self.selected = Some(id);
+    fn open_doc(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.close(cx);
+        self.select(Some(id), window, cx);
     }
 
     /// `onListNavKeyDown`: the arrows move the selection; with none yet, the first arrow opens
     /// the top row.
-    fn list_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = &e.keystroke.modifiers;
         if m.alt || m.control || m.platform || m.shift || self.popup != Popup::None {
             return;
@@ -236,7 +236,7 @@ impl LibraryPage {
             _ => return,
         }
         .min(last);
-        self.selected = Some(ids[to].clone());
+        self.select(Some(ids[to].clone()), window, cx);
         self.scroll.scroll_to_item(self.row_slots[to].1);
         cx.stop_propagation();
         cx.notify();
@@ -252,7 +252,7 @@ impl LibraryPage {
             return;
         };
         if self.selected.is_none() {
-            self.selected = Some(first);
+            self.select(Some(first), window, cx);
             self.scroll.scroll_to_item(slot);
         }
         self.list_focus.focus(window, cx);
@@ -389,7 +389,7 @@ impl LibraryPage {
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.list_focus.focus(window, cx);
-                    this.open_doc(open_id.clone(), cx)
+                    this.open_doc(open_id.clone(), window, cx)
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
