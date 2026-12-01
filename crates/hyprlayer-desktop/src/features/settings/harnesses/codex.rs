@@ -561,14 +561,20 @@ impl CodexTab {
                     ))
                 })
                 .children(error_note(self.redetect.error.as_ref(), cx))
-                .child(ui::copy("Override the auto-detected Codex executable.", cx))
-                .child(binary_card(
-                    &self.binary,
-                    &self.ctx,
-                    BinaryKind::Codex,
-                    "Codex status unavailable.",
-                    cx,
-                ))
+                .child(
+                    div()
+                        .child(
+                            ui::copy("Override the auto-detected Codex executable.", cx)
+                                .mb(zpx(8.0)),
+                        )
+                        .child(binary_card(
+                            &self.binary,
+                            &self.ctx,
+                            BinaryKind::Codex,
+                            "Codex status unavailable.",
+                            cx,
+                        )),
+                )
             })
     }
 

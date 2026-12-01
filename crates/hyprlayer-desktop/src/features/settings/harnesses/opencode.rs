@@ -654,17 +654,20 @@ impl OpenCodeTab {
                     .children(error_note(self.install.error.as_ref(), cx))
                 })
                 .children(error_note(self.redetect.error.as_ref(), cx))
-                .child(ui::copy(
-                    "Override the auto-detected OpenCode executable.",
-                    cx,
-                ))
-                .child(binary_card(
-                    &self.binary,
-                    &self.ctx,
-                    BinaryKind::OpenCode,
-                    "OpenCode status unavailable.",
-                    cx,
-                ))
+                .child(
+                    div()
+                        .child(
+                            ui::copy("Override the auto-detected OpenCode executable.", cx)
+                                .mb(zpx(8.0)),
+                        )
+                        .child(binary_card(
+                            &self.binary,
+                            &self.ctx,
+                            BinaryKind::OpenCode,
+                            "OpenCode status unavailable.",
+                            cx,
+                        )),
+                )
             })
     }
 
