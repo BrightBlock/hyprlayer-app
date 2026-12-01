@@ -87,9 +87,10 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw one frame in place, since the window may draw none on its own |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click`, `hover` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
+| `hover {id}` | a mouse move to its centre, for hover-only surfaces |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
 | `type {text}` | text typed into the open session's composer, which it focuses |

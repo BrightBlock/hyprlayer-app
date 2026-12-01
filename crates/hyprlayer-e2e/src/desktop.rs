@@ -182,6 +182,27 @@ impl Shell {
         clicked
     }
 
+    /// Moves the pointer onto `id`'s centre, as a hover does.
+    pub fn hover(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let moved = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::hover(window, bounds.center(), cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        moved
+    }
+
+    /// The test platform's clipboard text.
+    pub fn clipboard_text(&mut self) -> Option<String> {
+        self.cx.read_from_clipboard().and_then(|c| c.text())
+    }
+
     /// Typed into whatever has focus, as an IME commit would arrive.
     pub fn type_text(&mut self, text: &str) {
         let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
