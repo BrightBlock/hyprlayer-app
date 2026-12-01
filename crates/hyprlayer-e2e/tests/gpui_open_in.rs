@@ -10,6 +10,7 @@ use gpui::ClipboardItem;
 use hyprlayer_client::editors::{EditorKind, EditorTarget};
 use hyprlayer_desktop::config::{Config, Editors};
 use hyprlayer_desktop::effects;
+use hyprlayer_desktop::features::session::tab::SessionTab;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -90,6 +91,34 @@ fn face(d: &Value) -> Value {
 fn open_menu(shell: &mut Shell) -> (bool, Value) {
     shell.click(TRIGGER);
     shell.wait(PAINT, open)
+}
+
+/// Each tab's composer text on the shown workstream.
+fn composer_texts(d: &Value) -> Vec<String> {
+    d["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|pane| pane["tabs"].as_array().into_iter().flatten())
+        .filter_map(|tab| tab["view"]["composer"]["text"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Focuses the shown workstream's active tab's composer; whether it had one.
+fn focus_composer(shell: &mut Shell) -> bool {
+    shell.nav(|n, window, cx| {
+        let Some((ws, tab)) = n
+            .current_tabs()
+            .and_then(|(ws, tabs)| Some((ws.to_string(), tabs.active_tab()?.clone())))
+        else {
+            return false;
+        };
+        let view = n.tab_view(&ws, &tab, window, cx);
+        SessionTab::of(&view)
+            .and_then(|t| t.read(cx).composer(cx))
+            .map(|c| c.update(cx, |c, cx| c.focus(window, cx)))
+            .is_some()
+    })
 }
 
 /// The newest effect once there are `n`, and whether the menu closed by then.
@@ -314,6 +343,35 @@ fn gpui_open_in() {
         "the menu opens and closes again afterwards",
         again && shut,
         json!({ "opened": again, "closed": shut }),
+    );
+
+    j.step("number keys run rows whatever has focus, as on a fresh workstream's first visit");
+    let fresh = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Fresh"));
+    let (fresh_id, fresh_dir) = (text(&fresh, "/item/id"), text(&fresh, "/item/worktreePath"));
+    let row = format!("workstreams:{fresh_id}");
+    shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+    let (visited, _) = shell.wait(SETTLE, |d| {
+        oi(d)["dir"] == json!(fresh_dir) && !composer_texts(d).is_empty()
+    });
+    let (opened, _) = open_menu(&mut shell);
+    // Live, the new tab's deferred focus lands after the menu opens (a covered window's first
+    // frame of it); here the composer is handed focus directly.
+    let focused = focus_composer(&mut shell);
+    shell.key("1");
+    let (done, last) = ran(&mut shell, 6);
+    let typed = composer_texts(&shell.dump());
+    j.guard(
+        "1 opens the worktree in Cursor and types nothing into the composer",
+        visited
+            && opened
+            && focused
+            && done
+            && last == json!({ "op": "openPath", "path": fresh_dir, "app": "Cursor" })
+            && typed.iter().all(String::is_empty),
+        json!({ "focused": focused, "effect": last, "composers": typed }),
     );
 
     // The host's own apps vary, so this checks only what `detect` always lists.

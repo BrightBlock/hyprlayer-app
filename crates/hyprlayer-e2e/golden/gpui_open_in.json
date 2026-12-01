@@ -233,6 +233,26 @@
       ]
     },
     {
+      "step": "number keys run rows whatever has focus, as on a fresh workstream's first visit",
+      "guards": [
+        {
+          "guard": "1 opens the worktree in Cursor and types nothing into the composer",
+          "ok": true,
+          "evidence": {
+            "focused": true,
+            "effect": {
+              "op": "openPath",
+              "path": "$SANDBOX/home/hyprlayer/worktrees/demo/fresh-$SUFFIX",
+              "app": "Cursor"
+            },
+            "composers": [
+              ""
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "on a local server the apps come from detection",
       "guards": [
         {
