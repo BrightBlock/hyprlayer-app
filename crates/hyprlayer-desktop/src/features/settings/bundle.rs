@@ -2,15 +2,20 @@
 //! `bundleVersions.ts`): the CLI, its config, the Claude and Codex agent links and the bundle version.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla, IntoElement,
-    ParentElement as _, Render, Styled as _, Window,
+    div, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
+use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::editors::EditorTarget;
+use hyprlayer_client::hosts::Target;
 use hyprlayer_core::agent_bundle::BundleSource;
 use hyprlayer_core::hyprcli::{AiStatus, AiVersionEntry, AiVersions, CliUpdateCheck};
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryStatus};
@@ -19,8 +24,10 @@ use hyprlayer_core::runtime::projects::ConfigSummary;
 use hyprlayer_core::runtime::settings_service::CliUpdateResult;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::popover::{end_aligned, panel as popover_panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -28,11 +35,18 @@ use serde_json::{json, Value};
 use super::store;
 use super::ui::{self, click, pick, Choice};
 use super::Ctx;
+use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::query::{fetch, Query};
 
 const VERSION_ID: &str = "settings:general:bundle-version";
+const STATUS_ERROR: &str = "settings:general:targets:error";
+const REPAIR_ERROR: &str = "settings:general:repair:error";
+const REPAIR_FAILED: &str = "settings:general:repair:failed";
+const CONFIG: &str = "settings:general:config";
+/// `useCopyFeedback`'s "Copied".
+const COPIED_FOR: Duration = Duration::from_millis(1200);
 const VERSION_PICKER_LIMIT: usize = 3;
 const SKILLS_CLI_FLOOR: &str = "1.6.0";
 
@@ -344,6 +358,14 @@ pub(super) struct HyprlayerCard {
     install: Option<(Option<String>, Result<BundleInstall, UiError>)>,
     /// The version the update was offered as, and how it went.
     update: Option<(String, Result<BundleReport, UiError>)>,
+    /// "Copied" shows until this timer ends.
+    copied: Option<Task<()>>,
+    /// Edit config's app menu is open.
+    editing: bool,
+    /// The app Edit config last opened in, for its tooltip.
+    picked: Option<String>,
+    /// The last Copy, Reveal or Edit failure, for the state dump; Tauri only swallows it.
+    failed: Option<String>,
 }
 
 impl HyprlayerCard {
@@ -355,6 +377,10 @@ impl HyprlayerCard {
             cx,
         );
         cx.observe(&ctx.settings, |_, _, cx| cx.notify()).detach();
+        // Editor detection lands after the card first draws.
+        if let Some(open_in) = ctx.nav.upgrade().map(|nav| nav.read(cx).open_in.clone()) {
+            cx.observe(&open_in, |_, _, cx| cx.notify()).detach();
+        }
         cx.observe(&ctx.menus, |this, menus, cx| {
             if this.versions.is_none() && menus.read(cx).open.as_deref() == Some(VERSION_ID) {
                 let ctx = this.ctx.clone();
@@ -378,6 +404,10 @@ impl HyprlayerCard {
             repair: None,
             install: None,
             update: None,
+            copied: None,
+            editing: false,
+            picked: None,
+            failed: None,
         };
         this.follow(cx);
         this
@@ -801,26 +831,50 @@ impl HyprlayerCard {
                 })
                 .into_any_element()
         });
+        // `repair.reset`: the error goes and the wrench comes back.
+        let dismiss = Self::act(
+            |this, cx| {
+                this.repair = None;
+                cx.notify();
+            },
+            cx,
+        );
         let failed = match &self.repair {
             _ if running => None,
-            Some(Err(e)) => Some(error_note(e, cx).into_any_element()),
-            Some(Ok(r)) if !r.ok => Some(
-                panel(Some(t.bad), cx)
-                    .child(text(
-                        format!(
-                            "The repair failed{}. The Claude and Codex links were left as they were.",
-                            exit(r.exit_code)
-                        ),
-                        t.bad_ink,
-                    ))
-                    .child(cli_output(cli_failure_text(&r.stdout, &r.stderr), cx))
+            Some(Err(e)) => Some(
+                ui::error_note(REPAIR_ERROR, e, Some(dismiss), cx)
+                    .mt(zpx(4.0))
                     .into_any_element(),
+            ),
+            Some(Ok(r)) if !r.ok => Some(
+                tracked(
+                    REPAIR_FAILED,
+                    panel(Some(t.bad), cx)
+                        .relative()
+                        .child(
+                            text(
+                                format!(
+                                    "The repair failed{}. The Claude and Codex links were left as they were.",
+                                    exit(r.exit_code)
+                                ),
+                                t.bad_ink,
+                            )
+                            .pr(zpx(20.0)),
+                        )
+                        .child(cli_output(cli_failure_text(&r.stdout, &r.stderr), cx))
+                        .child(ui::dismiss_error(
+                            format!("{REPAIR_FAILED}:dismiss").into(),
+                            dismiss,
+                            cx,
+                        )),
+                )
+                .into_any_element(),
             ),
             _ => None,
         };
         let span = [
             relinked,
-            error.map(|e| error_note(e, cx).into_any_element()),
+            error.map(|e| ui::error_note(STATUS_ERROR, e, None, cx).into_any_element()),
             failed,
         ]
         .into_iter()
@@ -1195,16 +1249,12 @@ fn header(config: Option<&ConfigSummary>, cx: &App) -> Div {
         })
 }
 
-fn config_row(config: &ConfigSummary, cx: &App) -> Div {
+fn missing_row(path: &str, cx: &App) -> Div {
     let t = tokens(cx);
-    let body = match config {
-        // G11h: Reveal in Finder and Edit config.
-        ConfigSummary::Ready { path, .. } => div()
-            .typed(Type::Meta)
-            .text_color(t.ink)
-            .truncate()
-            .child(path.clone()),
-        ConfigSummary::Missing { path } => div()
+    card_row(
+        "Config",
+        false,
+        div()
             .flex()
             .flex_col()
             .items_start()
@@ -1214,32 +1264,266 @@ fn config_row(config: &ConfigSummary, cx: &App) -> Div {
                 format!("No config found at {path}. Add your first project from the dashboard."),
                 t.ink_dim,
             )),
-        ConfigSummary::Error {
-            code,
-            message,
-            remedy,
-            ..
-        } => error_note(
-            &UiError {
-                code: code.clone(),
-                message: message.clone(),
-                remedy: remedy.clone(),
-            },
-            cx,
-        ),
-    };
-    card_row(
-        "Config",
-        matches!(config, ConfigSummary::Ready { .. }),
-        body,
         div(),
         Vec::new(),
         cx,
     )
 }
 
+/// A row button's tooltip: Tauri's `title`.
+fn titled(el: gpui::Stateful<Div>, title: String) -> gpui::Stateful<Div> {
+    let title: SharedString = title.into();
+    el.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+}
+
+impl HyprlayerCard {
+    fn config_row(&self, config: &ConfigSummary, window: &Window, cx: &mut Context<Self>) -> Div {
+        match config {
+            ConfigSummary::Ready { path, .. } => self.ready_row(path, window, cx),
+            ConfigSummary::Missing { path } => missing_row(path, cx),
+            ConfigSummary::Error {
+                code,
+                message,
+                remedy,
+                ..
+            } => card_row(
+                "Config",
+                false,
+                ui::error_note(
+                    &format!("{CONFIG}:error"),
+                    &UiError {
+                        code: code.clone(),
+                        message: message.clone(),
+                        remedy: remedy.clone(),
+                    },
+                    None,
+                    cx,
+                ),
+                div(),
+                Vec::new(),
+                cx,
+            ),
+        }
+    }
+
+    /// `ConfigRow`: the path copies on click; Reveal and Edit act on this machine, so a remote
+    /// server's config disables them.
+    fn ready_row(&self, path: &str, window: &Window, cx: &mut Context<Self>) -> Div {
+        let t = tokens(cx);
+        let reveal_label = if cfg!(target_os = "macos") {
+            "Reveal in Finder"
+        } else {
+            "Show in folder"
+        };
+        let remote = match self.ctx.connection.read(cx).target() {
+            target @ Target::Remote(_) => Some(format!("The config is on {}", target.name())),
+            _ => None,
+        };
+        let path_id: SharedString = format!("{CONFIG}:path").into();
+        let copy = {
+            let path = path.to_string();
+            cx.listener(move |this, _, _, cx| this.copy(path.clone(), cx))
+        };
+        let body = div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(zpx(8.0))
+            .child(titled(
+                tracked(
+                    path_id.clone(),
+                    div()
+                        .id(ElementId::Name(path_id))
+                        .relative()
+                        .ml(zpx(-6.0))
+                        .min_w_0()
+                        .truncate()
+                        .px(zpx(6.0))
+                        .py(zpx(2.0))
+                        .rounded(zpx(4.0))
+                        .typed(Type::Meta)
+                        .text_color(t.ink)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(t.panel_2))
+                        .on_click(copy)
+                        .child(path.to_string()),
+                ),
+                "Click to copy".into(),
+            ))
+            .when(self.copied.is_some(), |el| {
+                el.child(tracked(
+                    format!("{CONFIG}:copied"),
+                    div()
+                        .relative()
+                        .flex_none()
+                        .typed(Type::UiSm)
+                        .text_color(t.ok)
+                        .child("Copied"),
+                ))
+            });
+        let reveal = {
+            let path = PathBuf::from(path);
+            Self::act(
+                move |this, cx| this.attempt(Effect::Reveal { path: path.clone() }, cx),
+                cx,
+            )
+        };
+        let edit_title = remote.clone().unwrap_or_else(|| match &self.picked {
+            Some(app) => format!("Edit config in {app}"),
+            None => "Edit config".into(),
+        });
+        let edit = ui::icon_button(
+            format!("{CONFIG}:edit"),
+            Key::Edit,
+            remote.is_some(),
+            Self::act(
+                |this, cx| {
+                    this.editing = !this.editing;
+                    cx.notify();
+                },
+                cx,
+            ),
+            cx,
+        )
+        .when(self.editing, |el| el.bg(t.panel_2).text_color(t.ink));
+        let menu = (self.editing && remote.is_none()).then(|| {
+            let this = cx.weak_entity();
+            let dismiss = move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    this.editing = false;
+                    cx.notify();
+                });
+            };
+            end_aligned(
+                &format!("{CONFIG}:editors"),
+                None,
+                zpx(4.0),
+                self.editor_menu(path, cx),
+                dismiss,
+                window,
+                cx,
+            )
+        });
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .child(titled(
+                ui::icon_button(
+                    format!("{CONFIG}:reveal"),
+                    Key::FolderOpen,
+                    remote.is_some(),
+                    reveal,
+                    cx,
+                ),
+                remote.clone().unwrap_or_else(|| reveal_label.into()),
+            ))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .child(titled(edit, edit_title))
+                    .children(menu),
+            );
+        card_row("Config", true, body, actions, Vec::new(), cx)
+    }
+
+    /// `EditorPicker`'s menu: Default app, then each detected app beside what it opens with.
+    fn editor_menu(&self, path: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let targets: Vec<EditorTarget> = self
+            .ctx
+            .nav
+            .upgrade()
+            .map(|nav| nav.read(cx).open_in.read(cx).openers())
+            .unwrap_or_default();
+        let row = |key: String, name: String, app: Option<String>, cx: &mut Context<Self>| {
+            let id: SharedString = format!("{CONFIG}:editors:{key}").into();
+            let (path, picked) = (PathBuf::from(path), app.as_ref().map(|_| name.clone()));
+            let open = cx.listener(move |this, _, _, cx| {
+                this.picked = picked.clone();
+                this.editing = false;
+                this.attempt(
+                    Effect::OpenPath {
+                        path: path.clone(),
+                        app: app.clone(),
+                    },
+                    cx,
+                );
+            });
+            tracked(
+                id.clone(),
+                div()
+                    .id(ElementId::Name(id))
+                    .relative()
+                    .w_full()
+                    .px(zpx(10.0))
+                    .py(zpx(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(zpx(10.0))
+                    .rounded(zpx(3.0))
+                    .typed(Type::Body)
+                    .text_color(t.ink)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.panel_2))
+                    .on_click(open)
+                    .child(name),
+            )
+        };
+        let rows: Vec<AnyElement> = std::iter::once(
+            row("default".into(), "Default app".into(), None, cx).into_any_element(),
+        )
+        .chain(targets.into_iter().filter_map(|target| {
+            let with = target.open_with?;
+            Some(
+                row(target.id, target.name, Some(with.clone()), cx)
+                    .child(div().typed(Type::Meta).text_color(t.ink_dim).child(with))
+                    .into_any_element(),
+            )
+        }))
+        .collect();
+        tracked(
+            format!("{CONFIG}:editors"),
+            popover_panel(cx)
+                .id(ElementId::Name(format!("{CONFIG}:editors").into()))
+                .relative()
+                .occlude()
+                .min_w(zpx(192.0))
+                .children(rows),
+        )
+    }
+
+    /// `useCopyFeedback`: "Copied" only once the write lands.
+    fn copy(&mut self, path: String, cx: &mut Context<Self>) {
+        if path.is_empty() {
+            return;
+        }
+        self.attempt(Effect::Copy { text: path }, cx);
+        if self.failed.is_none() {
+            self.copied = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(COPIED_FOR).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.copied = None;
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Runs `effect`; a failure is logged and kept for the dump, as Tauri's `.catch(() => {})`.
+    fn attempt(&mut self, effect: Effect, cx: &mut Context<Self>) {
+        self.failed = effects::try_run(effect, cx)
+            .err()
+            .inspect(|e| log::warn!("{e}"));
+        cx.notify();
+    }
+}
+
 impl Render for HyprlayerCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (config, binary) = {
             let settings = self.ctx.settings.read(cx);
             let bootstrap = settings.bootstrap.read(cx).last();
@@ -1275,7 +1559,10 @@ impl Render for HyprlayerCard {
             .gap(zpx(0.0))
             .child(header(config.as_ref(), cx))
             .child(cli)
-            .when_some(config.as_ref(), |el, c| el.child(config_row(c, cx)))
+            .when_some(
+                config.map(|c| self.config_row(&c, window, cx)),
+                |el, row| el.child(row),
+            )
             .child(targets)
             .children(bundle)
     }
@@ -1300,6 +1587,12 @@ impl HyprlayerCard {
             "versionsRequested": self.versions.is_some(),
             "versionsError": self.versions.as_ref().and_then(|q| q.read(cx).error()).map(|e| &e.message),
             "running": self.running,
+            "configRow": {
+                "copied": self.copied.is_some(),
+                "editing": self.editing,
+                "picked": self.picked,
+                "failed": self.failed,
+            },
             "cli": self.cli.as_ref().map(outcome),
             "repair": self.repair.as_ref().map(outcome),
             "install": self.install.as_ref().map(|(version, r)| json!({ "version": version, "outcome": outcome(r) })),
