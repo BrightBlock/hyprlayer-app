@@ -143,7 +143,7 @@ impl Navigation {
             ),
             Drawer::Diff => {
                 let page = self.viewport.0 - left;
-                let width = drawer_width(self.state.diff_width.get(), page);
+                let width = drawer_width(self.aside_width.get(), page);
                 (self.route.item().is_some() && !crate::features::review::shown(self))
                     .then(|| crate::features::changes::column(self, cx))
                     .flatten()

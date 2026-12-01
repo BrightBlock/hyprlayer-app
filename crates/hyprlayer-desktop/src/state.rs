@@ -40,9 +40,29 @@ impl From<DiffMode> for hyprlayer_ui::diff::Mode {
     }
 }
 
+/// Tauri's `asideView`: which panel the workstream aside shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AsideView {
+    Plan,
+    Goal,
+    #[default]
+    Changes,
+}
+
+impl AsideView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plan => "plan",
+            Self::Goal => "goal",
+            Self::Changes => "changes",
+        }
+    }
+}
+
 /// Tauri's `diffWidth`: the workstream aside's width in CSS px, `DIFF_SIDEBAR_MIN`..`MAX`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
+/// Kept out of `HostState`, since `partialize` leaves it out of the webview's stored keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AsideWidth(f32);
 
 impl AsideWidth {
@@ -78,7 +98,8 @@ pub struct HostState {
     pub diff_mode: DiffMode,
     /// Tauri's `diffHidden`: the workstream page's changes sidebar.
     pub changes_hidden: bool,
-    pub diff_width: AsideWidth,
+    /// The aside's picked panel, which `partialize` does store.
+    pub aside_view: AsideView,
     /// Tauri's `docsCollapsed`: that sidebar's Documents card.
     pub docs_collapsed: bool,
     /// Every session's tasks panel, folded to its header.

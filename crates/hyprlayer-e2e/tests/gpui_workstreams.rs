@@ -119,6 +119,14 @@ fn gpui_workstreams() {
         shown && hidden && back && wider == 520.0 && floor == 380.0,
         json!({ "wider": wider, "floor": floor }),
     );
+    // `partialize` leaves `diffWidth` out of the webview's stored keys, so the next launch is 420.
+    shell.wait(SETTLE, |_| !saved_host_state(&sandbox).is_empty());
+    let stored = saved_host_state(&sandbox);
+    j.guard(
+        "the dragged width is the run's own: the saved state keeps nothing about it",
+        !stored.iter().any(|key| key.contains("width")),
+        json!({ "width": width(&shell.dump()), "savedKeys": stored }),
+    );
 
     j.step(
         "zoomed below 900px the aside is a drawer over the page, and below 640 so is the sidebar",
@@ -491,6 +499,23 @@ fn gpui_workstreams() {
     shell.quit();
     drop(server);
     j.finish();
+}
+
+/// The keys the one host entry of `native-client-state.json` holds, sorted.
+fn saved_host_state(sandbox: &Sandbox) -> Vec<String> {
+    let file = sandbox.root.join("desktop/config/native-client-state.json");
+    let raw = std::fs::read_to_string(file).unwrap_or_default();
+    let state: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let mut keys: Vec<String> = state["hosts"]
+        .as_object()
+        .into_iter()
+        .flat_map(|hosts| hosts.values())
+        .flat_map(|host| host.as_object().into_iter().flat_map(|h| h.keys()))
+        .map(String::clone)
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// Sends a command's default chord, recording what was sent.
