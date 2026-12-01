@@ -11,11 +11,12 @@ use chrono::DateTime;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, percentage, Animation, AnimationExt as _, AnyElement, AppContext as _, Context,
-    CursorStyle, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, TextRun,
+    CursorStyle, Div, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, TextRun,
     Transformation, WeakEntity, Window,
 };
+use gpui_component::dialog::DialogEntrance;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{FocusableExt as _, WindowExt as _};
 use hyprlayer_core::repos::GithubRepo;
@@ -308,8 +309,10 @@ pub fn open(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigati
             let focus = view.read(cx).filter.read(cx).focus_handle(cx);
             focus.focus(window, cx);
         }
+        // Fade: `dialog-in` rises 8px in place, where the default slides down from the window top.
         sized(dialog, Size::X4, window)
             .centered()
+            .entrance(DialogEntrance::Fade)
             .close_button(false)
             .p_0()
             .h(zpx(600.0))
@@ -360,8 +363,7 @@ impl Discover {
         let org = |id: String, active: bool, count: usize, lead: AnyElement, name: String| {
             let owner = (id != "all").then(|| name.clone());
             let key = format!("discover:owner:{id}");
-            let el = div()
-                .id(SharedString::from(key.clone()))
+            let el = keeps_focus(div().id(SharedString::from(key.clone())))
                 .relative()
                 .flex()
                 .flex_none()
@@ -414,8 +416,7 @@ impl Discover {
             )
         });
         let recents = self.recents.clone();
-        let refresh = div()
-            .id("discover:refresh")
+        let refresh = keeps_focus(div().id("discover:refresh"))
             .relative()
             .mt_auto()
             .flex()
@@ -505,8 +506,7 @@ impl Discover {
             .items_center()
             .text_color(if focused { t.ink } else { t.ink_dim })
             .child(icon(Key::Search, IconSize::Sm));
-        let close = div()
-            .id("discover:close")
+        let close = keeps_focus(div().id("discover:close"))
             .relative()
             .flex()
             .flex_none()
@@ -622,8 +622,7 @@ impl Discover {
                 .child(text)
         };
         // Off `rows::row`: its hover can't be withdrawn from a disabled row.
-        let el = div()
-            .id(group.clone())
+        let el = keeps_focus(div().id(group.clone()))
             .group(group.clone())
             .relative()
             .flex()
@@ -756,6 +755,11 @@ impl Render for Discover {
         self.focus_within = self.focus.contains_focused(window, cx);
         tracked("discover", page)
     }
+}
+
+/// WebKit's buttons take no focus on a click, so the filter keeps it; elsewhere the root takes it.
+fn keeps_focus(el: Stateful<Div>) -> Stateful<Div> {
+    el.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 /// `RepoAvatar`'s letter tile; GPUI fetches no owner picture.

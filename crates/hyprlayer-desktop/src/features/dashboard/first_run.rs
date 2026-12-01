@@ -122,11 +122,14 @@ impl Dashboard {
                 }
             },
         )
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .aspect_ratio(ASPECT);
+        .size_full();
+        let strokes = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .aspect_ratio(ASPECT)
+            .child(strokes);
         let fade = FADE.windows(2).map(|pair| {
             let [(from, a), (to, b)] = [pair[0], pair[1]];
             div()
@@ -145,7 +148,7 @@ impl Dashboard {
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .child(strokes)
+            .child(tracked("firstrun:art", strokes))
             .children(fade)
     }
 
@@ -207,6 +210,7 @@ impl Dashboard {
             let el = div()
                 .id("firstrun:finish-setup")
                 .relative()
+                .self_start()
                 .mt(zpx(24.0))
                 .flex()
                 .items_center()
@@ -224,7 +228,6 @@ impl Dashboard {
             .relative()
             .flex()
             .flex_col()
-            .items_start()
             .max_w(zpx(760.0))
             .px(zpx(96.0))
             .child(tracked(
@@ -273,7 +276,7 @@ impl Dashboard {
             .overflow_hidden()
             .bg(t.surface)
             .child(self.art(t, cx))
-            .child(copy);
+            .child(tracked("firstrun:copy", copy));
         tracked("firstrun", page).into_any_element()
     }
 }
