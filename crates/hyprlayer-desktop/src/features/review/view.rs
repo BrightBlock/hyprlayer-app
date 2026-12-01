@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement,
+    div, relative, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window,
 };
@@ -16,6 +16,7 @@ use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::FileChangeKind;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -42,7 +43,7 @@ fn counts(file: &ReviewFile, t: &Tokens) -> Div {
     div()
         .flex_none()
         .flex()
-        .gap(px(4.))
+        .gap(zpx(4.))
         .typed(Type::Meta)
         .child(div().text_color(t.ok).child(format!("+{}", file.additions)))
         .child(
@@ -73,7 +74,7 @@ impl Render for ReviewTab {
         let body = match query.last() {
             None => match query.error() {
                 Some(e) => div()
-                    .p(px(16.))
+                    .p(zpx(16.))
                     .typed(Type::Ui)
                     .text_color(t.bad_ink)
                     .child(e.message.clone())
@@ -151,7 +152,7 @@ impl ReviewTab {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .when(seen < total, |d| {
                     d.child(tracked(
                         "review-mark-all",
@@ -172,11 +173,11 @@ impl ReviewTab {
                 )
                 .child(
                     div()
-                        .w(px(112.))
-                        .h(px(4.))
-                        .rounded(px(3.))
+                        .w(zpx(112.))
+                        .h(zpx(4.))
+                        .rounded(zpx(3.))
                         .bg(t.panel_2)
-                        .child(div().h_full().w(relative(pct)).rounded(px(3.)).bg(t.ink)),
+                        .child(div().h_full().w(relative(pct)).rounded(zpx(3.)).bg(t.ink)),
                 )
         });
         let submit = tracked(
@@ -207,10 +208,10 @@ impl ReviewTab {
             .unwrap_or_default();
         let sep = || div().text_color(t.ink_4).child("·");
         let sub = div()
-            .mt(px(4.))
+            .mt(zpx(4.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .typed(Type::Meta)
             .text_color(t.ink_dim)
             .child(div().truncate().child(format!("{branch} → {base}")))
@@ -242,13 +243,13 @@ impl ReviewTab {
             .border_b_1()
             .border_color(t.edge)
             .bg(t.panel)
-            .px(px(16.))
-            .py(px(10.))
+            .px(zpx(16.))
+            .py(zpx(10.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(zpx(12.))
                     .child(
                         div()
                             .typed(Type::Title)
@@ -295,9 +296,9 @@ impl ReviewTab {
         if !changed.is_empty() {
             sections.push(
                 div()
-                    .px(px(8.))
-                    .pt(px(10.))
-                    .pb(px(6.))
+                    .px(zpx(8.))
+                    .pt(zpx(10.))
+                    .pb(zpx(6.))
                     .typed(Type::Ui)
                     .text_color(t.ink_2)
                     .child("Changed since your review")
@@ -317,9 +318,9 @@ impl ReviewTab {
             if let Some(title) = group.title {
                 sections.push(
                     div()
-                        .px(px(8.))
-                        .pt(px(10.))
-                        .pb(px(4.))
+                        .px(zpx(8.))
+                        .pt(zpx(10.))
+                        .pb(zpx(4.))
                         .typed(Type::Meta)
                         .text_color(t.ink_4)
                         .truncate()
@@ -332,8 +333,8 @@ impl ReviewTab {
         if sections.is_empty() {
             sections.push(
                 div()
-                    .px(px(8.))
-                    .py(px(4.))
+                    .px(zpx(8.))
+                    .py(zpx(4.))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child("No matching files")
@@ -341,7 +342,7 @@ impl ReviewTab {
             );
         }
         div()
-            .w(px(288.))
+            .w(zpx(288.))
             .flex_none()
             .h_full()
             .flex()
@@ -352,9 +353,9 @@ impl ReviewTab {
             .child(
                 div()
                     .flex_none()
-                    .px(px(12.))
-                    .pt(px(10.))
-                    .pb(px(8.))
+                    .px(zpx(12.))
+                    .pt(zpx(10.))
+                    .pb(zpx(8.))
                     .border_b_1()
                     .border_color(t.edge_2)
                     .child(tracked(
@@ -368,8 +369,8 @@ impl ReviewTab {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(4.))
-                    .pb(px(10.))
+                    .px(zpx(4.))
+                    .pb(zpx(10.))
                     .children(sections),
             )
             .into_any_element()
@@ -436,11 +437,11 @@ impl ReviewTab {
                 div()
                     .id(id)
                     .relative()
-                    .h(px(22.))
-                    .px(px(8.))
+                    .h(zpx(22.))
+                    .px(zpx(8.))
                     .flex()
                     .items_center()
-                    .rounded(px(3.))
+                    .rounded(zpx(3.))
                     .typed(Type::Ui)
                     .text_color(if on { ink } else { dim })
                     .when(on, |d| d.bg(panel))
@@ -459,8 +460,8 @@ impl ReviewTab {
                 div()
                     .id(id)
                     .relative()
-                    .size(px(24.))
-                    .rounded(px(4.))
+                    .size(zpx(24.))
+                    .rounded(zpx(4.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -474,17 +475,17 @@ impl ReviewTab {
             )
         };
         let header = div()
-            .h(px(40.))
+            .h(zpx(40.))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(16.))
+            .gap(zpx(8.))
+            .px(zpx(16.))
             .border_b_1()
             .border_color(t.edge)
             .child(
                 div()
-                    .w(px(12.))
+                    .w(zpx(12.))
                     .flex_none()
                     .typed(Type::Meta)
                     .text_color(color)
@@ -523,12 +524,12 @@ impl ReviewTab {
                 div()
                     .id("review-file-viewed")
                     .relative()
-                    .h(px(24.))
-                    .px(px(8.))
+                    .h(zpx(24.))
+                    .px(zpx(8.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(3.))
+                    .gap(zpx(6.))
+                    .rounded(zpx(3.))
                     .border_1()
                     .border_color(t.edge)
                     .cursor_pointer()
@@ -543,9 +544,9 @@ impl ReviewTab {
             .child(
                 div()
                     .flex()
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded(px(4.))
+                    .gap(zpx(2.))
+                    .p(zpx(2.))
+                    .rounded(zpx(4.))
                     .border_1()
                     .border_color(t.edge)
                     .child(mode_button(DiffMode::Unified, "Unified"))
@@ -560,17 +561,17 @@ impl ReviewTab {
                 .border_b_1()
                 .border_color(t.edge)
                 .bg(t.panel_2.opacity(0.4))
-                .px(px(16.))
-                .pt(px(10.))
-                .pb(px(12.))
+                .px(zpx(16.))
+                .pt(zpx(10.))
+                .pb(zpx(12.))
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .children(
                     self.placed
                         .above
                         .iter()
-                        .map(|i| div().max_w(px(520.)).child(item(self, weak, i, cx))),
+                        .map(|i| div().max_w(zpx(520.)).child(item(self, weak, i, cx))),
                 )
         });
         let content = if file.binary {
@@ -579,7 +580,7 @@ impl ReviewTab {
             match &pane.sides {
                 None => centered("Loading…", &t),
                 Some(Err(e)) => div()
-                    .p(px(16.))
+                    .p(zpx(16.))
                     .typed(Type::Ui)
                     .text_color(t.bad_ink)
                     .child(e.message.clone())
@@ -597,13 +598,13 @@ impl ReviewTab {
             }
         };
         let footer = div()
-            .h(px(48.))
+            .h(zpx(48.))
             .flex_none()
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(8.))
-            .px(px(16.))
+            .gap(zpx(8.))
+            .px(zpx(16.))
             .border_t_1()
             .border_color(t.edge)
             .map(|d| {
@@ -643,8 +644,8 @@ impl ReviewTab {
 
 fn check(on: bool, t: &Tokens) -> Div {
     div()
-        .size(px(14.))
-        .rounded(px(3.))
+        .size(zpx(14.))
+        .rounded(zpx(3.))
         .border_1()
         .border_color(if on { t.accent } else { t.ink_4 })
         .when(on, |d| d.bg(t.accent))
@@ -681,8 +682,8 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
             .id(SharedString::from(format!("{prefix}-ring:{}", file.path)))
             .relative()
             .flex_none()
-            .size(px(20.))
-            .rounded(px(3.))
+            .size(zpx(20.))
+            .rounded(zpx(3.))
             .flex()
             .items_center()
             .justify_center()
@@ -690,7 +691,7 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
             .hover(move |s| s.bg(edge.opacity(0.7)))
             .child(
                 div()
-                    .size(px(10.))
+                    .size(zpx(10.))
                     .rounded_full()
                     .border_1()
                     .border_color(if viewed { t.ok } else { t.ink_4 })
@@ -707,9 +708,9 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
     tracked(
         id.clone(),
         row(SharedString::from(id), Tier::Compact, cx)
-            .gap(px(8.))
-            .pl(px(8.))
-            .pr(px(6.))
+            .gap(zpx(8.))
+            .pl(zpx(8.))
+            .pr(zpx(6.))
             .when(selected, |r| r.bg(t.accent_soft))
             .child(
                 div()
@@ -717,11 +718,11 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .when(viewed, |d| d.opacity(0.55))
                     .child(
                         div()
-                            .w(px(12.))
+                            .w(zpx(12.))
                             .flex_none()
                             .typed(Type::Meta)
                             .text_color(color)

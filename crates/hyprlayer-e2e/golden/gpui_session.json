@@ -397,13 +397,52 @@
       ]
     },
     {
-      "step": "a reopened session folds to the same items, hash for hash",
+      "step": "an agent-spawned session's closed tab only detaches, and its reopen folds to the same items, hash for hash",
       "guards": [
+        {
+          "guard": "tab.close's chord closes the spawned session's tab, and the server still runs it",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "closed": true,
+            "live": true
+          }
+        },
         {
           "guard": "the reopen attaches, and its snapshot items equal the oracle's",
           "ok": true,
           "evidence": {
-            "items": 12
+            "items": 2
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
           }
         }
       ]
@@ -888,6 +927,259 @@
               "assistant",
               "user",
               "assistant",
+              "user",
+              "assistant"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "after a switch to another tab and back, with no click, the composer takes typing and session.stop's chord ends a running turn",
+      "guards": [
+        {
+          "guard": "the shown tab's composer takes typing and Enter, and the chord stops the turn without a kill",
+          "ok": true,
+          "evidence": {
+            "back": true,
+            "typed": true,
+            "handled": true,
+            "state": "running"
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 13,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 13,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "after the route leaves the tab and nav.back returns, with no click, session.stop's chord lands",
+      "guards": [
+        {
+          "guard": "nav.back's chord is handled after the tab was hidden, and the shown tab's composer takes Enter and session.stop",
+          "ok": true,
+          "evidence": {
+            "back": true,
+            "handled": true
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "tab.close's chord ends a composer session on the server",
+      "guards": [
+        {
+          "guard": "the server no longer runs it, and its row is not archived",
+          "ok": true,
+          "evidence": {
+            "closed": true,
+            "ended": true
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 16,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "interrupted",
+              "user",
+              "tool",
+              "interrupted"
+            ],
+            "window": {
+              "start": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "tab.archive's chord on a working session asks first, then ends and archives it",
+      "guards": [
+        {
+          "guard": "the confirm keeps the tab until Stop and archive, and the server ends and archives the session",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "confirmed": true,
+            "ended": true
+          }
+        },
+        {
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true,
+          "evidence": {
+            "items": 2,
+            "kinds": [
+              "user",
+              "assistant"
+            ]
+          }
+        },
+        {
+          "guard": "every seq it shows is the log's",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true,
+          "evidence": {
+            "rows": 2,
+            "kinds": [
               "user",
               "assistant"
             ],

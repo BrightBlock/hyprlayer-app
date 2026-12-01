@@ -9,15 +9,16 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AnyView, App, AppContext as _, Context, Entity, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, relative, AnyView, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
 };
 use gpui_component::input::{EditorState, InputEvent};
 use gpui_component::text::TextViewState;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -418,12 +419,12 @@ impl Render for TextEditor {
             .map_or(self.source.path(), |b| b.label.as_str())
             .to_string();
         let header = div()
-            .h(px(36.0))
+            .h(zpx(36.0))
             .flex_none()
-            .px(px(16.0))
+            .px(zpx(16.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .border_b_1()
             .border_color(t.edge)
             .child(
@@ -470,10 +471,10 @@ impl Render for TextEditor {
             let offers_reload = e.code == conflict;
             div()
                 .flex_none()
-                .p(px(12.0))
+                .p(zpx(12.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .border_b_1()
                 .border_color(t.edge)
                 .child(
@@ -522,8 +523,8 @@ impl Render for TextEditor {
                                 .overflow_y_scroll()
                                 .border_l_1()
                                 .border_color(t.edge)
-                                .px(px(24.0))
-                                .py(px(16.0))
+                                .px(zpx(24.0))
+                                .py(zpx(16.0))
                                 .child(hyprlayer_ui::markdown::view(state, cx).stream_fade(false)),
                         )
                     }))

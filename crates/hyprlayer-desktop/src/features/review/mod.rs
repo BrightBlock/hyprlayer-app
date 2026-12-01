@@ -76,13 +76,13 @@ pub fn open(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     {
         return;
     }
-    nav.tabs(&id).open(TabSpec {
-        kind: KIND.into(),
-        key: Some(id.clone()),
-        title: "Review".into(),
-    });
+    nav.tabs(&id).open(spec(&id));
     nav.save();
     cx.notify();
+}
+
+fn spec(workstream: &str) -> TabSpec {
+    TabSpec::keyed(KIND, workstream, "Review")
 }
 
 /// The file the diff pane shows, and the sides read for its `content_oid`.

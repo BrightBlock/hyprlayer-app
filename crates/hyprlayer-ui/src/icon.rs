@@ -1,7 +1,9 @@
 //! Semantic icon keys and size tiers (ADR-0006 "Icons"); keys and glyphs follow `Icon.tsx`.
-//! Only gpui-component's bundled Lucide subset is embedded, so a new key must name one of those.
+//! Only gpui-component's bundled Lucide subset is embedded; other Lucide glyphs are vendored in
+//! `assets/icons`.
 
-use gpui::{px, Pixels, Styled};
+use crate::scale::zpx;
+use gpui::{Rems, Styled};
 use gpui_component::{Icon, IconName};
 
 pub use gpui_kit_assets::Assets;
@@ -15,18 +17,23 @@ pub enum Key {
     ArrowUp,
     Attachment,
     Branch,
+    Chat,
     Check,
     ChevronDown,
     ChevronRight,
+    Clear,
     Close,
+    Code,
     Console,
     Copy,
     Delete,
     Device,
     Doc,
-    DocText,
+    Edit,
     Folder,
+    Goal,
     Home,
+    Image,
     Info,
     Lead,
     Library,
@@ -49,7 +56,21 @@ pub enum Key {
     Settings,
     Sidebar,
     Stop,
+    Tasks,
+    Validate,
+    Trash,
     Warning,
+    Appearance,
+    Decrease,
+    External,
+    Increase,
+    Keyboard,
+    Notifications,
+    Plugin,
+    Sliders,
+    Hidden,
+    Visible,
+    Stepper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,8 +83,8 @@ pub enum Size {
 }
 
 impl Size {
-    pub fn px(self) -> Pixels {
-        px(match self {
+    pub fn px(self) -> Rems {
+        zpx(match self {
             Self::Xs => 12.0,
             Self::Sm => 14.0,
             Self::Md => 16.0,
@@ -73,8 +94,16 @@ impl Size {
     }
 }
 
-/// Lucide's lock, which the embedded subset lacks.
+/// Lucide glyphs the embedded subset lacks.
+const TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
 const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
+const TARGET: &[u8] = include_bytes!("../assets/icons/target.svg");
+const MESSAGE_SQUARE: &[u8] = include_bytes!("../assets/icons/message-square.svg");
+const LIST_CHECKS: &[u8] = include_bytes!("../assets/icons/list-checks.svg");
+const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
+const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
+const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
+const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -87,23 +116,30 @@ impl Key {
             // Lucide's Paperclip isn't in the embedded subset.
             Self::Attachment => IconName::File,
             Self::Branch => IconName::Network,
+            Self::Chat => return Icon::default().data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
             Self::ChevronRight => IconName::ChevronRight,
+            Self::Clear => return Icon::default().data(ERASER),
             Self::Close => IconName::Close,
+            Self::Code => return Icon::default().data(CODE),
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
             Self::Doc => IconName::FileText,
-            Self::DocText => IconName::FileText,
+            // The bundled subset has no pen; `edit` opens a check's settings.
+            Self::Edit => IconName::Settings2,
             Self::Folder => IconName::Folder,
+            Self::Goal => return Icon::default().data(TARGET),
             Self::Home => IconName::LayoutDashboard,
+            Self::Image => return Icon::default().data(IMAGE),
             Self::Info => IconName::Info,
             Self::Lead => IconName::CircleUser,
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Icon::default().data(LOCK),
+            Self::Trash => return Icon::default().data(TRASH),
             Self::More => IconName::Ellipsis,
             Self::Permissions => IconName::CircleAlert,
             Self::Pin => IconName::Star,
@@ -121,7 +157,20 @@ impl Key {
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
             Self::Stop => IconName::Square,
+            Self::Tasks => return Icon::default().data(LIST_CHECKS),
+            Self::Validate => return Icon::default().data(CIRCLE_CHECK),
             Self::Warning => IconName::TriangleAlert,
+            Self::Appearance => IconName::Palette,
+            Self::Decrease => IconName::Minus,
+            Self::External => IconName::ExternalLink,
+            Self::Increase => IconName::Plus,
+            Self::Keyboard => IconName::CaseSensitive,
+            Self::Notifications => IconName::Bell,
+            Self::Plugin => IconName::Cpu,
+            Self::Sliders => IconName::Settings2,
+            Self::Hidden => IconName::EyeOff,
+            Self::Visible => IconName::Eye,
+            Self::Stepper => IconName::ChevronsUpDown,
         };
         Icon::new(name)
     }

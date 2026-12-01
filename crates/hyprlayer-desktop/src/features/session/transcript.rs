@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, px, relative, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Hsla,
+    div, img, relative, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollEvent, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -15,6 +15,7 @@ use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ToolResult};
 use hyprlayer_core::Harness;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -269,7 +270,7 @@ impl Transcript {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(zpx(12.))
                     .child(text)
                     .child(self.auth_card(id, cx))
                     .into_any_element()
@@ -297,7 +298,7 @@ impl Transcript {
             Body::QueuedCommand { label, detail } => {
                 let t = tokens(cx);
                 step_static(cx)
-                    .child(div().size(px(8.)).rounded_full().bg(t.accent))
+                    .child(div().size(zpx(8.)).rounded_full().bg(t.accent))
                     .child(icon(Key::Retry, Size::Xs).text_color(t.ink_dim))
                     .child(
                         div()
@@ -339,7 +340,7 @@ impl Transcript {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(zpx(10.))
                     .child(exit)
                     .child(tracked(format!("auth:{id}"), self.auth_actions(id)))
                     .into_any_element()
@@ -355,19 +356,19 @@ impl Transcript {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .rounded(px(8.))
+            .gap(zpx(6.))
+            .rounded(zpx(8.))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2)
-            .px(px(14.))
-            .py(px(10.));
+            .px(zpx(14.))
+            .py(zpx(10.));
         if let Some(device) = &user.from {
             bubble = bubble.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(zpx(4.))
                     .typed(Type::Tag)
                     .text_color(t.info)
                     .child(icon(Key::Device, Size::Xs))
@@ -387,7 +388,7 @@ impl Transcript {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(zpx(4.))
                     .child(
                         div()
                             .typed(Type::Ui)
@@ -459,11 +460,11 @@ impl Transcript {
         } else {
             "comments"
         };
-        let mut card = div().flex().flex_col().gap(px(8.)).typed(Type::Ui).child(
+        let mut card = div().flex().flex_col().gap(zpx(8.)).typed(Type::Ui).child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .text_color(t.ink)
                 .child(icon(Key::Review, Size::Xs).text_color(t.accent))
                 .child(format!(
@@ -477,8 +478,8 @@ impl Transcript {
         let items = review.items.iter().map(|item| {
             div()
                 .flex()
-                .gap(px(8.))
-                .h(px(24.))
+                .gap(zpx(8.))
+                .h(zpx(24.))
                 .items_center()
                 .child(
                     div()
@@ -499,7 +500,7 @@ impl Transcript {
             div()
                 .border_l_1()
                 .border_color(t.edge)
-                .pl(px(6.))
+                .pl(zpx(6.))
                 .children(items),
         )
         .into_any_element()
@@ -512,13 +513,13 @@ impl Transcript {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(
                 div()
                     .id(SharedString::from(key.clone()))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
                     .cursor_pointer()
@@ -561,17 +562,17 @@ impl Transcript {
                 step(&format!("{id}#toggle"), cx)
                     .on_click(self.toggler(id.to_string(), cx))
                     .text_color(t.ink_dim)
-                    .child(div().w(px(8.)).child("∴"))
+                    .child(div().w(zpx(8.)).child("∴"))
                     .child(div().italic().child("Thinking"))
                     .child(chevron(open, cx)),
             )
             .when(open, |el| {
                 el.child(
                     div()
-                        .mt(px(4.))
+                        .mt(zpx(4.))
                         .border_l_1()
                         .border_color(t.edge)
-                        .pl(px(12.))
+                        .pl(zpx(12.))
                         .italic()
                         .text_color(t.ink_dim)
                         .child(self.plain(&format!("{id}#text"), text, cx)),
@@ -605,10 +606,10 @@ impl Transcript {
             .when_some(body.filter(|_| open), |el, body| {
                 el.child(
                     div()
-                        .mt(px(4.))
+                        .mt(zpx(4.))
                         .border_l_1()
                         .border_color(t.edge)
-                        .pl(px(12.))
+                        .pl(zpx(12.))
                         .child(self.md(&format!("{id}#skill"), body, cx)),
                 )
             })
@@ -633,7 +634,7 @@ impl Transcript {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .font_family(fonts::MONO)
                     .child(
                         div()
@@ -669,8 +670,8 @@ impl Transcript {
                 block = block.child(
                     div()
                         .flex()
-                        .gap(px(8.))
-                        .pl(px(16.))
+                        .gap(zpx(8.))
+                        .pl(zpx(16.))
                         .font_family(fonts::MONO)
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
@@ -694,13 +695,13 @@ impl Transcript {
             return block.into_any_element();
         }
         let mut body = div()
-            .mt(px(4.))
+            .mt(zpx(4.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .border_l_1()
             .border_color(t.edge)
-            .pl(px(12.));
+            .pl(zpx(12.));
         if !tool.input.is_empty() {
             body = body.child(self.code(&format!("{id}#input"), "json", &tool.input, cx));
         }
@@ -763,13 +764,13 @@ impl Transcript {
         let mut block = div().flex().flex_col().typed(Type::Ui).child(header);
         if open {
             let mut list = div()
-                .mt(px(4.))
+                .mt(zpx(4.))
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(zpx(4.))
                 .border_l_1()
                 .border_color(t.edge)
-                .pl(px(12.));
+                .pl(zpx(12.));
             for member in members {
                 list = list.child(self.row(member, cx));
             }
@@ -800,13 +801,13 @@ impl Transcript {
         let mut block = div().flex().flex_col().typed(Type::Ui).child(header);
         if open {
             let mut list = div()
-                .mt(px(4.))
+                .mt(zpx(4.))
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .border_l_1()
                 .border_color(t.edge)
-                .pl(px(12.));
+                .pl(zpx(12.));
             for child in children {
                 list = list.child(self.row(child, cx));
             }
@@ -839,22 +840,22 @@ impl Transcript {
             div()
                 .id(SharedString::from(card_id))
                 .relative()
-                .max_w(px(420.))
+                .max_w(zpx(420.))
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .rounded(px(10.))
+                .gap(zpx(10.))
+                .rounded(zpx(10.))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
-                .px(px(13.))
-                .py(px(11.))
+                .px(zpx(13.))
+                .py(zpx(11.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.panel_2))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(TranscriptEvent::Preview(clicked.clone()))
                 }))
-                .child(icon(Key::DocText, Size::Md).text_color(t.ink_dim))
+                .child(icon(Key::Doc, Size::Md).text_color(t.ink_dim))
                 .child(
                     div()
                         .flex_1()
@@ -893,7 +894,7 @@ impl Transcript {
                 return div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child(icon(Key::Permissions, Size::Xs))
@@ -934,17 +935,17 @@ impl Transcript {
         div()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .rounded(px(10.))
+            .gap(zpx(10.))
+            .rounded(zpx(10.))
             .border_1()
             .border_color(t.warn.opacity(0.4))
             .bg(t.warn.opacity(0.06))
-            .p(px(14.))
+            .p(zpx(14.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .text_color(t.warn)
                     .child(icon(Key::Permissions, Size::Sm))
                     .child(
@@ -958,13 +959,13 @@ impl Transcript {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .rounded(px(6.))
+                    .gap(zpx(6.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(t.warn.opacity(0.2))
                     .bg(t.surface.opacity(0.4))
-                    .px(px(10.))
-                    .py(px(8.))
+                    .px(zpx(10.))
+                    .py(zpx(8.))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -978,7 +979,7 @@ impl Transcript {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(tracked(
                         button("allow"),
                         Button::new(SharedString::from(button("allow")))
@@ -1029,17 +1030,17 @@ impl Transcript {
                 .relative()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
-                .rounded(px(10.))
+                .gap(zpx(10.))
+                .rounded(zpx(10.))
                 .border_1()
                 .border_color(t.warn.opacity(0.4))
                 .bg(t.warn.opacity(0.06))
-                .p(px(14.))
+                .p(zpx(14.))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .text_color(t.warn)
                         .child(icon(Key::Lock, Size::Sm))
                         .child(
@@ -1061,7 +1062,7 @@ impl Transcript {
             .relative()
             .flex()
             .flex_wrap()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(tracked(
                 retry.clone(),
                 Button::new(SharedString::from(retry))
@@ -1079,7 +1080,7 @@ impl Transcript {
         div()
             .flex()
             .flex_col()
-            .rounded(px(6.))
+            .rounded(zpx(6.))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2)
@@ -1088,9 +1089,9 @@ impl Transcript {
                     .id(SharedString::from(format!("{id}#toggle")))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .py(px(8.))
+                    .gap(zpx(8.))
+                    .px(zpx(12.))
+                    .py(zpx(8.))
                     .cursor_pointer()
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
@@ -1104,8 +1105,8 @@ impl Transcript {
                     div()
                         .border_t_1()
                         .border_color(t.edge)
-                        .px(px(12.))
-                        .py(px(8.))
+                        .px(zpx(12.))
+                        .py(zpx(8.))
                         .child(self.code(&format!("{id}#raw"), "", raw, cx)),
                 )
             })
@@ -1125,7 +1126,7 @@ impl Transcript {
             .id(SharedString::from(format!("{id}#toggle")))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .typed(Type::Label)
             .text_color(t.ink_dim)
             .child(rule(t.edge))
@@ -1139,16 +1140,16 @@ impl Transcript {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(line.child(rule(t.edge)))
             .when_some(summary.filter(|_| open), |el, summary| {
                 el.child(
                     div()
-                        .rounded(px(6.))
+                        .rounded(zpx(6.))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.panel_2)
-                        .p(px(12.))
+                        .p(zpx(12.))
                         .child(self.md(&format!("{id}#summary"), summary, cx)),
                 )
             })
@@ -1211,14 +1212,14 @@ impl Transcript {
                 div()
                     .max_w(relative(0.85))
                     .min_w_0()
-                    .rounded(px(8.))
+                    .rounded(zpx(8.))
                     .border_1()
                     .border_dashed()
                     .border_color(t.edge)
                     .bg(t.panel_2.opacity(0.6))
                     .opacity(0.6)
-                    .px(px(14.))
-                    .py(px(10.))
+                    .px(zpx(14.))
+                    .py(zpx(10.))
                     .child(body)
                     .when(!message.attachments.is_empty(), |el| {
                         el.child(attachments(&message.attachments, cx))
@@ -1226,10 +1227,10 @@ impl Transcript {
             )
             .child(
                 div()
-                    .mt(px(4.))
+                    .mt(zpx(4.))
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(zpx(4.))
                     .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(icon(Key::Queued, Size::Xs))
@@ -1240,11 +1241,11 @@ impl Transcript {
                             div()
                                 .id(SharedString::from(cancel_id))
                                 .relative()
-                                .size(px(24.))
+                                .size(zpx(24.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded(px(4.))
+                                .rounded(zpx(4.))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                                 .on_click(move |_, _, cx| {
@@ -1266,7 +1267,7 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
         div()
             .flex()
             .items_baseline()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .child(div().text_color(t.ink_dim).child(label))
             .child(div().text_color(t.ink).child(value))
     };
@@ -1274,21 +1275,21 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
         "ready",
         div()
             .relative()
-            .max_w(px(520.))
+            .max_w(zpx(520.))
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .rounded(px(10.))
+            .gap(zpx(10.))
+            .rounded(zpx(10.))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
-            .px(px(12.))
-            .py(px(10.))
+            .px(zpx(12.))
+            .py(zpx(10.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(zpx(6.))
                     .child(icon(Key::Review, Size::Sm).text_color(t.accent))
                     .child(
                         div()
@@ -1301,7 +1302,7 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
                     .child(
                         div()
                             .flex()
-                            .gap(px(4.))
+                            .gap(zpx(4.))
                             .typed(Type::Meta)
                             .child(div().text_color(t.ok).child(format!("+{}", card.additions)))
                             .child(
@@ -1316,7 +1317,7 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(zpx(2.))
                     .child(
                         div()
                             .truncate()
@@ -1336,7 +1337,7 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
             .child(
                 div()
                     .flex()
-                    .gap(px(20.))
+                    .gap(zpx(20.))
                     .typed(Type::Ui)
                     .child(stat("Files", format!("{} changed", card.files)))
                     .child(stat(
@@ -1378,10 +1379,10 @@ fn step(id: &str, cx: &App) -> gpui::Stateful<gpui::Div> {
         .id(SharedString::from(id.to_string()))
         .flex()
         .items_center()
-        .gap(px(8.))
-        .min_h(px(26.))
-        .px(px(6.))
-        .rounded(px(4.))
+        .gap(zpx(8.))
+        .min_h(zpx(26.))
+        .px(zpx(6.))
+        .rounded(zpx(4.))
         .cursor_pointer()
         .hover(move |s| s.bg(edge.opacity(0.4)))
 }
@@ -1391,9 +1392,9 @@ fn step_static(cx: &App) -> gpui::Div {
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .min_h(px(26.))
-        .px(px(6.))
+        .gap(zpx(8.))
+        .min_h(zpx(26.))
+        .px(zpx(6.))
         .typed(Type::Ui)
 }
 
@@ -1415,7 +1416,7 @@ fn status_dot(status: Status, cx: &App) -> AnyElement {
     let dot = |c: Hsla| {
         div()
             .flex_shrink_0()
-            .size(px(8.))
+            .size(zpx(8.))
             .rounded_full()
             .bg(c)
             .into_any_element()
@@ -1435,17 +1436,17 @@ fn file_chip(path: &str, cx: &App) -> impl IntoElement {
     div()
         .min_w_0()
         .truncate()
-        .rounded(px(4.))
+        .rounded(zpx(4.))
         .bg(t.edge.opacity(0.6))
-        .px(px(6.))
-        .py(px(2.))
+        .px(zpx(6.))
+        .py(zpx(2.))
         .typed(Type::Meta)
         .text_color(t.ink_dim)
         .child(base_name(path).to_string())
 }
 
 fn rule(color: Hsla) -> impl IntoElement {
-    div().h(px(1.)).flex_1().bg(color)
+    div().h(zpx(1.)).flex_1().bg(color)
 }
 
 fn boundary(label: &str, color: Hsla, cx: &App) -> AnyElement {
@@ -1453,7 +1454,7 @@ fn boundary(label: &str, color: Hsla, cx: &App) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(zpx(8.))
         .typed(Type::Label)
         .text_color(color)
         .child(rule(t.edge))
@@ -1472,13 +1473,13 @@ fn notice(label: &str, bad: bool, cx: &App) -> gpui::Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(4.))
-        .rounded(px(6.))
+        .gap(zpx(4.))
+        .rounded(zpx(6.))
         .border_1()
         .border_color(edge)
         .bg(bg)
-        .px(px(12.))
-        .py(px(8.))
+        .px(zpx(12.))
+        .py(zpx(8.))
         .child(
             div()
                 .text_center()
@@ -1506,30 +1507,30 @@ pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
     div()
         .flex()
         .flex_wrap()
-        .gap(px(6.))
+        .gap(zpx(6.))
         .children(list.iter().map(move |a| {
             let local = on_disk(&a.path);
             let mut card = div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .rounded(px(6.))
+                .gap(zpx(4.))
+                .rounded(zpx(6.))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
-                .p(px(6.));
+                .p(zpx(6.));
             if a.kind == AttachmentKind::Image && local {
                 card = card.child(
                     img(std::path::PathBuf::from(&a.path))
-                        .max_h(px(120.))
-                        .max_w(px(200.)),
+                        .max_h(zpx(120.))
+                        .max_w(zpx(200.)),
                 );
             }
             card.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(zpx(4.))
                     .typed(Type::Meta)
                     .text_color(t.ink_dim)
                     .child(icon(Key::Attachment, Size::Xs))
@@ -1540,14 +1541,18 @@ pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
 
 fn held_placeholder(t: Tokens) -> impl IntoElement {
     let bar = |w: gpui::DefiniteLength, h: f32| {
-        div().h(px(h)).w(w).rounded(px(3.)).bg(t.edge.opacity(0.6))
+        div()
+            .h(zpx(h))
+            .w(w)
+            .rounded(zpx(3.))
+            .bg(t.edge.opacity(0.6))
     };
     div()
-        .mt(px(20.))
+        .mt(zpx(20.))
         .flex()
         .flex_col()
-        .gap(px(6.))
-        .child(bar(px(128.).into(), 12.))
+        .gap(zpx(6.))
+        .child(bar(zpx(128.).into(), 12.))
         .child(bar(relative(0.6), 10.))
         .child(bar(relative(1.), 36.))
         .child(bar(relative(0.9), 10.))
@@ -1573,7 +1578,7 @@ impl Render for Transcript {
                     div()
                         .id("transcript:older")
                         .relative()
-                        .mb(px(20.))
+                        .mb(zpx(20.))
                         .flex()
                         .justify_center()
                         .child(
@@ -1598,7 +1603,7 @@ impl Render for Transcript {
             {
                 children.push(
                     div()
-                        .mt(px(16.))
+                        .mt(zpx(16.))
                         .child(ready_card(card, cx))
                         .into_any_element(),
                 );
@@ -1607,7 +1612,7 @@ impl Render for Transcript {
                 let _ = at;
                 children.push(
                     div()
-                        .mt(px(if i > 0 { 20. } else { 0. }))
+                        .mt(zpx(if i > 0 { 20. } else { 0. }))
                         .child(boundary(&format!("New from {device}"), t.info, cx))
                         .into_any_element(),
                 );
@@ -1619,7 +1624,7 @@ impl Render for Transcript {
                     tracker,
                     div()
                         .relative()
-                        .mt(px(gap(i.checked_sub(1).map(|p| &rows[p]), row)))
+                        .mt(zpx(gap(i.checked_sub(1).map(|p| &rows[p]), row)))
                         .child(element),
                 )
                 .into_any_element(),
@@ -1634,7 +1639,7 @@ impl Render for Transcript {
         if let Some(card) = card.as_ref().filter(|_| before.is_none()) {
             children.push(
                 div()
-                    .mt(px(16.))
+                    .mt(zpx(16.))
                     .child(ready_card(card, cx))
                     .into_any_element(),
             );
@@ -1647,7 +1652,7 @@ impl Render for Transcript {
         let queued = std::mem::take(&mut self.queued);
         for (i, message) in queued.iter().enumerate() {
             let chip = self.queued_chip(i, message, cx);
-            children.push(div().mt(px(20.)).child(chip).into_any_element());
+            children.push(div().mt(zpx(20.)).child(chip).into_any_element());
         }
         self.queued = queued;
         if self.stuck {
@@ -1661,16 +1666,16 @@ impl Render for Transcript {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                let dy = e.delta.pixel_delta(px(16.)).y;
-                if dy > px(0.) {
+                let dy = e.delta.pixel_delta(gpui::px(16.)).y;
+                if dy > gpui::px(0.) {
                     this.stuck = false;
                 } else {
                     this.recheck = true;
                 }
                 cx.notify();
             }))
-            .px(px(20.))
-            .py(px(16.))
+            .px(zpx(20.))
+            .py(zpx(16.))
             .text_color(t.ink)
             .children(children)
     }

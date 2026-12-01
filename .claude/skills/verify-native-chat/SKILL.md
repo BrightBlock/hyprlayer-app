@@ -1,6 +1,6 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store, Tauri's src/features/session (sessionStore.ts's dispatch, applyEvent, handedBackBy, deliverMessage, steerMessage, stopSession, pullNow; transcriptSync.ts's route, mergeEntries; transcript.ts's asks) or GPUI's hyprlayer-desktop/src/features/session (store.rs's dispatch, apply_event, hand_back, deliver_message, steer_message, attached, stop_session, pull_page, restore, unsent; sync.rs's route; model.rs), desktop.rs's keep/open_session, and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store, Tauri's src/features/session (sessionStore.ts's dispatch, applyEvent, handedBackBy, deliverMessage, steerMessage, stopSession, pullNow; transcriptSync.ts's route, mergeEntries; transcript.ts's asks) or GPUI's hyprlayer-desktop/src/features/session (store.rs's dispatch, apply_event, hand_back, deliver_message, steer_message, attached, stop_session, pull_page, restore, unsent; sync.rs's route; model.rs; tab.rs's SessionTabs::close and SessionTab::build), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to claude/driver.rs (Inbox, send_user_turn, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, pending_approvals); opencode/driver.rs (Core's send/take/stop/resync, spawn_posts, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); runtime/sessions/ service.rs (send, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs; store/sessions.rs's settle_stale_sessions; WorkstreamService::archive; or forward_session; and whenever a message is lost or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
@@ -544,18 +544,24 @@ against the models at that commit:
   lands after the sends: the server answers the resume before it replays, and
   marks no end to the replay. The models' `ClientResume` and `Reopen` are one
   step each, so that window is outside them for both clients.
-- A close or a switch keeps the session's sends: `Desktop::keep`
-  (desktop.rs:247) takes them from the model (`take_unsent`, model.rs:205, and
-  `unsent`, store.rs:192: the queued, steered and unechoed chips, and a send
-  still waiting on a resume or a pull as a queued one), and the next
-  `open_session` (200) hands them to `restore` (store.rs:533), whose
-  `settle_folded` settles each against the folded log, as TS's `keepUnsent`
-  and `unsentFromLastLoad` do across a reload. That is `ClientRestart`, which
-  `NoLostUserMessage` covers. They are kept in memory, not on disk
-  (`drafts.rs` keeps only the composer's text), so quitting the app still
-  loses them; the `gpui_session` E2E switches sessions with one queued.
+- A closed tab ends its session, as Tauri's `endOrDetach` does: `SessionTabs::close`
+  (tab.rs:75) kills it through the server (`Shared::end`, 172), and `tab.archive`
+  also archives it, retrying while the server reports it busy. The sends the
+  model held (`take_unsent`, model.rs:205; `unsent`, store.rs:192) go back to
+  the session's saved draft (`Shared::hand_back`, 159), text only, ahead of
+  what was typed: the end hands them back, as an exit does. Only an
+  agent-spawned session, or one the tab adopted (`TabSpec.adopted`: running
+  before this client opened it; `tab.archive` still ends it), detaches: its
+  sends are kept in memory, and the
+  session's next tab's `SessionTab::build` (256) hands them to `restore`
+  (store.rs:533), whose `settle_folded` settles each against the folded log,
+  as TS's `keepUnsent` and `unsentFromLastLoad` do across a reload. That is
+  `ClientRestart`, which `NoLostUserMessage` covers. They are kept in memory,
+  not on disk, so quitting the app still loses a detached session's sends. A
+  tab switch keeps the model, so nothing is taken; the `gpui_session` E2E
+  switches tabs with one queued.
 - What goes back to the composer (`Effect::Returned`) is put ahead of the
-  draft (`take_returned`, composer.rs:486), so a returned message is kept.
+  draft (`take_returned`, composer.rs:482), so a returned message is kept.
 - A reopen refolds the whole log and attaches at its end, so nothing held
   survives it; that is a superset of `Reopen`'s replay and `SessionSync`'s rules
   keep. A dropped stream (`stream_lost`, then `resync` on reconnect) keeps the
@@ -591,12 +597,12 @@ git diff --stat 4221902fe685dd1dde937720e70a61dcf2a1d8ce -- \
 and, for the GPUI client, against the Rust commit (the GPUI lines in this skill are at it):
 
 ```sh
-git diff --stat 3817d0bb649afa2f294612f291cd34a98e47648a -- \
+git diff --stat 87dc1be85926a9874622f0701b58ba6e1fa6c428 -- \
   crates/hyprlayer-desktop/src/features/session/store.rs \
   crates/hyprlayer-desktop/src/features/session/sync.rs \
   crates/hyprlayer-desktop/src/features/session/model.rs \
   crates/hyprlayer-desktop/src/features/session/composer.rs \
-  crates/hyprlayer-desktop/src/desktop.rs \
+  crates/hyprlayer-desktop/src/features/session/tab.rs \
   crates/hyprlayer-client/src/session/transcript.rs \
   crates/hyprlayer-client/src/session/sync.rs
 ```
@@ -631,7 +637,7 @@ ask, or what reports the server's death.
 | `Relay` | `spawn_relay`, service.rs (its reader stops at `Exited`; its forwarder releases a held message on its `UserMessage`, keeps the ids of `cancelled` lifecycles, sends each event on, after a `TurnDone` sends the held ones among those ids again (`RelayResend`) before reading on, and after a reportable `Exited` calls `registry.remove` then `held::report_undelivered` for the messages whose sender can be told); `ActorState::handle_event`, forwarder.rs:856 (`author_for` 1056, `close_turn` 1124); the desktop's `applyEvent`, sessionStore.ts:454 (`handedBackBy` 532), `reduceEvent`'s `permissionAsk`/`permissionResolved` (`closeAsk`, transcript.ts:1011), `toolResult` (772, `settleAnsweredPrompt` 403), `turnDone` (853, `parkedState` 351), `exited` (867); `handBack`: after the desktop's Stop (`stopped`, set by `stopSession` and cleared by `sendMessage`) a handed-back chip goes to the composer (`"returned"`) instead of the queue. GPUI: `apply_event`, store.rs:891 (`handed_back_by` 976, `hand_back` 989, which returns them as `Effect::Returned` while `SessionEntry.stopped`, 158, is set by `stop_session` and cleared by `send_message`); `reduce_event`'s arms in hyprlayer-client's transcript.rs: `PermissionAsk` 759, `PermissionResolved` 811 (`close_ask` 1229), `ToolResult` 714 (`settle_answered_prompt` 355), `TurnDone` 839 (`parked_state` 233), `Exited` 859 |
 | `RelayResend` | `held::send_dropped` → `send_again`, held.rs: `reserve_user_turn` and `send_user_turn` with the held nonce; an Err reports a sender who can be told and drops its row, and keeps one no one would hear about |
 | `ClientReload` | `SessionService::list_turns`, service.rs:828 (re-sends the stored asks `pending_requests` names; `open_request_ids`), `settleUnwaitedAsks`, transcript.ts:1031; the attach's `turn_started_at` (`Forwarder::turn_started_at`, `StreamResponse::Session`) and `showOpenTurn` in sessionStore.ts, which shows the forwarder's open turn working unless an ask parks the view. GPUI: `restore`, store.rs:533 (`settle_unwaited_asks`, transcript.rs:1269, on the open read's `open_request_ids`; `restored_view`, 245), then `attached`, 666 → `show_open_turn`, 722 |
-| `ClientRestart` | the desktop window reloading: `restoreSessionIfNeeded` folds the log (`settleUnwaitedAsks` when live, prompts expired when not) and takes the queued, steered and unechoed sends `keepUnsent` wrote to `localStorage` on every `setEntry` that changed them (`unsentFromLastLoad`), then `settleFolded` hands back those an exit or relaunch newer than `heldAfterSeq` dropped. Bounded at one reload (`MaxRestarts`); `CodexTurns` has it too. GPUI: a close or a switch, not a reload: `Desktop::keep`, desktop.rs:247, takes the model's sends (`take_unsent`, model.rs:205; `unsent`, store.rs:192) and the next `open_session`, 200, hands them to `restore`, 533, in `Meta.unsent`, before its `settle_folded`. In memory, so an app restart loses them (see "The GPUI client's desktop side") |
+| `ClientRestart` | the desktop window reloading: `restoreSessionIfNeeded` folds the log (`settleUnwaitedAsks` when live, prompts expired when not) and takes the queued, steered and unechoed sends `keepUnsent` wrote to `localStorage` on every `setEntry` that changed them (`unsentFromLastLoad`), then `settleFolded` hands back those an exit or relaunch newer than `heldAfterSeq` dropped. Bounded at one reload (`MaxRestarts`); `CodexTurns` has it too. GPUI: an agent-spawned or adopted session's tab close, not a reload: `SessionTabs::close`, tab.rs:75, takes the model's sends (`take_unsent`, model.rs:205; `unsent`, store.rs:192) and the session's next tab's `SessionTab::build`, 256, hands them to `restore`, 533, in `Meta.unsent`, before its `settle_folded`. In memory, so an app restart loses them. Any other tab close ends the session and returns its sends to the draft (see "The GPUI client's desktop side") |
 | `ClientResume` | `ResumeSession` → `launch_driver`, service.rs (fresh driver and inbox, `Relaunched`, then `held::resend`: each held message once more, in order; one already resent is reported) |
 
 `CodexTurns.tla` (the service, relay, actor and desktop rows are as in `SessionTurns`):
@@ -683,7 +689,7 @@ ask, or what reports the server's death.
 | `Receive` | `dispatch`, sessionStore.ts:357 → `route`, transcriptSync.ts:267 (skip, hold, flush via `applyHeld`, sessionStore.ts:429, apply); GPUI: `dispatch`, store.rs:764 → `route`, sync.rs:400 (the skip at 405), `apply_held`, store.rs:858 |
 | `PullRead`, `PullApply` | `pullNow`, sessionStore.ts:1776 → `list_turns`; `mergeEntries`, transcriptSync.ts:352; `trimHeld`, sessionStore.ts:446; GPUI: `pull_now`, store.rs:1504 → `pull_once`, 1541 (held items first, as TS) → `pull_page`, 1579 (pages from the cursor, which every page moves); `merge_entries`, hyprlayer-client's sync.rs:34; `trim_held`, store.rs:885 |
 | `End`, `Resume` | the relay ending at `Exited` and dropping its ingress sender; `launch_driver` → `spawn_relay` with `SessionActors::ingress`, which spawns an actor when none runs |
-| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn; `showOpenTurn` applies it before the buffered replay. GPUI: `close_session`, desktop.rs:238, keeps the session's sends (`keep`, 247) and drops the `SessionModel` (its `Drop`, model.rs:985, detaches); a reopen is `open_session`, 200: the whole log read back from its tail (`read_back`, model.rs:1179, its cursor the tail's end) and folded (`restore`, with the kept sends), then `attach`, 817, at that cursor; on `Msg::Attached`, 529, `attached` (store.rs:666) applies `show_open_turn` (722), then the frames `received` (model.rs:1038) already holds, then the flush and the deferred sends. A reconnect keeps the entry: `resync`, store.rs:742 |
+| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn; `showOpenTurn` applies it before the buffered replay. GPUI: an agent-spawned or adopted session's tab close, `SessionTabs::close`, tab.rs:75, keeps the session's sends and the shell drops the tab's `SessionModel` (its `Drop`, model.rs:985, detaches); any other close also ends the session, which `Close` does not model. A reopen is a new tab's `SessionTab::build`, 256: the whole log read back from its tail (`read_back`, model.rs:1179, its cursor the tail's end) and folded (`restore`, with the kept sends), then `attach`, 817, at that cursor; on `Msg::Attached`, 529, `attached` (store.rs:666) applies `show_open_turn` (722), then the frames `received` (model.rs:1038) already holds, then the flush and the deferred sends. A reconnect keeps the entry: `resync`, store.rs:742 |
 | `Retire` | the actor's `ACTOR_IDLE` timer, 60 s after its last use (a desktop's `rev_state` poll is not a use: with no actor it is answered from the row) → `retire_idle` (sessions/mod.rs), which holds the registry lock while it sends `Control::Retire`; the actor agrees only when `idle` (no open attachment, counting one whose stream closed as gone; no reservation, pending write, open turn or kept stream; a workflow neither armed nor running; nothing queued; and no ingress sender but its handle's, its own and its workflow pump's), saves its `RevSnapshot` to `sessions.actor_state`, and stops; `ActorState::new` restores it when the row's `rev` still matches |
 | `Lose` | a relay's `ingress.send` to an actor that stopped (only reachable when `Retire` ignores a live relay) |
 
@@ -923,4 +929,4 @@ wrong: fix the action, re-run, and say what you changed.
 
 Last confirmed against: `4221902fe685dd1dde937720e70a61dcf2a1d8ce` (`b9c008a0` before the
 repo was recreated); the GPUI client's desktop side against
-`3817d0bb649afa2f294612f291cd34a98e47648a`.
+`87dc1be85926a9874622f0701b58ba6e1fa6c428`.

@@ -15,9 +15,10 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::scale::zpx;
 use gpui::{
-    div, px, AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render,
-    Styled as _, TestAppContext, VisualTestContext, Window,
+    div, AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
+    TestAppContext, VisualTestContext, Window,
 };
 use serde_json::{json, Value};
 
@@ -383,7 +384,7 @@ struct Note;
 
 impl Render for Note {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().h(px(40.)).child("a thread")
+        div().h(zpx(40.)).child("a thread")
     }
 }
 

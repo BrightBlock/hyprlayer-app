@@ -11,6 +11,9 @@ pub struct TabSpec {
     /// The session, terminal or path the tab shows; `None` for an agent tab not started yet.
     pub key: Option<String>,
     pub title: String,
+    /// Running before this client opened it, so closing it detaches, as `endOrDetach` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
 }
 
 impl TabSpec {
@@ -19,6 +22,16 @@ impl TabSpec {
             kind: SESSION.into(),
             key: None,
             title: title.into(),
+            adopted: false,
+        }
+    }
+
+    pub fn keyed(kind: &str, key: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            key: Some(key.into()),
+            title: title.into(),
+            adopted: false,
         }
     }
 }
@@ -171,6 +184,10 @@ pub struct WsTabs {
     pub focused: u32,
     /// Newest first; `tab.reopen` takes the front.
     pub archived: Vec<Archived>,
+    /// Sessions and PTYs whose tab was closed here, which a later seed leaves closed, as Tauri's
+    /// never-reseeded tab state does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed: Vec<String>,
 }
 
 impl Default for WsTabs {
@@ -186,6 +203,7 @@ impl Default for WsTabs {
             active: BTreeMap::from([(1, 1)]),
             focused: 1,
             archived: Vec::new(),
+            dismissed: Vec::new(),
         }
     }
 }
@@ -226,18 +244,15 @@ impl WsTabs {
         id
     }
 
-    /// Focuses the tab whose spec matches, or appends one.
+    /// Focuses the tab whose spec matches, restores a closed one (`openSessionTab`), or appends one.
     pub fn open(&mut self, spec: TabSpec) -> u32 {
-        let found = self
-            .tabs
-            .iter()
-            .find(|t| t.spec.kind == spec.kind && t.spec.key.is_some() && t.spec.key == spec.key)
-            .map(|t| (t.id, t.pane));
-        match found {
-            Some((id, _)) => {
-                self.focus_tab(id);
-                id
-            }
+        let same = |s: &TabSpec| s.kind == spec.kind && s.key.is_some() && s.key == spec.key;
+        if let Some(id) = self.tabs.iter().find(|t| same(&t.spec)).map(|t| t.id) {
+            self.focus_tab(id);
+            return id;
+        }
+        match self.archived.iter().position(|a| same(&a.spec)) {
+            Some(at) => self.restore(at),
             None => self.append(spec),
         }
     }
@@ -308,17 +323,18 @@ impl WsTabs {
     }
 
     pub fn reopen(&mut self) -> Option<u32> {
-        if self.archived.is_empty() {
-            return None;
-        }
-        let Archived { id, spec } = self.archived.remove(0);
+        (!self.archived.is_empty()).then(|| self.restore(0))
+    }
+
+    fn restore(&mut self, at: usize) -> u32 {
+        let Archived { id, spec } = self.archived.remove(at);
         self.tabs.push(Tab {
             id,
             pane: self.focused,
             spec,
         });
         self.active.insert(self.focused, id);
-        Some(id)
+        id
     }
 
     /// mod+1..8: the nth tab of the focused pane.

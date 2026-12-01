@@ -1,7 +1,8 @@
 //! A chat session in the GPUI client against the real server: the stub agents of
 //! `session_lifecycle`, `parallel_permission_asks`, `plan_mode`, `mid_turn_messages` and
-//! `auth_required`, and an implement turn for the ready card, opened from a session row and driven through the desktop's
-//! session model in a `TestAppContext`, attached through a proxy that can cut its link. At each
+//! `auth_required`, and an implement turn for the ready card, opened as tabs from the status bar's
+//! session rows and driven through each tab's session model in a `TestAppContext`, attached
+//! through a proxy that can cut its link. At each
 //! rest the model's items, and the rows its transcript painted, are checked against an
 //! independent fold of the whole log read by a second client. Needs `--features gpui`.
 #![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     point, px, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Image, ImageFormat,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-    TestAppContext,
+    TestAppContext, VisualTestContext,
 };
 use gpui_component::Root;
 use hyprlayer_client::client_identity::NATIVE_CLIENT_ID;
@@ -24,6 +25,7 @@ use hyprlayer_client::session::replay::{canon, fold_log, snapshot};
 use hyprlayer_client::session::transcript::{
     ItemKind, PermissionDecision, SessionView, TranscriptItem,
 };
+use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::models::{LogCursor, SessionLogEntry};
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, Stage};
 use hyprlayer_desktop::config::Config;
@@ -33,13 +35,18 @@ use hyprlayer_desktop::features::session::composer::Composer;
 use hyprlayer_desktop::features::session::model::SessionModel;
 use hyprlayer_desktop::features::session::rows::{self, Row};
 use hyprlayer_desktop::features::session::store;
+use hyprlayer_desktop::features::session::tab::SessionTab;
 use hyprlayer_desktop::features::session::tools::Naming;
 use hyprlayer_desktop::features::session::transcript::harness_label;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::shell;
+use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::proxy::Proxy;
-use hyprlayer_e2e::{claude_stubs, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{
+    claude_stubs, eventually, json, text, Journey, Request, Sandbox, Server, Value,
+};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;
 use hyprlayer_server::rpc::WatchedSession;
@@ -112,9 +119,9 @@ impl Run {
 
     /// The rows the transcript painted last frame; `None` before it painted the latest ones.
     fn painted(&mut self) -> Option<Vec<Row>> {
-        let desktop = self.desktop.clone();
+        let tab = self.tab()?;
         self.cx.read(|cx| {
-            let view = desktop.read(cx).view.clone()?;
+            let view = tab.read(cx).view.clone()?;
             let transcript = view.read(cx).transcript.clone();
             transcript.read(cx).painted_rows().map(<[Row]>::to_vec)
         })
@@ -142,11 +149,17 @@ impl Run {
         self.cx.read(|cx| desktop.read(cx).dump(cx))
     }
 
-    fn model(&mut self) -> Entity<SessionModel> {
+    /// The session tab shown in the focused pane.
+    fn tab(&mut self) -> Option<Entity<SessionTab>> {
         let desktop = self.desktop.clone();
+        self.cx.read(|cx| desktop.read(cx).session_tab(cx))
+    }
+
+    fn model(&mut self) -> Entity<SessionModel> {
+        let tab = self.tab().expect("a session tab is shown");
         self.cx
-            .read(|cx| desktop.read(cx).session.clone())
-            .expect("a session is open")
+            .read(|cx| tab.read(cx).model().cloned())
+            .expect("its session is open")
     }
 
     fn act(&mut self, f: impl FnOnce(&mut SessionModel, &mut gpui::Context<SessionModel>)) {
@@ -180,9 +193,9 @@ impl Run {
     }
 
     fn composer(&mut self) -> Option<Entity<Composer>> {
-        let desktop = self.desktop.clone();
+        let tab = self.tab()?;
         self.cx.read(|cx| {
-            let view = desktop.read(cx).view.clone()?;
+            let view = tab.read(cx).view.clone()?;
             Some(view.read(cx).composer.clone())
         })
     }
@@ -222,6 +235,47 @@ impl Run {
         let dump = self.dump();
         self.cx.run_until_parked();
         dump
+    }
+
+    /// A `commands.ts` command's default chord, through the keymap; whether a handler took it.
+    fn chord(&mut self, id: &str) -> bool {
+        let mac = cfg!(target_os = "macos");
+        let cmd = keymap::command(id).expect("a command id");
+        let chord = keymap::chords(cmd, mac)[0];
+        let keystroke = keymap::keystroke(chord, mac);
+        let os = if mac {
+            gpui::OperatingSystem::Mac
+        } else {
+            gpui::OperatingSystem::Linux
+        };
+        let key = Keystroke::parse_with_os(&keystroke, os).expect("a keystroke");
+        let handled = self
+            .window
+            .update(&mut self.cx, |_, window, cx| {
+                window.dispatch_keystroke(key, cx)
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        handled
+    }
+
+    /// Typed into whatever has focus, as an IME commit would arrive.
+    fn input(&mut self, text: &str) {
+        VisualTestContext::from_window(self.window, &self.cx).simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
+    /// A keystroke to whatever has focus; whether a handler took it.
+    fn key(&mut self, keystroke: &'static str) -> bool {
+        let key = Keystroke::parse(keystroke).expect("a keystroke");
+        let handled = self
+            .window
+            .update(&mut self.cx, |_, window, cx| {
+                window.dispatch_keystroke(key, cx)
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        handled
     }
 
     /// Clicks a tracked element once a frame has painted it.
@@ -329,12 +383,19 @@ impl Run {
         self.cx.read_from_clipboard().and_then(|item| item.text())
     }
 
-    /// Opens a session from its row once the desktop lists it, and waits for the attach.
+    /// Opens or focuses a session's tab from the status bar's row once it is listed, and waits
+    /// for the attach.
     fn open(&mut self, id: &str) -> (bool, Value) {
-        let row = format!("sessions:{id}");
+        let (row, popover) = (format!("sessions:{id}"), "sessions-popover");
+        self.draw();
+        if !painted(&self.dump(), popover) {
+            self.press("status-sessions");
+        }
         let (listed, _) = self.wait(SETTLE, |d| painted(d, &row));
-        let clicked = listed && self.click(&row);
-        let (attached, dump) = self.wait(SETTLE, |d| d["session"]["link"] == "attached");
+        let clicked = listed && self.press(&row);
+        let (attached, dump) = self.wait(SETTLE, |d| {
+            d["session"]["id"] == id && d["session"]["link"] == "attached"
+        });
         (clicked && attached, dump)
     }
 
@@ -422,6 +483,57 @@ impl Run {
             .expect("launch_and_converse");
             drop(events);
             session.id
+        })
+    }
+
+    /// The ids the server runs now.
+    fn live(&self) -> Vec<String> {
+        let oracle = self.oracle.clone();
+        self.io.handle().block_on(async move {
+            let rows = oracle
+                .list_active_sessions()
+                .await
+                .expect("list_active_sessions");
+            rows.into_iter().map(|a| a.session.id).collect()
+        })
+    }
+
+    /// Waits for the server to stop running `id`; whether its row is archived after.
+    fn ended(&mut self, ws: &str, id: &str, archived: bool) -> bool {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            self.cx.run_until_parked();
+            let (oracle, ws) = (self.oracle.clone(), ws.to_string());
+            let rows = self
+                .io
+                .handle()
+                .block_on(async move { oracle.list_sessions(ws).await.expect("list_sessions") });
+            let row_archived = rows
+                .iter()
+                .find(|s| s.id == id)
+                .is_some_and(|s| s.archived_at.is_some());
+            if !self.live().iter().any(|l| l == id) && row_archived == archived {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// A child `parent` spawns through `spawn_agent`, under the parent's launch env.
+    fn spawn_child(&self, sandbox: &Sandbox, parent: &str) -> String {
+        self.io.handle().block_on(async {
+            let token =
+                || !env_var(&agent_env(sandbox, parent), "HYPRLAYER_AGENT_TOKEN").is_empty();
+            eventually(SETTLE, token).await;
+            let mut mcp = McpDriver::start(&agent_env(sandbox, parent), false);
+            mcp.initialize("2025-06-18").await;
+            let args = json!({ "prompt": "E2E_CHILD", "title": "Child" });
+            let spawned = mcp.call("spawn_agent", args).await;
+            let spawned: Value = serde_json::from_str(&tool_text(&spawned)).unwrap_or_default();
+            text(&spawned, "/sessionId")
         })
     }
 
@@ -691,6 +803,12 @@ fn restage(path: &Path, script: &str) {
         std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755))
             .expect("make the stub executable");
     }
+    std::fs::rename(&next, path).expect("swap the stub in");
+}
+
+fn restage_bin(path: &Path, exe: &Path) {
+    let next = path.with_extension("next");
+    std::fs::copy(exe, &next).expect("copy the next stub");
     std::fs::rename(&next, path).expect("swap the stub in");
 }
 
@@ -1010,18 +1128,35 @@ fn gpui_session() {
         json!({}),
     );
 
-    j.step("a reopened session folds to the same items, hash for hash");
-    let desktop = run.desktop.clone();
-    desktop.update(&mut run.cx, |d, cx| d.close_session(cx));
-    let (reopened, _) = run.open(&s1);
-    let again = run.settle(&s1, at_rest);
+    j.step("an agent-spawned session's closed tab only detaches, and its reopen folds to the same items, hash for hash");
+    restage_bin(&claude, Path::new(env!("CARGO_BIN_EXE_goal_claude")));
+    let client = run.client.clone();
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
+    let (ws, worktree) = run.workstream(&mut j, &project, "Spawns");
+    let parent = run.start(&mut j, &ws, Stage::General, "E2E_PARENT", None);
+    j.alias(&parent, "$PARENT");
+    let child = run.spawn_child(&sandbox, &parent);
+    j.alias(&child, "$CHILD");
+    run.worktrees.insert(child.clone(), worktree);
+    let (opened, _) = run.open(&child);
+    let closed = run.chord("tab.close") && run.dump()["session"].is_null();
+    let live = run.live().contains(&child);
+    j.guard(
+        "tab.close's chord closes the spawned session's tab, and the server still runs it",
+        opened && closed && live,
+        json!({ "opened": opened, "closed": closed, "live": live }),
+    );
+    let (reopened, _) = run.open(&child);
+    let again = run.settle(&child, at_rest);
     let hashes = again.hashes();
-    j.note("lifecycle.reopened", hashes.clone());
+    j.note("spawned.reopened", hashes.clone());
     j.guard(
         "the reopen attaches, and its snapshot items equal the oracle's",
         reopened && hashes["live"] == hashes["folded"],
         json!({ "items": again.live.len() }),
     );
+    compare(&mut j, "spawned.reopened", &again);
 
     j.step("a kill through the model ends the stream");
     run.act(|m, cx| m.kill(cx));
@@ -1371,6 +1506,98 @@ fn gpui_session() {
         json!({}),
     );
     compare(&mut j, "reconnect.resync", &resynced);
+
+    j.step("after a switch to another tab and back, with no click, the composer takes typing and session.stop's chord ends a running turn");
+    let away = run.chord("tab.new") && run.dump()["session"].is_null();
+    let mut back = false;
+    for _ in 0..4 {
+        if run.chord("tab.next") && run.dump()["session"]["id"] == s5.as_str() {
+            back = true;
+            break;
+        }
+    }
+    run.input("E2E_STOP hold the tool");
+    let typed = run.dump()["session"]["composer"]["text"] == "E2E_STOP hold the tool";
+    let sent = run.key("enter");
+    let (running, _) = run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "tool"))
+    });
+    let handled = run.chord("session.stop");
+    let stopped = run.settle(&s5, at_rest);
+    j.guard(
+        "the shown tab's composer takes typing and Enter, and the chord stops the turn without a kill",
+        away && back
+            && typed
+            && sent
+            && running
+            && handled
+            && turn_ended(&run.log(&s5), "E2E_STOP hold the tool")
+            && stopped.dump["session"]["live"] == true,
+        json!({ "back": back, "typed": typed, "handled": handled, "state": stopped.dump["session"]["state"] }),
+    );
+    compare(&mut j, "tab.stop", &stopped);
+
+    j.step("after the route leaves the tab and nav.back returns, with no click, session.stop's chord lands");
+    let left = run.chord("nav.dashboard") && run.dump()["shell"]["route"]["page"] == "home";
+    let back = run.chord("nav.back");
+    let shown = run.dump()["session"]["id"] == s5.as_str();
+    let tools = |d: &Value| {
+        d["session"]["kinds"]
+            .as_array()
+            .map_or(0, |k| k.iter().filter(|k| *k == "tool").count())
+    };
+    let before = tools(&run.dump());
+    run.input("E2E_STOP again");
+    let sent = run.key("enter");
+    let (running, _) = run.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true && tools(d) == before + 1
+    });
+    let handled = run.chord("session.stop");
+    let refocused = run.settle(&s5, at_rest);
+    j.guard(
+        "nav.back's chord is handled after the tab was hidden, and the shown tab's composer takes Enter and session.stop",
+        left && back
+            && shown
+            && sent
+            && running
+            && handled
+            && turn_ended(&run.log(&s5), "E2E_STOP again"),
+        json!({ "back": back, "handled": handled }),
+    );
+    compare(&mut j, "tab.refocus", &refocused);
+
+    j.step("tab.close's chord ends a composer session on the server");
+    let closed = run.chord("tab.close") && run.dump()["session"].is_null();
+    let ended = run.ended(&ws, &s5, false);
+    j.guard(
+        "the server no longer runs it, and its row is not archived",
+        closed && ended,
+        json!({ "closed": closed, "ended": ended }),
+    );
+    compare(&mut j, "tab.closed", &refocused);
+
+    j.step("tab.archive's chord on a working session asks first, then ends and archives it");
+    let s7 = run.start(&mut j, &ws, Stage::General, "E2E_HELLO", None);
+    j.alias(&s7, "$SESSION_7");
+    let worktree = run.worktrees[&s5].clone();
+    run.worktrees.insert(s7.clone(), worktree);
+    let (opened, _) = run.open(&s7);
+    let rested = run.settle(&s7, at_rest);
+    run.input("E2E_STOP hold the tool");
+    let sent = run.key("enter");
+    let (running, _) = run.wait(SETTLE, |d| d["session"]["streaming"] == true);
+    let asked = run.chord("tab.archive") && run.dump()["session"]["id"] == s7.as_str();
+    let confirmed = run.press("stop-archive-confirm") && run.dump()["session"].is_null();
+    let ended = run.ended(&ws, &s7, true);
+    j.guard(
+        "the confirm keeps the tab until Stop and archive, and the server ends and archives the session",
+        opened && sent && running && asked && confirmed && ended,
+        json!({ "asked": asked, "confirmed": confirmed, "ended": ended }),
+    );
+    compare(&mut j, "tab.archived", &rested);
 
     // auth_required
     restage(&claude, claude_stubs::AUTH_REQUIRED);

@@ -1,13 +1,14 @@
 //! The Lead on the board: `LeadChip`, the queue (`LeadPanel`/`LeadQueue`) and the dock's ask bar.
 
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
+    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -61,7 +62,9 @@ impl LeadAsk {
 
 impl gpui::Render for LeadAsk {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().flex_1().child(Input::new(&self.input))
+        div()
+            .flex_1()
+            .child(Input::new(&self.input).typed(Type::Body))
     }
 }
 
@@ -111,10 +114,10 @@ impl Navigation {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
-                    .px(px(6.0))
-                    .h(px(22.0))
-                    .rounded(px(3.0))
+                    .gap(zpx(4.0))
+                    .px(zpx(6.0))
+                    .h(zpx(22.0))
+                    .rounded(zpx(3.0))
                     .border_1()
                     .border_color(t.edge)
                     .typed(Type::Meta)
@@ -138,11 +141,11 @@ impl Navigation {
         let t = tokens(cx);
         let items = self.queued(project, cx).unwrap_or_default();
         let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        let mut list = div().flex().flex_col().gap(px(4.0));
+        let mut list = div().flex().flex_col().gap(zpx(4.0));
         if items.is_empty() {
             list = list.child(
                 div()
-                    .typed(Type::Ui)
+                    .typed(Type::Meta)
                     .text_color(t.ink_4)
                     .child("Nothing queued"),
             );
@@ -173,12 +176,12 @@ impl Navigation {
                 div()
                     .id(SharedString::from(key))
                     .relative()
-                    .p(px(8.0))
-                    .rounded(px(5.0))
+                    .p(zpx(8.0))
+                    .rounded(zpx(5.0))
                     .border_1()
                     .border_color(t.edge)
                     .flex()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .child(
                         div()
                             .flex()
@@ -194,13 +197,13 @@ impl Navigation {
                             .flex_col()
                             .child(
                                 div()
-                                    .typed(Type::Ui)
+                                    .typed(Type::Body)
                                     .text_color(t.ink)
                                     .child(item.title.clone()),
                             )
                             .child(
                                 div()
-                                    .typed(Type::UiSm)
+                                    .typed(Type::Meta)
                                     .text_color(t.ink_dim)
                                     .line_clamp(2)
                                     .child(item.summary.clone()),
@@ -224,12 +227,12 @@ impl Navigation {
                 "lead-panel",
                 div()
                     .relative()
-                    .w(px(300.0))
+                    .w(zpx(300.0))
                     .flex_none()
-                    .p(px(12.0))
+                    .p(zpx(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .border_l_1()
                     .border_color(t.edge)
                     .bg(t.panel)
@@ -265,11 +268,11 @@ impl Navigation {
                 div()
                     .relative()
                     .flex_none()
-                    .px(px(16.0))
-                    .py(px(8.0))
+                    .px(zpx(16.0))
+                    .py(zpx(8.0))
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .border_t_1()
                     .border_color(t.edge)
                     .bg(t.panel)
@@ -277,15 +280,21 @@ impl Navigation {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(zpx(6.0))
                             .typed(Type::Ui)
                             .child(icon(Key::Lead, Size::Sm))
-                            .child(div().text_color(t.ink).child("Lead Engineer"))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.ink)
+                                    .child("Lead Engineer"),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .typed(Type::Meta)
                                     .text_color(t.ink_dim)
                                     .child(lead.summary.unwrap_or_else(|| "No replies yet".into())),
                             ),

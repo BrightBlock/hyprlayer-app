@@ -1,8 +1,9 @@
 import { Icon, stageIconName } from "@/components/Icon";
+import { basename } from "@/lib/path";
 import type { AttachedDoc } from "@/features/session/workstreamTabs";
 
 export function chipLabel(docPath: string): string {
-  const base = docPath.split("/").pop() ?? docPath;
+  const base = basename(docPath);
   const stem = base.replace(/\.md$/i, "");
   return stem.replace(/^\d{4}-\d{2}-\d{2}-?/, "") || stem;
 }

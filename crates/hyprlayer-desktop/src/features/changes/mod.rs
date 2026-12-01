@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Global,
+    div, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -26,6 +26,7 @@ use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -176,7 +177,7 @@ pub fn aside(
             "changes",
             div()
                 .relative()
-                .w(px(WIDTH))
+                .w(zpx(WIDTH))
                 .flex_none()
                 .h_full()
                 .border_l_1()
@@ -292,8 +293,8 @@ fn read<K: Clone + Send + 'static, T: Send + 'static>(
 }
 
 /// `treeIndent(depth, base)`.
-fn indent(depth: usize, base: f32) -> gpui::Pixels {
-    px(base + depth as f32 * 14.)
+fn indent(depth: usize, base: f32) -> gpui::Rems {
+    zpx(base + depth as f32 * 14.)
 }
 
 impl ChangesPanel {
@@ -558,7 +559,7 @@ impl ChangesPanel {
     fn confirm_discard(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.discard_error = None;
         let panel = cx.entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let (busy, error) = {
                 let p = panel.read(cx);
@@ -570,8 +571,8 @@ impl ChangesPanel {
                     panel.update(cx, |p, cx| p.discard(path.clone(), window, cx));
                 }
             };
-            sized(dialog, Size::Md)
-                .title("Discard changes?")
+            sized(dialog, Size::Md, window)
+                .title(hyprlayer_ui::dialog::title("Discard changes?"))
                 .child(
                     div()
                         .typed(Type::Body)
@@ -592,7 +593,7 @@ impl ChangesPanel {
                         .w_full()
                         .flex()
                         .justify_end()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(tracked(
                             "discard-cancel",
                             button("discard-cancel", "Cancel", Variant::Subtle, cx).on_click(
@@ -779,10 +780,10 @@ impl ChangesPanel {
         let branch_row = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
+            .gap(zpx(6.0))
+            .px(zpx(8.0))
+            .py(zpx(4.0))
+            .rounded(zpx(6.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
@@ -817,7 +818,7 @@ impl ChangesPanel {
                     cx,
                 )
                 .w_full()
-                .h(px(36.0))
+                .h(zpx(36.0))
                 .when(busy, |b| b.opacity(0.6))
                 .when(!busy, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| {
@@ -837,8 +838,8 @@ impl ChangesPanel {
                 .border_color(t.edge)
                 .child(
                     div()
-                        .h(px(36.0))
-                        .px(px(12.0))
+                        .h(zpx(36.0))
+                        .px(zpx(12.0))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -849,7 +850,7 @@ impl ChangesPanel {
                                 .relative()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(zpx(8.0))
                                 .typed(Type::Meta)
                                 .child(count(ahead, "↑", t.accent))
                                 .child(count(behind, "↓", t.warn_ink))
@@ -863,11 +864,11 @@ impl ChangesPanel {
                 )
                 .child(
                     div()
-                        .px(px(12.0))
-                        .pb(px(12.0))
+                        .px(zpx(12.0))
+                        .pb(zpx(12.0))
                         .flex()
                         .flex_col()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(branch_row)
                         .when(detached, |el| {
                             el.child(
@@ -903,9 +904,9 @@ impl ChangesPanel {
                 div()
                     .id(SharedString::from(id))
                     .relative()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
+                    .px(zpx(8.0))
+                    .py(zpx(4.0))
+                    .rounded(zpx(6.0))
                     .typed(Type::Ui)
                     .cursor_pointer()
                     .text_color(if on { t.ink } else { t.ink_dim })
@@ -916,20 +917,20 @@ impl ChangesPanel {
             )
         });
         div()
-            .h(px(36.0))
+            .h(zpx(36.0))
             .flex_none()
-            .px(px(12.0))
+            .px(zpx(12.0))
             .flex()
             .items_center()
             .justify_between()
             .border_b_1()
             .border_color(t.edge)
-            .child(div().flex().items_center().gap(px(4.0)).children(tabs))
+            .child(div().flex().items_center().gap(zpx(4.0)).children(tabs))
             .when(self.pane == Pane::Changes, |el| {
                 el.child(
                     div()
-                        .px(px(6.0))
-                        .rounded(px(3.0))
+                        .px(zpx(6.0))
+                        .rounded(zpx(3.0))
                         .bg(t.panel_2)
                         .typed(Type::UiSm)
                         .text_color(t.ink_dim)
@@ -940,15 +941,15 @@ impl ChangesPanel {
 
     fn card(title: &'static str, body: String, t: &Tokens) -> AnyElement {
         div()
-            .rounded(px(8.0))
+            .rounded(zpx(8.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2)
-            .p(px(12.0))
+            .p(zpx(12.0))
             .child(div().typed(Type::Body).text_color(t.ink).child(title))
             .child(
                 div()
-                    .mt(px(4.0))
+                    .mt(zpx(4.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child(body),
@@ -970,15 +971,11 @@ impl ChangesPanel {
         if !docs.is_empty() {
             let rows = docs.into_iter().map(|(path, kind)| {
                 let id = format!("changes-doc:{path}");
-                let spec = TabSpec {
-                    kind: DOC.into(),
-                    key: Some(path.clone()),
-                    title: doc_title(&path),
-                };
+                let spec = TabSpec::keyed(DOC, path.clone(), doc_title(&path));
                 tracked(
                     id.clone(),
                     row(SharedString::from(id), Tier::Compact, cx)
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(icon(Key::Doc, IconSize::Xs))
                         .child(
                             div()
@@ -991,8 +988,8 @@ impl ChangesPanel {
                         )
                         .child(
                             div()
-                                .px(px(6.0))
-                                .rounded(px(3.0))
+                                .px(zpx(6.0))
+                                .rounded(zpx(3.0))
                                 .bg(t.panel)
                                 .typed(Type::UiSm)
                                 .text_color(t.ink_dim)
@@ -1005,15 +1002,15 @@ impl ChangesPanel {
             });
             out.push(
                 div()
-                    .rounded(px(8.0))
+                    .rounded(zpx(8.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel_2)
-                    .p(px(8.0))
+                    .p(zpx(8.0))
                     .child(
                         div()
-                            .px(px(4.0))
-                            .pb(px(6.0))
+                            .px(zpx(4.0))
+                            .pb(zpx(6.0))
                             .typed(Type::Ui)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.ink_dim)
@@ -1069,8 +1066,8 @@ impl ChangesPanel {
         };
         let paths: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
         let head = div()
-            .mb(px(4.0))
-            .px(px(4.0))
+            .mb(zpx(4.0))
+            .px(zpx(4.0))
             .flex()
             .items_center()
             .justify_between()
@@ -1086,9 +1083,9 @@ impl ChangesPanel {
                     div()
                         .id(all_id)
                         .relative()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
+                        .px(zpx(6.0))
+                        .py(zpx(2.0))
+                        .rounded(zpx(4.0))
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .cursor_pointer()
@@ -1101,8 +1098,8 @@ impl ChangesPanel {
             });
         let rows: Vec<AnyElement> = if entries.is_empty() {
             vec![div()
-                .px(px(4.0))
-                .pb(px(4.0))
+                .px(zpx(4.0))
+                .pb(zpx(4.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim.opacity(0.7))
                 .child("Nothing here.")
@@ -1138,12 +1135,12 @@ impl ChangesPanel {
                 div()
                     .id(SharedString::from(toggle_id))
                     .relative()
-                    .size(px(20.0))
+                    .size(zpx(20.0))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(4.0))
+                    .rounded(zpx(4.0))
                     .text_color(t.ink_dim)
                     .opacity(0.)
                     .group_hover(group.clone(), |s| s.opacity(1.))
@@ -1161,12 +1158,12 @@ impl ChangesPanel {
         let menu_key = key.clone();
         let el = row(SharedString::from(id.clone()), Tier::Compact, cx)
             .group(group)
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .pl(indent(0, 6.))
-            .pr(px(4.0))
+            .pr(zpx(4.0))
             .child(
                 div()
-                    .w(px(12.0))
+                    .w(zpx(12.0))
                     .flex_none()
                     .flex()
                     .justify_center()
@@ -1251,8 +1248,8 @@ impl ChangesPanel {
         if commits.len() == LISTED_COMMITS && total.is_some_and(|n| n > LISTED_COMMITS) {
             out.push(
                 div()
-                    .px(px(6.0))
-                    .py(px(8.0))
+                    .px(zpx(6.0))
+                    .py(zpx(8.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child(format!(
@@ -1274,8 +1271,8 @@ impl ChangesPanel {
         let head = tracked(
             id.clone(),
             row(SharedString::from(id), Tier::Compact, cx)
-                .gap(px(8.0))
-                .pl(px(6.0))
+                .gap(zpx(8.0))
+                .pl(zpx(6.0))
                 .child(icon(
                     if open {
                         Key::ChevronDown
@@ -1303,10 +1300,10 @@ impl ChangesPanel {
                 .on_click(cx.listener(move |this, _, _, cx| this.expand(sha.clone(), cx))),
         );
         let meta = div()
-            .pl(px(26.0))
-            .pb(px(4.0))
+            .pl(zpx(26.0))
+            .pb(zpx(4.0))
             .flex()
-            .gap(px(4.0))
+            .gap(zpx(4.0))
             .typed(Type::UiSm)
             .text_color(t.ink_dim)
             .child(commit.author.clone())
@@ -1316,8 +1313,8 @@ impl ChangesPanel {
             let query = self.commit_files.get(&commit.sha).map(|q| q.read(cx));
             match query.and_then(|q| q.last().cloned()) {
                 Some(files) if files.is_empty() => vec![div()
-                    .pl(px(26.0))
-                    .pb(px(4.0))
+                    .pl(zpx(26.0))
+                    .pb(zpx(4.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim.opacity(0.7))
                     .child("No files changed.")
@@ -1327,7 +1324,7 @@ impl ChangesPanel {
                     .map(|f| self.commit_file(&commit.sha, f, cx))
                     .collect(),
                 None => vec![div()
-                    .pl(px(26.0))
+                    .pl(zpx(26.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_4)
                     .child("Loading…")
@@ -1354,11 +1351,11 @@ impl ChangesPanel {
         tracked(
             id.clone(),
             row(SharedString::from(id), Tier::Compact, cx)
-                .gap(px(8.0))
-                .pl(px(26.0))
+                .gap(zpx(8.0))
+                .pl(zpx(26.0))
                 .child(
                     div()
-                        .w(px(12.0))
+                        .w(zpx(12.0))
                         .flex_none()
                         .typed(Type::Meta)
                         .text_color(color)
@@ -1397,7 +1394,7 @@ impl ChangesPanel {
             out.push(
                 div()
                     .pl(indent(depth, 8.))
-                    .py(px(4.0))
+                    .py(zpx(4.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_4)
                     .child(note)
@@ -1414,7 +1411,7 @@ impl ChangesPanel {
                     tracked(
                         id.clone(),
                         row(SharedString::from(id), Tier::Compact, cx)
-                            .gap(px(6.0))
+                            .gap(zpx(6.0))
                             .pl(indent(depth, 8.))
                             .child(icon(
                                 if open {
@@ -1447,16 +1444,12 @@ impl ChangesPanel {
                 }
             } else {
                 let id = format!("files-file:{}", entry.path);
-                let spec = TabSpec {
-                    kind: FILE.into(),
-                    key: Some(entry.path.clone()),
-                    title: entry.name.clone(),
-                };
+                let spec = TabSpec::keyed(FILE, entry.path.clone(), entry.name.clone());
                 out.push(
                     tracked(
                         id.clone(),
                         row(SharedString::from(id), Tier::Compact, cx)
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .pl(indent(depth + 1, 8.))
                             .child(
                                 div()
@@ -1501,10 +1494,10 @@ impl Render for ChangesPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p(px(12.0))
+                    .p(zpx(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .children(body),
             )
     }

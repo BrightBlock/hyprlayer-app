@@ -2,15 +2,16 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_models::review::ReviewVerdict;
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -202,10 +203,10 @@ impl Submit {
                     .relative()
                     .flex()
                     .items_start()
-                    .gap(px(10.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(4.))
+                    .gap(zpx(10.))
+                    .px(zpx(10.))
+                    .py(zpx(8.))
+                    .rounded(zpx(4.))
                     .border_1()
                     .border_color(if on {
                         ink_dim.opacity(0.7)
@@ -221,9 +222,9 @@ impl Submit {
                     })
                     .child(
                         div()
-                            .mt(px(2.))
+                            .mt(zpx(2.))
                             .flex_none()
-                            .size(px(14.))
+                            .size(zpx(14.))
                             .rounded_full()
                             .border_color(if on { t.ink } else { t.ink_4 })
                             .map(|d| if on { d.border_4() } else { d.border_1() }),
@@ -252,18 +253,18 @@ impl Submit {
             div()
                 .id("review-submit-popover")
                 .absolute()
-                .top(px(48.))
-                .right(px(16.))
-                .w(px(380.))
-                .p(px(12.))
-                .rounded(px(6.))
+                .top(zpx(48.))
+                .right(zpx(16.))
+                .w(zpx(380.))
+                .p(zpx(12.))
+                .rounded(zpx(6.))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
                 .shadow_md()
                 .flex()
                 .flex_col()
-                .gap(px(12.))
+                .gap(zpx(12.))
                 .on_action(move |_: &Escape, _, cx| {
                     let _ = close.update(cx, |tab, cx| tab.close_submit(cx));
                 })
@@ -278,12 +279,12 @@ impl Submit {
                     "review-summary",
                     div()
                         .relative()
-                        .rounded(px(4.))
+                        .rounded(zpx(4.))
                         .border_1()
                         .border_color(t.edge)
                         .bg(t.surface)
-                        .px(px(10.))
-                        .py(px(6.))
+                        .px(zpx(10.))
+                        .py(zpx(6.))
                         .typed(Type::Body)
                         .child(
                             Textarea::new(&self.summary)
@@ -291,7 +292,7 @@ impl Submit {
                                 .bordered(false),
                         ),
                 ))
-                .child(div().flex().flex_col().gap(px(4.)).children(radios))
+                .child(div().flex().flex_col().gap(zpx(4.)).children(radios))
                 .children(self.error.as_ref().map(|e| {
                     div()
                         .typed(Type::UiSm)
@@ -302,7 +303,7 @@ impl Submit {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(zpx(8.))
                         .child(
                             div()
                                 .flex_1()

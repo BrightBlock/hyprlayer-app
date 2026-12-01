@@ -3,7 +3,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, relative, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -12,6 +12,7 @@ use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::markdown;
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -57,6 +58,7 @@ impl SessionView {
         connection: Entity<Connection>,
         io: Io,
         drafts: Entity<Drafts>,
+        composer: Option<Entity<Composer>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -71,17 +73,28 @@ impl SessionView {
             )
         });
         let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, cwd, cx));
-        let composer = cx.new(|cx| {
-            Composer::new(
-                model.clone(),
-                row.workstream.clone(),
-                connection.clone(),
-                io.clone(),
-                drafts,
-                window,
-                cx,
-            )
-        });
+        let (stage, id) = (row.session.stage, row.session.id.clone());
+        let composer = match composer {
+            Some(composer) => {
+                composer.update(cx, |c, cx| c.attach(model.clone(), stage, window, cx));
+                composer
+            }
+            None => cx.new(|cx| {
+                let ws = row.workstream.clone();
+                let (c, io) = (connection.clone(), io.clone());
+                Composer::new(
+                    Some(model.clone()),
+                    stage,
+                    &id,
+                    ws,
+                    c,
+                    io,
+                    drafts,
+                    window,
+                    cx,
+                )
+            }),
+        };
         let subscriptions = vec![
             cx.subscribe(
                 &transcript,
@@ -95,6 +108,7 @@ impl SessionView {
                     ComposerEvent::Sent => {
                         this.transcript.update(cx, |t, cx| t.scroll_to_bottom(cx))
                     }
+                    ComposerEvent::Started(_) | ComposerEvent::Goal(_) | ComposerEvent::Clear => {}
                 },
             ),
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -190,11 +204,11 @@ impl Render for SessionView {
             .entry()
             .map(|e| e.view.state.as_str().replace('_', " "));
         let header = div()
-            .h(px(28.))
-            .px(px(20.))
+            .h(zpx(28.))
+            .px(zpx(20.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .border_b_1()
             .border_color(t.edge)
             .typed(Type::Ui)
@@ -240,15 +254,15 @@ impl Render for SessionView {
                     .border_color(t.edge)
                     .child(
                         div()
-                            .h(px(28.))
-                            .px(px(12.))
+                            .h(zpx(28.))
+                            .px(zpx(12.))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .border_b_1()
                             .border_color(t.edge)
                             .typed(Type::Ui)
-                            .child(icon(Key::DocText, Size::Xs).text_color(t.ink_dim))
+                            .child(icon(Key::Doc, Size::Xs).text_color(t.ink_dim))
                             .child(
                                 div()
                                     .flex_1()
@@ -275,7 +289,7 @@ impl Render for SessionView {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .p(px(16.))
+                            .p(zpx(16.))
                             .child(body),
                     ),
             )

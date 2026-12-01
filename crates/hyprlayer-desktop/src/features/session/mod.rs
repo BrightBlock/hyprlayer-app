@@ -10,6 +10,7 @@ pub mod ready;
 pub mod rows;
 pub mod store;
 pub mod sync;
+pub mod tab;
 pub mod tools;
 pub mod transcript;
 pub mod view;

@@ -4160,12 +4160,14 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-desktop"
-version = "0.1.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "chrono",
+ "core-foundation 0.9.4",
  "dirs 5.0.1",
+ "ghostty-vt",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
@@ -4200,6 +4202,8 @@ dependencies = [
  "ghostty-vt",
  "gpui-component",
  "gpui-pre",
+ "gpui-pre-apple",
+ "gpui-pre-platform",
  "hyprlayer-client",
  "hyprlayer-core",
  "hyprlayer-desktop",
@@ -4257,6 +4261,7 @@ dependencies = [
 name = "hyprlayer-ui"
 version = "0.1.0"
 dependencies = [
+ "ghostty-vt",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

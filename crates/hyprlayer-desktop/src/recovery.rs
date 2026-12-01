@@ -1,10 +1,11 @@
 //! The screen shown while there is no server: what is wrong, what to do, and a retry.
 
 use gpui::{
-    div, px, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    div, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -51,7 +52,7 @@ impl Recovery {
         let text = |id: &'static str, token: Type, body: SharedString| {
             tracked(
                 id,
-                div().relative().typed(token).max_w(px(520.0)).child(body),
+                div().relative().typed(token).max_w(zpx(520.0)).child(body),
             )
         };
         let mut body = div()
@@ -61,14 +62,14 @@ impl Recovery {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .bg(t.surface)
             .text_color(t.ink)
             .child(icon(Key::Warning, Size::Lg).text_color(t.warn))
             .child(text("recovery-title", Type::H3, self.title))
             .child(text("recovery-message", Type::Body, self.message).text_color(t.ink_dim));
         if let Some(remedy) = self.remedy {
-            body = body.child(text("recovery-remedy", Type::Ui, remedy));
+            body = body.child(text("recovery-remedy", Type::Body, remedy));
         }
         let label = if attempting {
             "Reconnecting…"
@@ -78,13 +79,14 @@ impl Recovery {
         let button = div()
             .id("recovery-retry")
             .relative()
-            .typed(Type::Ui)
-            .px(px(12.0))
-            .h(px(28.0))
+            .typed(Type::Body)
+            .font_weight(FontWeight::MEDIUM)
+            .px(zpx(12.0))
+            .h(zpx(28.0))
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .rounded(px(3.0))
+            .gap(zpx(6.0))
+            .rounded(zpx(3.0))
             .bg(t.accent)
             .text_color(t.accent_ink)
             .cursor_pointer()

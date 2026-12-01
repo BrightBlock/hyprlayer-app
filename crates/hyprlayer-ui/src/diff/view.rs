@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::scale::zpx;
 use gpui::{
-    canvas, combine_highlights, div, list, prelude::FluentBuilder as _, px, transparent_black,
+    canvas, combine_highlights, div, list, prelude::FluentBuilder as _, transparent_black,
     AnyElement, AnyView, App, Context, Div, ElementId, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
 };
 use gpui_component::highlighter::SyntaxHighlighter;
 use gpui_component::{ActiveTheme as _, Rope};
@@ -111,7 +112,7 @@ impl DiffView {
             mode,
             expanded: BTreeSet::new(),
             rows: Rows::Unified(Vec::new()),
-            list: ListState::new(0, ListAlignment::Top, px(200.)),
+            list: ListState::new(0, ListAlignment::Top, gpui::px(200.)),
             on_add: None,
             commentable: commentable(original, modified),
             blocks: Vec::new(),
@@ -180,7 +181,7 @@ impl DiffView {
         if let Some(ix) = self.row_of(side, line) {
             self.list.scroll_to(ListOffset {
                 item_ix: ix,
-                offset_in_item: px(0.),
+                offset_in_item: gpui::px(0.),
             });
         }
         cx.notify();
@@ -331,8 +332,8 @@ impl DiffView {
     fn row(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let blocks = self.placed.get(&ix);
-        let under = |side: Option<Side>, indent: Pixels| {
-            div().pl(indent).typed(Type::Body).children(
+        let under = |side: Option<Side>, indent: f32| {
+            div().pl(zpx(indent)).typed(Type::Body).children(
                 blocks
                     .into_iter()
                     .flatten()
@@ -351,7 +352,7 @@ impl DiffView {
                         (line.old, self.number_width(Side::Original)),
                         (line.new, self.number_width(Side::Modified)),
                     ];
-                    let indent = numbers.iter().map(|(_, w)| *w).sum::<Pixels>() + self.gutter();
+                    let indent = numbers.iter().map(|(_, w)| *w).sum::<f32>() + self.gutter();
                     div()
                         .flex()
                         .flex_col()
@@ -396,7 +397,7 @@ impl DiffView {
                         .flex_row()
                         .w_full()
                         .child(half(&pair.left, Side::Original))
-                        .child(div().flex_none().w(px(1.)).bg(t.edge))
+                        .child(div().flex_none().w(zpx(1.)).bg(t.edge))
                         .child(half(&pair.right, Side::Modified))
                 }
                 Some(SplitRow::Collapsed { id, count }) => self.collapsed(*id, *count, &t, cx),
@@ -426,7 +427,7 @@ impl DiffView {
         line: &Line,
         side: Side,
         n: u32,
-        numbers: &[(Option<u32>, Pixels)],
+        numbers: &[(Option<u32>, f32)],
         t: &Tokens,
         cx: &App,
     ) -> Div {
@@ -440,8 +441,8 @@ impl DiffView {
         let numbers = numbers.iter().map(|(number, width)| {
             div()
                 .flex_none()
-                .w(*width)
-                .pr(px(6.))
+                .w(zpx(*width))
+                .pr(zpx(6.))
                 .flex()
                 .justify_end()
                 .text_color(number_color)
@@ -451,7 +452,7 @@ impl DiffView {
         let offered = n <= self.commentable[side_ix(side)];
         let add = self.on_add.clone().map(|on_add| {
             if !offered {
-                return div().flex_none().w(px(GUTTER)).into_any_element();
+                return div().flex_none().w(zpx(GUTTER)).into_any_element();
             }
             tracked(
                 format!("diff-add:{tag}:{n}"),
@@ -462,14 +463,14 @@ impl DiffView {
                     ))
                     .relative()
                     .flex_none()
-                    .w(px(GUTTER))
+                    .w(zpx(GUTTER))
                     .flex()
                     .justify_center()
                     .cursor_pointer()
                     .child(
                         div()
-                            .size(px(14.))
-                            .rounded(px(4.))
+                            .size(zpx(14.))
+                            .rounded(zpx(4.))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -497,7 +498,7 @@ impl DiffView {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(SIGN))
+                        .w(zpx(SIGN))
                         .text_color(sign_color)
                         .child(sign),
                 )
@@ -516,8 +517,8 @@ impl DiffView {
             .id(("diff-expand", id as usize))
             .relative()
             .w_full()
-            .py(px(4.))
-            .pl(px(12.))
+            .py(zpx(4.))
+            .pl(zpx(12.))
             .bg(t.panel_2)
             .border_t_1()
             .border_b_1()
@@ -564,13 +565,14 @@ impl DiffView {
         expand_tabs(&line.text, highlights)
     }
 
-    fn number_width(&self, side: Side) -> Pixels {
+    /// CSS px, as `gutter`.
+    fn number_width(&self, side: Side) -> f32 {
         let digits = self.diff.line_count(side).max(1).ilog10() + 1;
-        px(14. + 7. * digits as f32)
+        14. + 7. * digits as f32
     }
 
-    fn gutter(&self) -> Pixels {
-        px(SIGN + if self.on_add.is_some() { GUTTER } else { 0. })
+    fn gutter(&self) -> f32 {
+        SIGN + if self.on_add.is_some() { GUTTER } else { 0. }
     }
 }
 
@@ -662,9 +664,9 @@ fn expand_tabs(
     (out.into(), highlights)
 }
 
-fn line_height() -> Pixels {
+fn line_height() -> Rems {
     let spec = Type::Meta.spec();
-    px(spec.size * spec.line_height)
+    zpx(spec.size * spec.line_height)
 }
 
 fn side_ix(side: Side) -> usize {

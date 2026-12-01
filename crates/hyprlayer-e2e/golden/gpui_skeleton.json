@@ -159,7 +159,12 @@
           "evidence": {}
         },
         {
-          "guard": "the click reconnects, before the next paced retry was due",
+          "guard": "the click starts an attempt itself, in the same turn",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "and reconnects",
           "ok": true,
           "evidence": {
             "connection": {

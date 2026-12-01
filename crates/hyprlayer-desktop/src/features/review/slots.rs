@@ -3,7 +3,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window,
 };
@@ -15,6 +15,7 @@ use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -48,12 +49,12 @@ impl Render for Slot {
             .cloned()
             .unwrap_or_default();
         div()
-            .py(px(6.))
-            .pr(px(16.))
-            .max_w(px(680.))
+            .py(zpx(6.))
+            .pr(zpx(16.))
+            .max_w(zpx(680.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .children(items.iter().map(|i| item(this, &self.tab, i, cx)))
     }
 }
@@ -99,7 +100,7 @@ pub fn item(tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, item: &Item, cx: &App
 
 fn card(t: &Tokens) -> Div {
     div()
-        .rounded(px(6.))
+        .rounded(zpx(6.))
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
@@ -124,9 +125,9 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
     };
     div()
         .flex_none()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(3.))
+        .px(zpx(6.))
+        .py(zpx(1.))
+        .rounded(zpx(3.))
         .bg(bg)
         .text_color(ink)
         .typed(Type::Tag)
@@ -202,11 +203,11 @@ fn folded_bar(
         card(&t)
             .id(SharedString::from(format!("review-show:{id}")))
             .relative()
-            .px(px(12.))
-            .py(px(6.))
+            .px(zpx(12.))
+            .py(zpx(6.))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .typed(Type::Ui)
             .text_color(t.ink_dim)
             .cursor_pointer()
@@ -231,8 +232,8 @@ fn collapse(id: &str, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
         div()
             .id(SharedString::from(format!("review-hide:{id}")))
             .relative()
-            .size(px(24.))
-            .rounded(px(4.))
+            .size(zpx(24.))
+            .rounded(zpx(4.))
             .flex()
             .items_center()
             .justify_center()
@@ -253,7 +254,7 @@ fn line_context(side: ReviewSide, line: u32, text: &str, t: &Tokens) -> Div {
         .child(
             div()
                 .flex()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .child(
                     div()
                         .flex_none()
@@ -266,8 +267,8 @@ fn line_context(side: ReviewSide, line: u32, text: &str, t: &Tokens) -> Div {
 
 fn small(id: String, label: &'static str, cx: &App) -> gpui::Stateful<Div> {
     button(SharedString::from(id), label, Variant::Subtle, cx)
-        .h(px(24.))
-        .px(px(10.))
+        .h(zpx(24.))
+        .px(zpx(10.))
 }
 
 /// `CommentThread`; `embedded` drops the card, for a thread answering a note inside its box.
@@ -292,7 +293,7 @@ fn thread_card(
         div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(zpx(6.))
             .typed(Type::Ui)
             .text_color(t.ink_dim)
             .child(icon(
@@ -323,7 +324,7 @@ fn thread_card(
         div()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .child(tracked(
                 format!("review-reply:{}", root.id),
                 small(format!("review-reply:{}", root.id), "Reply", cx)
@@ -347,9 +348,9 @@ fn thread_card(
     let body = div()
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .when(!embedded, |d| d.px(px(12.)).py(px(10.)))
-        .when(embedded, |d| d.px(px(12.)).pb(px(10.)))
+        .gap(zpx(8.))
+        .when(!embedded, |d| d.px(zpx(12.)).py(zpx(10.)))
+        .when(embedded, |d| d.px(zpx(12.)).pb(zpx(10.)))
         .children(header)
         .when(context, |d| {
             d.child(line_context(
@@ -359,7 +360,7 @@ fn thread_card(
                 &t,
             ))
         })
-        .child(div().flex().flex_col().gap(px(10.)).children(bodies))
+        .child(div().flex().flex_col().gap(zpx(10.)).children(bodies))
         .child(footer);
     let el = if embedded { body } else { card(&t).child(body) };
     tracked(format!("review-thread:{}", root.id), el.relative()).into_any_element()
@@ -385,7 +386,7 @@ fn comment_body(
         let deleting = tab.busy.contains(&c.id);
         div()
             .flex()
-            .gap(px(4.))
+            .gap(zpx(4.))
             .child(tracked(
                 format!("review-edit:{}", c.id),
                 small(format!("review-edit:{}", c.id), "Edit", cx)
@@ -406,12 +407,12 @@ fn comment_body(
     div()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(zpx(6.))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .child(badge(label, tone, &t))
                 .child(
                     div()
@@ -437,7 +438,7 @@ fn comment_body(
 /// Delete asks first; only a pending or saved comment offers it.
 fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx: &mut App) {
     let (tab, id) = (tab.clone(), id.to_string());
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let confirm = {
             let (tab, id) = (tab.clone(), id.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -445,8 +446,8 @@ fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx
                 let _ = tab.update(cx, |t, cx| t.delete(&id, cx));
             }
         };
-        sized(dialog, Size::Sm)
-            .title("Delete this comment?")
+        sized(dialog, Size::Sm, window)
+            .title(hyprlayer_ui::dialog::title("Delete this comment?"))
             .child(
                 div()
                     .typed(Type::Body)
@@ -458,7 +459,7 @@ fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx
                     .w_full()
                     .flex()
                     .justify_end()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         button("review-delete-cancel", "Cancel", Variant::Subtle, cx)
                             .on_click(|_, window, cx| window.close_dialog(cx)),
@@ -519,7 +520,7 @@ fn note_conversation(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(8.))
+        .gap(zpx(8.))
         .child(
             div()
                 .text_color(t.ink_dim)
@@ -561,11 +562,11 @@ fn note_conversation(
         ))
         .when(folds, |d| d.child(collapse(&note.id, weak, cx)));
     let card_body = div()
-        .px(px(12.))
-        .py(px(10.))
+        .px(zpx(12.))
+        .py(zpx(10.))
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(zpx(6.))
         .when(note.resolved, |d| d.opacity(0.6))
         .child(header)
         .child(
@@ -603,8 +604,8 @@ fn note_conversation(
             .when(composing, |d| {
                 d.child(
                     div()
-                        .px(px(12.))
-                        .pb(px(10.))
+                        .px(zpx(12.))
+                        .pb(zpx(10.))
                         .child(composer(tab, weak, &compose, cx)),
                 )
             }),
@@ -638,10 +639,10 @@ fn composer(
             .relative()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .when(!editing, |d| {
-                d.p(px(10.))
-                    .rounded(px(6.))
+                d.p(zpx(10.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel)
@@ -652,12 +653,12 @@ fn composer(
             })
             .child(
                 div()
-                    .rounded(px(4.))
+                    .rounded(zpx(4.))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.surface)
-                    .px(px(10.))
-                    .py(px(6.))
+                    .px(zpx(10.))
+                    .py(zpx(6.))
                     .typed(Type::Body)
                     .child(Textarea::new(&c.input).appearance(false).bordered(false)),
             )
@@ -671,7 +672,7 @@ fn composer(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(zpx(8.))
                     .child(
                         div()
                             .flex_1()

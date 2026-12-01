@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use hyprlayer_core::gitops::FileSides;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_ui::diff::{diff, DiffView, Mode};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -68,11 +69,7 @@ impl DiffKey {
             At::Commit(sha) => format!("{name} @ {}", short_sha(sha)),
             _ => name.to_string(),
         };
-        TabSpec {
-            kind: super::DIFF.into(),
-            key: Some(self.key()),
-            title,
-        }
+        TabSpec::keyed(super::DIFF, self.key(), title)
     }
 
     fn badge(&self) -> &str {
@@ -342,8 +339,8 @@ impl Render for DiffTab {
                 div()
                     .id(id)
                     .relative()
-                    .px(px(8.0))
-                    .py(px(2.0))
+                    .px(zpx(8.0))
+                    .py(zpx(2.0))
                     .typed(Type::Ui)
                     .text_color(if on { t.ink } else { t.ink_dim })
                     .when(on, |el| el.bg(t.panel_2))
@@ -357,12 +354,12 @@ impl Render for DiffTab {
             )
         });
         let header = div()
-            .h(px(36.0))
+            .h(zpx(36.0))
             .flex_none()
-            .px(px(16.0))
+            .px(zpx(16.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .border_b_1()
             .border_color(t.edge)
             .child(
@@ -376,9 +373,9 @@ impl Render for DiffTab {
             )
             .children(self.key.as_ref().map(|k| {
                 div()
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(3.0))
+                    .px(zpx(6.0))
+                    .py(zpx(2.0))
+                    .rounded(zpx(3.0))
                     .bg(t.edge.opacity(0.6))
                     .typed(if matches!(k.at, At::Commit(_)) {
                         Type::Meta
@@ -392,7 +389,7 @@ impl Render for DiffTab {
                 div()
                     .flex()
                     .flex_none()
-                    .rounded(px(6.0))
+                    .rounded(zpx(6.0))
                     .border_1()
                     .border_color(t.edge)
                     .overflow_hidden()
@@ -411,7 +408,7 @@ impl Render for DiffTab {
         };
         let body = match (&self.view, &self.error, self.sides.as_deref().map(shown)) {
             (_, Some(e), _) => div()
-                .p(px(16.0))
+                .p(zpx(16.0))
                 .typed(Type::Body)
                 .text_color(t.bad_ink)
                 .child(e.message.clone())
