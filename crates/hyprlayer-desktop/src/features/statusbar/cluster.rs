@@ -322,7 +322,9 @@ impl Navigation {
             "status:ctx",
             bar_button("status:ctx", true, t.panel_2)
                 .px(zpx(4.))
-                .tooltip(tip(format!("Context {tokens_label}")))
+                .when(self.controls.open != Some(Menu::Context), |el| {
+                    el.tooltip(tip(format!("Context {tokens_label}")))
+                })
                 .child(
                     div()
                         .flex()
@@ -443,7 +445,9 @@ impl Navigation {
                 .bg(t.accent_soft)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.ink)
-                .tooltip(tip(title))
+                .when(self.controls.open != Some(Menu::Permission), |el| {
+                    el.tooltip(tip(title))
+                })
                 .child(dot(if danger { t.bad } else { t.ink }))
                 .child(permission_short(mode)),
         );
@@ -489,7 +493,9 @@ impl Navigation {
                 .flex_shrink_1()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink)
-                .tooltip(tip(format!("Model: {}", model.label)))
+                .when(self.controls.open != Some(Menu::Model), |el| {
+                    el.tooltip(tip(format!("Model: {}", model.label)))
+                })
                 .child(div().min_w_0().truncate().child(model.label.clone()))
                 .child(
                     div()
@@ -635,7 +641,9 @@ impl Navigation {
                 .pl(zpx(4.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink)
-                .tooltip(tip(format!("Reasoning effort: {}", effort.label)))
+                .when(self.controls.open != Some(Menu::Effort), |el| {
+                    el.tooltip(tip(format!("Reasoning effort: {}", effort.label)))
+                })
                 .child(
                     div()
                         .flex_none()

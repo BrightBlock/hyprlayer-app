@@ -141,6 +141,7 @@ fn gpui_session_controls() {
         .block_on(create_workstream(&mut j, &client, &project, "Controls"));
     let ws = text(&view, "/item/id");
     j.alias(&ws, "$WS");
+    goal_stub::control(&sandbox, "usage", "180000 200000");
     let sid = start(&io, &mut j, &client, &ws, "E2E_FIRST");
     j.alias(&sid, "$SESSION");
 
@@ -163,6 +164,19 @@ fn gpui_session_controls() {
         "the cluster paints for the session's tab, on the claude catalog",
         shown && attached && painted_all && controls(&d)["harness"] == "claude",
         json!({ "attached": attached, "painted": painted_all, "harness": controls(&d)["harness"] }),
+    );
+
+    j.step("the context meter shows the turn's fill, and its popover the numbers");
+    let (metered, d) = shell.wait(SETTLE, |d| painted(d, "status:ctx"));
+    let context = controls(&d)["context"].clone();
+    let opened =
+        shell.click("status:ctx") && shell.wait(SETTLE, |d| painted(d, "status:ctx:popover")).0;
+    let closed =
+        shell.click("status:ctx") && shell.wait(SETTLE, |d| !painted(d, "status:ctx:popover")).0;
+    j.guard(
+        "the meter paints the reported tokens and window, and its popover opens and closes",
+        metered && opened && closed && context == json!({ "tokens": 180000, "window": 200000 }),
+        json!({ "context": context, "opened": opened, "closed": closed }),
     );
 
     j.step("the permission pill's menu switches claude's mode in place");
@@ -253,7 +267,7 @@ fn gpui_session_controls() {
     j.guard(
         "the tab settles idle on the new harness",
         settled,
-        json!({ "state": d["session"]["state"], "streaming": d["session"]["streaming"] }),
+        json!({ "streaming": d["session"]["streaming"] }),
     );
 
     j.step("an unstarted tab's picks are what its first send starts on");

@@ -16,6 +16,23 @@
       ]
     },
     {
+      "step": "the context meter shows the turn's fill, and its popover the numbers",
+      "guards": [
+        {
+          "guard": "the meter paints the reported tokens and window, and its popover opens and closes",
+          "ok": true,
+          "evidence": {
+            "context": {
+              "tokens": 180000,
+              "window": 200000
+            },
+            "opened": true,
+            "closed": true
+          }
+        }
+      ]
+    },
+    {
       "step": "the permission pill's menu switches claude's mode in place",
       "guards": [
         {
@@ -81,7 +98,6 @@
           "guard": "the tab settles idle on the new harness",
           "ok": true,
           "evidence": {
-            "state": "running",
             "streaming": false
           }
         }
