@@ -80,6 +80,8 @@ pub enum Change {
     Open(TabSpec),
     /// The view's own tab.
     Close,
+    /// `detachDoc`: drop this path from the view's own tab's docs.
+    DetachDoc(String),
     /// The view's own tab holds no session any more (`resetSession`).
     Unbind,
 }

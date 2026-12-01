@@ -477,7 +477,7 @@ impl GoalView {
                                     kind: SESSION.into(),
                                     key: Some(goal.session_id),
                                     title: title.into(),
-                                    adopted: false,
+                                    ..Default::default()
                                 };
                                 kinds::request(&this.place, Change::Open(tab), cx);
                                 this.close(cx);

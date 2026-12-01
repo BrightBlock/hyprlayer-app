@@ -109,7 +109,7 @@ pub fn agent_tab(engine: &str, title: String) -> TabSpec {
         kind: TERMINAL.into(),
         key: Some(key(&kind, None)),
         title,
-        adopted: false,
+        ..Default::default()
     }
 }
 
@@ -123,6 +123,7 @@ pub fn attached_tab(terminal: &str, title: String) -> TabSpec {
         key: Some(key(&kind, None)),
         title,
         adopted: true,
+        ..Default::default()
     }
 }
 
@@ -185,7 +186,7 @@ impl Navigation {
             kind: TERMINAL.into(),
             key: Some(key(&kind, None)),
             title: kind.label(),
-            adopted: false,
+            ..Default::default()
         };
         self.open_tab(workstream, spec, cx).is_some()
     }

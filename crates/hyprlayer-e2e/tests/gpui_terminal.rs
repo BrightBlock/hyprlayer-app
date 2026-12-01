@@ -1041,7 +1041,7 @@ printf '\033[?2004l'; stty sane
         kind: terminal::TERMINAL.into(),
         key: Some(format!("shell@{agent_terminal}")),
         title: "Shell".into(),
-        adopted: false,
+        ..Default::default()
     };
     cx.update(|cx| nav.update(cx, |nav, cx| nav.open_tab(&workstream, spec, cx)))
         .expect("the workstream is listed");

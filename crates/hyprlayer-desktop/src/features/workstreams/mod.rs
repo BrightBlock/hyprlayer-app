@@ -21,6 +21,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::plan;
+use crate::features::session::composer::DocChip;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::WsTabs;
 
@@ -421,29 +422,34 @@ impl Navigation {
         }
     }
 
-    /// The shown workstream's plans as (path, title): an open tab's title once read, else the file
-    /// name. The unstarted composer shows them as chips.
-    pub fn plan_chips(&self, id: &str, cx: &gpui::App) -> Vec<(String, String)> {
-        let tabs = self.state.tabs.get(id);
+    /// A tab's doc chips: the workstream's plans, less the ones detached from this tab. A chip's
+    /// title is its open tab's once read, else the file name.
+    pub fn tab_doc_chips(&self, id: &str, tab: u32, cx: &gpui::App) -> Vec<DocChip> {
+        let Some(tabs) = self.state.tabs.get(id) else {
+            return Vec::new();
+        };
+        let Some(spec) = tabs.tabs.iter().find(|t| t.id == tab).map(|t| &t.spec) else {
+            return Vec::new();
+        };
+        let title = |path: &str| {
+            (tabs.tabs.iter())
+                .find(|t| t.spec.kind == plan::KIND && t.spec.key.as_deref() == Some(path))
+                .map_or_else(
+                    || plan::chip_label(path).to_string(),
+                    |t| t.spec.title.clone(),
+                )
+        };
         (self.docs.as_ref())
             .filter(|(ws, _, _)| ws == id)
             .and_then(|(_, docs, _)| docs.read(cx).last().cloned())
             .unwrap_or_default()
-            .iter()
-            .filter(|d| plan::is_plan(d))
-            .map(|d| {
-                let path = d.doc_path.clone();
-                let title = tabs
-                    .and_then(|t| {
-                        t.tabs.iter().find(|tab| {
-                            tab.spec.kind == plan::KIND && tab.spec.key.as_deref() == Some(&path)
-                        })
-                    })
-                    .map_or_else(
-                        || plan::chip_label(&path).to_string(),
-                        |tab| tab.spec.title.clone(),
-                    );
-                (path, title)
+            .into_iter()
+            .filter(plan::is_plan)
+            .filter(|d| !spec.dismissed_docs.contains(&d.doc_path))
+            .map(|d| DocChip {
+                title: title(&d.doc_path),
+                path: d.doc_path,
+                role: d.role,
             })
             .collect()
     }

@@ -640,7 +640,7 @@ impl Navigation {
             kind: crate::tabs::tree::SESSION.into(),
             key: Some(session.to_string()),
             title: title.to_string(),
-            adopted: false,
+            ..Default::default()
         });
         self.save();
         cx.notify();
@@ -759,6 +759,12 @@ impl Navigation {
                     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
                         tab.spec.key = None;
                         tab.spec.adopted = false;
+                    }
+                    None
+                }
+                Change::DetachDoc(path) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.detach_doc(&path);
                     }
                     None
                 }

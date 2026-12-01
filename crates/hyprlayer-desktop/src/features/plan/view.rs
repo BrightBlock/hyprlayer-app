@@ -475,7 +475,7 @@ impl PlanView {
             kind: SESSION.into(),
             key: Some(session),
             title: "Implement".into(),
-            adopted: false,
+            ..Default::default()
         };
         self.open_tab(spec, cx);
     }

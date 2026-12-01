@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// What a tab holds; a registered `TabKind` turns it into a view (`tabs::kinds`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSpec {
     pub kind: String,
     /// The session, terminal or path the tab shows; `None` for an agent tab not started yet.
@@ -14,15 +14,17 @@ pub struct TabSpec {
     /// Running before this client opened it, so closing it detaches, as `endOrDetach` does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adopted: bool,
+    /// `dismissedSuggestions`: docs detached from this tab, which stay detached from it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed_docs: Vec<String>,
 }
 
 impl TabSpec {
     pub fn agent(title: impl Into<String>) -> Self {
         Self {
             kind: SESSION.into(),
-            key: None,
             title: title.into(),
-            adopted: false,
+            ..Default::default()
         }
     }
 
@@ -31,7 +33,15 @@ impl TabSpec {
             kind: kind.into(),
             key: Some(key.into()),
             title: title.into(),
-            adopted: false,
+            ..Default::default()
+        }
+    }
+
+    /// `detachDoc`: the chip goes from this tab and stays gone, leaving the workstream's own
+    /// attachment alone.
+    pub fn detach_doc(&mut self, path: &str) {
+        if !self.dismissed_docs.iter().any(|p| p == path) {
+            self.dismissed_docs.push(path.to_string());
         }
     }
 }

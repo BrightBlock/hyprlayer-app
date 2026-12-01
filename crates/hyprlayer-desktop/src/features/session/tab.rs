@@ -280,10 +280,11 @@ impl SessionTab {
             self.shared.navigation.clone(),
             self.place.workstream.clone(),
         );
+        let tab = self.place.tab;
         composer.update(cx, |c, _| {
             c.set_docs(Rc::new(move |cx: &App| {
                 (nav.upgrade())
-                    .map(|n| n.read(cx).plan_chips(&ws, cx))
+                    .map(|n| n.read(cx).tab_doc_chips(&ws, tab, cx))
                     .unwrap_or_default()
             }))
         });
@@ -297,6 +298,9 @@ impl SessionTab {
                 ComposerEvent::Clear => this.clear(window, cx),
                 ComposerEvent::OpenDoc(path) => {
                     kinds::request(&this.place, Change::Open(plan::tab(path)), cx)
+                }
+                ComposerEvent::DetachDoc(path) => {
+                    kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
                 }
                 ComposerEvent::Sent => {}
             }),
