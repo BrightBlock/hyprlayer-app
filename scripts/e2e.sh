@@ -43,7 +43,7 @@ load_map() {
     tests+=("$(tr -d '",' <<<"${BASH_REMATCH[2]}")")
   done <"$map"
   # Expand `@group` references; a group line itself is no glob.
-  local -a g=() t=()
+  local -a kept_globs=() kept_tests=()
   for i in "${!globs[@]}"; do
     [[ ${globs[i]} == @* ]] && continue
     names=
@@ -51,9 +51,9 @@ load_map() {
       if [[ $n == @* ]]; then n=$(group "$n") || exit 1; fi
       names+=" $n"
     done
-    g+=("${globs[i]}") t+=("$names")
+    kept_globs+=("${globs[i]}") kept_tests+=("$names")
   done
-  globs=("${g[@]}") tests=("${t[@]}")
+  globs=("${kept_globs[@]}") tests=("${kept_tests[@]}")
   local t
   for i in "${!globs[@]}"; do
     [[ -n $(git ls-files -- "${globs[i]}" | head -1) ]] || die "$map: \"${globs[i]}\" matches no tracked file"
