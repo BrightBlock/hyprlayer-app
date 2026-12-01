@@ -2,6 +2,7 @@
 //! and the font zoom.
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity, Focusable as _, Global, Window};
+use hyprlayer_core::settings::Engine;
 use hyprlayer_models::ScriptKind;
 use serde_json::Value;
 
@@ -71,6 +72,31 @@ fn parse(workstream: &str, key: &str) -> Option<(Kind, Option<String>)> {
         _ => return None,
     };
     Some((kind, terminal))
+}
+
+/// The engine an agent tab runs, from its key; a shell, script or attached tab names none.
+pub fn tab_engine(spec: &TabSpec) -> Option<&str> {
+    let key = spec.key.as_deref()?;
+    let what = key.split_once('@').map_or(key, |(what, _)| what);
+    what.strip_prefix("agent:")
+}
+
+/// `engineOrFallback`: the engine as configured, else its builtin, else the generic glyph.
+pub fn engine(id: &str, settings: Option<&hyprlayer_core::settings::AppSettings>) -> Engine {
+    let configured = (settings
+        .map(|s| &s.multiplexer.engines)
+        .into_iter()
+        .flatten())
+    .find(|e| e.id == id)
+    .cloned();
+    configured
+        .or_else(|| Engine::builtins().into_iter().find(|e| e.id == id))
+        .unwrap_or_else(|| Engine {
+            id: id.to_string(),
+            glyph: "▸".into(),
+            accent_token: "--color-accent".into(),
+            ..Engine::default()
+        })
 }
 
 /// An agent tab that runs `engine` in a PTY of its own.

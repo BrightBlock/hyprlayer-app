@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use hyprlayer_core::settings::Engine;
 use hyprlayer_models::{PtyAgent, PtyAgentState, SessionState, Stage};
 use hyprlayer_ui::icon::{dot, icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -16,11 +17,11 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::session::composer;
-use crate::features::terminal::TERMINAL;
+use crate::features::terminal::{self as terminal, TERMINAL};
 use crate::features::{goals, plan};
 use crate::navigation::Navigation;
 use crate::tabs::seed;
-use crate::tabs::tree::{Dir, Layout, TabSpec, SESSION};
+use crate::tabs::tree::{Dir, Layout, Tab, SESSION};
 
 /// `DOT_COLOR[describeState(state, streaming).tone]`. The working tone is `--color-working`,
 /// which is `--color-research`'s value in both themes.
@@ -59,6 +60,22 @@ fn tab_dot(color: Hsla, working: bool, nudge: bool) -> AnyElement {
         .into_any_element()
 }
 
+/// `EngineGlyph`: the engine's own character, in the colour its `accentToken` names.
+fn engine_glyph(engine: &Engine, t: &Tokens) -> AnyElement {
+    let color = match engine.accent_token.as_str() {
+        "--color-validate" => t.stages.validate,
+        "--color-brand" => t.brand,
+        "--color-commit" => t.commit,
+        _ => t.accent,
+    };
+    div()
+        .flex_none()
+        .typed(Type::UiSm)
+        .text_color(color)
+        .child(SharedString::from(engine.glyph.clone()))
+        .into_any_element()
+}
+
 /// `IconButton`.
 fn strip_button(id: String, t: Tokens) -> Stateful<Div> {
     div()
@@ -76,8 +93,9 @@ fn strip_button(id: String, t: Tokens) -> Stateful<Div> {
 }
 
 impl Navigation {
-    /// `SessionTabIcon` for agent tabs, else the viewer's icon.
-    fn tab_icon(&self, spec: &TabSpec, cx: &App) -> AnyElement {
+    /// `SessionTabIcon` for agent tabs, an `EngineGlyph` for PTY agents, else the viewer's icon.
+    fn tab_icon(&self, workstream: &str, tab: &Tab, cx: &App) -> AnyElement {
+        let spec = &tab.spec;
         let t = tokens(cx);
         let plain = |key: Key| {
             div()
@@ -108,7 +126,14 @@ impl Navigation {
                     .child(icon(composer::mode_icon(stage), Size::Md))
                     .into_any_element()
             }
-            TERMINAL => plain(Key::Terminal),
+            // An attached tab's key names no engine, so its agent row does.
+            TERMINAL => match terminal::tab_engine(spec)
+                .map(str::to_string)
+                .or_else(|| self.tab_pty_agent(workstream, tab, cx).map(|a| a.engine_id))
+            {
+                Some(id) => engine_glyph(&terminal::engine(&id, self.settings.read(cx).last()), &t),
+                None => plain(Key::Terminal),
+            },
             plan::KIND => plain(Key::Doc),
             goals::KIND => plain(Key::Goal),
             _ => plain(Key::Doc),
@@ -340,7 +365,7 @@ impl Navigation {
                             this.save();
                             cx.notify();
                         }))
-                        .child(self.tab_icon(&tab.spec, cx))
+                        .child(self.tab_icon(workstream, tab, cx))
                         .child(
                             div()
                                 .max_w(zpx(160.0))

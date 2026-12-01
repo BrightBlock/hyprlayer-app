@@ -47,6 +47,8 @@ pub struct Tokens {
     pub diff_del: Hsla,
     pub brand: Hsla,
     pub brand_soft: Hsla,
+    /// `--color-commit`, for the engine glyphs that name it.
+    pub commit: Hsla,
     pub stages: Stages,
     pub tints: Tints,
 }
@@ -129,6 +131,7 @@ impl Tokens {
             diff_del: c(0xff7389),
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
+            commit: c(0x2dd4bf),
             stages: Stages::dark(),
             tints: Tints {
                 diff_add: c(0x6ccf45),
@@ -170,6 +173,7 @@ impl Tokens {
             diff_del: c(0xc4001f),
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
+            commit: c(0x0f766e),
             stages: Stages::light(),
             tints: Tints::light(),
         }
@@ -344,6 +348,7 @@ impl Tokens {
             diff_del: rgb3(bad),
             brand: rgb3(p.brand),
             brand_soft: rgb3(p.brand_soft),
+            commit: c(if light { 0x0f766e } else { 0x2dd4bf }),
             stages: if light {
                 Stages::light()
             } else {
