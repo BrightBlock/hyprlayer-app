@@ -1,8 +1,128 @@
 //! Floating panels are a `Popover` (ADR-0006 "Floating panels"): one anchor and one offset.
 
-use gpui::{px, Anchor, ElementId};
+use gpui::{
+    anchored, canvas, deferred, div, hsla, point, px, Anchor, App, BoxShadow, Div, Edges,
+    ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, PathBuilder,
+    Pixels, Rems, SharedString, Styled, Window,
+};
 use gpui_component::popover::Popover;
+
+use crate::scale::{zpx, BASE_REM};
+use crate::theme::tokens;
 
 pub fn popover(id: impl Into<ElementId>) -> Popover {
     Popover::new(id).anchor(Anchor::TopLeft).offset(px(4.0))
+}
+
+/// `BAR_POPOVER`'s width: the title and status bars' panels (Settings, Servers).
+pub const BAR_WIDTH: f32 = 306.0;
+/// `Popover`'s `MARGIN` from the window's sides.
+const MARGIN: f32 = 8.0;
+/// Half the diagonal of `CARET`, a 9px square turned 45°.
+const CARET_HALF: f32 = 6.364;
+
+/// `Popover` with `BAR_POPOVER`: `rounded-card border border-edge bg-panel p-1.5 shadow-pop`.
+pub fn bar_panel(cx: &App) -> Div {
+    let t = tokens(cx);
+    div()
+        .w(zpx(BAR_WIDTH))
+        .p(zpx(6.0))
+        .flex()
+        .flex_col()
+        .rounded(zpx(5.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+        .shadow(pop_shadow(gpui_component::Theme::global(cx).is_dark()))
+}
+
+/// `--elevation-pop`; GPUI's blur radius is CSS's halved.
+fn pop_shadow(dark: bool) -> Vec<BoxShadow> {
+    let ink = hsla(0., 0., 0., if dark { 0.6 } else { 0.12 });
+    vec![BoxShadow::new(px(0.), px(8.), ink).blur_radius(px(10.))]
+}
+
+/// `Popover align="end" caret` under a trigger `trigger_width` wide, as a child of the trigger's
+/// positioned wrapper: `panel` hangs `offset` below it with its right edge on the trigger's, over
+/// a backdrop that takes any press outside and calls `dismiss`.
+pub fn end_aligned(
+    id: &str,
+    trigger_width: Rems,
+    offset: Rems,
+    panel: impl IntoElement,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let t = tokens(cx);
+    let rem = window.rem_size();
+    let viewport = window.viewport_size();
+    let half_trigger = trigger_width.to_pixels(rem) / 2.;
+    let backdrop = anchored().position(point(px(0.), px(0.))).child(
+        div()
+            .id(SharedString::from(format!("{id}:backdrop")))
+            .w(viewport.width)
+            .h(viewport.height)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                dismiss(window, cx);
+            }),
+    );
+    let margin = px(MARGIN) * (rem / px(BASE_REM));
+    let placed = anchored()
+        .anchor(Anchor::TopRight)
+        .offset(point(px(0.), offset.to_pixels(rem)))
+        .snap_to_window_with_margin(Edges {
+            left: margin,
+            right: margin,
+            ..Edges::default()
+        })
+        .child(
+            div()
+                .relative()
+                .child(panel)
+                .child(caret(half_trigger, t.panel, t.edge)),
+        );
+    div()
+        .absolute()
+        .top_full()
+        .right_0()
+        .child(deferred(div().child(backdrop).child(placed)).with_priority(1))
+}
+
+/// The notch over the panel's top border. Tauri's lands 1px right of the trigger's centre, since
+/// its `left` counts from inside the border.
+fn caret(half_trigger: Pixels, fill: Hsla, edge: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let scale = window.rem_size() / px(BASE_REM);
+            let half = px(CARET_HALF * scale);
+            let (x, y) = (
+                bounds.right() - half_trigger + px(scale),
+                bounds.top() + px(0.5 * scale),
+            );
+            let mut body = PathBuilder::fill();
+            body.move_to(point(x - half, y));
+            body.line_to(point(x, y - half));
+            body.line_to(point(x + half, y));
+            body.line_to(point(x, y + half));
+            body.close();
+            if let Ok(path) = body.build() {
+                window.paint_path(path, fill);
+            }
+            // `border-l border-t` sit inside the square's upper edges.
+            let inset = px(0.707 * scale);
+            let mut line = PathBuilder::stroke(px(scale));
+            line.move_to(point(x - half + inset, y));
+            line.line_to(point(x, y - half + inset));
+            line.line_to(point(x + half - inset, y));
+            if let Ok(path) = line.build() {
+                window.paint_path(path, edge);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }

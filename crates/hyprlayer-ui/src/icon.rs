@@ -71,6 +71,7 @@ pub enum Key {
     Hidden,
     Visible,
     Stepper,
+    Workshop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,13 +105,18 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const ARCHIVE: &[u8] = include_bytes!("../assets/icons/archive.svg");
+const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
+const HAMMER: &[u8] = include_bytes!("../assets/icons/hammer.svg");
+const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
+const TEXT: &[u8] = include_bytes!("../assets/icons/text-align-start.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
         let name = match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
-            Self::Archive => IconName::Inbox,
+            Self::Archive => return Icon::default().data(ARCHIVE),
             Self::ArrowDown => IconName::ArrowDown,
             Self::ArrowUp => IconName::ArrowUp,
             // Lucide's Paperclip isn't in the embedded subset.
@@ -145,7 +151,7 @@ impl Key {
             Self::Pin => IconName::Star,
             Self::Pull => IconName::ArrowDown,
             Self::Question => IconName::CircleAlert,
-            Self::Queued => IconName::Inbox,
+            Self::Queued => return Icon::default().data(TEXT),
             Self::Restore => IconName::Undo2,
             Self::Retry => IconName::RotateCw,
             Self::Review => IconName::Eye,
@@ -153,7 +159,7 @@ impl Key {
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
             Self::Send => IconName::ArrowRight,
-            Self::Server => IconName::HardDrive,
+            Self::Server => return Icon::default().data(SERVER),
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
             Self::Stop => IconName::Square,
@@ -164,13 +170,14 @@ impl Key {
             Self::Decrease => IconName::Minus,
             Self::External => IconName::ExternalLink,
             Self::Increase => IconName::Plus,
-            Self::Keyboard => IconName::CaseSensitive,
+            Self::Keyboard => return Icon::default().data(KEYBOARD),
             Self::Notifications => IconName::Bell,
             Self::Plugin => IconName::Cpu,
             Self::Sliders => IconName::Settings2,
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,
+            Self::Workshop => return Icon::default().data(HAMMER),
         };
         Icon::new(name)
     }
