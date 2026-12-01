@@ -1,0 +1,380 @@
+{
+  "scenario": "gpui_discover",
+  "steps": [
+    {
+      "step": "with no projects and thoughts unset, Home is FirstRunBlank with Finish setup",
+      "guards": [
+        {
+          "guard": "the blank stands in for Home, with no greeting, search or graph under it",
+          "ok": true,
+          "evidence": {
+            "page": "home",
+            "home": null
+          }
+        },
+        {
+          "guard": "the eyebrow names this build, and the hint shows project.open's and nav.settings' chords",
+          "ok": true,
+          "evidence": {
+            "chords": [
+              true,
+              true
+            ]
+          }
+        },
+        {
+          "guard": "Open, Clone and Connect a server are offered",
+          "ok": true,
+          "evidence": {
+            "painted": [
+              true,
+              true,
+              true
+            ]
+          }
+        },
+        {
+          "guard": "Finish setup reaches the onboarding seam",
+          "ok": true,
+          "evidence": {
+            "toast": "Onboarding isn't available yet."
+          }
+        },
+        {
+          "guard": "Clone opens Add project in clone mode, with no URL",
+          "ok": true,
+          "evidence": {
+            "mode": "clone",
+            "url": ""
+          }
+        },
+        {
+          "guard": "Connect a server opens Settings",
+          "ok": true,
+          "evidence": {
+            "page": "settings"
+          }
+        }
+      ]
+    },
+    {
+      "step": "once thoughts are set up, Finish setup goes and the blank stays",
+      "guards": [
+        {
+          "guard": "no Finish setup, and still no Home",
+          "ok": true,
+          "evidence": {
+            "finishSetup": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "Open a project imports the picked folder, and Home replaces the blank",
+      "guards": [
+        {
+          "guard": "Add project opens on disk, and the folder it's given opens as the project",
+          "ok": true,
+          "evidence": {
+            "prompted": true,
+            "page": "board",
+            "project": "$API"
+          }
+        },
+        {
+          "guard": "Home is back, with both projects and no blank",
+          "ok": true,
+          "evidence": {
+            "firstRun": null,
+            "projects": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "Discover lists gh's repos by owner and marks the one a project already has",
+      "guards": [
+        {
+          "guard": "one gh read lists every repo in gh's order",
+          "ok": true,
+          "evidence": {
+            "ghReads": 1,
+            "rows": [
+              "acme/api",
+              "jane/thoughts",
+              "acme/web",
+              "bob/cli",
+              "acme/infra"
+            ]
+          }
+        },
+        {
+          "guard": "owners count their repos, most first, a tie in first-seen order, under All",
+          "ok": true,
+          "evidence": {
+            "owners": [
+              {
+                "name": "acme",
+                "count": 3
+              },
+              {
+                "name": "jane",
+                "count": 1
+              },
+              {
+                "name": "bob",
+                "count": 1
+              }
+            ],
+            "total": 5,
+            "owner": null
+          }
+        },
+        {
+          "guard": "acme/api is cloned by an upper-case origin; a notgithub.com origin marks nothing",
+          "ok": true,
+          "evidence": {
+            "marks": [
+              [
+                "acme/api",
+                true
+              ],
+              [
+                "jane/thoughts",
+                false
+              ],
+              [
+                "acme/web",
+                false
+              ],
+              [
+                "bob/cli",
+                false
+              ],
+              [
+                "acme/infra",
+                false
+              ]
+            ],
+            "scoped": 5,
+            "cloned": 1
+          }
+        },
+        {
+          "guard": "rows carry the compact push age, blank without one, and mark the private repo",
+          "ok": true,
+          "evidence": {
+            "agesMatch": true,
+            "private": true
+          }
+        },
+        {
+          "guard": "hovering a row swaps its age for Clone…, and only that row's",
+          "ok": true,
+          "evidence": {
+            "hovered": [
+              true,
+              false
+            ],
+            "other": [
+              false,
+              true
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "an owner scopes the list and the filter narrows it within the owner",
+      "guards": [
+        {
+          "guard": "acme alone, its count in the footer and its cloned mark",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "acme/api",
+              "acme/web",
+              "acme/infra"
+            ],
+            "scoped": 3
+          }
+        },
+        {
+          "guard": "the filter ignores case and the footer still counts the owner's repos",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "acme/web"
+            ],
+            "scoped": 3
+          }
+        },
+        {
+          "guard": "the filter reads descriptions too",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "acme/infra"
+            ]
+          }
+        },
+        {
+          "guard": "a blank filter filters nothing",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "acme/api",
+              "acme/web",
+              "acme/infra"
+            ]
+          }
+        },
+        {
+          "guard": "a repo outside the owner never matches, and the empty result says so",
+          "ok": true,
+          "evidence": {
+            "body": {
+              "kind": "noMatch",
+              "filter": "thoughts"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a cloned row can't be picked; another hands its URL to Add project and closes",
+      "guards": [
+        {
+          "guard": "the cloned row does nothing and the dialog stays",
+          "ok": true,
+          "evidence": {
+            "open": true,
+            "toast": "Onboarding isn't available yet."
+          }
+        },
+        {
+          "guard": "the pick opens Add project in clone mode with the repo's URL, and Discover closes",
+          "ok": true,
+          "evidence": {
+            "url": "https://github.com/acme/web",
+            "open": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "reopened, Discover starts over from the cache; Refresh reads gh again",
+      "guards": [
+        {
+          "guard": "All and no filter, from the cache: gh isn't asked again",
+          "ok": true,
+          "evidence": {
+            "owner": null,
+            "rows": 5,
+            "ghReads": 1
+          }
+        },
+        {
+          "guard": "the rail reads when it last synced",
+          "ok": true,
+          "evidence": {
+            "synced": true
+          }
+        },
+        {
+          "guard": "a refresh without acme falls back to All",
+          "ok": true,
+          "evidence": {
+            "ghReads": 2,
+            "owner": null,
+            "rows": [
+              "jane/thoughts",
+              "bob/cli"
+            ]
+          }
+        },
+        {
+          "guard": "acme coming back doesn't bring its selection back",
+          "ok": true,
+          "evidence": {
+            "owner": null,
+            "rows": 5
+          }
+        },
+        {
+          "guard": "after clicks off the filter focus stays in the dialog, and Escape closes it",
+          "ok": true,
+          "evidence": {
+            "focusWithin": true,
+            "open": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "when gh lists nothing, Discover says how to sign in and Refresh stays, after waiting out a lost server",
+      "guards": [
+        {
+          "guard": "with the server gone, Refresh waits for it with its spinner and keeps the cached rows",
+          "ok": true,
+          "evidence": {
+            "lost": true,
+            "waiting": true,
+            "fetching": true
+          }
+        },
+        {
+          "guard": "back on the server, the waiting read lands: the signed-out note, a zero count and Refresh",
+          "ok": true,
+          "evidence": {
+            "body": {
+              "kind": "empty"
+            },
+            "scoped": 0
+          }
+        },
+        {
+          "guard": "the close button closes it",
+          "ok": true,
+          "evidence": {
+            "open": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "forty repos scroll in the list, under a fixed header, rail and footer",
+      "guards": [
+        {
+          "guard": "all forty listed; the first row and the chrome paint, the last sits below the fold",
+          "ok": true,
+          "evidence": {
+            "rows": 40,
+            "first": true,
+            "last": false,
+            "chrome": [
+              true,
+              true,
+              true,
+              true
+            ]
+          }
+        },
+        {
+          "guard": "the wheel brings the last row in and the first out, and the chrome stays",
+          "ok": true,
+          "evidence": {
+            "first": false,
+            "last": true,
+            "chrome": [
+              true,
+              true,
+              true,
+              true
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

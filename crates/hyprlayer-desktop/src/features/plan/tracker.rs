@@ -217,6 +217,15 @@ pub fn track(doc: &PlanDoc, signal: Signal) -> Tracked {
     }
 }
 
+/// `tasksDone` over the doc alone; the session's todo and criteria signals are G7's.
+pub fn tasks_done(t: &Tracked) -> bool {
+    let built = |p: &TrackedPhase| {
+        let mut tasks = p.rows.iter().filter(|r| r.kind == RowKind::Task).peekable();
+        tasks.peek().is_some() && tasks.all(|r| r.state == TaskState::Done)
+    };
+    t.all_done || (!t.phases.is_empty() && t.phases.iter().all(built))
+}
+
 fn plural(n: u32, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
