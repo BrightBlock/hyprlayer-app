@@ -123,6 +123,28 @@ fn write(path: &Path, frontmatter: &str) {
         .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
 }
 
+/// Polls off the transcript until the server counts `want` unread docs.
+async fn await_unread(client: &RpcClient, want: u32) -> bool {
+    let deadline = tokio::time::Instant::now() + SETTLE;
+    loop {
+        let query = ThoughtQuery {
+            limit: Some(100),
+            ..ThoughtQuery::default()
+        };
+        if client
+            .query_docs(query)
+            .await
+            .is_ok_and(|r| r.unread == want)
+        {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Polls off the transcript until every title is indexed; their ids by title.
 async fn await_titles(client: &RpcClient, want: &[&str]) -> Option<Vec<(String, String)>> {
     let deadline = tokio::time::Instant::now() + SETTLE;
@@ -214,22 +236,25 @@ fn gpui_library() {
                 .to_path_buf()
         };
         let (demo_shared, other_shared) = (shared(&demo_path), shared(&other_path));
-        write(
-            &demo_path,
-            "title: Demo seed\ntype: note\nstatus: draft\nauthor: demo",
-        );
-        write(
-            &other_path,
-            "title: Other seed\ntype: note\nstatus: active\nauthor: sam",
-        );
-        for (file, fm, which) in DOCS {
-            let root = if which == "demo" {
-                &demo_shared
-            } else {
-                &other_shared
-            };
-            write(&root.join(file), fm);
-        }
+        let write_all = || {
+            write(
+                &demo_path,
+                "title: Demo seed\ntype: note\nstatus: draft\nauthor: demo",
+            );
+            write(
+                &other_path,
+                "title: Other seed\ntype: note\nstatus: active\nauthor: sam",
+            );
+            DOCS.iter().for_each(|(file, fm, which)| {
+                let root = if *which == "demo" {
+                    &demo_shared
+                } else {
+                    &other_shared
+                };
+                write(&root.join(file), fm);
+            });
+        };
+        write_all();
         let ids = await_titles(
             &client,
             &[
@@ -245,6 +270,13 @@ fn gpui_library() {
         )
         .await
         .expect("every seeded doc is indexed");
+        // A root's first scan stamps its read baseline after the docs it found, so rewrite past it.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        write_all();
+        assert!(
+            await_unread(&client, ids.len() as u32).await,
+            "every seeded doc reads as new"
+        );
         let audit = ids
             .iter()
             .find(|(t, _)| t == "Audit")
