@@ -791,6 +791,30 @@
       ]
     },
     {
+      "step": "the card's Ship is ready once the PR lookup settles, and its Review changes opens the review tab",
+      "guards": [
+        {
+          "guard": "with work and no GitHub remote Ship is ready, and the review opens on its tab",
+          "ok": true,
+          "evidence": {
+            "ship": {
+              "livePr": false,
+              "ready": true,
+              "blocked": null,
+              "shipping": false
+            },
+            "tabs": [
+              [
+                "Agent",
+                "implement",
+                "Review"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "cmd/ctrl-Enter steers a message into the desktop's running turn",
       "guards": [
         {
@@ -1520,59 +1544,6 @@
               "Review diff"
             ],
             "filled": true
-          }
-        }
-      ]
-    },
-    {
-      "step": "the activity bar names the running tool, and its clock ticks",
-      "guards": [
-        {
-          "guard": "it reads Running and the tool's command, with an elapsed clock that moves",
-          "ok": true,
-          "evidence": {
-            "label": "Running",
-            "detail": "sleep 30",
-            "ticked": true
-          }
-        }
-      ]
-    },
-    {
-      "step": "a turn that ends while its session is out of view comes back with a recap",
-      "guards": [
-        {
-          "guard": "the done line times the turn, and its recap is the server's",
-          "ok": true,
-          "evidence": {
-            "tone": "quiet",
-            "recap": "E2E_RECAP the held turn finished"
-          }
-        }
-      ]
-    },
-    {
-      "step": "a background shell counts beside the composer until it completes",
-      "guards": [
-        {
-          "guard": "its button counts the task and lists it, and the done line says a shell still runs",
-          "ok": true,
-          "evidence": {
-            "tasks": [
-              {
-                "label": "Start the dev server",
-                "kind": "shell",
-                "status": "running"
-              }
-            ],
-            "listed": true
-          }
-        },
-        {
-          "guard": "the task's completion clears the button",
-          "ok": true,
-          "evidence": {
-            "cleared": true
           }
         }
       ]

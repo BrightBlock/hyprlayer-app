@@ -28,8 +28,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use super::extras;
 use super::widgets::{row_action, Trigger};
-use super::{extras, now_ms};
 use crate::connection::Connection;
 use crate::events::Topic;
 use crate::features::terminal::TERMINAL;
@@ -153,7 +153,9 @@ fn harness_label(harness: Harness) -> &'static str {
 
 /// `formatCompactAge`.
 fn compact_age(epoch_ms: f64) -> String {
-    let minutes = ((now_ms() - epoch_ms) / 60_000.0).max(0.0).floor() as u64;
+    let minutes = ((crate::format::now_ms() - epoch_ms) / 60_000.0)
+        .max(0.0)
+        .floor() as u64;
     let (hours, days) = (minutes / 60, minutes / 1440);
     match () {
         _ if minutes < 60 => format!("{minutes}m"),

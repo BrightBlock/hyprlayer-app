@@ -1,14 +1,10 @@
-//! What the extras share: a popover trigger, the spinner and the row actions.
-
-use std::time::Duration;
+//! What the extras share: a popover trigger and the row actions.
 
 use gpui::{
-    div, radians, svg, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Stateful, Styled as _, TimedTransformation,
-    Transformation, Window,
+    div, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Stateful, Styled as _, Window,
 };
-use gpui_component::{IconName, IconNamed as _, Selectable};
-use hyprlayer_ui::icon::Size;
+use gpui_component::Selectable;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -33,22 +29,6 @@ impl RenderOnce for Trigger {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         self.0
     }
-}
-
-/// `Spinner size="xs"`: turned by the renderer, so a list of them never re-renders per frame.
-pub(super) fn spinner(color: Hsla) -> impl IntoElement {
-    svg()
-        .path(IconName::LoaderCircle.path())
-        .size(Size::Xs.px())
-        .flex_none()
-        .text_color(color)
-        .with_timed_transformation(
-            TimedTransformation::rotation(
-                Duration::from_secs(1),
-                Transformation::rotate(radians(0.0)),
-            )
-            .with_max_fps(20.),
-        )
 }
 
 /// `ROW_ACTION` and `ROW_ACTION_DANGER`.

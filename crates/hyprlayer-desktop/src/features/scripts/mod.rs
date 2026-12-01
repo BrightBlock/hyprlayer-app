@@ -30,9 +30,6 @@ use crate::query::{fetch, Query};
 use dock::DockView;
 use state::{Dock, DockTab, Position};
 
-/// `ProjectPage`'s right aside, which holds the dock when it sits right.
-const ASIDE_WIDTH: f32 = 420.0;
-
 pub struct Scripts {
     pub dock: Dock,
     /// Workstreams whose Run is up, with the port it printed.
@@ -321,11 +318,13 @@ impl Navigation {
         }
     }
 
-    /// The panes with the dock under them, or beside them in a right column.
+    /// The panes with the dock under them, beside the changes aside, which holds the dock at
+    /// its foot when it sits right (and hides it with itself, as `rightDock && showAside`).
     pub fn with_scripts_dock(
         &mut self,
         ws: &str,
         panes: AnyElement,
+        aside: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -355,34 +354,30 @@ impl Navigation {
                     .child(div().flex_1().min_h_0().flex().child(panes))
                     .children(bottom),
             )
-            .children(right.map(|dock| {
-                tracked(
-                    "scripts-aside",
-                    div()
-                        .relative()
-                        .flex_none()
-                        .w(zpx(ASIDE_WIDTH))
-                        .h_full()
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .border_l_1()
-                                .border_color(t.edge)
-                                .bg(t.panel),
-                        )
-                        // Over the border, as the aside's `absolute right-0` content is.
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .flex_col()
-                                .overflow_hidden()
-                                .child(div().flex_1().min_h_0())
-                                .child(dock),
-                        ),
-                )
+            .children(aside.map(|aside| {
+                match right {
+                    None => aside,
+                    Some(dock) => tracked(
+                        "scripts-aside",
+                        div()
+                            .flex_none()
+                            .w(zpx(crate::features::changes::WIDTH))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(div().flex_1().min_h_0().flex().child(aside))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .border_l_1()
+                                    .border_color(t.edge)
+                                    .bg(t.panel)
+                                    .child(dock),
+                            ),
+                    )
+                    .into_any_element(),
+                }
             }))
             .into_any_element()
     }

@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, Window,
+    Subscription, Task, WeakEntity, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
@@ -33,6 +33,7 @@ use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::lead::phase::{DockEvent, DockPhase};
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
+use crate::features::session::tasks;
 use crate::features::session_extras;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
@@ -114,6 +115,17 @@ pub struct Toast {
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
+/// What a tab kind's view reaches the server and the shell through: `TabKind::open` runs while
+/// `Navigation` renders, so it can't read it.
+#[derive(Clone)]
+pub struct Services {
+    pub nav: WeakEntity<Navigation>,
+    pub connection: Entity<Connection>,
+    pub io: Io,
+}
+
+impl Global for Services {}
+
 pub struct Navigation {
     pub connection: Entity<Connection>,
     pub hosts: Entity<Hosts>,
@@ -132,6 +144,8 @@ pub struct Navigation {
     pub scripts: Entity<Scripts>,
     /// The shown workstream's docs, for its header's plan chips.
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
+    /// The shown workstream's changes sidebar.
+    pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
@@ -264,7 +278,22 @@ impl Navigation {
                 Notice::Runtime(event) => this.follow_lead_note(event, cx),
                 Notice::Lost | Notice::EventsMissed => {}
             }),
+            cx.observe_global::<tasks::Collapsed>(|this, cx| {
+                this.state.tasks_collapsed = tasks::collapsed(cx);
+                this.save();
+                cx.notify();
+            }),
         ];
+        cx.set_global(tasks::Collapsed(state.tasks_collapsed));
+        let nav = cx.weak_entity();
+        cx.set_global(Services {
+            nav,
+            connection: connection.clone(),
+            io: io.clone(),
+        });
+        crate::features::files::register(cx);
+        crate::features::library::register(cx);
+        crate::features::review::register(cx);
         Self {
             connection,
             hosts,
@@ -281,6 +310,7 @@ impl Navigation {
             lead: Default::default(),
             scripts,
             docs: None,
+            changes: None,
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -972,6 +1002,7 @@ impl Navigation {
             "board": self.board_dump(cx),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
+            "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "status": self.status_dump(cx),
             "scripts": self.scripts.read(cx).dump(self.route.item(), cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
@@ -1075,6 +1106,18 @@ impl Render for Navigation {
             )
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
+            .on_action(cx.listener(|this, _: &WsCommit, window, cx| {
+                crate::features::changes::commit(this, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &WsShip, window, cx| {
+                crate::features::changes::ship(this, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleChangesSidebar, _, cx| {
+                crate::features::changes::toggle(this, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, _, cx| {
+                crate::features::files::toggle_preview(this, cx)
+            }))
             .when(self.route.project_path().is_some(), |el| {
                 el.on_action(cx.listener(Self::on_new_tab))
                     .on_action(cx.listener(Self::on_archive_tab))
@@ -1140,6 +1183,9 @@ impl Render for Navigation {
                     }))
                     .on_action(cx.listener(|this, _: &TerminalZoomReset, _, cx| {
                         this.on_terminal_zoom(None, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &WsReview, _, cx| {
+                        crate::features::review::open(this, cx)
                     }))
             })
             .child(self.render_title_bar(window, cx))

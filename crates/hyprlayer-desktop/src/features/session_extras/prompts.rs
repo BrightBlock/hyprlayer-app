@@ -46,7 +46,8 @@ fn prefill(draft: &str, slug: &str) -> String {
     }
 }
 
-pub(super) fn chips(
+/// `PromptChips`, above the composer box.
+pub fn chips(
     prompts: &[CustomPrompt],
     project: &str,
     draft: &str,

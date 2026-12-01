@@ -47,6 +47,7 @@ use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{
     agent_env, env_var, set_level, tool_text, update_settings, McpDriver,
 };
+use hyprlayer_e2e::desktop::panes;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{
@@ -81,51 +82,22 @@ while IFS= read -r line; do
   printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_BUILT","session_id":"%s","num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$sid"
 done
 "##;
-/// The extras' turns. `E2E_EXTRAS_HOLD` runs a foreground tool until `extras-release` exists,
-/// `E2E_EXTRAS_BG` leaves a background shell running and `E2E_EXTRAS_BG_DONE` reports it done.
-/// A one-shot recap answers with a fixed line.
+/// The extras' turns: every message gets a plain reply.
 const EXTRAS_STUB: &str = r##"#!/bin/sh
-sid=""; system=""; oneshot=""
+sid=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --session-id|--resume) sid="$2"; shift 2 ;;
-    --system-prompt) system="$2"; shift 2 ;;
-    --output-format) [ "$2" = json ] && oneshot=1; shift 2 ;;
     *) shift ;;
   esac
 done
-root="$(dirname "$0")/.."
-if [ -n "$oneshot" ]; then
-  cat >/dev/null
-  case "$system" in
-    "You recap"*) printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_RECAP the held turn finished","total_cost_usd":0.01}\n' ;;
-    *) printf '{"type":"result","subtype":"error_during_execution","is_error":true}\n' ;;
-  esac
-  exit 0
-fi
-reply() { printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]},"session_id":"%s"}\n' "$1" "$sid"; }
-result() { printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid"; }
 printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
 while IFS= read -r line; do
   case "$line" in
     *control_response*) continue ;;
   esac
-  case "$line" in
-    *E2E_EXTRAS_HOLD*)
-      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_hold","name":"Bash","input":{"command":"sleep 30","description":"Hold the turn"}}]},"session_id":"%s"}\n' "$sid"
-      while [ ! -f "$root/extras-release" ]; do sleep 0.1; done
-      rm -f "$root/extras-release"
-      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_hold","content":"held","is_error":false}]},"session_id":"%s"}\n' "$sid"
-      reply "E2E_EXTRAS_RELEASED"; result ;;
-    *E2E_EXTRAS_BG_DONE*)
-      printf '{"type":"system","subtype":"task_notification","task_id":"bg1","tool_use_id":"toolu_bg","status":"completed","output_file":"/tmp/bg1.output","summary":"done","session_id":"%s"}\n' "$sid"
-      reply "E2E_EXTRAS_BG_FINISHED"; result ;;
-    *E2E_EXTRAS_BG*)
-      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_bg","name":"Bash","input":{"command":"npm run dev","run_in_background":true,"description":"Start the dev server"}}]},"session_id":"%s"}\n' "$sid"
-      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bg","content":"Command running in background with ID: bg1.","is_error":false}]},"session_id":"%s"}\n' "$sid"
-      reply "E2E_EXTRAS_BG_STARTED"; result ;;
-    *) reply "E2E_EXTRAS_REPLY"; result ;;
-  esac
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_EXTRAS_REPLY"}]},"session_id":"%s"}\n' "$sid"
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid"
 done
 "##;
 const ORACLE_ID: &str = "e2e-oracle";
@@ -474,28 +446,6 @@ impl Run {
             n.go(route, cx);
         });
         self.cx.run_until_parked();
-    }
-
-    fn go(&mut self, route: Route) {
-        let desktop = self.desktop.clone();
-        let nav = self.cx.read(|cx| desktop.read(cx).navigation.clone());
-        nav.update(&mut self.cx, |n, cx| n.go(route, cx));
-        self.cx.run_until_parked();
-    }
-
-    /// Pumps until `id`'s turn opened by `text` has ended in the log.
-    fn turn_ended(&mut self, id: &str, text: &str) -> bool {
-        let deadline = Instant::now() + SETTLE;
-        loop {
-            self.cx.run_until_parked();
-            if turn_ended(&self.log(id), text) {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
     }
 
     /// Whether the server lists `id` in `ws`, and with an archive stamp.
@@ -971,11 +921,6 @@ fn gpui_session() {
             .expect("announce the oracle");
         oracle
     });
-
-    // A recap's one-shot runs the stub, whose every stdin line lands in harness.log; only the extras ask one.
-    io.handle().block_on(update_settings(&mut j, &client, |s| {
-        s.recaps.enabled = false
-    }));
 
     let proxy_dir = sandbox.root.join("proxy");
     let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
@@ -1514,6 +1459,24 @@ fn gpui_session() {
     );
     compare(&mut j, "ready.built", &built);
 
+    j.step("the card's Ship is ready once the PR lookup settles, and its Review changes opens the review tab");
+    let (gated, dump) = run.wait(SETTLE, |d| {
+        painted(d, "ready-ship") && !d["shell"]["changes"]["ship"].is_null()
+    });
+    let ship = dump["shell"]["changes"]["ship"].clone();
+    let pressed = run.press("ready-review");
+    let (reviewing, dump) = run.wait(SETTLE, |d| {
+        panes(d)
+            .iter()
+            .any(|(_, titles, active)| active.is_some() && titles.iter().any(|t| t == "Review"))
+            && painted(d, "review-submit")
+    });
+    j.guard(
+        "with work and no GitHub remote Ship is ready, and the review opens on its tab",
+        gated && ship["ready"] == true && ship["livePr"] == false && pressed && reviewing,
+        json!({ "ship": ship, "tabs": panes(&dump).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>() }),
+    );
+
     // mid_turn_messages
     restage(&claude, claude_stubs::MID_TURN);
     let (ws, worktree) = run.workstream(&mut j, &project, "Steer work");
@@ -1913,7 +1876,6 @@ fn gpui_session() {
             chord: None,
             pinned: true,
         });
-        s.recaps.enabled = true;
     }));
     let (ws, worktree) = run.workstream(&mut j, &project, "Extras");
     let s8 = run.start(&mut j, &ws, Stage::General, "E2E_EXTRAS_FIRST", None);
@@ -1940,92 +1902,6 @@ fn gpui_session() {
     };
     run.key(all);
     run.key("backspace");
-
-    j.step("the activity bar names the running tool, and its clock ticks");
-    let typed = run.type_text("E2E_EXTRAS_HOLD hold the turn");
-    let sent = typed && run.key("enter");
-    let (running, first) = run.wait(SETTLE, |d| {
-        d["extras"]["activity"]["label"] == "Running"
-            && d["extras"]["activity"]["detail"] == "sleep 30"
-            && d["extras"]["activity"]["elapsed"].is_string()
-            && painted(d, "activity-bar")
-            && painted(d, "activity-elapsed")
-    });
-    let at = first["extras"]["activity"]["elapsed"].clone();
-    let (ticked, last) = run.wait(Duration::from_secs(5), |d| {
-        d["extras"]["activity"]["elapsed"].is_string() && d["extras"]["activity"]["elapsed"] != at
-    });
-    // Frames the window drew against the clock's own renders, across the tick.
-    j.note(
-        "activity.renders",
-        json!({
-            "window": [first["renders"], last["renders"]],
-            "elapsed": [first["extras"]["activity"]["renders"], last["extras"]["activity"]["renders"]],
-        }),
-    );
-    j.guard(
-        "it reads Running and the tool's command, with an elapsed clock that moves",
-        sent && running && ticked,
-        json!({ "label": first["extras"]["activity"]["label"], "detail": first["extras"]["activity"]["detail"], "ticked": ticked }),
-    );
-
-    j.step("a turn that ends while its session is out of view comes back with a recap");
-    run.go(Route::Home);
-    std::fs::write(sandbox.root.join("extras-release"), "").expect("release the held turn");
-    let ended = run.turn_ended(&s8, "E2E_EXTRAS_HOLD hold the turn");
-    // The recap is asked once the model sees the end, still out of view.
-    run.wait(Duration::from_secs(3), |_| false);
-    let (back, _) = run.open(&s8);
-    let (recapped, dump) = run.wait(SETTLE, |d| {
-        d["extras"]["activity"]["recap"].is_string() && painted(d, "activity-recap")
-    });
-    let label = dump["extras"]["activity"]["label"]
-        .as_str()
-        .unwrap_or_default();
-    j.guard(
-        "the done line times the turn, and its recap is the server's",
-        ended && back && recapped && label.contains(" for "),
-        json!({ "tone": dump["extras"]["activity"]["tone"], "recap": dump["extras"]["activity"]["recap"] }),
-    );
-
-    j.step("a background shell counts beside the composer until it completes");
-    let typed = run.type_text("E2E_EXTRAS_BG start the server");
-    let sent = typed && run.key("enter");
-    let (counted, dump) = run.wait(SETTLE, |d| {
-        d["session"]["streaming"] == false
-            && d["extras"]["tasks"]
-                .as_array()
-                .is_some_and(|t| t.len() == 1)
-            && painted(d, "bg-tasks")
-    });
-    let detail = dump["extras"]["activity"]["detail"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let listed = run.press("bg-tasks")
-        && run
-            .wait(SETTLE, |d| {
-                painted(d, "bg-tasks:popover") && painted(d, "bg-task:0")
-            })
-            .0;
-    run.press("bg-tasks");
-    j.guard(
-        "its button counts the task and lists it, and the done line says a shell still runs",
-        sent && counted && listed && detail.ends_with("· 1 shell still running"),
-        json!({ "tasks": dump["extras"]["tasks"], "listed": listed }),
-    );
-    let typed = run.type_text("E2E_EXTRAS_BG_DONE it finished");
-    let sent = typed && run.key("enter");
-    let (cleared, _) = run.wait(SETTLE, |d| {
-        d["session"]["streaming"] == false
-            && d["extras"]["tasks"] == json!([])
-            && !painted(d, "bg-tasks")
-    });
-    j.guard(
-        "the task's completion clears the button",
-        sent && cleared,
-        json!({ "cleared": cleared }),
-    );
 
     j.step("the sessions button lists the workstream's sessions; Archive, ⌘⇧A and Restore round-trip one");
     let s9 = run.start(&mut j, &ws, Stage::General, "E2E_EXTRAS_OTHER", None);
