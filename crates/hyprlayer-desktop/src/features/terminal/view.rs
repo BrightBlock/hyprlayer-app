@@ -63,6 +63,10 @@ pub enum Kind {
     Attach {
         terminal: String,
     },
+    /// A script's kept output, drawn once with no PTY (`ScriptOutputView`).
+    Output {
+        text: String,
+    },
 }
 
 impl Kind {
@@ -72,6 +76,7 @@ impl Kind {
             Self::Agent { engine, .. } => engine.clone(),
             Self::Script { kind, .. } => format!("Script · {}", kind.as_str()),
             Self::Attach { .. } => "Terminal".into(),
+            Self::Output { .. } => "Output".into(),
         }
     }
 
@@ -81,6 +86,7 @@ impl Kind {
             Self::Agent { .. } => "agent",
             Self::Script { .. } => "script",
             Self::Attach { .. } => "attach",
+            Self::Output { .. } => "output",
         }
     }
 
@@ -102,6 +108,16 @@ enum Msg {
     Failed(u64, String),
 }
 
+/// What a view's owner hears: the PTY it opened, and how its program ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lifecycle {
+    Opened(String),
+    Exited,
+    Failed,
+}
+
+impl gpui::EventEmitter<Lifecycle> for TerminalView {}
+
 /// The stream's own state; a reattach starts a new generation and drops the old one's messages.
 #[derive(Default)]
 struct Link {
@@ -114,7 +130,8 @@ struct Link {
 
 pub struct TerminalView {
     kind: Kind,
-    place: TabPlace,
+    /// The tab it fills, which learns the PTY's id; `None` in the scripts dock.
+    place: Option<TabPlace>,
     connection: Entity<Connection>,
     io: Io,
     terminal: Option<String>,
@@ -191,7 +208,7 @@ impl TerminalView {
     pub fn new(
         kind: Kind,
         terminal: Option<String>,
-        place: TabPlace,
+        place: Option<TabPlace>,
         connection: Entity<Connection>,
         io: Io,
         window: &mut Window,
@@ -290,6 +307,13 @@ impl TerminalView {
 
     /// Opens or attaches once the pane has a fit, so the PTY starts at the size it is shown at.
     fn start(&mut self, cx: &mut Context<Self>) {
+        if let (Kind::Output { text }, Some((cols, rows))) = (&self.kind, self.fit) {
+            self.started = true;
+            let _ = self.screen.resize(cols, rows);
+            self.screen
+                .write(format!("{}\x1b[?25l", text.replace('\n', "\r\n")).as_bytes());
+            return;
+        }
         let (Some((cols, rows)), Some(client)) = (self.fit, self.client(cx)) else {
             return;
         };
@@ -381,10 +405,14 @@ impl TerminalView {
                 self.resumes += u64::from(resumed);
                 self.error = None;
                 let key = super::key(&self.kind, Some(&terminal));
-                if self.place.spec.key.as_deref() != Some(key.as_str()) {
-                    self.place.spec.key = Some(key.clone());
+                if let Some(place) = self
+                    .place
+                    .as_mut()
+                    .filter(|p| p.spec.key.as_deref() != Some(key.as_str()))
+                {
+                    place.spec.key = Some(key.clone());
                     kinds::update(
-                        &self.place,
+                        place,
                         TabUpdate {
                             key: Some(key),
                             title: None,
@@ -392,6 +420,7 @@ impl TerminalView {
                         cx,
                     );
                 }
+                cx.emit(Lifecycle::Opened(terminal.clone()));
                 self.terminal = Some(terminal);
                 // A reattach comes on a new connection, so the old writer's client is gone.
                 self.link.writer = self.writer(cx);
@@ -405,6 +434,7 @@ impl TerminalView {
             Msg::Failed(generation, error) if generation == self.link.generation => {
                 log::warn!("terminal: {error}");
                 self.error = Some(error);
+                cx.emit(Lifecycle::Failed);
             }
             Msg::Ended(generation) if generation == self.link.generation => {
                 self.link.stream = None;
@@ -453,6 +483,7 @@ impl TerminalView {
             TerminalEvent::Exited { code } => {
                 self.exited = Some(code);
                 self.screen.write(b"\r\n\x1b[2m[process exited]\x1b[0m\r\n");
+                cx.emit(Lifecycle::Exited);
             }
         }
     }
@@ -571,6 +602,8 @@ impl TerminalView {
         self.fit = Some(fit);
         if !self.started {
             self.start(cx);
+        } else if matches!(self.kind, Kind::Output { .. }) {
+            let _ = self.screen.resize(fit.0, fit.1);
         } else {
             self.resize_pty(fit.0, fit.1, cx);
         }
@@ -973,6 +1006,12 @@ impl TerminalView {
         })
     }
 
+    /// `Clear output`: a full reset of the screen and its history, as xterm's `reset()`.
+    pub fn clear(&mut self) {
+        self.screen.write(b"\x1bc");
+        self.selection = None;
+    }
+
     /// The drive bridge's direct input: bytes as typed, for checks that don't go through keys.
     pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.acted();
@@ -1088,30 +1127,13 @@ async fn open(
                 .map_err(wire)?;
             Ok((launched.terminal_id, stream, events))
         }
-        Kind::Script { workstream, kind } => {
-            // A Run script already up is reattached, as `ScriptRunView` does, not started twice.
-            if kind == ScriptKind::Run {
-                let running = client
-                    .get_script_runtime(workstream.clone())
-                    .await
-                    .ok()
-                    .and_then(|r| r.run_terminal_id);
-                if let Some(terminal) = running {
-                    if let Some(attached) = client
-                        .terminal_attach_stream(terminal.clone(), None)
-                        .await
-                        .map_err(wire)?
-                    {
-                        return Ok((terminal, attached.stream_id, attached.events));
-                    }
-                }
-            }
-            client
-                .script_run_stream(workstream, kind, cols, rows)
-                .await
-                .map_err(wire)
-        }
+        // As `ScriptRunView` with no attach id: the server stops a Run already up first.
+        Kind::Script { workstream, kind } => client
+            .script_run_stream(workstream, kind, cols, rows)
+            .await
+            .map_err(wire),
         Kind::Attach { terminal } => Err(format!("terminal {terminal} has no id to attach")),
+        Kind::Output { .. } => Err("output has no PTY".into()),
     }
 }
 

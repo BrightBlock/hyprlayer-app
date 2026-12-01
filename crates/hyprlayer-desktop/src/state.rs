@@ -61,6 +61,7 @@ pub struct HostState {
     /// Every session's tasks panel, folded to its header.
     pub tasks_collapsed: bool,
     pub tabs: BTreeMap<String, WsTabs>,
+    pub scripts: crate::features::scripts::state::Dock,
 }
 
 /// The quick settings' machine toggles (`serverStatsShown`, `serverAutoUpdate`).

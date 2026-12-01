@@ -37,6 +37,7 @@ use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::projects::settings::ProjectSettings;
 use crate::features::quick_settings::QuickSettings;
+use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
 use crate::features::session::tasks;
 use crate::features::settings::store::Settings;
@@ -144,6 +145,7 @@ pub struct Navigation {
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    pub scripts: Entity<Scripts>,
     /// The shown workstream's docs, for its header's plan chips.
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     /// The shown workstream's changes sidebar.
@@ -281,8 +283,19 @@ impl Navigation {
             &io,
             cx,
         );
+        let focus = cx.focus_handle();
+        let scripts = {
+            let (dock, nav, focus) = (state.scripts.clone(), cx.weak_entity(), focus.clone());
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| Scripts::new(dock, nav, focus, connection, io, cx))
+        };
         let dashboard = dashboard::new(&connection, &io, &settings_store, cx);
         let subscriptions = vec![
+            cx.observe(&scripts, |this, scripts, cx| {
+                this.state.scripts = scripts.read(cx).dock.clone();
+                this.save();
+                cx.notify();
+            }),
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |this, _, cx| this.drop_gone_item(cx)),
@@ -340,6 +353,7 @@ impl Navigation {
             seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
+            scripts,
             docs: None,
             changes: None,
             route: Route::Home,
@@ -373,7 +387,7 @@ impl Navigation {
             add_reads: None,
             remove_dialog: None,
             project_picker: false,
-            focus: cx.focus_handle(),
+            focus,
             shown: None,
             _tick: None,
             _subscriptions: subscriptions,
@@ -1079,6 +1093,7 @@ impl Navigation {
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "status": self.status_dump(cx),
+            "scripts": self.scripts.read(cx).dump(self.route.item(), cx),
             "controls": self.controls_dump(cx),
             "toast": self.toast.as_ref().map(toast::Shown::dump),
             "createWorkstream": self.create_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
@@ -1245,6 +1260,7 @@ impl Render for Navigation {
                     .on_action(cx.listener(Self::on_cycle_stage))
                     .on_action(cx.listener(Self::on_terminal_open))
                     .on_action(cx.listener(Self::on_scripts_run))
+                    .on_action(cx.listener(Self::on_dock_full_height))
                     .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
                         this.on_terminal_zoom(Some(1), cx)
                     }))
