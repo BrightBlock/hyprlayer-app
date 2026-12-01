@@ -121,6 +121,11 @@ pub trait Typed: Styled + Sized {
             .font_family(spec.family)
     }
 
+    /// `leading-none` on `token`'s size.
+    fn leading_none(self, token: Type) -> Self {
+        self.line_height(line_height(token.spec().size * text_scale()))
+    }
+
     /// `tabular-nums`.
     fn tabular(self) -> Self {
         self.font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
