@@ -1,0 +1,317 @@
+//! Open in (`OpenInMenu`) in the GPUI title bar, on a fixed app list and the effects recorder: no
+//! project shows no trigger; the board's trigger shows the default app and the project path; the
+//! menu lists the default first, the rest in order, then Copy path, numbered; a click, a digit
+//! and Copy path each record one effect and close it; a workstream opens its worktree; a failed
+//! open still closes. Needs `--features gpui`.
+
+use std::time::Duration;
+
+use gpui::ClipboardItem;
+use hyprlayer_client::editors::{EditorKind, EditorTarget};
+use hyprlayer_desktop::config::{Config, Editors};
+use hyprlayer_desktop::effects;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+
+const SETTLE: Duration = Duration::from_secs(30);
+const PAINT: Duration = Duration::from_secs(10);
+
+const TRIGGER: &str = "open-in";
+const PANEL: &str = "open-in:panel";
+/// A 1x1 PNG, as `editors::icon_data_url` writes an app's icon.
+const ICON: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+fn target(id: &str, name: &str, kind: EditorKind, open_with: Option<&str>) -> EditorTarget {
+    EditorTarget {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        open_with: open_with.map(str::to_string),
+        icon_data_url: (id == "cursor").then(|| ICON.to_string()),
+    }
+}
+
+/// `detect`'s order: Finder first. Terminal before the editors shows the default moving up.
+fn targets() -> Vec<EditorTarget> {
+    vec![
+        target("files", "Finder", EditorKind::Files, None),
+        target(
+            "terminal",
+            "Terminal",
+            EditorKind::Terminal,
+            Some("Terminal"),
+        ),
+        target("cursor", "Cursor", EditorKind::Editor, Some("Cursor")),
+        target("zed", "Zed", EditorKind::Editor, Some("Zed")),
+    ]
+}
+
+fn oi(d: &Value) -> &Value {
+    &d["shell"]["openIn"]
+}
+
+fn page(d: &Value) -> &str {
+    d["shell"]["route"]["page"].as_str().unwrap_or_default()
+}
+
+fn open(d: &Value) -> bool {
+    oi(d)["open"] == json!(true) && painted(d, PANEL)
+}
+
+fn closed(d: &Value) -> bool {
+    oi(d)["open"] == json!(false) && painted(d, TRIGGER) && !painted(d, PANEL)
+}
+
+fn effects_of(d: &Value) -> Vec<Value> {
+    d["effects"].as_array().cloned().unwrap_or_default()
+}
+
+fn items(d: &Value) -> Vec<Value> {
+    oi(d)["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| json!([i["key"], i["number"], i["icon"]]))
+        .collect()
+}
+
+fn face(d: &Value) -> Value {
+    json!({
+        "shown": oi(d)["shown"],
+        "dir": oi(d)["dir"],
+        "title": oi(d)["title"],
+        "default": oi(d)["default"],
+        "face": oi(d)["face"],
+    })
+}
+
+fn open_menu(shell: &mut Shell) -> (bool, Value) {
+    shell.click(TRIGGER);
+    shell.wait(PAINT, open)
+}
+
+/// The newest effect once there are `n`, and whether the menu closed by then.
+fn ran(shell: &mut Shell, n: usize) -> (bool, Value) {
+    let (done, d) = shell.wait(PAINT, |d| effects_of(d).len() == n && closed(d));
+    (done, effects_of(&d).last().cloned().unwrap_or(Value::Null))
+}
+
+fn clipboard(shell: &mut Shell) -> Option<String> {
+    shell.cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[test]
+fn gpui_open_in() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_open_in", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let mut shell = Shell::open_as(&io, &sandbox, "desktop", |c| Config {
+        editors: Editors::Fixed(targets()),
+        ..c
+    });
+
+    j.step("with no project shown there is no trigger");
+    let (home, d) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && page(d) == "home"
+            && painted(d, "quick-settings")
+            && oi(d)["shown"] == json!(false)
+    });
+    j.guard(
+        "Home shows the gear but no Open trigger",
+        home && !painted(&d, TRIGGER) && oi(&d)["dir"].is_null(),
+        json!({ "page": page(&d), "trigger": painted(&d, TRIGGER), "openIn": face(&d) }),
+    );
+
+    j.step("the board's trigger shows the default app and the project path");
+    shell.click(&format!("projects:{project}"));
+    let (board, d) = shell.wait(SETTLE, |d| page(d) == "board" && closed(d));
+    j.guard(
+        "the first editor is the default, drawn from its icon, and the menu would open the project",
+        board
+            && oi(&d)["dir"] == json!(project)
+            && oi(&d)["title"] == json!("Open demo in…")
+            && oi(&d)["default"] == json!("cursor")
+            && oi(&d)["face"] == json!("image"),
+        face(&d),
+    );
+    let (trigger, gear) = (shell.bounds_of(TRIGGER), shell.bounds_of("quick-settings"));
+    j.guard(
+        "it sits just before the gear, 26 tall",
+        trigger.zip(gear).is_some_and(|(t, g)| {
+            f32::from(t.size.height) == 26.0 && f32::from(g.left() - t.right()) == 8.0
+        }),
+        json!({
+            "height": trigger.map(|t| f32::from(t.size.height)),
+            "gap": trigger.zip(gear).map(|(t, g)| f32::from(g.left() - t.right())),
+        }),
+    );
+
+    j.step("opening lists the default, the rest in order, then Copy path, numbered");
+    let (shown, d) = open_menu(&mut shell);
+    let keys = ["cursor", "files", "terminal", "zed", "copy-path"];
+    j.guard(
+        "five rows under the header, each with its icon and number",
+        shown
+            && painted(&d, "open-in:header")
+            && keys
+                .iter()
+                .all(|k| painted(&d, &format!("open-in:item:{k}")))
+            && items(&d)
+                == vec![
+                    json!(["cursor", 1, "image"]),
+                    json!(["files", 2, "folder"]),
+                    json!(["terminal", 3, "terminal"]),
+                    json!(["zed", 4, "code"]),
+                    json!(["copy-path", 5, "copy"]),
+                ],
+        json!({ "items": oi(&d)["items"], "header": painted(&d, "open-in:header") }),
+    );
+    let (trigger, panel) = (shell.bounds_of(TRIGGER), shell.bounds_of(PANEL));
+    let placed = trigger.zip(panel).map(|(t, p)| {
+        json!({
+            "right": f32::from(p.right() - t.right()),
+            "below": f32::from(p.top() - t.bottom()),
+            "width": f32::from(p.size.width),
+        })
+    });
+    j.guard(
+        "the menu hangs end-aligned just under the trigger, 240 to 320 wide",
+        placed.as_ref().is_some_and(|p| {
+            let n = |k: &str| p[k].as_f64().unwrap_or(f64::NAN);
+            n("right").abs() <= 1.0
+                && (0.0..=6.0).contains(&n("below"))
+                && (238.0..=320.0).contains(&n("width"))
+        }),
+        json!({ "placed": placed }),
+    );
+
+    j.step("a click runs its app and closes the menu");
+    shell.click("open-in:item:cursor");
+    let (done, last) = ran(&mut shell, 1);
+    j.guard(
+        "Cursor records an open of the project with its app",
+        done && last == json!({ "op": "openPath", "path": project, "app": "Cursor" }),
+        json!({ "effect": last }),
+    );
+
+    j.step("a number key runs its row while the menu is open");
+    open_menu(&mut shell);
+    let pressed = shell.key("2");
+    let (done, last) = ran(&mut shell, 2);
+    j.guard(
+        "2 runs Finder, the system's own open, and closes the menu",
+        pressed && done && last == json!({ "op": "openPath", "path": project, "app": null }),
+        json!({ "handled": pressed, "effect": last }),
+    );
+    shell.key("3");
+    let d = shell.dump();
+    j.guard(
+        "closed, a number key does nothing",
+        closed(&d) && effects_of(&d).len() == 2,
+        json!({ "open": oi(&d)["open"], "effects": effects_of(&d).len() }),
+    );
+    open_menu(&mut shell);
+    shell.key("6");
+    let d = shell.dump();
+    j.guard(
+        "open, a number past the last row does nothing and leaves it open",
+        open(&d) && effects_of(&d).len() == 2,
+        json!({ "open": oi(&d)["open"], "effects": effects_of(&d).len() }),
+    );
+
+    j.step("Copy path records the path and leaves the clipboard alone");
+    shell
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string("before".into()));
+    shell.click("open-in:item:copy-path");
+    let (done, last) = ran(&mut shell, 3);
+    let held = clipboard(&mut shell);
+    j.guard(
+        "the recorder holds a copy of the project path and the clipboard is unchanged",
+        done && last == json!({ "op": "copy", "text": project })
+            && held.as_deref() == Some("before"),
+        json!({ "effect": last, "clipboard": held }),
+    );
+
+    j.step("Escape, the trigger and a press outside each close it");
+    open_menu(&mut shell);
+    let escaped = shell.key("escape");
+    let (gone, _) = shell.wait(PAINT, closed);
+    open_menu(&mut shell);
+    shell.click(TRIGGER);
+    let (toggled, _) = shell.wait(PAINT, closed);
+    open_menu(&mut shell);
+    // The status bar's server item sits under the backdrop, which takes the press.
+    shell.click("status");
+    let (outside, d) = shell.wait(PAINT, closed);
+    j.guard(
+        "each closes it without running anything",
+        escaped
+            && gone
+            && toggled
+            && outside
+            && !painted(&d, "status-popover")
+            && effects_of(&d).len() == 3,
+        json!({ "escape": gone, "trigger": toggled, "outside": outside, "effects": effects_of(&d).len() }),
+    );
+
+    j.step("a workstream's page opens its worktree");
+    let view = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Open me"));
+    let (id, worktree) = (text(&view, "/item/id"), text(&view, "/item/worktreePath"));
+    shell.wait(SETTLE, |d| painted(d, &format!("card:{id}")));
+    shell.click(&format!("card:{id}"));
+    let (there, d) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && oi(d)["dir"] == json!(worktree) && closed(d)
+    });
+    let name = worktree.rsplit('/').next().unwrap_or_default().to_string();
+    j.guard(
+        "the trigger names the worktree",
+        there && oi(&d)["title"] == json!(format!("Open {name} in…")),
+        face(&d),
+    );
+    open_menu(&mut shell);
+    shell.key("1");
+    let (done, last) = ran(&mut shell, 4);
+    j.guard(
+        "1 opens the worktree in Cursor",
+        done && last == json!({ "op": "openPath", "path": worktree, "app": "Cursor" }),
+        json!({ "effect": last }),
+    );
+
+    j.step("a failed open still closes the menu");
+    shell.cx.update(|cx| effects::fail_opens(true, cx));
+    open_menu(&mut shell);
+    shell.click("open-in:item:zed");
+    let (done, last) = ran(&mut shell, 5);
+    let d = shell.dump();
+    j.guard(
+        "the open is attempted, the menu closes and the failure is logged",
+        done && last == json!({ "op": "openPath", "path": worktree, "app": "Zed" })
+            && oi(&d)["failed"] == json!("opening in Zed failed: the recorder failed this open"),
+        json!({ "effect": last, "failed": oi(&d)["failed"] }),
+    );
+    shell.cx.update(|cx| effects::fail_opens(false, cx));
+    let (again, _) = open_menu(&mut shell);
+    shell.key("escape");
+    let (shut, _) = shell.wait(PAINT, closed);
+    j.guard(
+        "the menu opens and closes again afterwards",
+        again && shut,
+        json!({ "opened": again, "closed": shut }),
+    );
+
+    shell.quit();
+    drop(server);
+    j.finish();
+}
