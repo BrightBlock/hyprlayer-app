@@ -177,6 +177,11 @@ pub fn phase(i: Inputs) -> Phase {
     }
 }
 
+/// Item ids restart in every session (`i{counter}`), so a summary is keyed by its session too.
+fn summary_key(session: &str, item: &str) -> String {
+    format!("{session}/{item}")
+}
+
 pub fn now_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -619,8 +624,8 @@ impl ValidateFlow {
             && !self.implement_busy(cx)
     }
 
-    /// The report the validation ended with, and whether its summary is still out.
-    fn snapshot(&self, cx: &App) -> (Option<FoundReport>, bool) {
+    /// The report the validation ended with, its summary key, and whether its summary is still out.
+    fn snapshot(&self, cx: &App) -> (Option<(String, FoundReport)>, bool) {
         let Some(step) = self.step(cx) else {
             return (None, false);
         };
@@ -629,21 +634,22 @@ impl ValidateFlow {
             ValidateStep::Inline { .. } => Some(&self.implement_read),
             _ => None,
         };
-        let found = read.and_then(|r| r.read(cx).digest()?.report.clone());
+        let found = read.and_then(|r| {
+            let r = r.read(cx);
+            let report = r.digest()?.report.clone()?;
+            Some((summary_key(r.id(), &report.item_id), report))
+        });
         let steps = self.review.steps.read(cx);
         let pending = found
             .as_ref()
-            .is_some_and(|f| !steps.summary_settled(&f.item_id));
+            .is_some_and(|(key, _)| !steps.summary_settled(key));
         (found, pending)
     }
 
     pub fn report(&self, cx: &App) -> Option<Report> {
         let (found, _) = self.snapshot(cx);
-        let found = found?;
-        Some(Report::of(
-            &found,
-            self.review.steps.read(cx).summary(&found.item_id),
-        ))
+        let (key, found) = found?;
+        Some(Report::of(&found, self.review.steps.read(cx).summary(&key)))
     }
 
     pub fn findings(&self, cx: &App) -> Vec<String> {
@@ -744,11 +750,11 @@ impl ValidateFlow {
         self.review.keys.update(cx, |k, cx| k.want(&implement, cx));
         self.follow_doc(cx);
         self.follow_validate(cx);
-        if let (Some(found), _) = self.snapshot(cx) {
+        if let (Some((key, found)), _) = self.snapshot(cx) {
             let services = self.services.clone();
-            self.review.steps.update(cx, |s, cx| {
-                s.summarize(&found.item_id, &found.text, &services, cx)
-            });
+            self.review
+                .steps
+                .update(cx, |s, cx| s.summarize(&key, &found.text, &services, cx));
         }
         self.settle(cx);
         self.follow_poll(cx);

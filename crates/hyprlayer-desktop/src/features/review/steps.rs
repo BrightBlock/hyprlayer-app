@@ -56,7 +56,7 @@ pub struct UserMark {
 #[serde(default, rename_all = "camelCase")]
 struct HostSteps {
     by_implement: BTreeMap<String, ValidateStep>,
-    /// By report item: a report never changes, so neither does its summary.
+    /// By `<session>/<report item>`: a report never changes, so neither does its summary.
     summaries: BTreeMap<String, ValidationSummary>,
 }
 
