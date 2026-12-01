@@ -190,25 +190,20 @@ pub fn prompt_inputs(body: &str) -> Vec<PromptInput> {
 
 /// Replaces in one left-to-right pass, so a value is never itself rescanned for tokens.
 fn substitute(body: &str, pairs: &[(&str, &str)]) -> String {
+    let next = |rest: &str| {
+        pairs
+            .iter()
+            .filter_map(|&(token, value)| rest.find(token).map(|i| (i, token, value)))
+            .min_by_key(|&(i, _, _)| i)
+    };
     let mut out = String::new();
     let mut rest = body;
-    loop {
-        let mut next: Option<(usize, &str, &str)> = None;
-        for &(token, value) in pairs {
-            if let Some(i) = rest.find(token) {
-                if next.is_none_or(|(at, _, _)| i < at) {
-                    next = Some((i, token, value));
-                }
-            }
-        }
-        let Some((i, token, value)) = next else {
-            out.push_str(rest);
-            return out;
-        };
+    while let Some((i, token, value)) = next(rest) {
         out.push_str(&rest[..i]);
         out.push_str(value);
         rest = &rest[i + token.len()..];
     }
+    out + rest
 }
 
 pub fn resolve_body(
@@ -217,16 +212,16 @@ pub fn resolve_body(
     args: &HashMap<String, String>,
 ) -> String {
     let inputs = prompt_inputs(body);
-    let mut pairs: Vec<(&str, &str)> = Vec::new();
-    if let Some(ctx) = ctx {
-        pairs.extend(PROMPT_VARS.iter().map(|v| (v.token, (v.value)(ctx))));
-    }
-    pairs.extend(inputs.iter().map(|i| {
-        (
-            i.token.as_str(),
-            args.get(&i.token).map_or("", String::as_str),
-        )
-    }));
+    let pairs: Vec<(&str, &str)> = ctx
+        .into_iter()
+        .flat_map(|ctx| PROMPT_VARS.iter().map(move |v| (v.token, (v.value)(ctx))))
+        .chain(inputs.iter().map(|i| {
+            (
+                i.token.as_str(),
+                args.get(&i.token).map_or("", String::as_str),
+            )
+        }))
+        .collect();
     substitute(body, &pairs)
 }
 
@@ -262,20 +257,11 @@ pub fn sanitize(prompts: &mut PromptSettings) {
 }
 
 pub fn slug(name: &str) -> String {
-    let mut out = String::new();
-    let mut gap = false;
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            if gap && !out.is_empty() {
-                out.push('-');
-            }
-            gap = false;
-            out.push(c);
-        } else {
-            gap = true;
-        }
-    }
-    out
+    name.to_lowercase()
+        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 pub fn first_line(body: &str) -> &str {
@@ -344,16 +330,14 @@ const TITLE_ARG_MAX: usize = 40;
 
 /// `runTitle`: the prompt's name, and the first answer when there is one.
 pub fn run_title(name: &str, detail: &str) -> String {
-    if detail.is_empty() {
-        return name.to_string();
+    match detail.chars().count() {
+        0 => name.to_string(),
+        n if n > TITLE_ARG_MAX => {
+            let head: String = detail.chars().take(TITLE_ARG_MAX - 1).collect();
+            format!("{name}: {head}…")
+        }
+        _ => format!("{name}: {detail}"),
     }
-    let short = if detail.chars().count() > TITLE_ARG_MAX {
-        let head: String = detail.chars().take(TITLE_ARG_MAX - 1).collect();
-        format!("{head}…")
-    } else {
-        detail.to_string()
-    };
-    format!("{name}: {short}")
 }
 
 /// A custom prompt about to run: its text for the workstream's project and what it asks.
@@ -567,21 +551,24 @@ pub fn import_notes(
     chord_label: impl Fn(&str) -> String,
 ) -> Vec<String> {
     let c = &row.candidate;
-    let mut notes = Vec::new();
     let chord_shown = row.conflict.is_none() || resolution != PromptConflictAction::Replace;
-    if let (true, Some(chord), true) = (c.chord_taken, c.chord.as_deref(), chord_shown) {
-        notes.push(format!(
-            "{} is already assigned in your library. This copy imports without a shortcut.",
-            chord_label(chord)
-        ));
-    }
-    if !c.unknown_projects.is_empty() {
-        notes.push(format!(
+    let chord = c
+        .chord
+        .as_deref()
+        .filter(|_| c.chord_taken && chord_shown)
+        .map(|chord| {
+            format!(
+                "{} is already assigned in your library. This copy imports without a shortcut.",
+                chord_label(chord)
+            )
+        });
+    let projects = (!c.unknown_projects.is_empty()).then(|| {
+        format!(
             "Includes a project override for “{}”. No matching project here, so it will be dropped.",
             c.unknown_projects.join("”, “")
-        ));
-    }
-    notes
+        )
+    });
+    chord.into_iter().chain(projects).collect()
 }
 
 fn too_large() -> UiError {
@@ -593,17 +580,17 @@ fn too_large() -> UiError {
 pub fn export_path(path: &Path) -> Result<PathBuf, UiError> {
     let ext = format!(".{PROMPTS_FILE_EXT}");
     if path.to_string_lossy().ends_with(&ext) {
-        return Ok(path.to_path_buf());
-    }
-    if path.extension().is_some() {
-        return Err(AppError::from(CoreError::PromptsFileInvalid {
+        Ok(path.to_path_buf())
+    } else if path.extension().is_some() {
+        Err(AppError::from(CoreError::PromptsFileInvalid {
             detail: format!("Prompt exports must use the .{PROMPTS_FILE_EXT} extension."),
         })
-        .into());
+        .into())
+    } else {
+        let mut out = path.as_os_str().to_owned();
+        out.push(&ext);
+        Ok(PathBuf::from(out))
     }
-    let mut out = path.as_os_str().to_owned();
-    out.push(&ext);
-    Ok(PathBuf::from(out))
 }
 
 /// Blocking: call it off the foreground.

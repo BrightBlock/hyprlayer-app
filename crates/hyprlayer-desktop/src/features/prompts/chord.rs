@@ -170,23 +170,24 @@ pub fn format(chord: &str, mac: bool) -> String {
                 _ => "",
             })
             .collect();
-        return format!("{glyphs}{}", key.unwrap_or_default());
+        format!("{glyphs}{}", key.unwrap_or_default())
+    } else {
+        mods.iter()
+            .map(|m| {
+                match *m {
+                    "mod" | "ctrl" => "Ctrl",
+                    "meta" => "Win",
+                    "alt" => "Alt",
+                    "shift" => "Shift",
+                    _ => "",
+                }
+                .to_string()
+            })
+            .chain(key)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("+")
     }
-    mods.iter()
-        .map(|m| {
-            match *m {
-                "mod" | "ctrl" => "Ctrl",
-                "meta" => "Win",
-                "alt" => "Alt",
-                "shift" => "Shift",
-                _ => "",
-            }
-            .to_string()
-        })
-        .chain(key)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("+")
 }
 
 fn default_chord(cmd: &Command, mac: bool) -> Option<String> {
