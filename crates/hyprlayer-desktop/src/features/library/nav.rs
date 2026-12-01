@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use super::model::{Group, BOXES};
 use super::page::{Anchor, LibraryPage, Popup};
-use super::{anchor_point, probe, spine};
+use super::{anchor_point, probe, scroll_area, spine};
 use crate::features::search::fuzzy;
 use crate::keymap::format_chord;
 
@@ -461,13 +461,14 @@ impl LibraryPage {
                 })),
             )
         });
-        div()
+        let report = self.gutter(0, cx);
+        let content = div()
             .id("library-nav-scroll")
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.nav_scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .px(zpx(8.0))
             .py(zpx(10.0))
             .child(new_thought)
@@ -480,8 +481,8 @@ impl LibraryPage {
             .child(group_label("projects", "Projects", Some(find), t))
             .children(projects)
             .children(all_row)
-            .children(self.render_picker(window, cx))
-            .into_any_element()
+            .children(self.render_picker(window, cx));
+        scroll_area(content, &self.nav_scroll, self.gutters[0], report, t).into_any_element()
     }
 
     fn render_picker(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -106,6 +106,9 @@ pub struct LibraryPage {
     /// Each painted row's id and its child index in the scroller.
     pub(super) row_slots: Vec<(String, usize)>,
     pub(super) list_focus: FocusHandle,
+    pub(super) nav_scroll: ScrollHandle,
+    /// Whether the nav and the list overflowed last frame, so their scrollbar takes width.
+    pub(super) gutters: [bool; 2],
     /// The arrow keys went to the list once rows first showed after arriving.
     pub(super) arrived: bool,
     /// While dragging the list's edge: the press's x and the width then.
@@ -191,6 +194,8 @@ impl LibraryPage {
             anchors: Anchors::default(),
             row_slots: Vec::new(),
             list_focus: cx.focus_handle(),
+            nav_scroll: ScrollHandle::new(),
+            gutters: [false; 2],
             arrived: false,
             drag: None,
             memory,
@@ -303,6 +308,21 @@ impl LibraryPage {
             q.update(cx, |q, cx| q.invalidate(cx));
         }
         self.totals.update(cx, |q, cx| q.invalidate(cx));
+    }
+
+    /// `scroll_area`'s report for the nav (0) or the list (1).
+    pub(super) fn gutter(
+        &self,
+        which: usize,
+        cx: &Context<Self>,
+    ) -> impl Fn(bool, &mut App) + 'static {
+        let weak = cx.weak_entity();
+        move |over, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.gutters[which] = over;
+                cx.notify();
+            });
+        }
     }
 
     pub(super) fn next_page(&mut self, cx: &mut Context<Self>) {

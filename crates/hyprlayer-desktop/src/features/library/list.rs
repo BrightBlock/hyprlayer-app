@@ -27,7 +27,7 @@ use super::model::{
     ticket_label, type_icon, type_label, Filters, Owns, Sort,
 };
 use super::page::{LibraryPage, Popup, RowMenu};
-use super::{anchor_point, probe, spine};
+use super::{anchor_point, probe, scroll_area, spine};
 use crate::features::settings::ui::{pick, select, Choice};
 use crate::navigation::Services;
 
@@ -668,18 +668,20 @@ impl LibraryPage {
             .bg(t.panel)
             .child(header)
             .child(search)
-            .child(
+            .child(scroll_area(
                 div()
                     .id("library-scroller")
-                    .flex_1()
-                    .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .children(error)
                     .children(empty)
                     .children(items),
-            )
+                &self.scroll,
+                self.gutters[1],
+                self.gutter(1, cx),
+                t,
+            ))
             .children(self.render_filters(cx))
             .children(self.render_sort(cx))
             .into_any_element()

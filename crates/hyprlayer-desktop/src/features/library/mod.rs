@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, point, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity,
-    IntoElement, Pixels, Point, Styled as _, Window,
+    IntoElement, ParentElement as _, Pixels, Point, ScrollHandle, Styled as _, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::frontmatter::FmPatch;
@@ -17,6 +18,7 @@ use hyprlayer_core::runtime::library::{Document, FrontmatterEdit};
 use hyprlayer_core::store::ProjectSource;
 use hyprlayer_models::DocStateChange;
 use hyprlayer_ui::editor::Look;
+use hyprlayer_ui::scale::zpx;
 use serde_json::Value;
 
 use crate::error::UiError;
@@ -59,6 +61,54 @@ pub(crate) fn anchor_point(anchors: &Anchors, key: &str, end: bool) -> Option<Po
     Some(point(x, b.bottom() + gpui::px(4.0)))
 }
 
+/// WebKit's 8px scrollbar (`index.css`), which takes layout width while its content overflows:
+/// `content` (an `overflow_y_scroll` tracking `handle`) gives up its right 8px to the thumb.
+/// `shown` is what the last frame measured; `report` hears when that changes.
+pub(crate) fn scroll_area(
+    content: gpui::Stateful<gpui::Div>,
+    handle: &ScrollHandle,
+    shown: bool,
+    report: impl Fn(bool, &mut App) + 'static,
+    t: hyprlayer_ui::theme::Tokens,
+) -> gpui::Div {
+    let (max, offset) = (handle.max_offset().y, handle.offset().y);
+    let view = handle.bounds().size.height;
+    let thumb = (shown && max > gpui::px(0.0) && view > gpui::px(0.0)).then(|| {
+        let length = view * (view / (view + max));
+        let top = (view - length) * (-offset / max).clamp(0.0, 1.0);
+        div()
+            .absolute()
+            .right_0()
+            .top(top)
+            .w(zpx(8.0))
+            .h(length)
+            .p(zpx(2.0))
+            .child(div().size_full().rounded_full().bg(t.panel_2))
+    });
+    let probe = handle.clone();
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(content.flex_1().min_h_0().when(shown, |c| c.mr(zpx(8.0))))
+        .children(thumb)
+        .child(
+            canvas(
+                move |_, _, cx| {
+                    let over = probe.max_offset().y > gpui::px(0.5);
+                    if over != shown {
+                        cx.defer(move |cx| report(over, cx));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        )
+}
+
 /// `RowSpine`.
 pub(crate) fn spine(t: hyprlayer_ui::theme::Tokens) -> impl IntoElement {
     div()
@@ -66,7 +116,7 @@ pub(crate) fn spine(t: hyprlayer_ui::theme::Tokens) -> impl IntoElement {
         .top_0()
         .bottom_0()
         .left_0()
-        .w(hyprlayer_ui::scale::zpx(3.0))
+        .w(zpx(3.0))
         .bg(t.accent)
 }
 
