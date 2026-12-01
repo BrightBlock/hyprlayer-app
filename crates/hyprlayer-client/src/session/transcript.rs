@@ -812,6 +812,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             request_id,
             allow,
             withdrawn,
+            ..
         } => {
             let decision = if *withdrawn {
                 PermissionDecision::Withdrawn
@@ -824,7 +825,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             true
         }
 
-        SessionEvent::QuestionAnswered { request_id } => close_question(view, request_id),
+        SessionEvent::QuestionAnswered { request_id, .. } => close_question(view, request_id),
 
         SessionEvent::Usage { context_tokens, .. } => {
             view.context_tokens = Some(*context_tokens);

@@ -1,0 +1,363 @@
+//! A spawner reads and answers its own children's prompts: a composer session's asks through its
+//! driver, a PTY agent's numbered prompt by driving its screen. Never above the spawner's own mode.
+
+use std::time::Duration;
+
+use hyprlayer_models::session::QuestionAnswers;
+use hyprlayer_models::{
+    PendingPrompt, PermissionMode, PromptAnswer, PromptOption, PtyAgentState, ScreenAsk,
+    ScreenPrompt,
+};
+use tokio::time::Instant;
+
+use super::pty_agents::{asking, PtySnapshot};
+use super::pty_controls::{choose, numbered_prompt, NumberedPrompt};
+use super::spawn::author;
+use super::{denied, AgentControlService, AgentIdentity};
+use crate::agent::{AskReply, AskTaken};
+use crate::error::{CoreError, Result};
+use crate::terminal::screen::Screen;
+use crate::{SessionEvent, SessionLogEntry};
+
+const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+const QUESTION_TOOL: &str = "AskUserQuestion";
+const PAINT_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether a spawner in `mode` may approve `tool` for its child; denying is always open to it.
+/// Approving ExitPlanMode changes the child's mode, so that stays the user's.
+fn may_approve(mode: PermissionMode, tool: &str) -> bool {
+    tool != "ExitPlanMode"
+        && match mode {
+            PermissionMode::Plan | PermissionMode::DontAsk | PermissionMode::Default => false,
+            PermissionMode::AcceptEdits => EDIT_TOOLS.contains(&tool),
+            PermissionMode::Auto | PermissionMode::BypassPermissions => true,
+        }
+}
+
+/// A PTY permission option: one approval, a refusal, or a standing grant ("don't ask again").
+enum Choice {
+    Allow,
+    Deny,
+    Standing,
+}
+
+fn choice(label: &str) -> Choice {
+    match label {
+        "Yes" => Choice::Allow,
+        l if l.starts_with("No") => Choice::Deny,
+        _ => Choice::Standing,
+    }
+}
+
+fn not_found(detail: impl Into<String>) -> CoreError {
+    CoreError::PromptNotFound {
+        detail: detail.into(),
+    }
+}
+
+/// Asks the log shows open, oldest first.
+fn open_asks(log: &[SessionLogEntry]) -> Vec<PendingPrompt> {
+    log.iter().fold(Vec::new(), |mut open, entry| {
+        match &entry.event {
+            SessionEvent::PermissionAsk {
+                request_id,
+                tool_name,
+                input,
+                ..
+            } => open.push(PendingPrompt::Permission {
+                request_id: request_id.clone(),
+                tool: tool_name.clone(),
+                input: input.clone(),
+            }),
+            SessionEvent::QuestionAsk {
+                request_id,
+                questions,
+                ..
+            } => open.push(PendingPrompt::Question {
+                request_id: request_id.clone(),
+                questions: questions.clone(),
+            }),
+            SessionEvent::PermissionResolved { request_id, .. }
+            | SessionEvent::QuestionAnswered { request_id, .. } => {
+                open.retain(|p| prompt_id(p) != request_id)
+            }
+            _ => {}
+        }
+        open
+    })
+}
+
+fn prompt_id(prompt: &PendingPrompt) -> &str {
+    match prompt {
+        PendingPrompt::Permission { request_id, .. }
+        | PendingPrompt::Question { request_id, .. } => request_id,
+    }
+}
+
+/// The tool a request asked for, `None` when the log never saw it asked.
+fn asked(log: &[SessionLogEntry], request_id: &str) -> Option<String> {
+    log.iter().find_map(|entry| match &entry.event {
+        SessionEvent::PermissionAsk {
+            request_id: id,
+            tool_name,
+            ..
+        } if id == request_id => Some(tool_name.clone()),
+        SessionEvent::QuestionAsk { request_id: id, .. } if id == request_id => {
+            Some(QUESTION_TOOL.to_string())
+        }
+        _ => None,
+    })
+}
+
+/// Only a hooked claude's mirrored screen shows a prompt hyprlayer can read and answer.
+fn readable(target: &PtySnapshot) -> Result<std::sync::Arc<Screen>> {
+    target
+        .agent
+        .hooked
+        .then(|| target.screen.clone())
+        .flatten()
+        .ok_or_else(|| {
+            denied("that agent's screen isn't one hyprlayer reads, so its prompts are the user's")
+        })
+}
+
+/// claude's ask hook fires before it paints the prompt, so a read right after it waits for one.
+async fn painted_prompt(screen: &Screen) -> Option<NumberedPrompt> {
+    let deadline = Instant::now() + PAINT_WAIT;
+    loop {
+        let shown = screen.rows().and_then(|rows| numbered_prompt(&rows));
+        if shown.is_some() || Instant::now() >= deadline {
+            return shown;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn screen_ask(target: &PtySnapshot) -> ScreenAsk {
+    match (target.agent.state, target.asks.last().map(String::as_str)) {
+        (PtyAgentState::AwaitingQuestion, _) | (_, Some(QUESTION_TOOL)) => ScreenAsk::Question,
+        _ => ScreenAsk::Permission,
+    }
+}
+
+impl AgentControlService<'_> {
+    /// The asks a session the caller spawned waits on.
+    pub async fn read_session_prompts(
+        &self,
+        identity: &AgentIdentity,
+        session_id: &str,
+    ) -> Result<Vec<PendingPrompt>> {
+        self.check_session(identity, session_id).await?;
+        self.check_descendant(identity, session_id, false).await?;
+        let live = match self.runtime.sessions().live_driver(session_id).await {
+            Some(driver) => driver.pending_requests(),
+            None => Some(Vec::new()),
+        };
+        let log = self.runtime.sessions().log(session_id).await?;
+        let prompts: Vec<PendingPrompt> = open_asks(&log)
+            .into_iter()
+            .filter(|p| {
+                live.as_ref()
+                    .is_none_or(|ids| ids.iter().any(|id| id == prompt_id(p)))
+            })
+            .collect();
+        match prompts.is_empty() {
+            true => Err(not_found("that session isn't asking anything")),
+            false => Ok(prompts),
+        }
+    }
+
+    /// The numbered prompt a PTY agent the caller spawned shows.
+    pub async fn read_pty_prompt(
+        &self,
+        identity: &AgentIdentity,
+        terminal_id: &str,
+    ) -> Result<ScreenPrompt> {
+        let target = self.pty_target(identity, terminal_id).await?;
+        self.check_descendant(identity, terminal_id, false).await?;
+        let screen = readable(&target)?;
+        if !asking(target.agent.state) {
+            return Err(not_found("that agent isn't asking anything"));
+        }
+        let shown = painted_prompt(&screen).await.ok_or_else(|| {
+            not_found("that agent's prompt has no numbered options; look with read_terminal")
+        })?;
+        Ok(ScreenPrompt {
+            kind: screen_ask(&target),
+            prompt_id: shown.id(),
+            tool: target.asks.last().cloned(),
+            text: shown.text,
+            options: shown
+                .options
+                .into_iter()
+                .map(|(number, label)| PromptOption { number, label })
+                .collect(),
+        })
+    }
+
+    pub async fn answer_prompt(
+        &self,
+        identity: &AgentIdentity,
+        answer: PromptAnswer,
+    ) -> Result<()> {
+        match answer {
+            PromptAnswer::Permission {
+                session_id,
+                request_id,
+                allow,
+                message,
+            } => {
+                self.answer_session(
+                    identity,
+                    &session_id,
+                    &request_id,
+                    AskReply::Permission { allow, message },
+                )
+                .await
+            }
+            PromptAnswer::Screen {
+                terminal_id,
+                prompt_id,
+                option,
+            } => {
+                self.answer_screen(identity, &terminal_id, &prompt_id, option)
+                    .await
+            }
+        }
+    }
+
+    /// `answer_question` from an agent: only a question still pending.
+    pub async fn answer_session_question(
+        &self,
+        identity: &AgentIdentity,
+        session_id: &str,
+        request_id: &str,
+        answers: QuestionAnswers,
+    ) -> Result<()> {
+        self.answer_session(identity, session_id, request_id, AskReply::Answers(answers))
+            .await
+    }
+
+    async fn answer_session(
+        &self,
+        identity: &AgentIdentity,
+        session_id: &str,
+        request_id: &str,
+        reply: AskReply,
+    ) -> Result<()> {
+        self.require_full(identity).await?;
+        self.check_session(identity, session_id).await?;
+        self.check_descendant(identity, session_id, false).await?;
+        let log = self.runtime.sessions().log(session_id).await?;
+        let tool = asked(&log, request_id)
+            .ok_or_else(|| not_found(format!("that session never asked {request_id}")))?;
+        if let AskReply::Permission { allow: true, .. } = reply {
+            self.check_ceiling(identity, &tool).await?;
+        }
+        let gone = || CoreError::PromptAnswered {
+            detail: format!("{request_id} was already answered or withdrawn"),
+        };
+        let driver = self
+            .runtime
+            .sessions()
+            .live_driver(session_id)
+            .await
+            .ok_or_else(gone)?;
+        let label = self.caller_label(identity).await;
+        let by = author(identity, label.clone());
+        let wanted = if reply.answers_question() {
+            "a permission prompt: answer it with answer_prompt"
+        } else {
+            "a question: answer it with answer_question"
+        };
+        match driver.reply_as(request_id, reply, by)? {
+            AskTaken::Answered => {
+                tracing::info!(
+                    "session {session_id}: {request_id} answered by {label} ({})",
+                    identity.caller.id()
+                );
+                Ok(())
+            }
+            AskTaken::NotPending => Err(gone()),
+            AskTaken::OtherKind => Err(not_found(format!("{request_id} is {wanted}"))),
+        }
+    }
+
+    async fn answer_screen(
+        &self,
+        identity: &AgentIdentity,
+        terminal_id: &str,
+        prompt_id: &str,
+        option: u32,
+    ) -> Result<()> {
+        self.require_full(identity).await?;
+        let target = self.pty_target(identity, terminal_id).await?;
+        self.check_descendant(identity, terminal_id, false).await?;
+        let screen = readable(&target)?;
+        let agents = &self.runtime.pty_agents;
+        let _input = target.input.lock().await;
+        let gone = || CoreError::PromptAnswered {
+            detail: "the prompt you read is no longer showing: it was answered or withdrawn".into(),
+        };
+        let now = agents.snapshot(terminal_id).ok_or_else(gone)?;
+        let shown = asking(now.agent.state)
+            .then(|| screen.rows())
+            .flatten()
+            .and_then(|rows| numbered_prompt(&rows))
+            .filter(|p| p.id() == prompt_id)
+            .ok_or_else(gone)?;
+        let label = shown
+            .options
+            .iter()
+            .find(|(n, _)| *n == option)
+            .map(|(_, label)| label.clone())
+            .ok_or_else(|| {
+                not_found(format!(
+                    "the prompt has no option {option}; it offers 1 to {}",
+                    shown.options.len()
+                ))
+            })?;
+        if screen_ask(&now) == ScreenAsk::Permission {
+            match choice(&label) {
+                Choice::Allow => {
+                    let tool = now.asks.last().cloned().unwrap_or_default();
+                    self.check_ceiling(identity, &tool).await?
+                }
+                Choice::Deny => {}
+                Choice::Standing => {
+                    return Err(denied(&format!(
+                        "option {option}, \"{label}\", grants more than this one call, which only the user gives"
+                    )))
+                }
+            }
+        }
+        choose(&screen, &now.session, prompt_id, option).await?;
+        agents.answered(terminal_id);
+        // claude fires no hook after a deny; the settle idles it once its input box is back.
+        agents.note_input(terminal_id);
+        tracing::info!(
+            "terminal {terminal_id}: prompt answered by {} ({}): option {option} \"{label}\"",
+            self.caller_label(identity).await,
+            identity.caller.id()
+        );
+        Ok(())
+    }
+
+    async fn check_ceiling(&self, identity: &AgentIdentity, tool: &str) -> Result<()> {
+        if tool == QUESTION_TOOL {
+            return Ok(());
+        }
+        let mode = self
+            .mode_of(identity)
+            .await
+            .unwrap_or(PermissionMode::Default);
+        match may_approve(mode, tool) {
+            true => Ok(()),
+            false => Err(denied(&format!(
+                "approving {} is above what this agent's own {} mode allows; deny it, or ask the user",
+                if tool.is_empty() { "this prompt" } else { tool },
+                mode.as_str()
+            ))),
+        }
+    }
+}

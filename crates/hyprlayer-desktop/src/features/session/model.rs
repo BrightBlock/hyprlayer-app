@@ -37,6 +37,11 @@ const SYNCED_FLASH: Duration = Duration::from_secs(3);
 /// How often a showing sign-in card checks whether the harness is signed in again.
 const AUTH_POLL: Duration = Duration::from_secs(5);
 
+/// Set by a test that runs Stop's check itself (`stop_due`), once it has seen the turn end.
+#[cfg(feature = "test-support")]
+pub static HOLD_STOP_CHECKS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionNotice {
     NeedsYou,
@@ -296,6 +301,12 @@ impl SessionModel {
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.step(cx, store::stop_session);
+    }
+
+    /// Stop's escalation check, which `HOLD_STOP_CHECKS` keeps from running on its own.
+    #[cfg(feature = "test-support")]
+    pub fn stop_due(&mut self, cx: &mut Context<Self>) {
+        self.step(cx, store::stop_check);
     }
 
     pub fn kill(&mut self, cx: &mut Context<Self>) {
@@ -809,6 +820,10 @@ impl SessionModel {
                         log::warn!("interrupting {id} failed: {}", e.message);
                     }
                     if check {
+                        #[cfg(feature = "test-support")]
+                        if HOLD_STOP_CHECKS.load(std::sync::atomic::Ordering::Relaxed) {
+                            return;
+                        }
                         tokio::time::sleep(store::STOP_ESCALATION).await;
                         let _ = tx.send(Msg::StopDue);
                     }

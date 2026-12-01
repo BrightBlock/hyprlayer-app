@@ -63,6 +63,7 @@ pub enum Key {
     Settings,
     Sidebar,
     Skill,
+    Star,
     Stop,
     Tasks,
     Terminal,
@@ -125,6 +126,7 @@ const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
 const FILE: &[u8] = include_bytes!("../assets/icons/file.svg");
 const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
+const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -160,7 +162,7 @@ impl Key {
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Icon::default().data(LOCK),
             Self::Trash => return Icon::default().data(TRASH),
-            Self::More => IconName::Ellipsis,
+            Self::More => IconName::EllipsisVertical,
             Self::Permissions => return Icon::default().data(SHIELD),
             Self::Pin => IconName::Star,
             Self::Prompt => return Icon::default().data(ZAP),
@@ -175,10 +177,11 @@ impl Key {
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
             Self::Send => IconName::ArrowRight,
-            Self::Server => IconName::HardDrive,
+            Self::Server => return Icon::default().data(SERVER),
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
             Self::Skill => return Icon::default().data(SPARKLE),
+            Self::Star => IconName::Star,
             Self::Stop => IconName::Square,
             Self::Tasks => return Icon::default().data(LIST_CHECKS),
             Self::Terminal => return Icon::default().data(TERMINAL),

@@ -15,8 +15,8 @@ use hyprlayer_core::models::{
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
-    agent_env, delivered, env_var, install, launch_log, lines, set_engine, set_level, tool_failed,
-    tool_text, update_settings, McpDriver, PTY_CLAUDE,
+    agent_env, delivered, env_var, install, launch_log, launch_pty, lines, set_engine, set_level,
+    tool_failed, tool_text, type_line, update_settings, McpDriver, PTY_CLAUDE,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
@@ -90,6 +90,8 @@ async fn agent_spawn_in_cli() {
         model.as_deref() == Some("haiku"),
         json!({ "model": model }),
     );
+
+    answers_prompts(&mut j, &c, &sandbox, &mut mcp, &ws, &lead, &terminal).await;
 
     j.step("archiving a workstream ends the PTY agent spawned into it, and only that one");
     let shelf = create_workstream(&mut j, &c, &project, "Shelved").await;
@@ -721,6 +723,169 @@ async fn start_lead(j: &mut Journey, c: &RpcClient, ws: &str) -> String {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     session.id
+}
+
+/// The spawner reads its PTY child's prompt and answers it, within its own mode's ceiling.
+async fn answers_prompts(
+    j: &mut Journey,
+    c: &RpcClient,
+    sandbox: &Sandbox,
+    mcp: &mut McpDriver,
+    ws: &str,
+    lead: &str,
+    terminal: &str,
+) {
+    let stdin = launch_log(sandbox, terminal).join("stdin.log");
+    let answer = |prompt_id: &str, option: u32| json!({ "terminal_id": terminal, "prompt_id": prompt_id, "option": option });
+
+    j.step("read_prompt shows a PTY child's permission prompt as the screen draws it");
+    type_line(c, terminal, "ask").await;
+    let asking = reaches(c, ws, terminal, Some(PtyAgentState::AwaitingPermission)).await;
+    let prompt = parsed(
+        &mcp.call("read_prompt", json!({ "terminal_id": terminal }))
+            .await,
+    );
+    let id = text(&prompt, "/promptId");
+    let options = prompt["options"].clone();
+    j.guard(
+        "the prompt reads as a Bash permission with its command, and options 1 Yes and 2 No",
+        asking
+            && !id.is_empty()
+            && prompt["kind"] == json!("permission")
+            && prompt["tool"] == json!("Bash")
+            && text(&prompt, "/text").contains("rm -rf build")
+            && options == json!([{ "number": 1, "label": "Yes" }, { "number": 2, "label": "No" }]),
+        json!({ "asking": asking, "kind": prompt["kind"], "tool": prompt["tool"], "options": options, "error": prompt.get("error") }),
+    );
+
+    j.step("a default-mode spawner can't approve, and a wrong option or prompt is refused");
+    let above = tool_text(&mcp.call("answer_prompt", answer(&id, 1)).await);
+    set_mode(j, c, lead, PermissionMode::Auto).await;
+    let missing = tool_text(&mcp.call("answer_prompt", answer(&id, 3)).await);
+    let stale = tool_text(
+        &mcp.call("answer_prompt", answer("0000000000000000", 1))
+            .await,
+    );
+    let untouched = lines(&stdin).last().map(String::as_str) == Some("ask");
+    j.guard(
+        "approval above the spawner's default mode is denied; option 3 doesn't exist; a prompt id it never read is already gone; no key reached the agent",
+        above.starts_with("agent_control_denied")
+            && missing.starts_with("prompt_not_found")
+            && stale.starts_with("prompt_answered")
+            && untouched,
+        json!({ "aboveCeiling": code(&above), "noOption": code(&missing), "otherPrompt": code(&stale), "untouched": untouched }),
+    );
+
+    j.step("an auto-mode spawner answers yes, and the tool runs");
+    let yes = mcp.call("answer_prompt", answer(&id, 1)).await;
+    let ran = eventually(IO, || {
+        lines(&stdin).last().map(String::as_str) == Some("yes")
+    })
+    .await;
+    let idle = reaches(c, ws, terminal, Some(PtyAgentState::Idle)).await;
+    let again = tool_text(&mcp.call("answer_prompt", answer(&id, 1)).await);
+    j.guard(
+        "the answer lands as Enter on Yes, the approved tool's hooks idle the agent, and a second answer finds it already answered",
+        !tool_failed(&yes) && ran && idle && again.starts_with("prompt_answered"),
+        json!({ "answered": tool_text(&yes), "ran": ran, "idle": idle, "again": code(&again) }),
+    );
+
+    j.step("the person answers first, and the spawner hears it was already answered");
+    type_line(c, terminal, "ask").await;
+    reaches(c, ws, terminal, Some(PtyAgentState::AwaitingPermission)).await;
+    let read = parsed(
+        &mcp.call("read_prompt", json!({ "terminal_id": terminal }))
+            .await,
+    );
+    let id = text(&read, "/promptId");
+    keys(c, terminal, "\r").await;
+    let person = eventually(IO, || {
+        lines(&stdin).last().map(String::as_str) == Some("yes")
+    })
+    .await;
+    let late = tool_text(&mcp.call("answer_prompt", answer(&id, 2)).await);
+    let one = lines(&stdin).iter().filter(|l| l.as_str() == "no").count() == 0;
+    j.guard(
+        "the person's Enter answers it, and the spawner's later No is refused as already answered without a key",
+        person && late.starts_with("prompt_answered") && one,
+        json!({ "personAnswered": person, "late": code(&late), "noKeyFromSpawner": one }),
+    );
+
+    j.step("the spawner answers no, and the agent settles without running the tool");
+    reaches(c, ws, terminal, Some(PtyAgentState::Idle)).await;
+    type_line(c, terminal, "ask").await;
+    reaches(c, ws, terminal, Some(PtyAgentState::AwaitingPermission)).await;
+    let read = parsed(
+        &mcp.call("read_prompt", json!({ "terminal_id": terminal }))
+            .await,
+    );
+    let no = mcp
+        .call("answer_prompt", answer(&text(&read, "/promptId"), 2))
+        .await;
+    let denied = eventually(IO, || {
+        lines(&stdin).last().map(String::as_str) == Some("no")
+    })
+    .await;
+    let settled = reaches(c, ws, terminal, Some(PtyAgentState::Idle)).await;
+    j.guard(
+        "the cursor moves to No before Enter, and the agent leaves awaiting_permission",
+        !tool_failed(&no) && denied && settled,
+        json!({ "answered": tool_text(&no), "denied": denied, "settled": settled }),
+    );
+
+    j.step("the spawner answers its PTY child's question");
+    type_line(c, terminal, "question").await;
+    reaches(c, ws, terminal, Some(PtyAgentState::AwaitingQuestion)).await;
+    let read = parsed(
+        &mcp.call("read_prompt", json!({ "terminal_id": terminal }))
+            .await,
+    );
+    let picked = mcp
+        .call("answer_prompt", answer(&text(&read, "/promptId"), 2))
+        .await;
+    let chose = eventually(IO, || {
+        lines(&stdin).last().map(String::as_str) == Some("pick 2")
+    })
+    .await;
+    j.guard(
+        "a question reads with its options and the spawner picks the second",
+        read["kind"] == json!("question")
+            && read["options"] == json!([{ "number": 1, "label": "This" }, { "number": 2, "label": "That" }])
+            && !tool_failed(&picked)
+            && chose,
+        json!({ "kind": read["kind"], "options": read["options"], "answered": tool_text(&picked), "chose": chose }),
+    );
+
+    j.step("a PTY agent the person launched is not the spawner's to read or answer");
+    let (own, _events) = launch_pty(c, ws, "claude-code").await;
+    let own = own.terminal_id;
+    j.alias(&own, "$PERSONS");
+    reaches(c, ws, &own, Some(PtyAgentState::Idle)).await;
+    type_line(c, &own, "ask").await;
+    reaches(c, ws, &own, Some(PtyAgentState::AwaitingPermission)).await;
+    let read = tool_text(&mcp.call("read_prompt", json!({ "terminal_id": own })).await);
+    let answered = tool_text(
+        &mcp.call(
+            "answer_prompt",
+            json!({ "terminal_id": own, "prompt_id": "0000000000000000", "option": 2 }),
+        )
+        .await,
+    );
+    let untouched = lines(&launch_log(sandbox, &own).join("stdin.log")) == ["ask"];
+    j.guard(
+        "read_prompt and answer_prompt on someone else's agent are refused, and nothing is typed",
+        read.starts_with("agent_control_denied")
+            && answered.starts_with("agent_control_denied")
+            && untouched,
+        json!({ "read": code(&read), "answer": code(&answered), "untouched": untouched }),
+    );
+    let _ = c.terminal_close(own).await;
+    set_mode(j, c, lead, PermissionMode::Default).await;
+}
+
+/// A refusal's code, the part before `: `.
+fn code(refusal: &str) -> &str {
+    refusal.split(':').next().unwrap_or_default()
 }
 
 /// The MCP face under the lead's launch env, initialized.
