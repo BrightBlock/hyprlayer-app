@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ghostty_vt::{ActiveScreen, FocusEvent};
 use gpui::{
-    div, App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UTF16Selection, Window,
+    div, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollDelta,
+    ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UTF16Selection,
+    Window,
 };
 use hyprlayer_client::terminal::FrameScreen;
 use hyprlayer_core::models::TerminalEvent;
@@ -31,6 +31,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 
 use crate::connection::{Connection, Notice};
+use crate::effects::{self, Effect};
 use crate::io::Io;
 use crate::keymap::COMMANDS;
 use crate::tabs::kinds::{self, TabPlace, TabUpdate};
@@ -528,7 +529,7 @@ impl TerminalView {
                     .and_then(|b| String::from_utf8(b).ok());
                 let acted = self.last_gesture.is_some_and(fresh);
                 if let Some(text) = text.filter(|_| acted) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    effects::run(Effect::Copy { text: text.clone() }, cx);
                     self.copies.push(text);
                 }
             }
@@ -821,7 +822,7 @@ impl TerminalView {
     fn copy(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = self.selection.map(|s| s.text(self.screen.terminal())) {
             if !text.is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                effects::run(Effect::Copy { text }, cx);
             }
         }
     }
@@ -959,7 +960,7 @@ impl TerminalView {
             // X11 and Wayland's middle-click paste reads the primary selection.
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             if let Some(text) = self.selection.map(|s| s.text(self.screen.terminal())) {
-                cx.write_to_primary(ClipboardItem::new_string(text));
+                cx.write_to_primary(gpui::ClipboardItem::new_string(text));
             }
         }
         cx.notify();
