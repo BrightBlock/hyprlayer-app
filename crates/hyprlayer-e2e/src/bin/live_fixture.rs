@@ -75,9 +75,11 @@ async fn main() {
     std::fs::create_dir_all(worktree.join("src")).expect("create src");
     std::fs::write(worktree.join("src/calc.rs"), calc).expect("write calc.rs");
     let readme = worktree.join("README.md");
-    let mut text_now = std::fs::read_to_string(&readme).unwrap_or_default();
-    text_now.push_str("\nReviewed live from the GPUI client.\n");
-    std::fs::write(&readme, text_now).expect("edit the README");
+    let edited = format!(
+        "{}\nReviewed live from the GPUI client.\n",
+        std::fs::read_to_string(&readme).unwrap_or_default()
+    );
+    std::fs::write(&readme, edited).expect("edit the README");
     #[cfg(unix)]
     let implement = Some(launch_implement(&client, &ws).await);
     #[cfg(not(unix))]

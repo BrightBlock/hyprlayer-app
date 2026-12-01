@@ -27,12 +27,16 @@ const README_EDIT: &str = "# demo\n\nA demo of review.\n\nMore to come.\n";
 const CALC: &str = "src/calc.rs";
 const README: &str = "README.md";
 
-fn review(dump: &Value) -> Value {
+fn all_tabs(dump: &Value) -> impl Iterator<Item = &Value> {
     dump["shell"]["tabs"]["panes"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+}
+
+fn review(dump: &Value) -> Value {
+    all_tabs(dump)
         .find(|t| t["kind"] == "review")
         .map(|t| t["view"].clone())
         .unwrap_or(Value::Null)
@@ -54,12 +58,7 @@ fn composer<'a>(view: &'a Value, key: &str) -> Option<&'a Value> {
 
 #[cfg(unix)]
 fn session_tab(dump: &Value, id: &str) -> bool {
-    dump["shell"]["tabs"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
-        .any(|t| t["kind"] == "session" && t["key"] == id)
+    all_tabs(dump).any(|t| t["kind"] == "session" && t["key"] == id)
 }
 
 /// Clicks the review tab: the last delivery brought its session tab forward.
@@ -192,18 +191,9 @@ fn gpui_review() {
             && view["selected"] == json!(README),
         json!({ "selected": view["selected"] }),
     );
-    let (again, dump) = {
-        shell.chord("ws.review");
-        let d = shell.dump();
-        let tabs = d["shell"]["tabs"]["panes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
-            .filter(|t| t["kind"] == "review")
-            .count();
-        (tabs, d)
-    };
+    shell.chord("ws.review");
+    let dump = shell.dump();
+    let again = all_tabs(&dump).filter(|t| t["kind"] == "review").count();
     j.guard(
         "the chord again focuses the same tab",
         again == 1 && review(&dump)["loaded"] == json!(true),
@@ -296,13 +286,12 @@ fn gpui_review() {
     let a = comment_by(&after, "Why sum here?");
     let b = comment_by(&after, "The loop was clearer.");
     let placed = |c: &[&ReviewComment], side: ReviewSide, line: u32, anchor: &str| {
-        c.len() == 1
-            && c[0].path == CALC
-            && c[0].side == side
-            && c[0].line == line
-            && c[0].anchor_text == anchor
-            && c[0].parent_id.is_none()
-            && c[0].state == ReviewCommentState::Pending
+        matches!(c, [c] if c.path == CALC
+            && c.side == side
+            && c.line == line
+            && c.anchor_text == anchor
+            && c.parent_id.is_none()
+            && c.state == ReviewCommentState::Pending)
     };
     let root_a = a.first().map(|c| c.id.clone()).unwrap_or_default();
     let root_b = b.first().map(|c| c.id.clone()).unwrap_or_default();
@@ -355,10 +344,9 @@ fn gpui_review() {
         replied
             && open
             && closed
-            && reply.len() == 1
-            && reply[0].parent_id.as_deref() == Some(root_a.as_str())
-            && reply[0].line == 2
-            && reply[0].side == ReviewSide::Modified,
+            && matches!(reply.as_slice(), [r] if r.parent_id.as_deref() == Some(root_a.as_str())
+                && r.line == 2
+                && r.side == ReviewSide::Modified),
         json!({ "replies": reply.len() }),
     );
     j.guard(
@@ -848,13 +836,11 @@ fn relaunch(
         && sent
         && ended
         && stopped
-        && failed.len() == 1
-        && failed[0].state == hyprlayer_core::SessionState::SpawnFailed
+        && matches!((failed.as_slice(), after.as_slice()), ([f], [a])
+            if f.state == hyprlayer_core::SessionState::SpawnFailed && a.id == f.id)
         && resent
         && delivered
         && message.contains("Say when.")
-        && after.len() == 1
-        && after[0].id == failed[0].id
         && copies == 1
         && tab
 }

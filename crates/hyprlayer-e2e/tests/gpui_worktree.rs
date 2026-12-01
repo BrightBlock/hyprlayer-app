@@ -58,7 +58,7 @@ fn server_rows(io: &Io, client: &RpcClient, ws: &str) -> (Vec<String>, Vec<Strin
 fn active(dump: &Value) -> (String, String, Value) {
     let tabs = &dump["shell"]["tabs"];
     let focused = tabs["focused"].as_u64();
-    let tab = tabs["panes"]
+    tabs["panes"]
         .as_array()
         .and_then(|p| p.iter().find(|p| p["id"].as_u64() == focused))
         .and_then(|p| {
@@ -67,15 +67,15 @@ fn active(dump: &Value) -> (String, String, Value) {
                 .as_array()?
                 .iter()
                 .find(|t| t["id"].as_u64() == id)
-        });
-    match tab {
-        Some(t) => (
-            t["kind"].as_str().unwrap_or_default().to_string(),
-            t["title"].as_str().unwrap_or_default().to_string(),
-            t["view"].clone(),
-        ),
-        None => (String::new(), String::new(), Value::Null),
-    }
+        })
+        .map(|t| {
+            (
+                t["kind"].as_str().unwrap_or_default().to_string(),
+                t["title"].as_str().unwrap_or_default().to_string(),
+                t["view"].clone(),
+            )
+        })
+        .unwrap_or_default()
 }
 
 fn view_of(dump: &Value, kind: &str) -> Value {
@@ -615,8 +615,10 @@ fn reuse(
         ws,
     );
     j.note("commit_prompt", json!(prompt));
-    let escaped = serde_json::to_string(&prompt).expect("encode the prompt");
-    let escaped = escaped.trim_matches('"').to_string();
+    let escaped = serde_json::to_string(&prompt)
+        .expect("encode the prompt")
+        .trim_matches('"')
+        .to_string();
     let log = sandbox.root.join("harness.log");
     let delivered = io.handle().block_on(hyprlayer_e2e::eventually(SETTLE, || {
         read(&log).contains(&escaped)

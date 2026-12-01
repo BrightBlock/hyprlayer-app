@@ -19,23 +19,23 @@ const SETTLE: Duration = Duration::from_secs(30);
 fn active(dump: &Value) -> (String, Value) {
     let tabs = &dump["shell"]["tabs"];
     let focused = tabs["focused"].as_u64();
-    let pane = tabs["panes"]
+    tabs["panes"]
         .as_array()
-        .and_then(|p| p.iter().find(|p| p["id"].as_u64() == focused));
-    let tab = pane.and_then(|p| {
-        let id = p["active"].as_u64();
-        p["tabs"]
-            .as_array()?
-            .iter()
-            .find(|t| t["id"].as_u64() == id)
-    });
-    match tab {
-        Some(t) => (
-            t["kind"].as_str().unwrap_or_default().to_string(),
-            t["view"].clone(),
-        ),
-        None => (String::new(), Value::Null),
-    }
+        .and_then(|p| p.iter().find(|p| p["id"].as_u64() == focused))
+        .and_then(|p| {
+            let id = p["active"].as_u64();
+            p["tabs"]
+                .as_array()?
+                .iter()
+                .find(|t| t["id"].as_u64() == id)
+        })
+        .map(|t| {
+            (
+                t["kind"].as_str().unwrap_or_default().to_string(),
+                t["view"].clone(),
+            )
+        })
+        .unwrap_or_default()
 }
 
 fn doc_view(dump: &Value) -> Value {
@@ -154,7 +154,7 @@ fn gpui_docs() {
     j.alias(&listed, "$DOC_PATH");
     let abs = Path::new(&abs).to_path_buf();
     let mut shell = Shell::open(&io, &sandbox);
-    let (_, _) = shell.wait(SETTLE, |d| painted(d, &format!("projects:{project}")));
+    shell.wait(SETTLE, |d| painted(d, &format!("projects:{project}")));
     shell.click(&format!("projects:{project}"));
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row));
