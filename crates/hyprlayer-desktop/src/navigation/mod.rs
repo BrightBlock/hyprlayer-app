@@ -40,7 +40,6 @@ use crate::features::open_in::OpenIn;
 use crate::features::quick_settings::QuickSettings;
 use crate::features::search::SearchPalette;
 use crate::features::session::tasks;
-use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::features::system::System;
 use crate::io::Io;
@@ -165,8 +164,6 @@ pub struct Navigation {
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
     pub settings_view: Option<Entity<SettingsPage>>,
-    /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
-    pub settings_store: Entity<Settings>,
     pub dashboard: Entity<Dashboard>,
     pub quick_settings: Entity<QuickSettings>,
     pub account: Entity<AccountButton>,
@@ -352,7 +349,6 @@ impl Navigation {
             appearance,
             omarchy: None,
             settings_view: None,
-            settings_store,
             dashboard,
             quick_settings,
             account,
@@ -829,13 +825,7 @@ impl Navigation {
 
     /// What a feature's own entity reads and calls the server through.
     pub fn services(&self) -> crate::services::Services {
-        crate::services::Services {
-            connection: self.connection.clone(),
-            io: self.io.clone(),
-            workstreams: self.workstreams.clone(),
-            sessions: self.sessions.clone(),
-            settings: self.settings_store.clone(),
-        }
+        self.services.clone()
     }
 
     pub fn fail(&mut self, error: &UiError, cx: &mut Context<Self>) {

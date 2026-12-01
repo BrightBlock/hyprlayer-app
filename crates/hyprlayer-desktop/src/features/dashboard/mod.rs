@@ -480,7 +480,7 @@ impl Render for Dashboard {
                 )
                 .into_any_element();
         }
-        let overrides = (nav.read(cx).settings_store.read(cx).view())
+        let overrides = (nav.read(cx).services.settings.read(cx).view())
             .map(|s| s.keybindings.overrides)
             .unwrap_or_default();
         let chord = |id: &str| {
