@@ -36,6 +36,7 @@ use crate::features::quick_settings::QuickSettings;
 use crate::features::search::SearchPalette;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
+use crate::features::system::System;
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
@@ -142,6 +143,8 @@ pub struct Navigation {
     pub quick_settings: Entity<QuickSettings>,
     pub account: Entity<AccountButton>,
     pub open_in: Entity<OpenIn>,
+    /// Quitting, Full Disk Access, diagnostics; it draws the quit dialog.
+    pub system: Entity<System>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
@@ -215,6 +218,15 @@ impl Navigation {
         let open_in = {
             let nav = cx.weak_entity();
             cx.new(|cx| OpenIn::new(nav, &connection, &io, cx))
+        };
+        let system = {
+            let (nav, connection, io, store) = (
+                cx.weak_entity(),
+                connection.clone(),
+                io.clone(),
+                settings_store.clone(),
+            );
+            cx.new(|cx| System::new(nav, connection, io, store, cx))
         };
         let archived = list(
             &[Topic::Workstreams],
@@ -292,6 +304,7 @@ impl Navigation {
             quick_settings,
             account,
             open_in,
+            system,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
@@ -971,6 +984,7 @@ impl Navigation {
             "quickSettings": self.quick_settings.read(cx).dump(cx),
             "account": self.account.read(cx).dump(cx),
             "openIn": self.open_in.read(cx).dump(cx),
+            "system": self.system.read(cx).dump(),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(toast::Shown::dump),
@@ -1155,6 +1169,7 @@ impl Render for Navigation {
                 self.render_toast(cx)
                     .map(|toast| deferred(toast).with_priority(TOAST_LAYER)),
             )
+            .child(self.system.clone())
             .when_some(overlay, |el, overlay| {
                 el.child(tracked(
                     "overlay",

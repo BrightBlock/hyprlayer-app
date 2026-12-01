@@ -177,6 +177,11 @@ impl Desktop {
                 }
             })
         });
+        // Every close, the platform's button or a window manager's, asks as a quit does.
+        window.on_window_should_close(cx, |_, cx| {
+            crate::features::system::request_quit(cx);
+            false
+        });
         connection.update(cx, |c, cx| c.connect(cx));
         Self {
             connection,
@@ -363,7 +368,10 @@ impl Render for Desktop {
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
         if self.specimen {
             return root(t)
-                .child(TitleBar::new().on_close_window(|_, _, cx| cx.quit()))
+                .child(
+                    TitleBar::new()
+                        .on_close_window(|_, _, cx| crate::features::system::request_quit(cx)),
+                )
                 .child(
                     div()
                         .flex_1()

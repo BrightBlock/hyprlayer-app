@@ -12,11 +12,13 @@ pub mod search;
 pub mod session;
 pub mod settings;
 pub mod statusbar;
+pub mod system;
 pub mod terminal;
 pub mod workstreams;
 
 /// Quick settings' links, each opened by the feature that owns its page (`main.tsx`'s seams).
 pub fn register(cx: &mut gpui::App) {
+    system::register(cx);
     use quick_settings::{register, Destination};
     use settings::Section;
     register(
