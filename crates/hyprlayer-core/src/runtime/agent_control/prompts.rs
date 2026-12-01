@@ -332,6 +332,7 @@ impl AgentControlService<'_> {
             }
         }
         choose(&screen, &now.session, prompt_id, option).await?;
+        agents.answered(terminal_id);
         // claude fires no hook after a deny; the settle idles it once its input box is back.
         agents.note_input(terminal_id);
         tracing::info!(

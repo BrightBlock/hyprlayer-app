@@ -460,6 +460,21 @@ impl PtyAgents {
     }
 
     /// A prompt before the session starts reads as a permission ask; it needs a person to answer it.
+    /// A spawner answered its lone prompt, so a wait right after doesn't still see it asking.
+    pub(crate) fn answered(self: &Arc<Self>, terminal_id: &str) {
+        let mut entries = lock(&self.entries);
+        let Some(entry) = entries.get_mut(terminal_id) else {
+            return;
+        };
+        if !asking(entry.agent.state) || entry.asks.len() > 1 {
+            return;
+        }
+        let before = entry.agent.clone();
+        entry.asks.clear();
+        entry.agent.state = PtyAgentState::Working;
+        self.publish(entry, terminal_id, &before);
+    }
+
     pub(crate) fn startup_prompt(self: &Arc<Self>, terminal_id: &str, showing: bool) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
