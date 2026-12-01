@@ -319,11 +319,15 @@ fn gpui_session_followups() {
     let (animating, d) = shell.wait(SETTLE, |d| {
         rows_painted(d) == 4 && painted(d, "tasks:spinner") && d["session"]["streaming"] == true
     });
+    // A view redrawn every frame for an animation grew a client to 45GB; the window moves these.
+    let settling = shell.next_frames(20);
+    let redraws = shell.next_frames(20);
+    j.note("tasks.working.settling", json!(settling));
     let unmounted = shell.ask(json!({ "op": "tasks", "on": false }))["ok"] == true;
     j.guard(
-        "the tasks panel draws while the held turn works, its in-progress row a spinner",
-        mounted && animating && unmounted,
-        json!({ "rows": rows_painted(&d), "spinner": painted(&d, "tasks:spinner"), "streaming": d["session"]["streaming"] }),
+        "the tasks panel spins and pulses while the held turn works, and twenty frames ask for no view redraw",
+        mounted && animating && redraws == 0 && unmounted,
+        json!({ "rows": rows_painted(&d), "spinner": painted(&d, "tasks:spinner"), "streaming": d["session"]["streaming"], "redraws": redraws }),
     );
     shell.type_text("E2E_QUEUED");
     shell.key("enter");
@@ -387,6 +391,14 @@ fn gpui_session_followups() {
         "four tasks in order, 2/4 done, a 36px header and a row each",
         mounted && open_rows && derived == expected && count == "2/4" && header[1] == 36.0,
         json!({ "tasks": derived, "count": count, "header": header }),
+    );
+    let settling = shell.next_frames(20);
+    let redraws = shell.next_frames(20);
+    j.note("tasks.idle.settling", json!(settling));
+    j.guard(
+        "with a task in progress and no turn running, twenty frames ask for no view redraw",
+        redraws == 0,
+        json!({ "redraws": redraws }),
     );
     let (_, toggled) = shell.chord("session.togglePlan");
     let (folded, d) = shell.wait(SETTLE, |d| {
