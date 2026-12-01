@@ -156,26 +156,13 @@ const head = parseTable(read(RPC), RPC);
 const failures = [];
 let skipped = 0;
 
+// Bumping after a server change is release.sh's gate; here only the app's own calls matter.
+// MIN equal to an untagged server version is this tree, published by release.sh later.
 const serverTag = `server-v${serverVersion}`;
-let needsBump = false;
-if (tagExists(serverTag)) {
-  const released = tableAt(serverTag);
-  const drift = [...new Set([...head.keys(), ...released.keys()])].filter(
-    (m) => head.get(m)?.sig !== released.get(m)?.sig,
-  );
-  needsBump = drift.length > 0;
-  if (needsBump)
-    failures.push([
-      `the command table changed since ${serverTag}, but crates/hyprlayer-server is still ${serverVersion}:`,
-      ...drift.flatMap((m) => [`${m}:`, `  ${serverTag}: ${released.get(m)?.sig ?? "(absent)"}`, `  now: ${head.get(m)?.sig ?? "(removed)"}`]),
-      `Bump the version in ${SERVER_TOML}.`,
-    ]);
-}
-
-// MIN equal to the server version is this tree, possibly not tagged until release.sh publishes it.
 const minTag = `server-v${minVersion}`;
-if (cmpVersion(minVersion, serverVersion) < 0) {
-  if (!tagExists(minTag))
+const minReleased = tagExists(minTag);
+if (minReleased || cmpVersion(minVersion, serverVersion) < 0) {
+  if (!minReleased)
     die([
       `tag ${minTag} (MIN_SERVER_VERSION) is not in this clone, so its command table can't be compared.`,
       "Run `git fetch --tags` and re-run.",
@@ -189,15 +176,17 @@ if (cmpVersion(minVersion, serverVersion) < 0) {
     else if (names(minProto, feature)) calls.set(method, file);
     else skipped++;
   }
-  const broken = [...calls]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .flatMap(([method, file]) => {
-      const was = min.get(method);
-      if (!was) return [`${method} (called in ${file}): not in ${minTag}`];
-      if (was.sig !== head.get(method).sig)
-        return [`${method} (called in ${file}): signature differs`, `  ${minTag}: ${was.sig}`, `  now: ${head.get(method).sig}`];
-      return [];
-    });
+  const stale = [...calls]
+    .filter(([method]) => min.get(method)?.sig !== head.get(method).sig)
+    .sort(([a], [b]) => a.localeCompare(b));
+  const broken = stale.flatMap(([method, file]) => {
+    const was = min.get(method);
+    return was
+      ? [`${method} (called in ${file}): signature differs`, `  ${minTag}: ${was.sig}`, `  now: ${head.get(method).sig}`]
+      : [`${method} (called in ${file}): not in ${minTag}`];
+  });
+  const released = tagExists(serverTag) ? tableAt(serverTag) : head;
+  const needsBump = stale.some(([method]) => released.get(method)?.sig !== head.get(method).sig);
   if (broken.length)
     failures.push([
       `the app calls commands that server ${minVersion} (MIN_SERVER_VERSION) lacks or has with another signature:`,

@@ -81,6 +81,14 @@ pub enum Key {
     Hidden,
     Visible,
     Stepper,
+    Projects,
+    Panels,
+    Globe,
+    Split,
+    MainCheckout,
+    Worktree,
+    Sessions,
+    SplitDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +125,20 @@ const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
 /// `Icon.tsx`'s `FILLED`: stop is a solid square.
 const SQUARE_FILLED: &[u8] = include_bytes!("../assets/icons/square-filled.svg");
 const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
+const LAMBDA: &[u8] = include_bytes!("../assets/icons/lambda.svg");
+const BOX: &[u8] = include_bytes!("../assets/icons/box.svg");
+const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg");
+const GLOBE: &[u8] = include_bytes!("../assets/icons/globe.svg");
+const COLUMNS_2: &[u8] = include_bytes!("../assets/icons/columns-2.svg");
+const GIT_BRANCH: &[u8] = include_bytes!("../assets/icons/git-branch.svg");
+const HOUSE: &[u8] = include_bytes!("../assets/icons/house.svg");
+const GIT_FORK: &[u8] = include_bytes!("../assets/icons/git-fork.svg");
+const MESSAGES_SQUARE: &[u8] = include_bytes!("../assets/icons/messages-square.svg");
+const FILE: &[u8] = include_bytes!("../assets/icons/file.svg");
+const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
+const PIN: &[u8] = include_bytes!("../assets/icons/pin.svg");
+const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
+const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const SPARKLE: &[u8] = include_bytes!("../assets/icons/sparkle.svg");
 const SHIELD: &[u8] = include_bytes!("../assets/icons/shield.svg");
@@ -125,9 +147,6 @@ const REPEAT: &[u8] = include_bytes!("../assets/icons/repeat.svg");
 const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
 const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
-const FILE: &[u8] = include_bytes!("../assets/icons/file.svg");
-const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
-const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -139,7 +158,7 @@ impl Key {
             Self::ArrowUp => IconName::ArrowUp,
             // Lucide's Paperclip isn't in the embedded subset.
             Self::Attachment => IconName::File,
-            Self::Branch => IconName::Network,
+            Self::Branch => return Source::Data(GIT_BRANCH),
             Self::Chat => return Source::Data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
@@ -155,7 +174,7 @@ impl Key {
             Self::Edit => return Source::Data(PEN_LINE),
             Self::Folder => IconName::Folder,
             Self::Goal => return Source::Data(TARGET),
-            Self::Home => IconName::LayoutDashboard,
+            Self::Home => return Source::Data(LAMBDA),
             Self::Image => return Source::Data(IMAGE),
             Self::Info => IconName::Info,
             Self::Lead => IconName::CircleUser,
@@ -165,7 +184,7 @@ impl Key {
             Self::Trash => return Source::Data(TRASH),
             Self::More => IconName::EllipsisVertical,
             Self::Permissions => return Source::Data(SHIELD),
-            Self::Pin => IconName::Star,
+            Self::Pin => return Source::Data(PIN),
             Self::Prompt => return Source::Data(ZAP),
             Self::Pull => IconName::ArrowDown,
             Self::Question => return Source::Data(CIRCLE_HELP),
@@ -200,6 +219,14 @@ impl Key {
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,
+            Self::Projects => return Source::Data(BOX),
+            Self::Panels => return Source::Data(PANEL_RIGHT),
+            Self::Globe => return Source::Data(GLOBE),
+            Self::Split => return Source::Data(COLUMNS_2),
+            Self::MainCheckout => return Source::Data(HOUSE),
+            Self::Worktree => return Source::Data(GIT_FORK),
+            Self::Sessions => return Source::Data(MESSAGES_SQUARE),
+            Self::SplitDown => return Source::Data(ROWS_2),
         };
         Source::Name(name)
     }
