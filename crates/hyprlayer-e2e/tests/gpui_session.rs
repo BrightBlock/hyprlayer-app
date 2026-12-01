@@ -1952,9 +1952,17 @@ fn gpui_session() {
             && painted(d, "activity-elapsed")
     });
     let at = first["extras"]["activity"]["elapsed"].clone();
-    let (ticked, _) = run.wait(Duration::from_secs(5), |d| {
+    let (ticked, last) = run.wait(Duration::from_secs(5), |d| {
         d["extras"]["activity"]["elapsed"].is_string() && d["extras"]["activity"]["elapsed"] != at
     });
+    // Frames the window drew against the clock's own renders, across the tick.
+    j.note(
+        "activity.renders",
+        json!({
+            "window": [first["renders"], last["renders"]],
+            "elapsed": [first["extras"]["activity"]["renders"], last["extras"]["activity"]["renders"]],
+        }),
+    );
     j.guard(
         "it reads Running and the tool's command, with an elapsed clock that moves",
         sent && running && ticked,
