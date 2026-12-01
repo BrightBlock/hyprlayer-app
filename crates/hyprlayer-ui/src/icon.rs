@@ -135,6 +135,7 @@ const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
 const ROCKET: &[u8] = include_bytes!("../assets/icons/rocket.svg");
+const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -196,7 +197,7 @@ impl Key {
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,
-            Self::External => IconName::ExternalLink,
+            Self::External => return Icon::default().data(ARROW_UP_RIGHT),
             Self::Increase => IconName::Plus,
             Self::Keyboard => IconName::CaseSensitive,
             Self::Notifications => IconName::Bell,
