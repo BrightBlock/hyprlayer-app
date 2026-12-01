@@ -641,8 +641,18 @@ impl Navigation {
                     .child(icon(Key::Add, Size::Sm)),
             ))
             .context_menu(move |menu, window, _| {
-                let (open, new, remove) = (menu_nav.clone(), menu_nav.clone(), menu_nav.clone());
-                let (p1, p2, p3) = (menu_path.clone(), menu_path.clone(), menu_path.clone());
+                let (open, new, settings, remove) = (
+                    menu_nav.clone(),
+                    menu_nav.clone(),
+                    menu_nav.clone(),
+                    menu_nav.clone(),
+                );
+                let (p1, p2, p3, p4) = (
+                    menu_path.clone(),
+                    menu_path.clone(),
+                    menu_path.clone(),
+                    menu_path.clone(),
+                );
                 sized_menu(menu, window)
                     .item(menu_item("menu:open", "Open").on_click(move |_, _, cx| {
                         open.update(cx, |n, cx| n.go(Route::project(&p1), cx))
@@ -658,9 +668,16 @@ impl Navigation {
                         ),
                     )
                     .item(
+                        menu_item("menu:project-settings", "Project settings…").on_click(
+                            move |_, window, cx| {
+                                settings.update(cx, |n, cx| n.project_settings(&p3, window, cx))
+                            },
+                        ),
+                    )
+                    .item(
                         danger_menu_item("menu:remove-project", "Remove project…").on_click(
                             move |_, window, cx| {
-                                remove.update(cx, |n, cx| n.remove_project_dialog(&p3, window, cx))
+                                remove.update(cx, |n, cx| n.remove_project_dialog(&p4, window, cx))
                             },
                         ),
                     )

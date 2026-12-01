@@ -2,7 +2,7 @@
   "scenario": "gpui_project_remove",
   "steps": [
     {
-      "step": "a project's context menu offers Open, New workstream… and Remove project…, in order",
+      "step": "a project's context menu offers Open, New workstream…, Project settings… and Remove project…, in order",
       "guards": [
         {
           "guard": "right-clicking a repository's row paints the menu's items top to bottom",
@@ -11,6 +11,7 @@
             "items": [
               "menu:open",
               "menu:new-workstream",
+              "menu:project-settings",
               "menu:remove-project"
             ]
           }
@@ -29,6 +30,7 @@
             "items": [
               "menu:open",
               "menu:new-workstream",
+              "menu:project-settings",
               "menu:remove-project"
             ]
           }
@@ -42,6 +44,19 @@
               "project": "$NOTES",
               "workstream": null
             }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Project settings… opens that project's settings",
+      "guards": [
+        {
+          "guard": "the menu item opens the Project settings dialog on the project right-clicked",
+          "ok": true,
+          "evidence": {
+            "settings": "$ALPHA",
+            "title": "Project settings: alpha"
           }
         }
       ]
