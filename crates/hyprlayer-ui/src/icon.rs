@@ -71,6 +71,15 @@ pub enum Key {
     Hidden,
     Visible,
     Stepper,
+    Projects,
+    Panels,
+    Globe,
+    Split,
+    MainCheckout,
+    Worktree,
+    Sessions,
+    Terminal,
+    SplitDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +113,20 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const LAMBDA: &[u8] = include_bytes!("../assets/icons/lambda.svg");
+const BOX: &[u8] = include_bytes!("../assets/icons/box.svg");
+const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg");
+const GLOBE: &[u8] = include_bytes!("../assets/icons/globe.svg");
+const COLUMNS_2: &[u8] = include_bytes!("../assets/icons/columns-2.svg");
+const GIT_BRANCH: &[u8] = include_bytes!("../assets/icons/git-branch.svg");
+const HOUSE: &[u8] = include_bytes!("../assets/icons/house.svg");
+const GIT_FORK: &[u8] = include_bytes!("../assets/icons/git-fork.svg");
+const MESSAGES_SQUARE: &[u8] = include_bytes!("../assets/icons/messages-square.svg");
+const FILE: &[u8] = include_bytes!("../assets/icons/file.svg");
+const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
+const PIN: &[u8] = include_bytes!("../assets/icons/pin.svg");
+const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
+const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -115,7 +138,7 @@ impl Key {
             Self::ArrowUp => IconName::ArrowUp,
             // Lucide's Paperclip isn't in the embedded subset.
             Self::Attachment => IconName::File,
-            Self::Branch => IconName::Network,
+            Self::Branch => return Icon::default().data(GIT_BRANCH),
             Self::Chat => return Icon::default().data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
@@ -127,12 +150,12 @@ impl Key {
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
-            Self::Doc => IconName::FileText,
+            Self::Doc => return Icon::default().data(FILE),
             // The bundled subset has no pen; `edit` opens a check's settings.
             Self::Edit => IconName::Settings2,
             Self::Folder => IconName::Folder,
             Self::Goal => return Icon::default().data(TARGET),
-            Self::Home => IconName::LayoutDashboard,
+            Self::Home => return Icon::default().data(LAMBDA),
             Self::Image => return Icon::default().data(IMAGE),
             Self::Info => IconName::Info,
             Self::Lead => IconName::CircleUser,
@@ -142,7 +165,7 @@ impl Key {
             Self::Trash => return Icon::default().data(TRASH),
             Self::More => IconName::Ellipsis,
             Self::Permissions => IconName::CircleAlert,
-            Self::Pin => IconName::Star,
+            Self::Pin => return Icon::default().data(PIN),
             Self::Pull => IconName::ArrowDown,
             Self::Question => IconName::CircleAlert,
             Self::Queued => IconName::Inbox,
@@ -153,7 +176,7 @@ impl Key {
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
             Self::Send => IconName::ArrowRight,
-            Self::Server => IconName::HardDrive,
+            Self::Server => return Icon::default().data(SERVER),
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
             Self::Stop => IconName::Square,
@@ -171,6 +194,15 @@ impl Key {
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,
+            Self::Projects => return Icon::default().data(BOX),
+            Self::Panels => return Icon::default().data(PANEL_RIGHT),
+            Self::Globe => return Icon::default().data(GLOBE),
+            Self::Split => return Icon::default().data(COLUMNS_2),
+            Self::MainCheckout => return Icon::default().data(HOUSE),
+            Self::Worktree => return Icon::default().data(GIT_FORK),
+            Self::Sessions => return Icon::default().data(MESSAGES_SQUARE),
+            Self::Terminal => return Icon::default().data(TERMINAL),
+            Self::SplitDown => return Icon::default().data(ROWS_2),
         };
         Icon::new(name)
     }

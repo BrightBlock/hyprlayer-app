@@ -330,6 +330,16 @@ impl Desktop {
     }
 }
 
+fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(t.surface)
+        .text_color(t.ink)
+        .typed(Type::Body)
+}
+
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
@@ -342,37 +352,25 @@ impl Render for Desktop {
         };
         // Only a launch that never connected blocks; a dropped link keeps the shell.
         let blocked = matches!(status, Status::Blocked { .. });
-        let body = match Recovery::for_status(&status, &target).filter(|_| blocked) {
-            Some(recovery) => {
+        let recovery = Recovery::for_status(&status, &target).filter(|_| blocked);
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        let specimen = self.specimen.then(|| crate::drive::specimen(t));
+        #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
+        let specimen: Option<gpui::AnyElement> = None;
+        // The shell draws its own title bar; the recovery screen and the specimen get a bare one.
+        let body = match (specimen, recovery) {
+            (Some(specimen), _) => specimen,
+            (None, Some(recovery)) => {
                 let connection = self.connection.clone();
                 let retry = move |_: &mut Window, cx: &mut App| {
                     connection.update(cx, |c, cx| c.connect(cx))
                 };
                 recovery.render(attempting, retry, cx).into_any_element()
             }
-            None => self.navigation.clone().into_any_element(),
+            (None, None) => return root(t).child(self.navigation.clone()),
         };
-        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-        let body = if self.specimen {
-            crate::drive::specimen(t)
-        } else {
-            body
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(t.surface)
-            .text_color(t.ink)
-            .typed(Type::Body)
-            .child(
-                TitleBar::new().on_close_window(|_, _, cx| cx.quit()).child(
-                    div()
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child("Hyprlayer"),
-                ),
-            )
+        root(t)
+            .child(TitleBar::new().on_close_window(|_, _, cx| cx.quit()))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
     }
 }

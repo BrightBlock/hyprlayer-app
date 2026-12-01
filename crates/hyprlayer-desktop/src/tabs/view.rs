@@ -2,20 +2,135 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use hyprlayer_models::Stage;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use crate::features::session::composer;
+use crate::features::terminal::TERMINAL;
+use crate::features::{goals, plan};
 use crate::navigation::Navigation;
 use crate::tabs::seed;
-use crate::tabs::tree::{Dir, Layout};
+use crate::tabs::tree::{Dir, Layout, TabSpec, SESSION};
+
+/// `IconButton`.
+fn strip_button(id: String, t: Tokens) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .relative()
+        .flex_none()
+        .size(zpx(32.0))
+        .rounded(zpx(3.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(t.ink_dim)
+        .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+}
 
 impl Navigation {
+    /// `SessionTabIcon` for agent tabs, else the viewer's icon.
+    fn tab_icon(&self, spec: &TabSpec, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let plain = |key: Key| {
+            div()
+                .flex_none()
+                .child(icon(key, Size::Sm))
+                .into_any_element()
+        };
+        match spec.kind.as_str() {
+            SESSION => {
+                let stage = spec
+                    .key
+                    .as_deref()
+                    .and_then(|id| {
+                        self.sessions.read(cx).last().and_then(|list| {
+                            list.iter()
+                                .find(|a| a.session.id == id)
+                                .map(|a| a.session.stage)
+                        })
+                    })
+                    .unwrap_or(Stage::General);
+                let (bg, ink) = composer::mode_tone(stage, &t);
+                div()
+                    .flex_none()
+                    .p(zpx(2.0))
+                    .rounded(zpx(4.0))
+                    .bg(bg)
+                    .text_color(ink)
+                    .child(icon(composer::mode_icon(stage), Size::Md))
+                    .into_any_element()
+            }
+            TERMINAL => plain(Key::Terminal),
+            plan::KIND => plain(Key::Doc),
+            goals::KIND => plain(Key::Goal),
+            _ => plain(Key::Doc),
+        }
+    }
+
+    /// The pane's "Split pane" menu.
+    fn split_menu(&mut self, workstream: &str, pane: u32, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let nav = cx.entity();
+        let ws = workstream.to_string();
+        let multi = self.tabs(workstream).layout.leaves().len() > 1;
+        let id = format!("tab-split:{pane}");
+        let button = Button::new(SharedString::from(id.clone()))
+            .ghost()
+            .size(zpx(32.0))
+            .rounded(gpui::px(3.0))
+            .text_color(t.ink_dim)
+            .child(icon(Key::Split, Size::Md))
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+                let split = |dir: Dir| {
+                    let (nav, ws) = (nav.clone(), ws.clone());
+                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                        nav.update(cx, |n, cx| {
+                            n.tabs(&ws).focus_pane(pane);
+                            n.on_split(dir, cx)
+                        })
+                    }
+                };
+                let merge = {
+                    let (nav, ws) = (nav.clone(), ws.clone());
+                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                        nav.update(cx, |n, cx| {
+                            n.tabs(&ws).focus_pane(pane);
+                            n.tab_command(cx, |t| t.merge_pane(pane))
+                        })
+                    }
+                };
+                menu.item(
+                    PopupMenuItem::new("Split right")
+                        .icon(icon(Key::Split, Size::Sm))
+                        .on_click(split(Dir::Row)),
+                )
+                .item(
+                    PopupMenuItem::new("Split down")
+                        .icon(icon(Key::SplitDown, Size::Sm))
+                        .on_click(split(Dir::Col)),
+                )
+                .item(PopupMenuItem::separator())
+                .item(
+                    PopupMenuItem::new("Close pane (keep tabs)")
+                        .icon(icon(Key::Close, Size::Sm))
+                        .disabled(!multi)
+                        .on_click(merge),
+                )
+            });
+        tracked(id, div().relative().child(button)).into_any_element()
+    }
+
     pub fn render_panes(
         &mut self,
         workstream: &str,
@@ -88,6 +203,8 @@ impl Navigation {
         if tabs.focused == pane {
             self.follow_focus(workstream, tab.as_ref(), body.as_ref(), window, cx);
         }
+        let closable = tabs.layout.leaves().len() > 1 || tabs.in_pane(pane).len() > 1;
+        let first = tabs.layout.leaves().first() == Some(&pane);
         let strip: Vec<_> = tabs
             .in_pane(pane)
             .into_iter()
@@ -95,64 +212,89 @@ impl Navigation {
                 let (id, ws) = (tab.id, workstream.to_string());
                 let key = format!("tab:{pane}:{id}");
                 let selected = active == Some(id);
+                let group = SharedString::from(key.clone());
+                let close = closable.then(|| {
+                    let (ws, close_id) = (workstream.to_string(), format!("tab-close:{pane}:{id}"));
+                    tracked(
+                        close_id.clone(),
+                        div()
+                            .id(SharedString::from(close_id))
+                            .relative()
+                            .flex_none()
+                            .size(zpx(18.0))
+                            .rounded(zpx(3.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(t.ink_dim)
+                            .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                            .when(!selected, |el| {
+                                el.invisible().group_hover(group.clone(), |s| s.visible())
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.tabs(&ws).focus_tab(id);
+                                this.archive_active_tab(window, cx);
+                            }))
+                            .child(icon(Key::Close, Size::Sm)),
+                    )
+                });
                 tracked(
                     key.clone(),
                     div()
-                        .id(SharedString::from(key))
+                        .id(SharedString::from(key.clone()))
+                        .group(SharedString::from(key))
                         .relative()
-                        .h(zpx(30.0))
-                        .px(zpx(10.0))
+                        .flex_none()
+                        .h(zpx(28.0))
+                        .pl(zpx(10.0))
+                        .pr(zpx(if closable { 4.0 } else { 10.0 }))
                         .flex()
                         .items_center()
                         .gap(zpx(6.0))
+                        .rounded(zpx(3.0))
+                        .border_1()
                         .cursor_pointer()
                         .typed(Type::Ui)
-                        .font_weight(if selected && pane_focused {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
+                        .map(|el| match (selected, pane_focused) {
+                            (false, _) => el
+                                .border_color(gpui::transparent_black())
+                                .bg(t.panel_2)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.ink_dim)
+                                .hover(move |s| s.text_color(t.ink)),
+                            (true, true) => el
+                                .border_color(t.edge)
+                                .bg(t.panel)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.ink)
+                                .shadow_sm(),
+                            (true, false) => el
+                                .border_color(t.edge)
+                                .bg(t.panel)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.ink_2),
                         })
-                        .text_color(if selected { t.ink } else { t.ink_dim })
-                        .when(selected, |el| {
-                            el.bg(t.surface).child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .bottom_0()
-                                    .h(zpx(2.0))
-                                    .bg(t.accent),
-                            )
-                        })
-                        .hover(move |s| s.text_color(t.ink))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tabs(&ws).focus_tab(id);
                             this.save();
                             cx.notify();
                         }))
+                        .child(self.tab_icon(&tab.spec, cx))
                         .child(
                             div()
-                                .max_w(zpx(180.0))
+                                .max_w(zpx(160.0))
                                 .truncate()
                                 .child(tab.spec.title.clone()),
-                        ),
+                        )
+                        .children(close),
                 )
             })
             .collect();
         let add_ws = workstream.to_string();
         let new_tab = tracked(
             format!("tab-new:{pane}"),
-            div()
-                .id(SharedString::from(format!("tab-new:{pane}")))
-                .relative()
-                .size(zpx(24.0))
-                .rounded(zpx(3.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(t.ink_dim)
-                .hover(move |s| s.bg(t.edge.opacity(0.6)))
+            strip_button(format!("tab-new:{pane}"), t)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let engine = this.new_tab_engine(cx);
                     let tabs = this.tabs(&add_ws);
@@ -164,8 +306,15 @@ impl Navigation {
                     this.save();
                     cx.notify();
                 }))
-                .child(icon(Key::Add, Size::Sm)),
+                .child(icon(Key::Add, Size::Md)),
         );
+        let preview = tracked(
+            format!("tab-preview:{pane}"),
+            strip_button(format!("tab-preview:{pane}"), t)
+                .on_click(cx.listener(|this, _, window, cx| this.web_preview_dialog(window, cx)))
+                .child(icon(Key::Globe, Size::Md)),
+        );
+        let split = self.split_menu(workstream, pane, cx);
         tracked(
             format!("pane:{pane}"),
             div()
@@ -176,12 +325,19 @@ impl Navigation {
                 .min_w_0()
                 .child(
                     div()
-                        .h(zpx(32.0))
+                        .h(zpx(40.0))
                         .flex_none()
                         .flex()
                         .items_center()
-                        .px(zpx(4.0))
-                        .gap(zpx(2.0))
+                        .justify_between()
+                        .gap(zpx(12.0))
+                        .map(|el| {
+                            if first {
+                                el.pl(zpx(20.0)).pr(zpx(10.0))
+                            } else {
+                                el.px(zpx(12.0))
+                            }
+                        })
                         .bg(t.panel)
                         .border_b_1()
                         .border_color(if focused {
@@ -189,8 +345,25 @@ impl Navigation {
                         } else {
                             t.edge
                         })
-                        .children(strip)
-                        .child(new_tab),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(zpx(4.0))
+                                .overflow_x_hidden()
+                                .children(strip)
+                                .child(new_tab)
+                                .child(preview),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(zpx(4.0))
+                                .child(split),
+                        ),
                 )
                 .child(div().flex_1().min_h_0().children(body)),
         )

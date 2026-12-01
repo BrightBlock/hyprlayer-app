@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 
 use crate::connection::Status;
 use crate::navigation::Navigation;
+use hyprlayer_client::hosts::Target;
 
 const SESSION_ROW: &str = "session-row";
 
@@ -38,6 +39,26 @@ impl Tone {
     }
 }
 
+/// `formatCompactCount`: floors, so a count never reads larger than it is.
+fn compact(n: u32) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        _ => {
+            let (size, suffix) = if n >= 1_000_000 {
+                (1_000_000, "M")
+            } else {
+                (1_000, "k")
+            };
+            let tenths = n / (size / 10);
+            match (tenths / 10, tenths % 10) {
+                (units, 0) => format!("{units}{suffix}"),
+                (units, _) if units >= 10 => format!("{units}{suffix}"),
+                (units, tenth) => format!("{units}.{tenth}{suffix}"),
+            }
+        }
+    }
+}
+
 /// "offline · 12s", then a compact age past a minute.
 fn age(secs: u64) -> String {
     match secs {
@@ -52,7 +73,10 @@ impl Navigation {
         let c = self.connection.read(cx);
         match c.status() {
             Status::Connected { outdated } => (
-                "connected".into(),
+                match c.target() {
+                    Target::Own => "connected".into(),
+                    target => format!("connected · {}", target.name()),
+                },
                 if *outdated { Tone::Warn } else { Tone::Ok },
             ),
             Status::Connecting => ("connecting".into(), Tone::Warn),
@@ -68,6 +92,55 @@ impl Navigation {
         }
     }
 
+    /// `RepoStatus`: a git workstream's branch and its uncommitted diff.
+    fn render_repo(&self, cx: &App) -> Option<impl IntoElement> {
+        let t = tokens(cx);
+        let w = self.route.item().and_then(|id| self.workstream(id, cx))?;
+        let folder = w.item.worktree_mode == hyprlayer_models::WorktreeMode::Folder;
+        (!folder && w.git.exists).then(|| {
+            let branch = w
+                .git
+                .branch
+                .clone()
+                .unwrap_or_else(|| w.item.branch.clone());
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(zpx(12.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(6.0))
+                        .child(
+                            div()
+                                .text_color(t.ink_dim)
+                                .child(icon(Key::Branch, Size::Xs)),
+                        )
+                        .child(div().truncate().text_color(t.ink_2).child(branch)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(6.0))
+                        .child(
+                            div()
+                                .text_color(t.diff_add)
+                                .child(format!("+{}", compact(w.git.additions))),
+                        )
+                        .child(
+                            div()
+                                .text_color(t.diff_del)
+                                .child(format!("−{}", compact(w.git.deletions))),
+                        ),
+                )
+        })
+    }
+
     pub fn render_status_bar(
         &mut self,
         window: &mut Window,
@@ -75,77 +148,55 @@ impl Navigation {
     ) -> impl IntoElement {
         let t = tokens(cx);
         let (label, tone) = self.server_label(cx);
-        let repo = self
-            .route
-            .item()
-            .and_then(|id| self.workstream(id, cx))
-            .map(|w| {
-                let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(6.0))
-                    .child(icon(Key::Branch, Size::Xs))
-                    .child(branch)
-                    .when(w.git.additions + w.git.deletions > 0, |el| {
-                        el.child(
-                            div()
-                                .text_color(t.ok)
-                                .child(format!("+{}", w.git.additions)),
-                        )
-                        .child(
-                            div()
-                                .text_color(t.bad)
-                                .child(format!("−{}", w.git.deletions)),
-                        )
-                    })
-            });
         let live = self
             .sessions
             .read(cx)
             .last()
             .map(|s| s.len())
             .unwrap_or_default();
-        let sessions = tracked(
-            "status-sessions",
+        let bar_button = |id: &'static str| {
             div()
-                .id("status-sessions")
+                .id(id)
                 .relative()
-                .h_full()
-                .px(zpx(8.0))
+                .h(zpx(24.0))
                 .flex()
                 .items_center()
-                .gap(zpx(4.0))
+                .rounded(zpx(3.0))
                 .cursor_pointer()
-                .hover(move |s| s.bg(t.panel_2))
+                .text_color(t.ink_dim)
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+        };
+        let sessions = tracked(
+            "status-sessions",
+            bar_button("status-sessions")
+                .min_w(zpx(26.0))
+                .px(zpx(4.0))
+                .gap(zpx(4.0))
+                .justify_center()
+                .when(self.sessions_open, |el| {
+                    el.bg(t.edge.opacity(0.6)).text_color(t.ink)
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sessions_open = !this.sessions_open;
                     this.status_open = false;
                     cx.notify();
                 }))
-                .child(icon(Key::Agents, Size::Xs))
-                .child(live.to_string()),
+                .child(icon(Key::Sessions, Size::Xs))
+                .when(live > 0, |el| el.child(live.to_string())),
         );
         let server = tracked(
             "status",
-            div()
-                .id("status")
-                .relative()
-                .h_full()
-                .px(zpx(8.0))
-                .flex()
-                .items_center()
+            bar_button("status")
+                .px(zpx(6.0))
                 .gap(zpx(6.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.panel_2))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.status_open = !this.status_open;
                     this.sessions_open = false;
                     cx.notify();
                 }))
-                .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t)))
                 .child(icon(Key::Server, Size::Xs))
-                .child(label),
+                .child(label)
+                .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t))),
         );
         let popover = if self.status_open {
             Some(self.render_server_popover(window, cx))
@@ -156,24 +207,38 @@ impl Navigation {
         };
         div()
             .relative()
-            .h(zpx(28.0))
+            .h(zpx(34.0))
             .flex_none()
             .flex()
             .items_center()
-            .px(zpx(10.0))
-            .gap(zpx(8.0))
+            .px(zpx(12.0))
+            .gap(zpx(12.0))
             .border_t_1()
             .border_color(t.edge)
             .bg(t.panel)
             .typed(Type::Meta)
+            .tabular()
             .text_color(t.ink_dim)
-            .children(repo)
+            .children(self.render_repo(cx))
             .child(div().flex_1())
+            .child(tracked(
+                "status-controls",
+                div()
+                    .relative()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(4.0)),
+            ))
             .child(
                 div()
                     .h_full()
+                    .flex_none()
                     .flex()
                     .items_center()
+                    .justify_end()
+                    .gap(zpx(8.0))
+                    .pl(zpx(8.0))
                     .border_l_1()
                     .border_color(t.edge)
                     .child(sessions)
