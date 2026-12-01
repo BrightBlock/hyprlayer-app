@@ -460,14 +460,20 @@ fn drag(
         }),
         cx,
     );
-    window.dispatch_event(
-        PlatformInput::MouseMove(MouseMoveEvent {
-            position: to,
-            pressed_button: Some(button),
-            modifiers,
-        }),
-        cx,
-    );
+    // The first move only starts a GPUI drag; `on_drag_move` hears the moves after it.
+    let toward =
+        |a: gpui::Pixels, b: gpui::Pixels| a + (b - a).min(gpui::px(4.0)).max(gpui::px(-4.0));
+    let nudge = gpui::point(toward(from.x, to.x), toward(from.y, to.y));
+    for position in [nudge, to] {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            cx,
+        );
+    }
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
             button,
