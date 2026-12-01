@@ -67,6 +67,31 @@ pub fn mac() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// The desktop's config on the sandbox's own profile, attached through the `proxy_name` proxy.
+fn config(sandbox: &Sandbox, proxy_name: &str, omarchy: Option<PathBuf>) -> Config {
+    let dir = sandbox.root.join("desktop");
+    let paths = AppPaths {
+        config: dir.join("config"),
+        data: dir.join("data"),
+        log: dir.join("logs"),
+    };
+    Config {
+        omarchy,
+        ..Config::new(
+            "ai.brightblock.hyprlayer.e2e".into(),
+            paths,
+            Some(Target::LocalProfile(sandbox.root.join(proxy_name))),
+        )
+        .expect("prepare the desktop's profile")
+    }
+}
+
+/// A desktop config for a context other than `Shell`'s, such as a headless renderer's.
+pub fn proxied_config(io: &Io, sandbox: &Sandbox) -> Config {
+    proxy(io, &sandbox.root.join("proxy"), sandbox.socket());
+    config(sandbox, "proxy", None)
+}
+
 impl Shell {
     pub fn open(io: &Io, sandbox: &Sandbox) -> Self {
         Self::open_with(io, sandbox, "proxy", None)
@@ -91,23 +116,7 @@ impl Shell {
     }
 
     fn launch(io: &Io, sandbox: &Sandbox, proxy_name: &str, omarchy: Option<PathBuf>) -> Self {
-        let proxy_dir = sandbox.root.join(proxy_name);
-        let dir = sandbox.root.join("desktop");
-        let paths = AppPaths {
-            config: dir.join("config"),
-            data: dir.join("data"),
-            log: dir.join("logs"),
-        };
-        let config = Config {
-            omarchy,
-            ..Config::new(
-                "ai.brightblock.hyprlayer.e2e".into(),
-                paths,
-                Some(Target::LocalProfile(proxy_dir)),
-            )
-            .expect("prepare the desktop's profile")
-        };
-        Self::start(io, config)
+        Self::start(io, config(sandbox, proxy_name, omarchy))
     }
 
     /// A desktop on the profile `<root>/<name>`, attached to the sandbox's server unless `setup`

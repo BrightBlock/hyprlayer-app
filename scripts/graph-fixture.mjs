@@ -4,9 +4,10 @@
 //
 //   node scripts/graph-fixture.mjs           # rewrite the fixture from JSC's run
 //   node scripts/graph-fixture.mjs --check   # exit 1 when the fixture is stale
-//   node scripts/graph-fixture.mjs --seed <dir>   # write the "thirty" docs as markdown under <dir>
+//   node scripts/graph-fixture.mjs --seed <dir>   # write the "thirty" docs under <dir>, oldest first,
+//                                                 # so every server lists them in one mtime order
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -212,7 +213,7 @@ function drift(a, b) {
 const args = process.argv.slice(2);
 if (args[0] === "--seed") {
   const dir = args[1];
-  for (const d of thirty()) {
+  for (const [i, d] of thirty().entries()) {
     const path = join(dir, d.relPath.replace(/^shared\//, ""));
     mkdirSync(dirname(path), { recursive: true });
     const fm = d.fm;
@@ -222,6 +223,8 @@ if (args[0] === "--seed") {
       `---\ntitle: "${fm.title}"\n${fm.type ? `type: ${fm.type}\n` : ""}${fm.ticket ? `ticket: ${fm.ticket}\n` : ""}` +
         `${list("related", fm.related)}${list("tags", fm.tags)}---\n\n# ${fm.title}\n`,
     );
+    const at = 1_700_000_000 + i * 60;
+    utimesSync(path, at, at);
   }
   process.exit(0);
 }
