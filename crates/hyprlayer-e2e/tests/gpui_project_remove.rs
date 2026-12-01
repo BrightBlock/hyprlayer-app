@@ -207,6 +207,24 @@ fn gpui_project_remove() {
             && blank(&d)["archived"] == json!("1 archived worktree can be restored"),
         json!({ "restore": painted(&d, "board-blank-restore"), "archived": blank(&d)["archived"] }),
     );
+    // `BlankArt`: the art spans the blank's width at 1440:940, anchored to its bottom.
+    let art = shell.bounds_of("board-blank-art").map(|b| {
+        let area = shell.bounds_of("board-blank");
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        let bottom = f32::from(b.origin.y) + h;
+        area.map(|a| {
+            (
+                (w - f32::from(a.size.width)).abs() <= 1.0,
+                (h - w * 940.0 / 1440.0).abs() <= 1.0,
+                (bottom - f32::from(a.origin.y) - f32::from(a.size.height)).abs() <= 1.0,
+            )
+        })
+    });
+    j.guard(
+        "the session art fills the blank's width at its 1440:940 ratio, sitting on its bottom",
+        art.flatten() == Some((true, true, true)),
+        json!({ "art": art.flatten().map(|(w, r, b)| json!({ "fullWidth": w, "ratio": r, "bottom": b })) }),
+    );
     shell.click("board-blank-restore");
     let (restore, _) = shell.wait(SETTLE, |d| {
         d["shell"]["overlay"]["kind"] == json!("archive")
