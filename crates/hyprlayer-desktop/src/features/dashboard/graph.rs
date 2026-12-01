@@ -1,6 +1,6 @@
 //! `graph.ts`'s `simulate` and `typeColor`, and `KnowledgeGraph.tsx`'s `spread`, ranking, edge
-//! bends, view and masks, as pure functions over the 960x640 stage. Positions match Tauri's bit for
-//! bit where both call the system libm (macOS, Linux); Windows' WebView2 lays out with V8's own.
+//! bends, view and masks, as pure functions over the 960x640 stage. Positions match JavaScriptCore's
+//! bit for bit on macOS, where both call the system libm; Windows' WebView2 lays out with V8's own.
 
 use std::collections::HashMap;
 use std::hint::black_box;
