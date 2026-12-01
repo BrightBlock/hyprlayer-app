@@ -8,11 +8,11 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    canvas, fill, font, point, px, quad, size, App, BorderStyle, Bounds, BoxShadow, ContentMask,
-    Context, Corners, CursorStyle, DispatchPhase, Edges, Hitbox, HitboxBehavior, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    Render, RenderImage, Rgba, ScrollEvent, SharedString, Styled as _, Subscription, Task,
-    TextAlign, TextRun, WeakEntity, Window,
+    canvas, fill, font, linear_color_stop, linear_gradient, point, px, quad, size, App, Background,
+    BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, CursorStyle, DispatchPhase,
+    Edges, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Render, RenderImage, Rgba, ScrollEvent,
+    SharedString, Styled as _, Subscription, Task, TextAlign, TextRun, WeakEntity, Window,
 };
 use hyprlayer_ui::fonts::SANS;
 use hyprlayer_ui::theme::{tokens, Nebula, Tokens};
@@ -549,25 +549,27 @@ impl Frame {
         for (i, e) in layout.edges.iter().enumerate() {
             let (a, b) = (self.at[e.a], self.at[e.b]);
             let c = control(a, b, i);
-            let mid = Point {
-                x: 0.25 * a.x + 0.5 * c.x + 0.25 * b.x,
-                y: 0.25 * a.y + 0.5 * c.y + 0.25 * b.y,
+            // The stroke's colour and the vignette's fade at an end of the edge.
+            let end = |p: Point| {
+                let color = e.tone.map_or_else(
+                    || edge_gradient(graph::edge_offset(p), &self.t.nebula),
+                    |t| tone(t, &self.t),
+                );
+                let alpha = self.alpha[offset + i] * graph::vignette(self.view.to_stage(p));
+                color.opacity(alpha as f32)
             };
-            let color = e.tone.map_or_else(
-                || edge_gradient(graph::edge_offset(mid), &self.t.nebula),
-                |t| tone(t, &self.t),
-            );
-            let alpha = self.alpha[offset + i] * graph::vignette(self.view.to_stage(mid));
-            let width = match e.kind {
+            let width = g.len(match e.kind {
                 super::model::EdgeKind::Ref => 1.1,
                 super::model::EdgeKind::Topic => 0.75,
-            };
+            });
             let screen = |p: Point| g.screen(self.view.to_stage(p));
-            let mut path = PathBuilder::stroke(g.len(width));
-            path.move_to(screen(a));
-            path.curve_to(screen(b), screen(c));
+            let (sa, sb, sc) = (screen(a), screen(b), screen(c));
+            let mut path = PathBuilder::stroke(width);
+            path.move_to(sa);
+            path.curve_to(sb, sc);
             if let Ok(path) = path.build() {
-                window.paint_path(path, color.opacity(alpha as f32));
+                let bounds = curve_bounds(sa, sc, sb).dilate(width / 2.0);
+                window.paint_path(path, along(sa, sb, bounds, end(a), end(b)));
             }
         }
     }
@@ -770,6 +772,66 @@ impl Frame {
                 let _ = this.update(cx, |k, cx| k.wheel(g.stage(e.position), delta_y, cx));
             }
         });
+    }
+}
+
+/// A quadratic's tight box: its ends and any axis extreme between them.
+fn curve_bounds(
+    p0: gpui::Point<Pixels>,
+    ctrl: gpui::Point<Pixels>,
+    p2: gpui::Point<Pixels>,
+) -> Bounds<Pixels> {
+    let axis = |a: f32, b: f32, c: f32| {
+        let d = a - 2.0 * b + c;
+        let t = if d == 0.0 { -1.0 } else { (a - b) / d };
+        let ends = (a.min(c), a.max(c));
+        if t > 0.0 && t < 1.0 {
+            let v = (1.0 - t) * (1.0 - t) * a + 2.0 * (1.0 - t) * t * b + t * t * c;
+            (ends.0.min(v), ends.1.max(v))
+        } else {
+            ends
+        }
+    };
+    let (x0, x1) = axis(f32::from(p0.x), f32::from(ctrl.x), f32::from(p2.x));
+    let (y0, y1) = axis(f32::from(p0.y), f32::from(ctrl.y), f32::from(p2.y));
+    Bounds::from_corners(point(px(x0), px(y0)), point(px(x1), px(y1)))
+}
+
+/// A two-stop gradient that GPUI's path shader resolves to `ca` at `a` and `cb` at `b`. The shader
+/// measures from the centre of the outline's box along the angle, stretched to the box's long
+/// side, so the stops sit where `a` and `b` project.
+fn along(
+    a: gpui::Point<Pixels>,
+    b: gpui::Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    ca: Hsla,
+    cb: Hsla,
+) -> Background {
+    let (vx, vy) = (f32::from(b.x - a.x), f32::from(b.y - a.y));
+    if vx == 0.0 && vy == 0.0 {
+        return ca.into();
+    }
+    // CSS degrees: 0 points up, 90 right.
+    let angle = vx.atan2(-vy).to_degrees();
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let radians = ((angle % 360.0) - 90.0).to_radians();
+    let (mut dx, mut dy) = (radians.cos(), radians.sin());
+    if w > h {
+        dy *= h / w;
+    } else {
+        dx *= w / h;
+    }
+    let extent = if dx.abs() > dy.abs() { w } else { h };
+    let length = (dx * dx + dy * dy).sqrt();
+    let centre = bounds.center();
+    let at = |p: gpui::Point<Pixels>| {
+        (f32::from(p.x - centre.x) * dx + f32::from(p.y - centre.y) * dy) / (length * extent) + 0.5
+    };
+    let (ua, ub) = (at(a), at(b));
+    if ua <= ub {
+        linear_gradient(angle, linear_color_stop(ca, ua), linear_color_stop(cb, ub))
+    } else {
+        linear_gradient(angle, linear_color_stop(cb, ub), linear_color_stop(ca, ua))
     }
 }
 
