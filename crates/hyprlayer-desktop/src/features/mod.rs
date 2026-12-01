@@ -5,6 +5,7 @@ pub mod hosts;
 pub mod lead;
 pub mod plan;
 pub mod projects;
+pub mod review;
 pub mod search;
 pub mod session;
 pub mod settings;

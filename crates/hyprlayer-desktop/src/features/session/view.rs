@@ -62,6 +62,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        super::live::register(&row.session.id, &model, cx);
         let cwd = row.workstream.worktree_path.clone();
         let ready = cx.new(|cx| {
             Ready::new(

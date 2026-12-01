@@ -4,6 +4,7 @@
 pub mod complete;
 pub mod composer;
 pub mod drafts;
+pub mod live;
 pub mod model;
 pub mod question;
 pub mod ready;

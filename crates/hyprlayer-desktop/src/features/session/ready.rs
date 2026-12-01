@@ -249,7 +249,7 @@ fn session_plan(items: &[TranscriptItem]) -> Option<Plan> {
 }
 
 /// `referencedPlan`: an attached plan, one in the prompt's documents, or `/implement_plan`'s argument.
-fn referenced_plan(items: &[TranscriptItem]) -> Option<String> {
+pub(crate) fn referenced_plan(items: &[TranscriptItem]) -> Option<String> {
     static IMPLEMENT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?m)^/implement_plan\s+(\S+\.md)").expect("a valid pattern"));
     let (text, attachments) = items.iter().find_map(|it| match &it.kind {
