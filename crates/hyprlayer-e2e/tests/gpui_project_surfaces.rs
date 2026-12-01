@@ -130,14 +130,11 @@ fn gpui_project_surfaces() {
     let mut j = Journey::new("gpui_project_surfaces", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     // The owner the sidebar avatar is read for; a folder project has no origin.
+    // Bare `owner/name`, not a github.com URL: `origin_url` reads it verbatim and
+    // the parser takes the owner from it, but git cannot reach off the machine.
     sandbox.git(
         &repo,
-        &[
-            "remote",
-            "add",
-            "origin",
-            &format!("https://github.com/{AVATAR_OWNER}/demo.git"),
-        ],
+        &["remote", "add", "origin", &format!("{AVATAR_OWNER}/demo")],
     );
 
     j.step("a launch that never connects blocks behind the server dialog until the server is up");
