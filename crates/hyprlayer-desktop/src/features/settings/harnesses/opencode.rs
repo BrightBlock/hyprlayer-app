@@ -19,11 +19,9 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
-use super::super::models::opencode_catalog;
 use super::super::store;
 use super::super::ui::{self, Choice};
 use super::super::Ctx;
-use super::models::unique;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::providers_dialog::{self, ProviderPicker};
 use super::sign_in::{self, Settles, SignIn};
@@ -32,6 +30,7 @@ use super::{
     intro, is_free_model, item_row, link, loading, on, on_pick, patch, primary, providers, query,
     query_dump, refresh_settings, reveal_binary, Op,
 };
+use crate::catalog::{opencode_catalog, unique};
 use crate::query::Query;
 
 const DOCS_URL: &str = "https://opencode.ai/docs";
@@ -61,7 +60,7 @@ pub struct OpenCodeTab {
 
 impl OpenCodeTab {
     pub fn new(ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let catalog = opencode_catalog(ctx, cx);
+        let catalog = opencode_catalog(&ctx.connection, &ctx.io, cx);
         let auth = query(
             ctx,
             &[],
