@@ -33,7 +33,7 @@ fn add(d: &Value) -> &Value {
 /// Escape closes the Add project dialog a seam opened.
 fn shut_add(shell: &mut Shell) {
     shell.key("escape");
-    shell.wait(SETTLE, |d| !painted(d, "add-project"));
+    shell.wait(SETTLE, |d| !painted(d, "add-project") && add(d).is_null());
 }
 
 fn toast(d: &Value) -> &Value {
@@ -353,12 +353,14 @@ fn gpui_discover() {
     );
 
     j.step("Discover lists gh's repos by owner and marks the one a project already has");
+    // Add project's recent repos read gh too; Discover's reads count from here.
+    let base = repo_calls(&gh_state);
     shell.click("dashboard:discover");
     let (listed, d) = shell.wait(SETTLE, |d| read_landed(d, 1) && !rows(d).is_empty());
     j.guard(
         "one gh read lists every repo in gh's order",
         listed
-            && repo_calls(&gh_state) == 1
+            && (repo_calls(&gh_state) - base) == 1
             && rows(&d)
                 == [
                     "acme/api",
@@ -370,7 +372,7 @@ fn gpui_discover() {
             && rows(&d)
                 .iter()
                 .all(|r| painted(&d, &format!("discover:repo:{r}"))),
-        json!({ "ghReads": repo_calls(&gh_state), "rows": rows(&d) }),
+        json!({ "ghReads": (repo_calls(&gh_state) - base), "rows": rows(&d) }),
     );
     j.guard(
         "owners count their repos, most first, a tie in first-seen order, under All",
@@ -495,9 +497,9 @@ fn gpui_discover() {
         "All and no filter, from the cache: gh isn't asked again",
         open && discover(&d)["owner"].is_null()
             && rows(&d).len() == 5
-            && repo_calls(&gh_state) == 1
+            && (repo_calls(&gh_state) - base) == 1
             && fetches(&d) == 1,
-        json!({ "owner": discover(&d)["owner"], "rows": rows(&d).len(), "ghReads": repo_calls(&gh_state) }),
+        json!({ "owner": discover(&d)["owner"], "rows": rows(&d).len(), "ghReads": (repo_calls(&gh_state) - base) }),
     );
     let synced = discover(&d)["sync"]
         .as_str()
@@ -513,10 +515,10 @@ fn gpui_discover() {
     let (read, d) = shell.wait(SETTLE, |d| read_landed(d, 2));
     j.guard(
         "a refresh without acme falls back to All",
-        read && repo_calls(&gh_state) == 2
+        read && (repo_calls(&gh_state) - base) == 2
             && discover(&d)["owner"].is_null()
             && rows(&d) == ["jane/thoughts", "bob/cli"],
-        json!({ "ghReads": repo_calls(&gh_state), "owner": discover(&d)["owner"], "rows": rows(&d) }),
+        json!({ "ghReads": (repo_calls(&gh_state) - base), "owner": discover(&d)["owner"], "rows": rows(&d) }),
     );
     set_repos(&gh_state, &repos(true));
     shell.click("discover:refresh");
