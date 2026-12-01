@@ -1018,6 +1018,8 @@ impl Composer {
             manual: None,
             spec: None,
             target,
+            findings: Vec::new(),
+            with_validation: false,
         })));
         self.set_text("", 0, window, cx);
     }

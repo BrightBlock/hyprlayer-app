@@ -636,6 +636,8 @@ impl PlanView {
                 stage: Stage::Implement,
                 attached: vec![self.path.clone()],
             },
+            findings: Vec::new(),
+            with_validation: false,
         }
     }
 
