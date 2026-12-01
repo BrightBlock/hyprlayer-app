@@ -84,8 +84,9 @@ fn gpui_workstreams() {
     let (open, _) = shell.wait(SETTLE, |d| painted(d, "create-submit"));
     // Pressing Enter inside the input must leave the dialog open until submission succeeds.
     shell.key("enter");
-    let (closed, _) = shell.wait(Duration::from_millis(500), |d| !painted(d, "create-submit"));
-    let stayed_open = !closed;
+    let (closed_on_enter, _) =
+        shell.wait(Duration::from_millis(500), |d| !painted(d, "create-submit"));
+    let stayed_open = !closed_on_enter;
     // Settle the dialog's 250 ms SlideDown entrance animation across rendered frames before reading bounds.
     for _ in 0..20 {
         shell.cx.executor().advance_clock(Duration::from_millis(16));
@@ -99,25 +100,15 @@ fn gpui_workstreams() {
         .unwrap_or_default();
     let title_box = shell.bounds_of("create-title");
     let submit_box = shell.bounds_of("create-submit");
-    let centered = title_box.zip(submit_box).map(|(top, bottom)| {
-        let top_y: f32 = top.origin.y.into();
-        let bottom_y: f32 = bottom.bottom().into();
-        let mid = (top_y + bottom_y) * 0.5;
-        let ok = vh > 0.0 && (mid - vh * 0.5).abs() < 80.0;
-        (ok, top_y, bottom_y, mid)
+    let centered = title_box.zip(submit_box).is_some_and(|(top, bottom)| {
+        let mid = (f32::from(top.origin.y) + f32::from(bottom.bottom())) * 0.5;
+        vh > 0.0 && (mid - vh * 0.5).abs() < 80.0
     });
     j.note("ws.new", json!(keystroke));
     j.guard(
         "the chord opens the dialog centered and Enter leaves it open",
-        handled && open && centered.is_some_and(|c| c.0) && stayed_open,
-        json!({
-            "centered": centered.is_some_and(|c| c.0),
-            "topY": centered.map(|c| c.1),
-            "bottomY": centered.map(|c| c.2),
-            "mid": centered.map(|c| c.3),
-            "stayedOpen": stayed_open,
-            "viewportHeight": vh,
-        }),
+        handled && open && centered && stayed_open,
+        json!({ "centered": centered, "stayedOpen": stayed_open }),
     );
     shell.type_text("GPUI tabs");
     // Create waits for the branch types, as Tauri's does.

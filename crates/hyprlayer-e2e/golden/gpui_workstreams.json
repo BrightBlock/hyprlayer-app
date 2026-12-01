@@ -45,11 +45,7 @@
           "ok": true,
           "evidence": {
             "centered": true,
-            "topY": 515.0,
-            "bottomY": 591.0,
-            "mid": 553.0,
-            "stayedOpen": true,
-            "viewportHeight": 1080.0
+            "stayedOpen": true
           }
         },
         {
