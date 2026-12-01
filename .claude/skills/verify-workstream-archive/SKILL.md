@@ -27,7 +27,7 @@ let go without waiting. `ArchiveMove-fixed.cfg` is the code now.
 .claude/skills/verify-workstream-archive/check.sh
 ```
 
-Needs `java` 11+ and `mise` (or `TLA2TOOLS=/path/tla2tools.jar`). It runs TLC once
+It runs TLC on nexus-dev through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` 11+ and `mise` (or `TLA2TOOLS=/path/tla2tools.jar`). It runs TLC once
 per rule per config, compares `<PASS|FAIL> <design> <rule>` with `expected.txt`, and
 exits non-zero on a difference. About 5 s. `OUT=dir` keeps the logs. Read a failing
 path with the pstack `/statechart` skill and `statechart-view.ts`.
