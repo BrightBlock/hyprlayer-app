@@ -331,7 +331,11 @@ impl Navigation {
             }
             let (at, span) = (scroller.handle.offset().x, scroller.handle.max_offset().x);
             let edges = (f32::from(at) < -1.0, f32::from(span + at) > 1.0);
-            if scroller.edges != edges {
+            let count = tabs.in_pane(pane).len();
+            // A tab added or dropped changes the extent, which only this frame's paint measures.
+            let measure = scroller.count != count;
+            scroller.count = count;
+            if measure || scroller.edges != edges {
                 scroller.edges = edges;
                 window.on_next_frame(move |_, cx| cx.refresh_windows());
             }

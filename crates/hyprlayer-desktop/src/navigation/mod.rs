@@ -116,14 +116,17 @@ pub struct Toast {
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
-/// A pane's tab scroller: the tab it last brought into view, and the overflow its chevrons were
-/// drawn from. Both are measured at paint, so a render that finds them changed asks for one more.
+/// A pane's tab scroller. Its extent is only known once painted, so a render that adds or drops
+/// a tab asks for one more frame to measure, and one that reads a new overflow asks again.
 #[derive(Default)]
 pub(crate) struct TabScroll {
     pub(crate) handle: gpui::ScrollHandle,
+    /// The tab it last brought into view.
     pub(crate) shown: Option<u32>,
     /// Whether anything lies left and right of the viewport.
     pub(crate) edges: (bool, bool),
+    /// How many tabs it last laid out.
+    pub(crate) count: usize,
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
