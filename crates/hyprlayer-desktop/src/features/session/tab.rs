@@ -28,9 +28,11 @@ use super::composer::{Composer, ComposerEvent};
 use super::drafts::{self, Drafts};
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store::{self, Unsent};
+use super::transcript::TranscriptEvent;
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
+use crate::features::settings::{HarnessTab, Section};
 use crate::features::workstreams::footer;
 use crate::io::Io;
 use crate::keymap::{SessionClear, SessionStop, When};
@@ -365,6 +367,16 @@ impl SessionTab {
         cx.notify();
     }
 
+    /// `onRewind`'s draft, set after a reset so it is saved under the unstarted tab's key.
+    fn rewound(&mut self, text: &str, first: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if first {
+            self.reset(window, cx);
+        }
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| c.set_draft(text, window, cx));
+        }
+    }
+
     /// An unstarted tab's composer, once its workstream is listed.
     fn pend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() || self.view.is_some() {
@@ -468,13 +480,33 @@ impl SessionTab {
         });
         let composer = view.read(cx).composer.clone();
         self.follow(&composer, window, cx);
+        let transcript = view.read(cx).transcript.clone();
         self._model = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&model, window, move |this, _, notice, window, cx| {
-                if *notice == SessionNotice::NeedsYou {
-                    this.needs_you(&row, window, cx);
+            cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
+                if let TranscriptEvent::OpenSettings(harness) = event {
+                    let harness = harness.map(HarnessTab::from);
+                    if let Some(nav) = this.shared.navigation.upgrade() {
+                        cx.defer(move |cx| {
+                            nav.update(cx, |n, cx| n.open_settings(Section::Harnesses, harness, cx))
+                        });
+                    }
                 }
             }),
+            cx.subscribe_in(
+                &model,
+                window,
+                move |this, _, notice, window, cx| match notice {
+                    SessionNotice::NeedsYou => this.needs_you(&row, window, cx),
+                    SessionNotice::Rewind { text, first } => this.rewound(text, *first, window, cx),
+                    SessionNotice::Toast { title, body } => {
+                        if let Some(nav) = this.shared.navigation.upgrade() {
+                            nav.update(cx, |n, cx| n.note(format!("{title}. {body}"), cx));
+                        }
+                    }
+                    SessionNotice::Returned => {}
+                },
+            ),
             // The user may have just signed in elsewhere.
             cx.observe_window_activation(window, |this, window, cx| {
                 if let Some(model) = this.model.clone().filter(|_| window.is_window_active()) {

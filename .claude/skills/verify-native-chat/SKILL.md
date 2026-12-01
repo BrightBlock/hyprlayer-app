@@ -567,6 +567,16 @@ against the models at that commit:
   survives it; that is a superset of `Reopen`'s replay and `SessionSync`'s rules
   keep. A dropped stream (`stream_lost`, then `resync` on reconnect) keeps the
   entry and reads past its cursor, as `Reopen` does.
+- Rewind ("Rewind to here": `SessionModel::rewind`, then store.rs's `rewind`
+  and `rewound`) is outside every model, as TS's `rewindToMessage` is. It
+  detaches the old stream and holds the link `Resuming` until `RewindSession`
+  answers, so a send meanwhile waits as it does on a resume. It then cuts the
+  view before the rewound message and drops its queue and held items, as TS
+  does. It dispatches the new stream's frames, whose `Rewound` boundary routes
+  to a reset and a whole reload, and resolves the waiting sends. A failure is
+  a failed restart (`attach_failed`, attempt 0). Rewinding to the first message
+  ends the session and unbinds the tab (`SessionTab::reset`); Tauri only
+  unbinds it.
 
 ## Does a change touch the verified code?
 

@@ -3,7 +3,12 @@
 //! `assets/icons`.
 
 use crate::scale::zpx;
-use gpui::{Rems, Styled};
+use std::time::Duration;
+
+use gpui::{
+    bounce, div, ease_in_out, percentage, point, px, Animation, AnimationExt as _, BoxShadow, Hsla,
+    IntoElement, ParentElement as _, Rems, Styled, Transformation,
+};
 use gpui_component::{Icon, IconName};
 
 pub use gpui_kit_assets::Assets;
@@ -42,9 +47,11 @@ pub enum Key {
     More,
     Permissions,
     Pin,
+    Prompt,
     Pull,
     Question,
     Queued,
+    Repeat,
     Restore,
     Retry,
     Review,
@@ -55,8 +62,11 @@ pub enum Key {
     Server,
     Settings,
     Sidebar,
+    Skill,
     Stop,
     Tasks,
+    Terminal,
+    Tool,
     Validate,
     Trash,
     Warning,
@@ -104,6 +114,17 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
+const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
+const SPARKLE: &[u8] = include_bytes!("../assets/icons/sparkle.svg");
+const SHIELD: &[u8] = include_bytes!("../assets/icons/shield.svg");
+const CIRCLE_HELP: &[u8] = include_bytes!("../assets/icons/circle-help.svg");
+const REPEAT: &[u8] = include_bytes!("../assets/icons/repeat.svg");
+const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
+const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
+const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const FILE: &[u8] = include_bytes!("../assets/icons/file.svg");
+const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -126,10 +147,9 @@ impl Key {
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
-            Self::Device => IconName::User,
-            Self::Doc => IconName::FileText,
-            // The bundled subset has no pen; `edit` opens a check's settings.
-            Self::Edit => IconName::Settings2,
+            Self::Device => return Icon::default().data(LAPTOP),
+            Self::Doc => return Icon::default().data(FILE),
+            Self::Edit => return Icon::default().data(PEN_LINE),
             Self::Folder => IconName::Folder,
             Self::Goal => return Icon::default().data(TARGET),
             Self::Home => IconName::LayoutDashboard,
@@ -141,11 +161,13 @@ impl Key {
             Self::Lock => return Icon::default().data(LOCK),
             Self::Trash => return Icon::default().data(TRASH),
             Self::More => IconName::Ellipsis,
-            Self::Permissions => IconName::CircleAlert,
+            Self::Permissions => return Icon::default().data(SHIELD),
             Self::Pin => IconName::Star,
+            Self::Prompt => return Icon::default().data(ZAP),
             Self::Pull => IconName::ArrowDown,
-            Self::Question => IconName::CircleAlert,
-            Self::Queued => IconName::Inbox,
+            Self::Question => return Icon::default().data(CIRCLE_HELP),
+            Self::Queued => return Icon::default().data(TEXT),
+            Self::Repeat => return Icon::default().data(REPEAT),
             Self::Restore => IconName::Undo2,
             Self::Retry => IconName::RotateCw,
             Self::Review => IconName::Eye,
@@ -156,8 +178,11 @@ impl Key {
             Self::Server => IconName::HardDrive,
             Self::Settings => IconName::Settings,
             Self::Sidebar => IconName::PanelLeft,
+            Self::Skill => return Icon::default().data(SPARKLE),
             Self::Stop => IconName::Square,
             Self::Tasks => return Icon::default().data(LIST_CHECKS),
+            Self::Terminal => return Icon::default().data(TERMINAL),
+            Self::Tool => return Icon::default().data(WRENCH),
             Self::Validate => return Icon::default().data(CIRCLE_CHECK),
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
@@ -179,4 +204,42 @@ impl Key {
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
     key.glyph().size(size.px())
+}
+
+/// `<Spinner>`: the loading glyph turning once a second (`animate-spin`).
+pub fn spinner(size: Size) -> impl IntoElement {
+    icon(Key::Loading, size).with_animation(
+        "spin",
+        Animation::new(Duration::from_secs(1)).repeat(),
+        |el, delta| el.transform(Transformation::rotate(percentage(delta))),
+    )
+}
+
+/// `animate-work-pulse`: the glyph swells and brightens every 1.5s inside a `currentColor` glow.
+pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
+    let glyph = move |phase: f32| {
+        let swell = bounce(ease_in_out)(phase);
+        let scale = 0.95 + 0.1 * swell;
+        div()
+            .flex_shrink_0()
+            .size(size.px())
+            .opacity(0.85 + 0.15 * swell)
+            .shadow(vec![BoxShadow {
+                color,
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(2.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .child(
+                icon(key, size)
+                    .text_color(color)
+                    .transform(Transformation::scale(gpui::size(scale, scale))),
+            )
+    };
+    glyph(0.).with_animation(
+        "work-pulse",
+        Animation::new(Duration::from_millis(1500)).repeat(),
+        move |_, phase| glyph(phase),
+    )
 }

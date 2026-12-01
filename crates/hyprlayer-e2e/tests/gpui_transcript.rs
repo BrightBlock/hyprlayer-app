@@ -46,7 +46,10 @@ fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) ->
 }
 
 fn rows(dump: &Value) -> Vec<Value> {
-    dump["session"]["rows"].as_array().cloned().unwrap_or_default()
+    dump["session"]["rows"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn row_id(dump: &Value, kind: &str, text: &str) -> Option<String> {
@@ -151,11 +154,32 @@ fn gpui_transcript() {
     goal_stub::clear(&sandbox, "script");
     let explore = row_id(&d, "subagent", "Explore").unwrap_or_default();
     let before = running(&d, &explore);
+    // Within this step: a step of its own here would take the Explore guard below as its own.
+    let composer = |d: &Value| d["session"]["composer"].clone();
+    let (waiting, w) = shell.wait(SETTLE, |d| {
+        composer(d)["activity"]["label"] == "Waiting for 1 background agent to finish"
+            && composer(d)["background"]
+                .as_array()
+                .is_some_and(|b| b.len() == 1)
+            && painted(d, "activity")
+            && painted(d, "composer:background")
+    });
+    j.guard(
+        "while Explore runs, the activity bar waits for 1 background agent and the composer's chip counts 1 task",
+        waiting,
+        json!({ "activity": composer(&w)["activity"]["label"], "background": composer(&w)["background"] }),
+    );
     goal_stub::control_for(
         &sandbox,
         &showcase,
         "script",
-        r#"{"type":"system","subtype":"task_notification","task_id":"t1","tool_use_id":"t-task","status":"completed","summary":"done","session_id":"{sid}"}"#,
+        concat!(
+            r#"{"type":"system","subtype":"task_notification","task_id":"t1","tool_use_id":"t-task","status":"completed","summary":"done","session_id":"{sid}"}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t-edit2","name":"Edit","input":{"file_path":"{cwd}/src/counter.rs","old_string":"a\nb","new_string":"a\nc"}}]},"session_id":"{sid}"}"#,
+            "\n",
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-edit2","content":"ok","is_error":false}]},"session_id":"{sid}"}"#,
+        ),
     );
     let sent = io
         .handle()
@@ -176,7 +200,14 @@ fn gpui_transcript() {
     );
 
     j.step("an Edit's file card shows its diff on hover");
-    let edit = row_id(&d, "tool", "counter.rs").unwrap_or_default();
+    let edit = rows(&d)
+        .into_iter()
+        .rev()
+        .find(|r| {
+            r["kind"] == "tool" && r["text"].as_str().is_some_and(|t| t.contains("counter.rs"))
+        })
+        .and_then(|r| r["id"].as_str().map(str::to_string))
+        .unwrap_or_default();
     let card = format!("file:{edit}");
     let hovered = shell.hover(&card);
     let (diff, d) = shell.wait(SETTLE, |d| painted(d, &format!("diff:{edit}")));
@@ -185,6 +216,91 @@ fn gpui_transcript() {
         hovered && diff,
         json!({ "hovered": hovered, "painted": d["painted"] }),
     );
+
+    j.step("Rewind to here: the transcript ends before that message, its prompt is the draft again, and the next turn runs");
+    {
+        let users = |d: &Value| -> Vec<String> {
+            rows(d)
+                .into_iter()
+                .filter(|r| r["kind"] == "user")
+                .filter_map(|r| r["text"].as_str().map(str::to_string))
+                .collect()
+        };
+        let answered = |d: &Value, prompt: &str| {
+            rows(d)
+                .iter()
+                .skip_while(|r| {
+                    r["kind"] != "user" || !r["text"].as_str().is_some_and(|t| t.contains(prompt))
+                })
+                .any(|r| r["kind"] == "assistant")
+        };
+        goal_stub::control_for(&sandbox, &showcase, "script", "");
+        let mut d = Value::Null;
+        let mut replied = true;
+        for prompt in ["E2E_REWIND_A", "E2E_REWIND_B"] {
+            let sent = io
+                .handle()
+                .block_on(client.send_user_message(
+                    showcase.clone(),
+                    prompt.into(),
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                ))
+                .is_ok();
+            let (done, dump) = shell.wait(SETTLE, |d| answered(d, prompt));
+            replied &= sent && done;
+            d = dump;
+        }
+        let shown = users(&d);
+        let target = row_id(&d, "user", "E2E_REWIND_A").unwrap_or_default();
+        let hovered = shell.hover(&format!("row:{target}"));
+        let clicked = shell.click(&format!("row:{target}:rewind"));
+        // The refold after the rewind brings in its boundary row.
+        let (settled, d) = shell.wait(SETTLE, |d| {
+            let s = &d["session"];
+            users(d).len() + 2 == shown.len()
+                && !users(d).iter().any(|t| t.contains("E2E_REWIND"))
+                && s["kinds"]
+                    .as_array()
+                    .is_some_and(|k| k.iter().any(|k| k == "rewound"))
+                && s["phase"] == "inSync"
+                && s["state"] != "starting"
+        });
+        let draft = d["session"]["composer"]["text"].clone();
+        let toast = d["shell"]["toast"]["message"].clone();
+        let stdin = sandbox
+            .root
+            .join("goal-control")
+            .join(&showcase)
+            .join("stdin.log");
+        let control =
+            std::fs::read_to_string(stdin).is_ok_and(|s| s.contains("rewind_conversation"));
+        let resent = shell.click("composer:send");
+        let (ran, after) = shell.wait(SETTLE, |d| {
+            answered(d, "E2E_REWIND_A") && users(d).len() + 1 == shown.len()
+        });
+        j.guard(
+            "rewinding to the next-to-last message cuts the transcript before it, makes its prompt the draft and warns the agent kept its memory; sending the draft runs the turn again",
+            replied
+                && hovered
+                && clicked
+                && settled
+                && draft == "E2E_REWIND_A"
+                && toast.as_str().is_some_and(|m| m.starts_with("Rewound the transcript only"))
+                && resent
+                && ran,
+            json!({
+                "before": shown,
+                "rewound": users(&d),
+                "draft": draft,
+                "toast": toast,
+                "rewindControl": control,
+                "after": users(&after),
+            }),
+        );
+    }
 
     shell.quit();
     j.finish();

@@ -305,6 +305,10 @@ pub enum Effect {
     Restart {
         resend: Option<QueuedMessage>,
     },
+    /// Rewind the session to before its `user_turn`th user message, on a fresh stream.
+    Rewind {
+        user_turn: u32,
+    },
     Send(Outgoing),
     Cancel {
         client_message_id: String,
@@ -2211,6 +2215,71 @@ pub fn retry_auth(entry: &mut SessionEntry) -> Vec<Effect> {
     entry.auto_allow.clear();
     entry.view.state = SessionState::Starting;
     effects.push(Effect::Restart { resend });
+    effects
+}
+
+/// `userTurnOrdinal`: which user message `item_id` is, from 1; 0 when it is none.
+pub fn user_turn(items: &[TranscriptItem], item_id: &str) -> u32 {
+    items
+        .iter()
+        .filter(|it| matches!(it.kind, ItemKind::User { .. }))
+        .position(|it| it.id == item_id)
+        .map_or(0, |i| i as u32 + 1)
+}
+
+/// `rewindToMessage` up to its call. The old stream goes first: a live rewind keeps it attached,
+/// and its seq-less deltas would land twice.
+pub fn rewind(entry: &mut SessionEntry, user_turn: u32, ctx: &Ctx) -> Vec<Effect> {
+    let effects = (entry.link == Link::Attached)
+        .then_some(Effect::Detach)
+        .into_iter()
+        .chain([Effect::Rewind { user_turn }])
+        .collect();
+    entry.link = Link::Resuming;
+    entry.reloading = true;
+    entry.live = false;
+    entry.view.state = SessionState::Starting;
+    stamp(entry, ctx.now);
+    effects
+}
+
+/// The rest of `rewindToMessage`: the view cut before the rewound message, then the new
+/// stream's frames, which open with the `Rewound` boundary and its reload.
+pub fn rewound(
+    entry: &mut SessionEntry,
+    user_turn: u32,
+    live_rewound: bool,
+    replayed: Vec<SessionFrame>,
+    ctx: &Ctx,
+) -> Vec<Effect> {
+    let cut = (entry.view.items.iter().enumerate())
+        .filter(|(_, it)| matches!(it.kind, ItemKind::User { .. }))
+        .nth((user_turn as usize).saturating_sub(1))
+        .map_or(entry.view.items.len(), |(i, _)| i);
+    entry.view.items.truncate(cut);
+    entry.applied_seq = (entry.view.items.iter().rev())
+        .find_map(|it| it.seq)
+        .unwrap_or(-1);
+    // Only a live rewind keeps the harness its session grants were for.
+    if !live_rewound {
+        entry.auto_allow.clear();
+    }
+    entry.held.clear();
+    entry.reloading = false;
+    entry.link = Link::Attached;
+    entry.live = true;
+    entry.view.streaming = false;
+    entry.view.state = SessionState::Running;
+    entry.view.pending_permission = None;
+    entry.view.pending_question = None;
+    entry.view.queued_questions.clear();
+    entry.queued.clear();
+    stamp(entry, ctx.now);
+    let mut effects: Vec<Effect> = replayed
+        .into_iter()
+        .flat_map(|frame| dispatch(entry, frame, ctx))
+        .collect();
+    effects.extend(resolve(entry, Until::Resumed, ctx));
     effects
 }
 

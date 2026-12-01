@@ -12,6 +12,7 @@ use hyprlayer_core::models::session::ExitOutcome;
 use regex::Regex;
 use serde::Serialize;
 
+use super::background;
 use super::tools::{self, Explore, Naming, ResultLine};
 
 /// `TAIL_ITEMS` in `TranscriptView.tsx`: the newest top-level items a session opens on.
@@ -67,10 +68,14 @@ pub enum Body {
     Skill {
         name: String,
         body: Option<String>,
+        /// A Skill tool call, spaced as a tool (`gapForKinds`); a skill item is not.
+        tool: bool,
     },
     Tool(Tool),
     Group {
         label: String,
+        /// A read/search run, labelled in `ink-dim`; a plain run's label is `ink`, weight 500.
+        explored: bool,
         running: bool,
         failed: usize,
         members: Vec<Row>,
@@ -121,6 +126,8 @@ pub struct User {
     pub stage: Option<String>,
     pub attachments: Vec<Attachment>,
     pub prompt: Option<String>,
+    /// Epoch milliseconds, for the toolbar's time and the remote chip.
+    pub created_at: Option<f64>,
     /// The other device that sent it.
     pub from: Option<String>,
     pub review: Option<Review>,
@@ -133,6 +140,8 @@ pub struct Tool {
     pub tool_use_id: String,
     pub label: String,
     pub file: Option<String>,
+    /// An Edit's or MultiEdit's diff, shown over its file card.
+    pub diff: Option<tools::EditDiff>,
     pub args: String,
     pub status: Status,
     /// The collapsed `⎿` line.
@@ -234,6 +243,15 @@ impl Row {
     }
 
     /// The sign-in card shows on this row.
+    /// A tool, group or subagent still working, in a turn or in the background.
+    pub fn running(&self) -> Option<bool> {
+        match &self.body {
+            Body::Tool(t) => Some(t.status == Status::Running),
+            Body::Group { running, .. } | Body::Subagent { running, .. } => Some(*running),
+            _ => None,
+        }
+    }
+
     pub fn auth_prompt(&self) -> bool {
         matches!(
             self.body,
@@ -339,6 +357,10 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, ctx: Ctx) -> Built {
     let fold = Fold {
         children: &children,
         plans: plan_revisions(items),
+        background: background::tasks(items)
+            .into_iter()
+            .map(|t| t.tool_use_id)
+            .collect(),
         ctx,
     };
     Built {
@@ -375,6 +397,8 @@ enum Unit<'a> {
 struct Fold<'a> {
     children: &'a HashMap<&'a str, Vec<&'a TranscriptItem>>,
     plans: HashMap<String, Plan>,
+    /// `OpenBackgroundIds`: a spawn's launch ack says nothing about whether its work still runs.
+    background: HashSet<String>,
     ctx: Ctx<'a>,
 }
 
@@ -516,7 +540,9 @@ impl<'a> Fold<'a> {
                         _ => None,
                     })
                     .collect();
-                let running = self.ctx.busy && calls.iter().any(|(r, _)| r.is_none());
+                let running = calls
+                    .iter()
+                    .any(|(r, id)| (self.ctx.busy && r.is_none()) || self.background.contains(*id));
                 let failed = calls
                     .iter()
                     .filter(|(r, _)| r.as_ref().is_some_and(|r| r.is_error))
@@ -535,6 +561,7 @@ impl<'a> Fold<'a> {
                     id,
                     body: Body::Group {
                         label,
+                        explored: explored.is_some(),
                         running,
                         failed,
                         members,
@@ -579,6 +606,7 @@ impl<'a> Fold<'a> {
         let failed = result.as_ref().is_some_and(|r| r.is_error);
         let quiet_ok = (file.is_some() || name == "Skill") && !failed;
         let status = match result {
+            _ if self.background.contains(tool_use_id) => Status::Running,
             Some(r) if r.is_error => Status::Failed,
             Some(_) => Status::Done,
             None if self.ctx.busy => Status::Running,
@@ -596,6 +624,7 @@ impl<'a> Fold<'a> {
             } else {
                 String::new()
             },
+            diff: tools::edit_diff(name, input),
             file,
             status,
             line: result
@@ -621,6 +650,7 @@ impl<'a> Fold<'a> {
                 attachments,
                 prompt_name,
                 author,
+                created_at,
                 ..
             } => {
                 if prompt_name.as_deref() == Some(GOAL_PROMPT) {
@@ -642,6 +672,7 @@ impl<'a> Fold<'a> {
                         stage: stage.clone().filter(|s| s != "general"),
                         attachments: attachments.clone(),
                         prompt: prompt_name.clone(),
+                        created_at: *created_at,
                         from,
                         review: (prompt_name.as_deref() == Some(REVIEW_PROMPT))
                             .then(|| parse_review(text))
@@ -661,6 +692,7 @@ impl<'a> Fold<'a> {
             ItemKind::Skill { name, body, .. } => Body::Skill {
                 name: name.clone(),
                 body: Some(body.clone()),
+                tool: false,
             },
             ItemKind::Tool {
                 tool_use_id,
@@ -672,7 +704,8 @@ impl<'a> Fold<'a> {
             } => {
                 if let Some(kids) = self.children.get(tool_use_id.as_str()) {
                     let tool = self.tool(item)?;
-                    let running = self.ctx.busy && result.is_none();
+                    let running = self.background.contains(tool_use_id)
+                        || (self.ctx.busy && result.is_none());
                     Body::Subagent {
                         tools: kids
                             .iter()
@@ -692,6 +725,7 @@ impl<'a> Fold<'a> {
                     Body::Skill {
                         name: skill,
                         body: skill_body.clone(),
+                        tool: true,
                     }
                 } else {
                     Body::Tool(self.tool(item)?)
