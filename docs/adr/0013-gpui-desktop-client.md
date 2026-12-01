@@ -87,9 +87,10 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw one frame in place, since the window may draw none on its own |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click`, `hover` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
 | `click {id, button?}` | mouse move, down and up at its centre, dispatched in-app; `button: "right"` opens a context menu |
+| `hover {id}` | a mouse move to its centre, for hover-only surfaces |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
 | `type {text, target?}` | text typed into the open session's composer, which it focuses; with `target: "editor"`, into the focused pane's doc or file tab at its cursor |
@@ -107,6 +108,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `clipboard {text?}` | writes the text if given, answers the clipboard's |
 | `fonts` | each type token's family, weight, size, `H` advance in font units, and whether the running text system fell back |
 | `specimen {on?}` | shows every type token in place of the page, for a parity capture beside Tauri; answers the rows |
+| `tasks {on?}` | the focused session's tasks panel in a stand-in right aside, until the shell has one |
 | `quit` | quits after answering |
 
 A terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` puts the grid's painted text

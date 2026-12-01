@@ -3,8 +3,12 @@
 //! `assets/icons`.
 
 use crate::scale::zpx;
-use gpui::{Rems, Styled};
-use gpui_component::{Icon, IconName};
+use std::time::Duration;
+
+use gpui::{
+    svg, Easing, Hsla, IntoElement, Rems, Styled, Svg, TimedTransformation, Transformation,
+};
+use gpui_component::{Icon, IconName, IconNamed as _};
 
 pub use gpui_kit_assets::Assets;
 
@@ -53,6 +57,7 @@ pub enum Key {
     PullRequest,
     Question,
     Queued,
+    Repeat,
     Restore,
     Retry,
     Review,
@@ -64,9 +69,12 @@ pub enum Key {
     Settings,
     Ship,
     Sidebar,
+    Skill,
     Star,
     Stop,
     Tasks,
+    Terminal,
+    Tool,
     Validate,
     Trash,
     Warning,
@@ -93,7 +101,6 @@ pub enum Key {
     MainCheckout,
     Worktree,
     Sessions,
-    Terminal,
     SplitDown,
     Inbox,
     Unread,
@@ -139,6 +146,9 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+/// `Icon.tsx`'s `FILLED`: stop is a solid square.
+const SQUARE_FILLED: &[u8] = include_bytes!("../assets/icons/square-filled.svg");
+const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
 const MESSAGE_SQUARE_PLUS: &[u8] = include_bytes!("../assets/icons/message-square-plus.svg");
 const ROCKET: &[u8] = include_bytes!("../assets/icons/rocket.svg");
 const GIT_PULL_REQUEST: &[u8] = include_bytes!("../assets/icons/git-pull-request.svg");
@@ -164,6 +174,12 @@ const PIN: &[u8] = include_bytes!("../assets/icons/pin.svg");
 const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
 const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
+const SPARKLE: &[u8] = include_bytes!("../assets/icons/sparkle.svg");
+const SHIELD: &[u8] = include_bytes!("../assets/icons/shield.svg");
+const CIRCLE_HELP: &[u8] = include_bytes!("../assets/icons/circle-help.svg");
+const REPEAT: &[u8] = include_bytes!("../assets/icons/repeat.svg");
+const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
+const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
 const ARCHIVE: &[u8] = include_bytes!("../assets/icons/archive.svg");
 const CIRCLE_DOT: &[u8] = include_bytes!("../assets/icons/circle-dot.svg");
@@ -178,51 +194,52 @@ const INBOX: &[u8] = include_bytes!("../assets/icons/inbox.svg");
 const FILE_TEXT: &[u8] = include_bytes!("../assets/icons/file-text.svg");
 
 impl Key {
-    fn glyph(self) -> Icon {
+    fn source(self) -> Source {
         let name = match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
-            Self::Archive => return Icon::default().data(ARCHIVE),
+            Self::Archive => return Source::Data(ARCHIVE),
             Self::ArrowDown => IconName::ArrowDown,
             Self::ArrowUp => IconName::ArrowUp,
             // Lucide's Paperclip isn't in the embedded subset.
             Self::Attachment => IconName::File,
-            Self::Branch => return Icon::default().data(GIT_BRANCH),
-            Self::Chat => return Icon::default().data(MESSAGE_SQUARE),
+            Self::Branch => return Source::Data(GIT_BRANCH),
+            Self::Chat => return Source::Data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
             Self::ChevronLeft => IconName::ChevronLeft,
-            Self::Comment => return Icon::default().data(MESSAGE_SQUARE_PLUS),
+            Self::Comment => return Source::Data(MESSAGE_SQUARE_PLUS),
             Self::ChevronRight => IconName::ChevronRight,
-            Self::Clear => return Icon::default().data(ERASER),
+            Self::Clear => return Source::Data(ERASER),
             Self::Close => IconName::Close,
-            Self::Code => return Icon::default().data(CODE),
-            Self::Commit => return Icon::default().data(GIT_COMMIT_HORIZONTAL),
+            Self::Code => return Source::Data(CODE),
+            Self::Commit => return Source::Data(GIT_COMMIT_HORIZONTAL),
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
-            Self::Device => IconName::User,
-            Self::Doc => return Icon::default().data(FILE),
-            Self::File => return Icon::default().data(FILE),
-            Self::Edit => return Icon::default().data(PEN_LINE),
+            Self::Device => return Source::Data(LAPTOP),
+            Self::Doc => return Source::Data(FILE),
+            Self::File => return Source::Data(FILE),
+            Self::Edit => return Source::Data(PEN_LINE),
             Self::Folder => IconName::Folder,
-            Self::Goal => return Icon::default().data(TARGET),
-            Self::Home => return Icon::default().data(LAMBDA),
-            Self::Image => return Icon::default().data(IMAGE),
+            Self::Goal => return Source::Data(TARGET),
+            Self::Home => return Source::Data(LAMBDA),
+            Self::Image => return Source::Data(IMAGE),
             Self::Info => IconName::Info,
             Self::Lead => IconName::CircleUser,
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
-            Self::Lock => return Icon::default().data(LOCK),
-            Self::Trash => return Icon::default().data(TRASH),
+            Self::Lock => return Source::Data(LOCK),
+            Self::Trash => return Source::Data(TRASH),
             Self::More => IconName::EllipsisVertical,
-            Self::Permissions => IconName::CircleAlert,
-            Self::Pin => return Icon::default().data(PIN),
-            Self::Prompt => return Icon::default().data(ZAP),
-            Self::Pull => return Icon::default().data(ARROW_DOWN_TO_LINE),
-            Self::PullRequest => return Icon::default().data(GIT_PULL_REQUEST),
-            Self::Question => IconName::CircleAlert,
-            Self::Queued => IconName::Inbox,
+            Self::Permissions => return Source::Data(SHIELD),
+            Self::Pin => return Source::Data(PIN),
+            Self::Prompt => return Source::Data(ZAP),
+            Self::Pull => return Source::Data(ARROW_DOWN_TO_LINE),
+            Self::PullRequest => return Source::Data(GIT_PULL_REQUEST),
+            Self::Question => return Source::Data(CIRCLE_HELP),
+            Self::Queued => return Source::Data(TEXT),
+            Self::Repeat => return Source::Data(REPEAT),
             Self::Restore => IconName::Undo2,
             Self::Retry => IconName::RotateCw,
             Self::Review => IconName::Eye,
@@ -230,18 +247,21 @@ impl Key {
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
             Self::Send => IconName::ArrowRight,
-            Self::Server => return Icon::default().data(SERVER),
+            Self::Server => return Source::Data(SERVER),
             Self::Settings => IconName::Settings,
-            Self::Ship => return Icon::default().data(ROCKET),
+            Self::Ship => return Source::Data(ROCKET),
             Self::Sidebar => IconName::PanelLeft,
+            Self::Skill => return Source::Data(SPARKLE),
             Self::Star => IconName::Star,
-            Self::Stop => IconName::Square,
-            Self::Tasks => return Icon::default().data(LIST_CHECKS),
-            Self::Validate => return Icon::default().data(CIRCLE_CHECK),
+            Self::Stop => return Source::Data(SQUARE_FILLED),
+            Self::Tasks => return Source::Data(LIST_CHECKS),
+            Self::Terminal => return Source::Data(TERMINAL),
+            Self::Tool => return Source::Data(WRENCH),
+            Self::Validate => return Source::Data(CIRCLE_CHECK),
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,
-            Self::External => return Icon::default().data(ARROW_UP_RIGHT),
+            Self::External => return Source::Data(ARROW_UP_RIGHT),
             Self::Increase => IconName::Plus,
             Self::Keyboard => IconName::CaseSensitive,
             Self::Notifications => IconName::Bell,
@@ -251,35 +271,87 @@ impl Key {
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,
             Self::Sync => IconName::RotateCw,
-            Self::Tip => return Icon::default().data(LIGHTBULB),
-            Self::Hash => return Icon::default().data(HASH),
-            Self::Braces => return Icon::default().data(BRACES),
-            Self::QuotaLow => return Icon::default().data(GAUGE),
-            Self::Projects => return Icon::default().data(BOX),
-            Self::Panels => return Icon::default().data(PANEL_RIGHT),
-            Self::Globe => return Icon::default().data(GLOBE),
-            Self::Split => return Icon::default().data(COLUMNS_2),
-            Self::MainCheckout => return Icon::default().data(HOUSE),
-            Self::Worktree => return Icon::default().data(GIT_FORK),
-            Self::Sessions => return Icon::default().data(MESSAGES_SQUARE),
-            Self::Terminal => return Icon::default().data(TERMINAL),
-            Self::SplitDown => return Icon::default().data(ROWS_2),
-            Self::Inbox => return Icon::default().data(INBOX),
-            Self::Unread => return Icon::default().data(CIRCLE_DOT),
-            Self::Draft => return Icon::default().data(PENCIL),
-            Self::Research => return Icon::default().data(FLASK_CONICAL),
-            Self::Handoff => return Icon::default().data(FORWARD),
-            Self::Note => return Icon::default().data(STICKY_NOTE),
-            Self::DocText => return Icon::default().data(FILE_TEXT),
-            Self::Filter => return Icon::default().data(LIST_FILTER),
-            Self::Sort => return Icon::default().data(ARROW_DOWN_WIDE_NARROW),
-            Self::LinkDoc => return Icon::default().data(LINK_2),
+            Self::Tip => return Source::Data(LIGHTBULB),
+            Self::Hash => return Source::Data(HASH),
+            Self::Braces => return Source::Data(BRACES),
+            Self::QuotaLow => return Source::Data(GAUGE),
+            Self::Projects => return Source::Data(BOX),
+            Self::Panels => return Source::Data(PANEL_RIGHT),
+            Self::Globe => return Source::Data(GLOBE),
+            Self::Split => return Source::Data(COLUMNS_2),
+            Self::MainCheckout => return Source::Data(HOUSE),
+            Self::Worktree => return Source::Data(GIT_FORK),
+            Self::Sessions => return Source::Data(MESSAGES_SQUARE),
+            Self::SplitDown => return Source::Data(ROWS_2),
+            Self::Inbox => return Source::Data(INBOX),
+            Self::Unread => return Source::Data(CIRCLE_DOT),
+            Self::Draft => return Source::Data(PENCIL),
+            Self::Research => return Source::Data(FLASK_CONICAL),
+            Self::Handoff => return Source::Data(FORWARD),
+            Self::Note => return Source::Data(STICKY_NOTE),
+            Self::DocText => return Source::Data(FILE_TEXT),
+            Self::Filter => return Source::Data(LIST_FILTER),
+            Self::Sort => return Source::Data(ARROW_DOWN_WIDE_NARROW),
+            Self::LinkDoc => return Source::Data(LINK_2),
         };
-        Icon::new(name)
+        Source::Name(name)
     }
+
+    fn glyph(self) -> Icon {
+        match self.source() {
+            Source::Name(name) => Icon::new(name),
+            Source::Data(data) => Icon::default().data(data),
+        }
+    }
+
+    /// The glyph as a bare `svg()`, for a timed transformation the window runs without
+    /// re-rendering the view.
+    fn svg(self) -> Svg {
+        match self.source() {
+            Source::Name(name) => svg().path(name.path()),
+            Source::Data(data) => svg().data(data),
+        }
+    }
+}
+
+enum Source {
+    Name(IconName),
+    Data(&'static [u8]),
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
     key.glyph().size(size.px())
+}
+
+/// `<Spinner>`: the loading glyph turning once a second (`animate-spin`). The window turns it, so
+/// a spinning row never re-renders its view.
+pub fn spinner(size: Size, color: Hsla) -> impl IntoElement {
+    Key::Loading
+        .svg()
+        .flex_shrink_0()
+        .size(size.px())
+        .text_color(color)
+        .with_timed_transformation(TimedTransformation::rotation(
+            Duration::from_secs(1),
+            Transformation::default(),
+        ))
+}
+
+/// `animate-work-pulse`: the glyph swells to 1.05 and brightens to full every 1.5s. WebKit paints
+/// no `box-shadow` on the SVG, so neither does this.
+pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
+    let pose =
+        |scale: f32, alpha: f32| Transformation::scale(gpui::size(scale, scale)).with_alpha(alpha);
+    key.svg()
+        .flex_shrink_0()
+        .size(size.px())
+        .text_color(color)
+        .with_timed_transformation(
+            TimedTransformation::new(Duration::from_millis(1500))
+                .from(pose(0.95, 0.85))
+                .to(pose(1.05, 1.))
+                .alternate()
+                .with_easing(Easing::EaseInOut),
+        )
 }

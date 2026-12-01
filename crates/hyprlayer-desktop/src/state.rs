@@ -56,6 +56,8 @@ pub struct HostState {
     pub changes_hidden: bool,
     /// Tauri's `docsCollapsed`: that sidebar's Documents card.
     pub docs_collapsed: bool,
+    /// Every session's tasks panel, folded to its header.
+    pub tasks_collapsed: bool,
     pub tabs: BTreeMap<String, WsTabs>,
     pub library: crate::features::library::model::Memory,
 }

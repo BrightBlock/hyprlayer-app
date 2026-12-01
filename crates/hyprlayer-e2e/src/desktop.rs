@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext as _, Context, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, Window,
-    WindowHandle,
+    MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, Window, WindowHandle,
 };
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
@@ -72,6 +71,14 @@ impl Shell {
     pub fn reopen(self, io: &Io, sandbox: &Sandbox) -> Self {
         let Self { cx, proxy, .. } = self;
         cx.update(|cx| cx.quit());
+        Self::launch(io, sandbox, sandbox.root.join("proxy"), proxy, None)
+    }
+
+    /// `reopen`, but the quit runs the app's quit handlers as the platform's terminate does;
+    /// the test platform's own `quit` skips them.
+    pub fn relaunch(self, io: &Io, sandbox: &Sandbox) -> Self {
+        let Self { cx, proxy, .. } = self;
+        cx.quit();
         Self::launch(io, sandbox, sandbox.root.join("proxy"), proxy, None)
     }
 
@@ -228,25 +235,13 @@ impl Shell {
 
     /// A right press at the element's centre, which opens its context menu.
     pub fn right_click(&mut self, id: &str) -> bool {
-        self.cx.run_until_parked();
-        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+        let Some(position) = self.bounds_of(id).map(|b| b.center()) else {
             return false;
         };
-        let (position, modifiers) = (bounds.center(), Modifiers::default());
-        let window = self.window.into();
-        let moved = self.cx.update_window(window, |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position,
-                    pressed_button: None,
-                    modifiers,
-                }),
-                cx,
-            );
-        });
-        self.cx.run_until_parked();
-        let pressed = self.cx.update_window(window, |_, window, cx| {
-            window.dispatch_event(
+        let moved = self.hover(id);
+        let modifiers = Modifiers::default();
+        let pressed = self.cx.update_window(self.window.into(), |_, window, cx| {
+            for event in [
                 PlatformInput::MouseDown(MouseDownEvent {
                     button: MouseButton::Right,
                     position,
@@ -254,20 +249,54 @@ impl Shell {
                     click_count: 1,
                     first_mouse: false,
                 }),
-                cx,
-            );
-            window.dispatch_event(
                 PlatformInput::MouseUp(MouseUpEvent {
                     button: MouseButton::Right,
                     position,
                     modifiers,
                     click_count: 1,
                 }),
-                cx,
-            );
+            ] {
+                window.dispatch_event(event, cx);
+            }
         });
         self.cx.run_until_parked();
-        moved.is_ok() && pressed.is_ok()
+        moved && pressed.is_ok()
+    }
+
+    /// Moves the pointer onto `id`'s centre, as a hover does.
+    pub fn hover(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let moved = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::hover(window, bounds.center(), cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        moved
+    }
+
+    /// Delivers `n` frames, as the display would, and counts the view redraws they asked for:
+    /// an element animated with `with_animation` asks for one every frame.
+    pub fn next_frames(&mut self, n: usize) -> usize {
+        (0..n)
+            .map(|_| {
+                self.cx.run_until_parked();
+                self.cx
+                    .update_window(self.window.into(), |_, window, cx| {
+                        window.simulate_next_frame(cx)
+                    })
+                    .unwrap_or(0)
+            })
+            .sum()
+    }
+
+    /// The test platform's clipboard text.
+    pub fn clipboard_text(&mut self) -> Option<String> {
+        self.cx.read_from_clipboard().and_then(|c| c.text())
     }
 
     /// Selects everything in the focused field and deletes it.
