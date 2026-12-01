@@ -103,24 +103,26 @@ pub fn diff(original: &str, modified: &str) -> Diff {
     let new = split_lines(modified);
     let deadline = Instant::now() + LINE_BUDGET;
     let ops = capture_diff_slices_deadline(Algorithm::Myers, &old, &new, Some(deadline));
-    let mut hunks = Vec::new();
-    for (tag, o, n) in spans(&ops) {
-        if tag == DiffTag::Equal {
-            hunks.push(Hunk::Same {
-                old: o.start,
-                new: n.start,
-                len: o.len(),
-            });
-        } else {
-            let (old_words, new_words) = words(&old[o.clone()], &new[n.clone()]);
-            hunks.push(Hunk::Change {
-                old: o,
-                new: n,
-                old_words,
-                new_words,
-            });
-        }
-    }
+    let hunks: Vec<Hunk> = spans(&ops)
+        .into_iter()
+        .map(|(tag, o, n)| {
+            if tag == DiffTag::Equal {
+                Hunk::Same {
+                    old: o.start,
+                    new: n.start,
+                    len: o.len(),
+                }
+            } else {
+                let (old_words, new_words) = words(&old[o.clone()], &new[n.clone()]);
+                Hunk::Change {
+                    old: o,
+                    new: n,
+                    old_words,
+                    new_words,
+                }
+            }
+        })
+        .collect();
     let last = hunks.len().saturating_sub(1);
     let regions = hunks
         .iter()

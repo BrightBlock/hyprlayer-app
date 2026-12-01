@@ -234,11 +234,12 @@ impl DiffView {
 
     /// Rebuilds the rows, splicing only what changed into the list so the scroll position holds.
     fn rebuild(&mut self, reset: bool) {
-        for (side, line, _) in &self.blocks {
-            if let Some(id) = self.diff.region_of(*side, self.clamp(*side, *line)) {
-                self.expanded.insert(id);
-            }
-        }
+        let opened: Vec<u32> = self
+            .blocks
+            .iter()
+            .filter_map(|(side, line, _)| self.diff.region_of(*side, self.clamp(*side, *line)))
+            .collect();
+        self.expanded.extend(opened);
         let rows = match self.mode() {
             Mode::Unified => Rows::Unified(self.diff.unified(&self.expanded)),
             Mode::Split => Rows::Split(self.diff.split(&self.expanded)),
@@ -259,19 +260,23 @@ impl DiffView {
 
     fn place(&mut self) {
         let index = self.index();
-        let mut placed: BTreeMap<usize, Vec<(Side, u32, AnyView)>> = BTreeMap::new();
-        for (side, line, view) in &self.blocks {
-            let line = self.clamp(*side, *line);
-            // A side with no lines has no row: its blocks go under the first.
-            let row = nearest(&index[side_ix(*side)], line as usize)
-                .or((self.rows.len() > 0).then_some(0));
-            if let Some(row) = row {
-                placed
-                    .entry(row)
-                    .or_default()
-                    .push((*side, line, view.clone()));
-            }
-        }
+        let placed = self
+            .blocks
+            .iter()
+            .filter_map(|(side, line, view)| {
+                let line = self.clamp(*side, *line);
+                // A side with no lines has no row: its blocks go under the first.
+                let row = nearest(&index[side_ix(*side)], line as usize)
+                    .or((self.rows.len() > 0).then_some(0))?;
+                Some((row, (*side, line, view.clone())))
+            })
+            .fold(
+                BTreeMap::<usize, Vec<(Side, u32, AnyView)>>::new(),
+                |mut placed, (row, block)| {
+                    placed.entry(row).or_default().push(block);
+                    placed
+                },
+            );
         let key = |m: &BTreeMap<usize, Vec<(Side, u32, AnyView)>>, ix: &usize| {
             m.get(ix).map(|blocks| {
                 blocks

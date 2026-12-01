@@ -15,13 +15,15 @@ pub fn language_for_path(path: &str) -> Option<&'static str> {
         .unwrap_or(path)
         .to_ascii_lowercase();
     match name.as_str() {
-        "cargo.lock" | "uv.lock" | "poetry.lock" => return Some("toml"),
+        "cargo.lock" | "uv.lock" | "poetry.lock" => Some("toml"),
         ".bashrc" | ".bash_profile" | ".zshrc" | ".zprofile" | ".profile" | ".envrc" => {
-            return Some("bash")
+            Some("bash")
         }
-        _ => {}
+        name => name.rsplit_once('.').and_then(|(_, ext)| by_extension(ext)),
     }
-    let (_, ext) = name.rsplit_once('.')?;
+}
+
+fn by_extension(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "rs" => "rust",
         "ts" | "mts" | "cts" => "typescript",

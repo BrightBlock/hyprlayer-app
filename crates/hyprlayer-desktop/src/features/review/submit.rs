@@ -83,11 +83,9 @@ impl ReviewTab {
     }
 
     fn choose_verdict(&mut self, verdict: ReviewVerdict, cx: &mut Context<Self>) {
-        let busy = self.agent_working(cx);
-        if let Some(s) = self.submit.as_mut() {
-            if !(verdict == ReviewVerdict::RequestChanges && busy) {
-                s.verdict = verdict;
-            }
+        let blocked = verdict == ReviewVerdict::RequestChanges && self.agent_working(cx);
+        if let Some(s) = self.submit.as_mut().filter(|_| !blocked) {
+            s.verdict = verdict;
         }
         cx.notify();
     }

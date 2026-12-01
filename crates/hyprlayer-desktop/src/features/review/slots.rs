@@ -79,21 +79,21 @@ pub fn item(tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, item: &Item, cx: &App
             id,
             replies,
             outdated,
-        } => match review.notes.iter().find(|n| n.id == *id) {
-            Some(note) => note_conversation(tab, weak, review, note, replies, *outdated, cx),
-            None => div().into_any_element(),
-        },
+        } => review
+            .notes
+            .iter()
+            .find(|n| n.id == *id)
+            .map(|note| note_conversation(tab, weak, review, note, replies, *outdated, cx))
+            .unwrap_or_else(|| div().into_any_element()),
         Item::Thread {
             root,
             outdated,
             context,
-        } => {
-            let threads = model::group_threads(&review.comments);
-            match threads.iter().find(|t| t.root.id == *root) {
-                Some(thread) => thread_card(tab, weak, thread, *outdated, *context, false, cx),
-                None => div().into_any_element(),
-            }
-        }
+        } => model::group_threads(&review.comments)
+            .iter()
+            .find(|t| t.root.id == *root)
+            .map(|thread| thread_card(tab, weak, thread, *outdated, *context, false, cx))
+            .unwrap_or_else(|| div().into_any_element()),
         Item::Composer(c) => composer(tab, weak, c, cx),
     }
 }
@@ -153,13 +153,12 @@ fn ago(epoch_ms: f64) -> String {
     if seconds < 10 {
         return "just now".into();
     }
-    if seconds < 60 {
-        return format!("{seconds}s ago");
-    }
     let minutes = seconds / 60;
     let hours = minutes / 60;
     let days = hours / 24;
-    let token = if minutes < 60 {
+    let token = if seconds < 60 {
+        format!("{seconds}s")
+    } else if minutes < 60 {
         format!("{minutes}m")
     } else if hours < 24 {
         format!("{hours}h")

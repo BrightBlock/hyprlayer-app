@@ -64,26 +64,29 @@ pub fn group_threads(comments: &[ReviewComment]) -> Vec<Thread<'_>> {
 
 /// A thread resolves through its root, and a note's replies through the note.
 pub fn open_counts(threads: &[Thread], notes: &[ReviewNote]) -> HashMap<String, usize> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
     let resolved: HashSet<&str> = notes
         .iter()
         .filter(|n| n.resolved)
         .map(|n| n.id.as_str())
         .collect();
-    for t in threads {
-        let note_resolved = t
-            .root
-            .reply_to_note_id
-            .as_deref()
-            .is_some_and(|id| resolved.contains(id));
-        if !t.root.resolved && !note_resolved {
-            *counts.entry(t.root.path.clone()).or_default() += t.size();
-        }
-    }
-    for n in notes.iter().filter(|n| !n.resolved) {
-        *counts.entry(n.path.clone()).or_default() += 1;
-    }
-    counts
+    let open_threads = threads
+        .iter()
+        .filter(|t| {
+            !t.root.resolved
+                && !t
+                    .root
+                    .reply_to_note_id
+                    .as_deref()
+                    .is_some_and(|id| resolved.contains(id))
+        })
+        .map(|t| (&t.root.path, t.size()));
+    let open_notes = notes.iter().filter(|n| !n.resolved).map(|n| (&n.path, 1));
+    open_threads
+        .chain(open_notes)
+        .fold(HashMap::new(), |mut counts, (path, n)| {
+            *counts.entry(path.clone()).or_default() += n;
+            counts
+        })
 }
 
 pub fn dirname(path: &str) -> &str {
@@ -170,18 +173,14 @@ pub enum Chip {
 }
 
 pub fn chip(review: &ReviewView, pr: Option<u32>, agent_working: bool) -> Option<Chip> {
-    if undelivered(review) {
-        return Some(Chip::Undelivered);
-    }
-    if let Some(n) = pr {
-        return Some(Chip::Shipped(n));
-    }
-    match review.status {
-        ReviewStatus::ChangesRequested => Some(Chip::ChangesRequested {
+    match (undelivered(review), pr, &review.status) {
+        (true, _, _) => Some(Chip::Undelivered),
+        (false, Some(n), _) => Some(Chip::Shipped(n)),
+        (false, None, ReviewStatus::ChangesRequested) => Some(Chip::ChangesRequested {
             fixing: agent_working,
         }),
-        ReviewStatus::Approved => Some(Chip::Approved),
-        ReviewStatus::InProgress => None,
+        (false, None, ReviewStatus::Approved) => Some(Chip::Approved),
+        (false, None, ReviewStatus::InProgress) => None,
     }
 }
 
