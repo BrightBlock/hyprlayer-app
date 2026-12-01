@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use gpui::{AppContext as _, Context, Entity};
+use gpui::{App, AppContext as _, Context, Entity, Window};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_proto::WireError;
@@ -45,6 +45,40 @@ impl Services {
     ) where
         Fut: Future<Output = Result<T, WireError>> + Send + 'static,
     {
+        let landed = self.land(call, cx);
+        cx.spawn(async move |this, cx| {
+            let result = landed.await;
+            let _ = this.update(cx, |this, cx| done(this, result, cx));
+        })
+        .detach();
+    }
+
+    /// `call` for a `done` that needs the window, to close a dialog or move focus.
+    pub fn call_in<V: 'static, T: Send + 'static, Fut>(
+        &self,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+        done: impl FnOnce(&mut V, Result<T, UiError>, &mut Window, &mut Context<V>) + 'static,
+        window: &Window,
+        cx: &mut Context<V>,
+    ) where
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
+        let landed = self.land(call, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = landed.await;
+            let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
+        })
+        .detach();
+    }
+
+    fn land<T: Send + 'static, Fut>(
+        &self,
+        call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
+        cx: &App,
+    ) -> impl Future<Output = Result<T, UiError>> + 'static
+    where
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
         let client = self.connection.read(cx).client();
         let landed = self.io.spawn(async move {
             match client {
@@ -52,10 +86,6 @@ impl Services {
                 None => Err(UiError::disconnected()),
             }
         });
-        cx.spawn(async move |this, cx| {
-            let result = landed.await.unwrap_or_else(|_| Err(UiError::cancelled()));
-            let _ = this.update(cx, |this, cx| done(this, result, cx));
-        })
-        .detach();
+        async move { landed.await.unwrap_or_else(|_| Err(UiError::cancelled())) }
     }
 }

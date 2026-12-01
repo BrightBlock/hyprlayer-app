@@ -108,6 +108,8 @@ pub enum Key {
     Sessions,
     SplitDown,
     PanelBottom,
+    Download,
+    ArrowRight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +183,7 @@ const SMARTPHONE: &[u8] = include_bytes!("../assets/icons/smartphone.svg");
 const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
 const PANEL_BOTTOM: &[u8] = include_bytes!("../assets/icons/panel-bottom.svg");
+const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
 const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
 
 impl Key {
@@ -279,6 +282,8 @@ impl Key {
             Self::Sessions => return Source::Data(MESSAGES_SQUARE),
             Self::SplitDown => return Source::Data(ROWS_2),
             Self::PanelBottom => return Source::Data(PANEL_BOTTOM),
+            Self::Download => return Source::Data(DOWNLOAD),
+            Self::ArrowRight => IconName::ArrowRight,
         };
         Source::Name(name)
     }

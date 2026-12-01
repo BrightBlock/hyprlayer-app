@@ -111,8 +111,8 @@ describe("activityStatus", () => {
   });
 
   it("credits another device's turn to that device", () => {
-    const s = activityStatus(entry([user()], { turnAuthor: "other" }), { ...ctx, otherDevice: "Jon's MacBook" });
-    expect(s?.label).toBe("Jon's MacBook is working…");
+    const s = activityStatus(entry([user()], { turnAuthor: "other" }), { ...ctx, otherDevice: "Example Laptop" });
+    expect(s?.label).toBe("Example Laptop is working…");
   });
 
   it("times the whole turn, not just since the last approval", () => {
