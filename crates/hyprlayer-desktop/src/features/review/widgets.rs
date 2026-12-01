@@ -1,9 +1,12 @@
 //! The review surfaces' buttons as data, so a dump lists exactly what a render draws, and
 //! `Button size="sm"` and `IconButton` drawn from them.
 
+use std::time::Duration;
+
 use gpui::{
-    div, App, Context, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    div, percentage, Animation, AnimationExt as _, AnyElement, App, Context, Div, FontWeight,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Transformation, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -129,6 +132,24 @@ fn frame(btn_id: &str, look: Look, cx: &App) -> Stateful<Div> {
     }
 }
 
+/// `Spinner size="xs"`, tracked as `<button id>:spinner`.
+fn spinner(btn_id: &str, cx: &App) -> AnyElement {
+    let id = format!("{btn_id}:spinner");
+    tracked(
+        id.clone(),
+        div()
+            .relative()
+            .flex()
+            .text_color(tokens(cx).ink_dim)
+            .child(icon(Key::Loading, Size::Xs).with_animation(
+                SharedString::from(id),
+                Animation::new(Duration::from_secs(1)).repeat(),
+                |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
+            )),
+    )
+    .into_any_element()
+}
+
 /// `on` runs the button's act; a disabled or busy one draws at half strength and does nothing.
 pub fn render<V: 'static, A: Clone + 'static>(
     b: &Btn<A>,
@@ -141,7 +162,8 @@ pub fn render<V: 'static, A: Clone + 'static>(
             let mark = b
                 .icon
                 .map(|key| icon(key, if b.trailing { Size::Xs } else { Size::Sm }));
-            let el = frame(&b.id, b.look, cx);
+            let busy = b.busy.then(|| spinner(&b.id, cx));
+            let el = frame(&b.id, b.look, cx).children(busy);
             match b.trailing {
                 false => el.children(mark).child(b.label.clone()),
                 true => el.child(b.label.clone()).children(mark),
