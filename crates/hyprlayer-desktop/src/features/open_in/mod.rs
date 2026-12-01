@@ -7,8 +7,9 @@ use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, AnyElement, App, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, Keystroke, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::FocusTrapElement as _;
@@ -180,6 +181,8 @@ pub struct OpenIn {
     focus: FocusHandle,
     /// Focus when it opened, handed back when it closes.
     restore: Option<FocusHandle>,
+    /// `OpenInMenu`'s window keydown listener: number keys run rows wherever focus is.
+    digits: Option<Subscription>,
     _detect: Option<Task<()>>,
 }
 
@@ -220,6 +223,7 @@ impl OpenIn {
             trigger: cx.focus_handle().tab_index(0).tab_stop(true),
             focus: cx.focus_handle(),
             restore: None,
+            digits: None,
             _detect: detect,
         }
     }
@@ -276,12 +280,14 @@ impl OpenIn {
             self.open = true;
             self.restore = window.focused(cx).filter(|f| f != &self.trigger);
             self.focus.focus(window, cx);
+            self.digits = Some(self.listen_for_digits(cx));
             cx.notify();
         }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.digits = None;
         if self.focus.contains_focused(window, cx) {
             match self.restore.take() {
                 Some(f) => f.focus(window, cx),
@@ -307,13 +313,21 @@ impl OpenIn {
             .inspect(|failed| log::error!("{failed}"));
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(n) = digit(&event.keystroke).filter(|n| self.open && *n <= self.items().len())
-        else {
-            return;
-        };
-        cx.stop_propagation();
-        self.activate(n - 1, window, cx);
+    fn listen_for_digits(&self, cx: &mut Context<Self>) -> Subscription {
+        let this = cx.entity().downgrade();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(entity) = this.upgrade() else {
+                return;
+            };
+            let row = digit(&event.keystroke).filter(|n| {
+                let menu = entity.read(cx);
+                menu.open && *n <= menu.items().len()
+            });
+            if let Some(n) = row {
+                cx.stop_propagation();
+                entity.update(cx, |this, cx| this.activate(n - 1, window, cx));
+            }
+        })
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
@@ -538,7 +552,6 @@ impl Render for OpenIn {
             .flex_none()
             .key_context("Desktop")
             .on_action(cx.listener(Self::on_dismiss))
-            .on_key_down(cx.listener(Self::on_key))
             .child(trigger)
             .children(menu)
     }
