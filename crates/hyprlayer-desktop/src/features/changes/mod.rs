@@ -338,12 +338,15 @@ pub fn ship_for(workstream: &str, cx: &App) -> Option<(Entity<ChangesPanel>, shi
 }
 
 /// `ws.commit` from the shell.
-pub fn commit(nav: &mut Navigation, cx: &mut Context<Navigation>) {
+pub fn commit(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigation>) {
     let Some(panel) = shown(nav, cx) else {
         return;
     };
     let reuse = commit::live_session(nav, &panel.read(cx).workstream, cx);
-    panel.update(cx, |p, cx| p.commit(reuse, cx));
+    // A failed start toasts through Navigation, which this action is updating.
+    window.defer(cx, move |_, cx| {
+        panel.update(cx, |p, cx| p.commit(reuse, cx))
+    });
 }
 
 /// `glyphForStatus`.
@@ -1068,15 +1071,13 @@ impl ChangesPanel {
     /// Ship for this git workstream; `None` for a folder or before the lists load.
     pub fn ship_gate(&self, cx: &App) -> Option<ship::Gate> {
         let view = self.view(cx).filter(|_| !self.folder)?;
-        let busy = ship::shipping(&self.workstream, cx)
-            || ship::newest(self.active(cx), Stage::Ship)
-                .is_some_and(|s| s.working && !is_terminal(s.state));
+        // `useShipCheck`'s in-flight flag alone: `shipNow` focuses a working Ship session.
         Some(ship::gate(
             &view,
             self.changed(cx),
             self.pr.as_ref().and_then(|q| q.read(cx).last()),
             self.implement(cx),
-            busy,
+            ship::shipping(&self.workstream, cx),
         ))
     }
 
@@ -2085,7 +2086,7 @@ impl ChangesPanel {
             .border_color(t.edge)
             .bg(t.panel)
             .px(zpx(8.0))
-            .py(zpx(4.0))
+            .h(zpx(25.0))
             .tooltip(tip(chip_title))
             .child(
                 div()
@@ -2124,7 +2125,7 @@ impl ChangesPanel {
                 .border_color(t.edge)
                 .bg(t.panel)
                 .px(zpx(8.0))
-                .py(zpx(4.0))
+                .h(zpx(25.0))
                 .typed(Type::Meta)
                 .text_color(t.ink)
                 .tooltip(tip(base_title))

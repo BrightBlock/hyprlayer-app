@@ -493,6 +493,9 @@ fn gpui_worktree() {
         json!({ "ship": gate }),
     );
 
+    ship_step(&mut j, &io, &mut shell, &client, &ws);
+    offline_commit_step(&mut j, &mut shell, &worktree);
+
     let other = io
         .handle()
         .block_on(create_workstream(&mut j, &client, &project, "Other work"));
@@ -710,5 +713,67 @@ fn folder_step(j: &mut Journey, io: &Io, shell: &mut Shell, client: &RpcClient, 
         "ws.commit opens no Commit tab",
         handled && commit_tabs(&d).is_empty() && active(&d).0 == "session",
         json!({ "tab": active(&d).0 }),
+    );
+}
+
+/// Live Ship-stage sessions of `ws`, as the server lists them.
+fn live_ships(io: &Io, client: &RpcClient, ws: &str) -> Vec<String> {
+    io.handle()
+        .block_on(client.list_active_sessions())
+        .expect("list_active_sessions")
+        .into_iter()
+        .filter(|a| a.workstream.id == ws && a.session.stage == hyprlayer_core::Stage::Ship)
+        .map(|a| a.session.id)
+        .collect()
+}
+
+/// Ship from the check, twice: the second finds the first session rather than adding one.
+fn ship_step(j: &mut Journey, io: &Io, shell: &mut Shell, client: &RpcClient, ws: &str) {
+    j.step(
+        "Ship from the check starts one Ship session; Ship again reaches that session, not another",
+    );
+    let press = |shell: &mut Shell| {
+        shell.wait(SETTLE, |d| changes(d)["ship"]["shipping"] == json!(false));
+        let (_, handled) = shell.chord("ws.ship");
+        let (opened, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-ship"));
+        let pressed = shell.click("ship-check-ship");
+        let (tabbed, _) = shell.wait(SETTLE, |d| {
+            active(d).0 == "session" && active(d).1 == "Ship"
+        });
+        handled && opened && pressed && tabbed
+    };
+    let first = press(shell);
+    let (one, _) = shell.wait(SETTLE, |_| live_ships(io, client, ws).len() == 1);
+    let second = press(shell);
+    shell.wait(SETTLE, |d| changes(d)["ship"]["shipping"] == json!(false));
+    let after = live_ships(io, client, ws);
+    j.guard(
+        "each Ship opens the Ship tab, and one Ship session stays live",
+        // windows: no harness, so the launch fails and no Ship session stays live.
+        first && second && (!cfg!(unix) || (one && after.len() == 1)),
+        json!({ "live_ship_sessions": after.len() }),
+    );
+}
+
+/// `ws.commit` on a dirty worktree while the link is down.
+fn offline_commit_step(j: &mut Journey, shell: &mut Shell, worktree: &Path) {
+    j.step("ws.commit while the link is down says so, and the client keeps running");
+    std::fs::write(worktree.join("README.md"), "# demo\n\nOffline.\n").expect("edit the readme");
+    shell.click("changes-pane:changes");
+    let (dirty, _) = shell.wait(SETTLE, |d| painted(d, "changes-commit"));
+    shell.link().cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("lost"));
+    let (_, handled) = shell.chord("ws.commit");
+    let (told, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["toast"]["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Not connected"))
+    });
+    shell.link().cut(false);
+    let (back, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    j.guard(
+        "the press shows the not-connected toast, and the client reconnects after",
+        dirty && lost && handled && told && back,
+        json!({}),
     );
 }

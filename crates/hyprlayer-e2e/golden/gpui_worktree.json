@@ -192,6 +192,28 @@
       ]
     },
     {
+      "step": "Ship from the check starts one Ship session; Ship again reaches that session, not another",
+      "guards": [
+        {
+          "guard": "each Ship opens the Ship tab, and one Ship session stays live",
+          "ok": true,
+          "evidence": {
+            "live_ship_sessions": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "ws.commit while the link is down says so, and the client keeps running",
+      "guards": [
+        {
+          "guard": "the press shows the not-connected toast, and the client reconnects after",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
       "step": "ws.commit starts one commit-stage session, through a press during the start and a sidebar rebuilt for another workstream",
       "guards": [
         {

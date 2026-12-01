@@ -1070,9 +1070,9 @@ impl Render for Navigation {
             )
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
-            .on_action(
-                cx.listener(|this, _: &WsCommit, _, cx| crate::features::changes::commit(this, cx)),
-            )
+            .on_action(cx.listener(|this, _: &WsCommit, window, cx| {
+                crate::features::changes::commit(this, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &WsShip, window, cx| {
                 crate::features::changes::ship(this, window, cx)
             }))
