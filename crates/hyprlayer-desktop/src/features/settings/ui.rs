@@ -736,6 +736,13 @@ pub fn select_as(
                 .child(
                     div()
                         .id(ElementId::Name(format!("{id}:list").into()))
+                        // Out of flow, a list wider than a narrow trigger grows past the frame.
+                        .absolute()
+                        .left_0()
+                        .map(|el| match up {
+                            true => el.bottom_0(),
+                            false => el.top_0(),
+                        })
                         .min_w_full()
                         .whitespace_nowrap()
                         .map(|el| match max_h {
