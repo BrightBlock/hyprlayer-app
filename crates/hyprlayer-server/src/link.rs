@@ -56,6 +56,8 @@ pub(crate) struct LinkWindow {
     /// How fast the link carried a burst, smoothed, which sets its floor. It outlives an idle
     /// link, so a slow one starts again from a slow floor.
     link_rate: Option<f64>,
+    /// `(when the peer had read, acked)` where the current `FLOOR_TIME` span of reads began.
+    span: Option<(f64, u64)>,
     written: u64,
     acked: u64,
     in_flight: VecDeque<Sent>,
@@ -98,6 +100,7 @@ impl LinkWindow {
         Self {
             window: LINK_FLOOR,
             link_rate: None,
+            span: None,
             written: 0,
             acked: 0,
             in_flight: VecDeque::new(),
@@ -343,10 +346,17 @@ impl LinkWindow {
         self.rates.push_back((now, sample));
         let peak = self.rates.iter().map(|&(_, r)| r).fold(0.0, f64::max);
         // A burst's spread is the link's own rate, whatever holds the sender back, except just
-        // after a drain, when a buffer along the way hands over its first bytes faster. Any
-        // rate past the link's may be a link that sped up; smoothing bounds such a buffer's.
-        let faster = self.link_rate.is_some_and(|r| rate > r);
-        let seen = train.filter(|_| !self.startup).or(faster.then_some(rate));
+        // after a drain, when a buffer along the way hands over its first bytes faster. A link
+        // that carries more for a whole `FLOOR_TIME` has sped up; such a buffer's burst can't.
+        let sustained = match self.span {
+            Some((at, _)) if read_s - at < FLOOR_TIME => None,
+            span => {
+                self.span = Some((read_s, self.acked));
+                span.map(|(at, from)| (self.acked - from) as f64 / (read_s - at))
+            }
+        };
+        let faster = sustained.filter(|&s| self.link_rate.is_some_and(|r| s > r));
+        let seen = train.filter(|_| !self.startup).or(faster);
         if let Some(seen) = seen {
             self.link_rate = Some(self.link_rate.map_or(seen, |r| r + (seen - r) / 4.0));
         }

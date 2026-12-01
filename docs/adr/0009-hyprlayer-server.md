@@ -516,15 +516,16 @@ by 652 MB in 12 s. `PROTOCOL_VERSION` stays 1; everything below is negotiated.
     buffers block the writer after each unit, so the window never fills. Linux's ~208 KiB
     take the whole floor at once, as an SSH channel does. The rate is a burst's spread,
     smoothed, outside the first round after a drain, when a buffer on the way hands over
-    its first bytes faster (100 to 490 KB/s on a 32 KiB/s link); a faster delivery raises
-    it too, smoothed. It outlives an idle link.
+    its first bytes faster (100 to 490 KB/s on a 32 KiB/s link); a delivery faster than
+    it for a whole 0.25 s raises it too, which such a burst can't. It outlives an idle
+    link.
   - The window covers the path, not the crossing: on a slow link a probe's round trip is
     mostly its own bytes crossing, and counting them set a 32 KiB/s link's window to 1.5 ×
     the 32 KiB the probe held. The target takes the crossing of what was ahead of the
     smallest round trip's sample, at the link's rate, off it.
   - The cost, in `link.rs`'s simulator: at 32 to 64 KiB/s with a 150 to 400 ms path, bulk
     moves up to 21% slower than with the 128 KiB floor, which kept 1.75 to 3.5 s queued
-    there; a slow link that becomes a 4 MiB/s one takes about 2 s longer to reach its
+    there; a slow link that becomes a 4 MiB/s one takes 2.5 to 3.5 s longer to reach its
     pace. Rejected: taking the crossing off the smallest round trip itself, after which a
     probe's samples never came near it and probes chained at 16 KiB for good; and taking
     the link's rate from any sample that looked queued, which after a path grows is the
