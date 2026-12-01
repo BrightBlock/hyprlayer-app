@@ -3,6 +3,7 @@
 //! the no-projects screen are G11g's later layers.
 
 pub mod fleet;
+pub mod graph;
 pub mod model;
 
 use std::collections::{HashMap, HashSet};
