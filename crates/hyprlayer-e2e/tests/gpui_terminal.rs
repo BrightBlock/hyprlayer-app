@@ -1229,7 +1229,15 @@ printf '\033[?2004l'; stty sane
     j.step(
         "scripts.run opens the dock on Run and starts it; the bar, the tab and the port show it",
     );
-    chord(&mut cx, any, "scripts.run");
+    // Off macOS the focused shell takes ctrl+r (xterm's reverse search), as in Tauri; Run/Stop stands in.
+    let run_or_stop = |cx: &mut TestAppContext| {
+        if cfg!(target_os = "macos") {
+            chord(cx, any, "scripts.run");
+        } else {
+            click(cx, any, "scripts-dock:run");
+        }
+    };
+    run_or_stop(&mut cx);
     let (started, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         dock(d)["tab"] == json!("run")
             && dock(d)["body"] == json!("script")
@@ -1263,7 +1271,7 @@ printf '\033[?2004l'; stty sane
     );
 
     j.step("scripts.run again stops it, and the dots go");
-    chord(&mut cx, any, "scripts.run");
+    run_or_stop(&mut cx);
     let (stopped, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         dock(d)["running"] == json!(false)
             && scripts(d)["running"] == json!(false)
