@@ -3,8 +3,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use hyprlayer_core::repos::RepoPathStatus;
@@ -19,6 +18,9 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::navigation::{Navigation, Route};
+
+pub mod add;
+pub mod path;
 
 const RAIL_W: f32 = 48.0;
 const PANEL_W: f32 = 268.0;
@@ -229,7 +231,9 @@ impl Navigation {
                     .cursor_pointer()
                     .text_color(t.ink_dim)
                     .hover(move |s| s.bg(t.edge.opacity(0.6)))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_project(window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.add_project(add::Mode::Clone, window, cx)
+                    }))
                     .child(icon(Key::Add, Size::Sm)),
             ));
         let mut body = div()
@@ -637,27 +641,6 @@ impl Navigation {
                     && matches!(a.session.state, S::AwaitingPermission | S::AwaitingQuestion)
             })
         })
-    }
-
-    /// `project.open` in "disk" mode: pick a folder and import it.
-    pub fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open Project".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let path = path.display().to_string();
-            let _ = this.update_in(cx, |this, window, cx| this.import_project(path, window, cx));
-        })
-        .detach();
     }
 
     /// A non-git folder imports as a folder project; git setup stays AddProjectDialog's opt-in.

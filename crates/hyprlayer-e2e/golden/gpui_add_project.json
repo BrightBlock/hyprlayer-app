@@ -1,0 +1,295 @@
+{
+  "scenario": "gpui_add_project",
+  "steps": [
+    {
+      "step": "the sidebar's add button opens the wizard on Clone, at the server's repos root",
+      "guards": [
+        {
+          "guard": "step 1 of 2, Clone selected, Location prefilled with the server's root, Next disabled",
+          "ok": true,
+          "evidence": {
+            "subtitle": "Step 1 of 2 · Repository",
+            "location": "$REPOS_ROOT",
+            "primary": {
+              "id": "add-next",
+              "label": "Next",
+              "enabled": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a clone of a URL that does not exist shows its error and the dialog stays",
+      "guards": [
+        {
+          "guard": "the typed URL enables Next, which reaches the Thoughts step with Clone repo",
+          "ok": true,
+          "evidence": {
+            "subtitle": "Step 2 of 2 · Thoughts",
+            "folder": "nowhere (new)",
+            "primary": {
+              "id": "add-submit",
+              "label": "Clone repo",
+              "enabled": true
+            }
+          }
+        },
+        {
+          "guard": "the clone fails in place: an error note, still on Thoughts, nothing added",
+          "ok": true,
+          "evidence": {
+            "phase": "thoughts",
+            "error": true
+          }
+        },
+        {
+          "guard": "Back returns to the repository step with the error cleared and the URL kept",
+          "ok": true,
+          "evidence": {
+            "phase": "repository",
+            "error": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "a clone of a local bare repository lands in the chosen location and opens",
+      "guards": [
+        {
+          "guard": "Thoughts names the auto folder after the repository",
+          "ok": true,
+          "evidence": {
+            "folder": "upstream (new)",
+            "primary": {
+              "id": "add-submit",
+              "label": "Clone repo",
+              "enabled": true
+            }
+          }
+        },
+        {
+          "guard": "the dialog closes onto the new project, a clone with upstream's README",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$SANDBOX/home/clones/upstream",
+              "workstream": null
+            },
+            "source": "clone"
+          }
+        }
+      ]
+    },
+    {
+      "step": "project.open opens the wizard on disk; a git repository imports in place",
+      "guards": [
+        {
+          "guard": "the path is probed as a repository and Next is enabled",
+          "ok": true,
+          "evidence": {
+            "probe": "ready",
+            "primary": {
+              "id": "add-next",
+              "label": "Next",
+              "enabled": true
+            }
+          }
+        },
+        {
+          "guard": "Add project imports it in place and opens it",
+          "ok": true,
+          "evidence": {
+            "label": "Add project",
+            "route": {
+              "page": "board",
+              "project": "$SANDBOX/home/code/demo",
+              "workstream": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a bare repository is refused at the repository step",
+      "guards": [
+        {
+          "guard": "the bare warning shows and Next stays disabled",
+          "ok": true,
+          "evidence": {
+            "note": "This is a bare repository. Choose a normal working copy instead.",
+            "primary": {
+              "id": "add-next",
+              "label": "Next",
+              "enabled": false
+            }
+          }
+        },
+        {
+          "guard": "a click on the disabled Next does nothing, and Cancel closes the dialog",
+          "ok": true,
+          "evidence": {
+            "page": "board"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a plain folder adds as a folder, with no repository made",
+      "guards": [
+        {
+          "guard": "step 1 offers it as a local folder with Add folder, and no thoughts step",
+          "ok": true,
+          "evidence": {
+            "subtitle": "Local folder",
+            "primary": {
+              "id": "add-submit",
+              "label": "Add folder",
+              "enabled": true
+            },
+            "note": "Added as a plain folder. No git, no thoughts."
+          }
+        },
+        {
+          "guard": "it opens as a folder project and no .git was made",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$SANDBOX/home/notes",
+              "workstream": null
+            },
+            "source": "folder"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Set up a git repository initializes the folder on the chosen branch",
+      "guards": [
+        {
+          "guard": "turning it on shows Initial branch and goes back to the two-step flow",
+          "ok": true,
+          "evidence": {
+            "subtitle": "Step 1 of 2 · Repository",
+            "primary": {
+              "id": "add-next",
+              "label": "Next",
+              "enabled": true
+            }
+          }
+        },
+        {
+          "guard": "Initialize & add makes a repository whose branch is trunk",
+          "ok": true,
+          "evidence": {
+            "label": "Initialize & add",
+            "head": "trunk"
+          }
+        }
+      ]
+    },
+    {
+      "step": "create new with README, .gitignore and GitHub: it opens, and origin has the branch",
+      "guards": [
+        {
+          "guard": "Create new offers GitHub, signed in as the stub's account",
+          "ok": true,
+          "evidence": {
+            "owners": "ready",
+            "primary": {
+              "id": "add-next",
+              "label": "Next",
+              "enabled": false
+            }
+          }
+        },
+        {
+          "guard": "the name targets the stub's account, and the .gitignore list offers and takes Rust",
+          "ok": true,
+          "evidence": {
+            "github": "e2e/aurora",
+            "gitignore": "rust",
+            "primary": {
+              "id": "add-next",
+              "label": "Next",
+              "enabled": true
+            }
+          }
+        },
+        {
+          "guard": "Thoughts shows the project, its GitHub repository and the new folder",
+          "ok": true,
+          "evidence": {
+            "folder": "aurora (new)",
+            "primary": {
+              "id": "add-submit",
+              "label": "Create project",
+              "enabled": true
+            }
+          }
+        },
+        {
+          "guard": "the project opens with README and .gitignore, and main is pushed to its GitHub remote",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$SANDBOX/home/made/aurora",
+              "workstream": null
+            },
+            "readme": true,
+            "rustGitignore": true,
+            "pushed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed GitHub step leaves the project local; a retry under a new name publishes it",
+      "guards": [
+        {
+          "guard": "the panel says local only: the local steps done, GitHub failed, the push skipped",
+          "ok": true,
+          "evidence": {
+            "subtitle": "borealis · local only",
+            "progress": {
+              "folder": "done",
+              "repository": "done",
+              "commit": "done",
+              "thoughts": "done",
+              "githubRepo": "failed",
+              "push": "skipped"
+            }
+          }
+        },
+        {
+          "guard": "the retry publishes under the edited name and opens the project",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "board",
+              "project": "$SANDBOX/home/made/borealis",
+              "workstream": null
+            },
+            "pushed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Cancel discards the draft",
+      "guards": [
+        {
+          "guard": "reopened, the wizard starts over on Clone with an empty URL",
+          "ok": true,
+          "evidence": {
+            "mode": "clone",
+            "url": ""
+          }
+        }
+      ]
+    }
+  ]
+}

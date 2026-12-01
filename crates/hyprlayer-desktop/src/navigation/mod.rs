@@ -11,7 +11,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, Window,
+    Subscription, Task, WeakEntity, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
@@ -29,6 +29,7 @@ use crate::connection::{Connection, Notice, Status};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
+use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::search::SearchPalette;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
@@ -145,6 +146,7 @@ pub struct Navigation {
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
+    pub add_dialog: Option<WeakEntity<AddProject>>,
     focus: FocusHandle,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -257,6 +259,7 @@ impl Navigation {
             lost_at: None,
             pending_stage: None,
             stage_write: None,
+            add_dialog: None,
             focus: cx.focus_handle(),
             shown: None,
             _tick: None,
@@ -917,6 +920,7 @@ impl Navigation {
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),
+            "addProject": self.add_dialog.as_ref().and_then(WeakEntity::upgrade).map(|a| a.read(cx).dump(cx)),
         })
     }
 }
@@ -996,9 +1000,9 @@ impl Render for Navigation {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_lead_panel))
             .on_action(cx.listener(Self::on_lead_open))
-            .on_action(
-                cx.listener(|this, _: &ProjectOpen, window, cx| this.open_project(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ProjectOpen, window, cx| {
+                this.add_project(AddMode::Disk, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
             .when(self.route.project_path().is_some(), |el| {
