@@ -19,19 +19,18 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
-use super::super::models::opencode_catalog;
 use super::super::store;
 use super::super::ui::{self, Choice};
 use super::super::Ctx;
-use super::models::unique;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::providers_dialog::{self, ProviderPicker};
 use super::sign_in::{self, Settles, SignIn};
 use super::{
     binary, binary_card, counted_title, disclosure, docs, error_note, install_badge, installed,
     intro, is_free_model, item_row, link, loading, on, on_pick, patch, primary, providers, query,
-    query_dump, refresh_settings, Op,
+    query_dump, refresh_settings, reveal_binary, Op,
 };
+use crate::catalog::{opencode_catalog, unique};
 use crate::query::Query;
 
 const DOCS_URL: &str = "https://opencode.ai/docs";
@@ -51,6 +50,8 @@ pub struct OpenCodeTab {
     /// `opencode_catalog(true)` in flight.
     refreshing: bool,
     advanced: Option<bool>,
+    /// The last "Open in Finder" failure, for the state dump.
+    reveal_failed: Option<String>,
     binary: Entity<BinaryCard>,
     picker: Option<WeakEntity<Picker>>,
     provider_picker: Option<WeakEntity<ProviderPicker>>,
@@ -59,7 +60,7 @@ pub struct OpenCodeTab {
 
 impl OpenCodeTab {
     pub fn new(ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let catalog = opencode_catalog(ctx, cx);
+        let catalog = opencode_catalog(&ctx.connection, &ctx.io, cx);
         let auth = query(
             ctx,
             &[],
@@ -89,6 +90,7 @@ impl OpenCodeTab {
             redetect: Op::default(),
             refreshing: false,
             advanced: None,
+            reveal_failed: None,
             binary: cx.new(|cx| BinaryCard::new(ctx, BinaryKind::OpenCode, window, cx)),
             picker: None,
             provider_picker: None,
@@ -602,13 +604,19 @@ impl OpenCodeTab {
                 cx,
             ))
             .when(open, |el| {
-                // G11h: "Open in Finder" reveals the binary.
                 el.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(zpx(12.0))
                         .child(install_badge(status.as_ref(), cx))
+                        .children(reveal_binary(
+                            format!("{ID}:advanced:reveal"),
+                            status.as_ref(),
+                            &this,
+                            |t: &mut Self| &mut t.reveal_failed,
+                            cx,
+                        ))
                         .child(docs(format!("{ID}:advanced:docs"), DOCS_URL, cx))
                         .child(div().flex_1())
                         .child(link(
@@ -645,17 +653,20 @@ impl OpenCodeTab {
                     .children(error_note(self.install.error.as_ref(), cx))
                 })
                 .children(error_note(self.redetect.error.as_ref(), cx))
-                .child(ui::copy(
-                    "Override the auto-detected OpenCode executable.",
-                    cx,
-                ))
-                .child(binary_card(
-                    &self.binary,
-                    &self.ctx,
-                    BinaryKind::OpenCode,
-                    "OpenCode status unavailable.",
-                    cx,
-                ))
+                .child(
+                    div()
+                        .child(
+                            ui::copy("Override the auto-detected OpenCode executable.", cx)
+                                .mb(zpx(8.0)),
+                        )
+                        .child(binary_card(
+                            &self.binary,
+                            &self.ctx,
+                            BinaryKind::OpenCode,
+                            "OpenCode status unavailable.",
+                            cx,
+                        )),
+                )
             })
     }
 
@@ -684,6 +695,7 @@ impl OpenCodeTab {
             "redetect": self.redetect.dump(),
             "refreshingCatalog": self.refreshing,
             "advanced": self.advanced.unwrap_or(!installed),
+            "revealFailed": self.reveal_failed,
             "binary": self.binary.read(cx).dump(cx),
             "picker": self.picker.as_ref().and_then(|p| p.upgrade()).map(|p| p.read(cx).dump(cx)),
             "providerPicker": self.provider_picker.as_ref().and_then(|p| p.upgrade()).map(|p| p.read(cx).dump(cx)),

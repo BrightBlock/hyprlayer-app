@@ -4,9 +4,9 @@
 # Both reuse a server built once per main commit while the branch leaves the server alone.
 #
 #   scripts/e2e.sh affected|full [nextest args…]
-#     On macOS, full runs everything but the gpui half on nexus-dev, at once with the gpui half here;
+#     On macOS, full runs everything but the gpui half on the Linux test host, at once with the gpui half here;
 #     E2E_HOST=local runs it all here.
-#   scripts/e2e.sh containers [nextest args…]   # the --run-ignored container tier, on nexus-dev (its Docker)
+#   scripts/e2e.sh containers [nextest args…]   # the --run-ignored container tier, on the Linux test host (its Docker)
 #   scripts/e2e.sh list
 #   scripts/e2e.sh check         # every line of affected.toml names a tracked file and real tests (pnpm lint)
 #   scripts/e2e.sh server        # resolve (or build) the shared server and print its path
@@ -227,31 +227,31 @@ run() {
   return $status
 }
 
-# full on nexus-dev: every invocation there (Linux's gpui leg included), and the gpui one here, at once.
-# The tests compare with their goldens there; the reports land in target/e2e/nexus-dev and are compared here too.
+# full on the Linux test host: every invocation there (Linux's gpui leg included), and the gpui one here, at once.
+# The tests compare with their goldens there; the reports land in target/e2e/remote and are compared here too.
 remote_full() {
-  local base=$1 nd=$root/scripts/nexus-dev.sh lines line cmd status=0 remote=0 r g
+  local base=$1 nd=$root/scripts/remote-host.sh lines line cmd status=0 remote=0 r g
   shift
   lines=$(invocations full)
-  say "nexus-dev: $(tr '\n' ';' <<<"$lines")"
+  say "remote: $(tr '\n' ';' <<<"$lines")"
   # node_modules isn't synced: shared_terminal_screen renders with @xterm/headless.
   cmd="pnpm install --frozen-lockfile --silent || exit 1; s=0"
   while IFS= read -r line; do cmd+="; cargo $line$(printf ' %q' "$@") || s=1"; done <<<"$lines"
-  "$nd" run "$cmd; exit \$s" >"$root/target/e2e-nexus-dev.log" 2>&1 &
+  "$nd" run "$cmd; exit \$s" >"$root/target/e2e-remote.log" 2>&1 &
   r=$!
-  say "nexus-dev log: target/e2e-nexus-dev.log"
+  say "remote log: target/e2e-remote.log"
   # shellcheck disable=SC2086
   run "$base" $(gpui_tests) -- "$@" || status=$?
   wait "$r" || remote=$?
-  mkdir -p "$root/target/e2e/nexus-dev"
-  "$nd" fetch target/e2e/ "$root/target/e2e/nexus-dev/" --exclude cli-assets/ --exclude 'linux*/' --exclude nexus-dev/ || true
+  mkdir -p "$root/target/e2e/remote"
+  "$nd" fetch target/e2e/ "$root/target/e2e/remote/" --exclude cli-assets/ --exclude 'linux*/' --exclude remote/ || true
   [[ -z ${HYPRLAYER_E2E_BLESS:-} ]] || "$nd" fetch crates/hyprlayer-e2e/golden/ "$root/$e2e/golden/"
-  for r in "$root"/target/e2e/nexus-dev/*/report.json; do
+  for r in "$root"/target/e2e/remote/*/report.json; do
     g=$root/$e2e/golden/$(basename "$(dirname "$r")").json
-    [[ ! -f $g ]] || cmp -s "$r" "$g" || { say "nexus-dev: $r differs from $g"; remote=1; }
+    [[ ! -f $g ]] || cmp -s "$r" "$g" || { say "remote: $r differs from $g"; remote=1; }
   done
-  tail -n 40 "$root/target/e2e-nexus-dev.log" | grep -E '^ *(Summary|FAIL|SIGSEGV|TIMEOUT)' >&2 || true
-  ((remote == 0)) || { say "nexus-dev's run failed; see target/e2e-nexus-dev.log"; status=1; }
+  tail -n 40 "$root/target/e2e-remote.log" | grep -E '^ *(Summary|FAIL|SIGSEGV|TIMEOUT)' >&2 || true
+  ((remote == 0)) || { say "The remote run failed; see target/e2e-remote.log"; status=1; }
   return $status
 }
 
@@ -291,7 +291,7 @@ case $cmd in
   containers)
     # .config/nextest.toml's docker group: the remote_* scenarios (remote_gpui_hosts under gpui) and ssh_sign_in.
     q=$(printf ' %q' "$@")
-    "$root/scripts/nexus-dev.sh" run "s=0
+    "$root/scripts/remote-host.sh" run "s=0
       cargo nextest run -p hyprlayer-e2e -p hyprlayer-client --run-ignored only \
         -E 'binary_id(hyprlayer-e2e::remote_*) | test(=remote_server_memory) | binary_id(hyprlayer-client::ssh_sign_in)'$q || s=1
       cargo nextest run -p hyprlayer-e2e --features gpui --run-ignored only --test remote_gpui_hosts$q || s=1

@@ -15,6 +15,7 @@ pub enum Topic {
     Binaries,
     /// A script's runtime and kept output.
     Scripts,
+    Account,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
@@ -38,6 +39,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         } => &[Topic::Docs],
         E::GoalChanged { .. } => &[Topic::Goals],
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
+        E::AccountChanged => &[Topic::Account],
         _ => &[],
     }
 }

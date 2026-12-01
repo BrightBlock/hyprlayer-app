@@ -127,8 +127,6 @@ fn answer(
 ) -> Answer {
     let op = text(request, "op").unwrap_or_default();
     let id = text(request, "id").unwrap_or_default();
-    // A driven client never copies onto the user's clipboard; `state` reports what it would have.
-    crate::clipboard::record(cx);
     // A read paints first: a covered macOS window, or a Hyprland one behind a lock screen that
     // still reports visible, draws no frame on its own.
     if matches!(op, "ids" | "find" | "click" | "hover" | "state") {
@@ -238,7 +236,7 @@ fn answer(
                 .await;
                 match sent {
                     Ok(Ok(())) => json!({ "ok": true }),
-                    Ok(Err(e)) => failed(&e),
+                    Ok(Err(e)) => failed(&e.to_string()),
                     Err(e) => failed(&e.to_string()),
                 }
             }));
@@ -408,6 +406,19 @@ fn answer(
                 .is_ok();
             json!({ "ok": done })
         }
+        // The recorder's failure paths, for a live check of a failure toast or note.
+        "fail" => {
+            let op = request
+                .get("effect")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<crate::effects::Op>(v).ok());
+            let Some(op) = op else {
+                return Answer::Now(failed("fail needs an effect: copy, openPath, reveal, notify…"));
+            };
+            let on = request.get("on").and_then(Value::as_bool).unwrap_or(true);
+            crate::effects::fail(op, on, cx);
+            json!({ "ok": true, "on": on })
+        }
         // Answers first: quitting now would close the socket before the reply is written.
         "quit" => {
             cx.spawn(async |cx| {
@@ -420,7 +431,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, tasks, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, fail, quit, tasks"
         )),
     })
 }

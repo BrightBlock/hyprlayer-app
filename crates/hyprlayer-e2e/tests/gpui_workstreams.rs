@@ -318,7 +318,7 @@ fn gpui_workstreams() {
     let d = shell.dump();
     j.guard(
         "Reload and Open in browser do nothing without a URL",
-        pressed && shown_tab(&d)["view"]["opened"] == json!([]) && shell.cx.opened_url().is_none(),
+        pressed && shown_tab(&d)["view"]["opened"] == json!([]) && browser_opens(&d).is_empty(),
         json!({ "view": shown_tab(&d)["view"] }),
     );
     shell.click(&format!("web-url:{id}"));
@@ -326,7 +326,7 @@ fn gpui_workstreams() {
     shell.key("enter");
     let d = shell.dump();
     let tab = shown_tab(&d);
-    let browser = shell.cx.opened_url();
+    let browser = browser_opens(&d).pop();
     j.guard(
         "Enter stores http://localhost:3000/, titles the tab by its host and opens it in the browser",
         tab["key"] == "http://localhost:3000/"
@@ -342,7 +342,7 @@ fn gpui_workstreams() {
         "Reload and Open in browser open the stored URL again",
         pressed
             && shown_tab(&d)["view"]["opened"] == json!(vec!["http://localhost:3000/"; 3])
-            && shell.cx.opened_url().as_deref() == Some("http://localhost:3000/"),
+            && browser_opens(&d).last().map(String::as_str) == Some("http://localhost:3000/"),
         json!({ "view": shown_tab(&d)["view"] }),
     );
 
@@ -365,7 +365,7 @@ fn gpui_workstreams() {
             && tab["title"] == "localhost:3000"
             && tab["view"]["url"] == "http://localhost:3000/"
             && tab["view"]["opened"] == json!([])
-            && shell.cx.opened_url().is_none(),
+            && browser_opens(&d).is_empty(),
         json!({ "tab": tab }),
     );
     let (closed, d) = press(&mut shell, &mut chords_after, "tab.close");
@@ -499,6 +499,17 @@ impl TabKind for Probe {
 }
 
 /// The focused pane's shown tab as the dump lists it.
+/// The URLs handed to the browser, oldest first, from the effects recorder.
+fn browser_opens(dump: &Value) -> Vec<String> {
+    dump["effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["op"] == "openUrl")
+        .filter_map(|e| e["url"].as_str().map(str::to_string))
+        .collect()
+}
+
 fn shown_tab(dump: &Value) -> Value {
     let tabs = &dump["shell"]["tabs"];
     tabs["panes"]

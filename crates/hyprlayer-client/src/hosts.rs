@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Host {
-    /// The `ssh` destination, e.g. `nexus` or `jt@nexus.local`.
+    /// The `ssh` destination, e.g. `buildbox` or `dev@buildbox.local`.
     pub destination: String,
     pub label: String,
 }
@@ -171,15 +171,15 @@ mod tests {
         let file = HostsFile {
             hosts: vec![
                 Host {
-                    destination: "nexus".into(),
-                    label: "Nexus".into(),
+                    destination: "buildbox".into(),
+                    label: "Buildbox".into(),
                 },
                 Host {
-                    destination: "jt@office.local".into(),
+                    destination: "dev@office.local".into(),
                     label: "Office".into(),
                 },
             ],
-            active: Some("nexus".into()),
+            active: Some("buildbox".into()),
             ..Default::default()
         };
         save(dir.path(), &file).unwrap();
@@ -199,7 +199,7 @@ mod tests {
         save(
             dir.path(),
             &HostsFile {
-                active: Some("nexus".into()),
+                active: Some("buildbox".into()),
                 ..Default::default()
             },
         )
@@ -207,7 +207,7 @@ mod tests {
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.path().join("hosts.json")).unwrap()).unwrap();
         assert_eq!(raw["theirs"]["a"], 1);
-        assert_eq!(raw["active"], "nexus");
+        assert_eq!(raw["active"], "buildbox");
     }
 
     #[test]
@@ -216,19 +216,19 @@ mod tests {
         assert_eq!(profile_id(dir.path()), "local");
 
         let host = Host {
-            destination: "nexus".into(),
-            label: "Nexus".into(),
+            destination: "buildbox".into(),
+            label: "Buildbox".into(),
         };
         save(
             dir.path(),
             &HostsFile {
                 hosts: vec![host],
-                active: Some("nexus".into()),
+                active: Some("buildbox".into()),
                 ..Default::default()
             },
         )
         .unwrap();
-        assert_eq!(profile_id(dir.path()), "nexus");
+        assert_eq!(profile_id(dir.path()), "buildbox");
     }
 
     #[test]

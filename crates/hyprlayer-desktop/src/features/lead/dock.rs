@@ -594,7 +594,7 @@ impl Navigation {
                         .text_color(t.ink_dim)
                         .cursor_pointer()
                         .hover(move |s| s.text_color(t.ink).underline())
-                        .on_click(move |_, _, cx| cx.open_url(&open_url))
+                        .on_click(move |_, _, cx| crate::effects::open_link(open_url.clone(), cx))
                         .child("Open in Claude"),
                 )
                 .into_any_element(),
@@ -668,7 +668,7 @@ impl Navigation {
     }
 
     pub fn copy_remote_link(&mut self, url: String, cx: &mut Context<Self>) {
-        crate::clipboard::write(url, cx);
+        crate::effects::run(crate::effects::Effect::Copy { text: url }, cx);
         self.note("Remote Control link copied", cx);
     }
 

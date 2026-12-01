@@ -952,7 +952,9 @@ impl DockView {
                     .px(zpx(10.0))
                     .gap(zpx(6.0))
                     .typed(Type::Ui)
-                    .on_click(move |_, _, cx| cx.open_url(&format!("http://localhost:{port}")))
+                    .on_click(move |_, _, cx| {
+                        crate::effects::open_link(format!("http://localhost:{port}"), cx)
+                    })
                     .child(
                         div()
                             .text_color(t.ink_dim)

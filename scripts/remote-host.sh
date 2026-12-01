@@ -1,28 +1,30 @@
 #!/usr/bin/env bash
-# Docker work on nexus-dev (x86_64 Linux over Tailscale) instead of this Mac.
-# usage: eval "$(scripts/nexus-dev.sh env)" | nexus-dev.sh sync | ssh <cmd> | run <cmd> | fetch <path> <dest> | win-clippy [clippy args]
+# Docker work on the Linux test host (x86_64, HL_LINUX_HOST in scripts/hosts.env.example) instead of this Mac.
+# usage: eval "$(scripts/remote-host.sh env)" | remote-host.sh sync | ssh <cmd> | run <cmd> | fetch <path> <dest> | win-clippy [clippy args]
 set -euo pipefail
 
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-HOST=nexus-dev.tail576ed2.ts.net
-SHIM=$ROOT/scripts/nexus-dev-ssh
+. "$ROOT/scripts/hosts.sh"
+hl_need HL_LINUX_HOST HL_LINUX_USER
+DEST=$HL_LINUX_USER@$HL_LINUX_HOST
+SHIM=$ROOT/scripts/remote-host-ssh
 # One tree per checkout, so concurrent agents in other worktrees never share it.
 SRC=hl-src/$(basename "$ROOT")
 
-on_host() { PATH=$SHIM:$PATH ssh -p 22 "jt@$HOST" "$@"; }
+on_host() { PATH=$SHIM:$PATH ssh -p 22 "$DEST" "$@"; }
 
-# rsync, not a bind mount: a -v path names a dir on nexus-dev, not on this Mac.
+# rsync, not a bind mount: a -v path names a dir on the test host, not on this Mac.
 sync_tree() {
-  on_host "mkdir -p $SRC"
+  home=$(on_host "mkdir -p $SRC && pwd")
   rsync -a --delete -e "$SHIM/ssh -p 22" --exclude /target/ --exclude /src-tauri/binaries/ --exclude node_modules/ --exclude .git \
-    "$ROOT/" "jt@$HOST:$SRC/"
-  echo "/home/jt/$SRC"
+    "$ROOT/" "$DEST:$SRC/"
+  echo "$home/$SRC"
 }
 
 cmd=${1:-}
 shift || true
 case "$cmd" in
-  env) printf 'export DOCKER_HOST=ssh://jt@%s:22 PATH=%q:$PATH\n' "$HOST" "$SHIM" ;;
+  env) printf 'export DOCKER_HOST=ssh://%s:22 PATH=%q:$PATH\n' "$DEST" "$SHIM" ;;
   sync) sync_tree ;;
   ssh) on_host "$@" ;;
   # <cmd> runs in the synced tree with cargo and the mise.toml Zig on PATH.
@@ -32,10 +34,10 @@ case "$cmd" in
     on_host "cd $src && export PATH=\$HOME/.cargo/bin:\$(mise where zig@$zig):\$PATH && $*"
     ;;
   # Copies <path> (relative to the synced tree) back to <dest> on this machine; more args go to rsync.
-  fetch) rsync -a -e "$SHIM/ssh -p 22" "${@:3}" "jt@$HOST:$SRC/$1" "$2" ;;
+  fetch) rsync -a -e "$SHIM/ssh -p 22" "${@:3}" "$DEST:$SRC/$1" "$2" ;;
   win-clippy)
     src=$(sync_tree | tail -1)
-    export DOCKER_HOST=ssh://jt@$HOST:22 PATH=$SHIM:$PATH
+    export DOCKER_HOST=ssh://$DEST:22 PATH=$SHIM:$PATH
     rust=$(rustc -V | awk '{print $2}')
     pnpm=$(node -p 'require("'"$ROOT"'/package.json").packageManager.split("@")[1]')
     docker build --quiet --build-arg "RUST_VERSION=$rust" --build-arg "PNPM_VERSION=$pnpm" \

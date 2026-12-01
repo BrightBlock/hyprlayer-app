@@ -146,6 +146,7 @@ pub struct TerminalView {
     metrics: Option<Metrics>,
     /// The font size `metrics` was measured at.
     font: f32,
+    family: &'static str,
     /// The grid that fits the pane, which the PTY takes while this view owns its size.
     fit: Option<(u16, u16)>,
     bounds: Option<Bounds<Pixels>>,
@@ -261,6 +262,7 @@ impl TerminalView {
             focus,
             metrics: None,
             font: 0.0,
+            family: "",
             fit: None,
             bounds: None,
             selection: None,
@@ -898,7 +900,7 @@ impl TerminalView {
         if clicked {
             self.selection = None;
             if let Some((url, _)) = self.link_at(cell) {
-                cx.open_url(&url);
+                crate::effects::open_link(url, cx);
             }
         } else {
             // X11 and Wayland's middle-click paste reads the primary selection.
@@ -1287,8 +1289,10 @@ impl EntityInputHandler for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let font = super::font_size(cx);
-        if self.font != font {
-            self.font = font;
+        // The Code font changes the cell too.
+        let family = hyprlayer_ui::fonts::mono().family;
+        if self.font != font || self.family != family {
+            (self.font, self.family) = (font, family);
             self.metrics = Some(Metrics::new(gpui::px(font), window));
         }
         let metrics = self.metrics.clone().expect("measured above");
