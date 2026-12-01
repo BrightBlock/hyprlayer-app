@@ -82,6 +82,10 @@ pub enum Key {
     Sessions,
     Terminal,
     SplitDown,
+    Download,
+    FolderOpen,
+    ArrowRight,
+    Sync,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +135,7 @@ const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
 const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -208,6 +213,10 @@ impl Key {
             Self::Sessions => return Icon::default().data(MESSAGES_SQUARE),
             Self::Terminal => return Icon::default().data(TERMINAL),
             Self::SplitDown => return Icon::default().data(ROWS_2),
+            Self::Download => return Icon::default().data(DOWNLOAD),
+            Self::FolderOpen => IconName::FolderOpen,
+            Self::ArrowRight => IconName::ArrowRight,
+            Self::Sync => IconName::RotateCw,
         };
         Icon::new(name)
     }
