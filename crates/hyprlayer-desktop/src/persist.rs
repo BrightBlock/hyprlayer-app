@@ -8,7 +8,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 use crate::io::Io;
 
-/// The file's value and whether it was there. A missing or unreadable file starts from defaults.
+/// The file's value and whether it was read. A missing or unreadable file starts from defaults.
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> (T, bool) {
     match std::fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str(&raw) {
@@ -20,7 +20,7 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> (T, bool) {
                     path.display()
                 );
                 let _ = std::fs::rename(path, path.with_extension("json.bad"));
-                (T::default(), true)
+                (T::default(), false)
             }
         },
         Err(_) => (T::default(), false),

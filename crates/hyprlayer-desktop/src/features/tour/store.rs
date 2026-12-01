@@ -14,12 +14,14 @@ const FILE: &str = "native-tour.json";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
-    #[default]
-    New,
     Active,
     Paused,
     Done,
     Skipped,
+    /// Also a newer build's status, so the rest of the store still loads.
+    #[default]
+    #[serde(other)]
+    New,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,7 +55,7 @@ pub struct TourStore {
     pub state: Persisted,
     /// Not persisted: each launch decides it again.
     pub card_open: bool,
-    /// The file was there before this launch.
+    /// A readable store was there before this launch.
     pub stored_at_launch: bool,
     version: &'static str,
     writer: Writer,
