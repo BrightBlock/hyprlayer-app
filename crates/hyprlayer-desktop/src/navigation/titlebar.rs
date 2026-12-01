@@ -1,7 +1,11 @@
 //! The title bar (`Root.tsx`'s header): the sidebar toggle, the breadcrumb and the right cluster.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, Window};
+use gpui::{
+    div, px, AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window,
+};
 use gpui_component::TitleBar;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -15,10 +19,10 @@ use crate::tabs::tree::SESSION;
 /// Tauri's `titlebarInsetLights`: the traffic lights keep their screen inset while the page zooms.
 pub(crate) fn left_inset(zoom: f32, window: &Window) -> Pixels {
     match (cfg!(target_os = "macos"), window.is_fullscreen()) {
-        (true, false) => zpx(18.0 * zoom + 74.0),
+        (true, false) => px(18.0 * zoom + 74.0),
         // gpui-component pads a full-screen bar by 12 itself.
-        (true, true) => zpx(0.0),
-        _ => zpx(12.0 * zoom),
+        (true, true) => px(0.0),
+        _ => px(12.0 * zoom),
     }
 }
 

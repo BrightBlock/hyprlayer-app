@@ -1,7 +1,11 @@
 //! The sidebar (`Root.tsx`'s rail and project panel), the home page, and Open Project.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window};
+use gpui::{
+    div, px, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window,
+};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use hyprlayer_core::repos::RepoPathStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
@@ -342,7 +346,7 @@ impl Navigation {
                         .top_0()
                         .bottom_0()
                         .right_0()
-                        .w(zpx(1.0))
+                        .w(px(1.0))
                         .bg(t.edge),
                 ),
         )
