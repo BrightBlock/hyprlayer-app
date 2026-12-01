@@ -393,6 +393,13 @@
           "guard": "the desktop sent the watch itself",
           "ok": true,
           "evidence": {}
+        },
+        {
+          "guard": "the tab strip's presence badge counts both clients",
+          "ok": true,
+          "evidence": {
+            "clients": 2
+          }
         }
       ]
     },
@@ -406,6 +413,13 @@
             "opened": true,
             "closed": true,
             "live": true
+          }
+        },
+        {
+          "guard": "its tab strip's badge names the session that spawned it",
+          "ok": true,
+          "evidence": {
+            "from": "Goal E2E"
           }
         },
         {
@@ -1491,6 +1505,113 @@
             "window": {
               "start": 0
             }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a pinned prompt sits above the composer, and a click fills in its command",
+      "guards": [
+        {
+          "guard": "the chip names the pinned prompt, and its click puts the command in the composer",
+          "ok": true,
+          "evidence": {
+            "chips": [
+              "Review diff"
+            ],
+            "filled": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the activity bar names the running tool, and its clock ticks",
+      "guards": [
+        {
+          "guard": "it reads Running and the tool's command, with an elapsed clock that moves",
+          "ok": true,
+          "evidence": {
+            "label": "Running",
+            "detail": "sleep 30",
+            "ticked": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a turn that ends while its session is out of view comes back with a recap",
+      "guards": [
+        {
+          "guard": "the done line times the turn, and its recap is the server's",
+          "ok": true,
+          "evidence": {
+            "tone": "quiet",
+            "recap": "E2E_RECAP the held turn finished"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a background shell counts beside the composer until it completes",
+      "guards": [
+        {
+          "guard": "its button counts the task and lists it, and the done line says a shell still runs",
+          "ok": true,
+          "evidence": {
+            "tasks": [
+              {
+                "label": "Start the dev server",
+                "kind": "shell",
+                "status": "running"
+              }
+            ],
+            "listed": true
+          }
+        },
+        {
+          "guard": "the task's completion clears the button",
+          "ok": true,
+          "evidence": {
+            "cleared": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the sessions button lists the workstream's sessions; Archive, ⌘⇧A and Restore round-trip one",
+      "guards": [
+        {
+          "guard": "the current list holds both, the open one marked, and Archive archives the other",
+          "ok": true,
+          "evidence": {
+            "current": [
+              {
+                "key": "$SESSION_9",
+                "live": true,
+                "open": false,
+                "archivable": true
+              },
+              {
+                "key": "$SESSION_8",
+                "live": true,
+                "open": true,
+                "archivable": false
+              }
+            ],
+            "archived": true
+          }
+        },
+        {
+          "guard": "⌘⇧A opens the archive, and Restore unarchives the session and opens its tab",
+          "ok": true,
+          "evidence": {
+            "archived": [
+              {
+                "key": "session:$SESSION_9",
+                "status": "Idle"
+              }
+            ],
+            "reopened": true
           }
         }
       ]

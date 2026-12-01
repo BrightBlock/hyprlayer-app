@@ -5,9 +5,11 @@
 
 use std::time::{Duration, Instant};
 
+use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::models::PtyLaunchSession;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::agent_stub::set_level;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
@@ -359,6 +361,54 @@ fn gpui_agent_tab() {
         "both tabs are claude-code terminal agents",
         shown && seeded && handled && added,
         json!({ "tabs": tabs(&d).iter().map(|(k, _)| k.clone()).collect::<Vec<_>>() }),
+    );
+
+    j.step("the status bar's permission pill relaunches the focused terminal agent in bypass");
+    // Unhooked, as with agent control off, the pill is the engine's bypass toggle.
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Off));
+    let toggled = created(&mut j, "Bypass toggle", "$WS_BYPASS");
+    let shown = open(&mut shell, &toggled);
+    let argv = sandbox.root.join("goal-control").join("argv.log");
+    let launches = || {
+        std::fs::read_to_string(&argv)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let (pill, d) = shell.wait(START, |d| {
+        d["extras"]["pty"]["permission"] == "default"
+            && d["extras"]["pty"]["terminal"].is_string()
+            && painted(d, "pty-permission")
+    });
+    let before = launches().len();
+    let terminal = d["extras"]["pty"]["terminal"].clone();
+    let menu = shell.click("pty-permission")
+        && shell
+            .wait(SETTLE, |d| painted(d, "pty-permission:bypassPermissions"))
+            .0;
+    let picked = shell.click("pty-permission:bypassPermissions");
+    let relaunched = poll(START, || {
+        let lines = launches();
+        (lines.len() > before
+            && lines
+                .last()
+                .is_some_and(|l| l.contains("--dangerously-skip-permissions")))
+        .then_some(())
+    })
+    .is_some();
+    let (bypassed, d) = shell.wait(SETTLE, |d| {
+        d["extras"]["pty"]["permission"] == "bypassPermissions"
+            && d["extras"]["pty"]["terminal"].is_string()
+            && d["extras"]["pty"]["terminal"] != terminal
+    });
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Read));
+    j.guard(
+        "Bypass closes the agent's PTY and launches claude again with the bypass flag",
+        shown && pill && menu && picked && relaunched && bypassed,
+        json!({ "relaunched": relaunched, "permission": d["extras"]["pty"]["permission"], "choices": d["extras"]["pty"]["choices"] }),
     );
 
     j.step("a workstream with a running PTY agent attaches it, and does not launch another");
