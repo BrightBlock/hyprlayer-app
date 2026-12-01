@@ -24,6 +24,7 @@ pub mod add;
 pub mod browse;
 pub mod path;
 pub mod remove;
+pub mod settings;
 
 pub use add::Mode;
 

@@ -60,6 +60,7 @@ pub enum Key {
     Star,
     Stop,
     Tasks,
+    Tool,
     Validate,
     Trash,
     Warning,
@@ -133,13 +134,15 @@ const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
 const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const ARCHIVE: &[u8] = include_bytes!("../assets/icons/archive.svg");
+const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
         let name = match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
-            Self::Archive => IconName::Inbox,
+            Self::Archive => return Icon::default().data(ARCHIVE),
             Self::ArrowDown => IconName::ArrowDown,
             Self::ArrowUp => IconName::ArrowUp,
             // Lucide's Paperclip isn't in the embedded subset.
@@ -189,6 +192,7 @@ impl Key {
             Self::Star => IconName::Star,
             Self::Stop => IconName::Square,
             Self::Tasks => return Icon::default().data(LIST_CHECKS),
+            Self::Tool => return Icon::default().data(WRENCH),
             Self::Validate => return Icon::default().data(CIRCLE_CHECK),
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,

@@ -31,6 +31,7 @@ use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::projects::add::{AddProject, Mode as AddMode};
+use crate::features::projects::settings::ProjectSettings;
 use crate::features::search::SearchPalette;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
@@ -138,6 +139,7 @@ pub struct Navigation {
     pub settings_view: Option<Entity<SettingsPage>>,
     /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
     pub settings_store: Entity<Settings>,
+    pub project_settings_dialog: Option<WeakEntity<ProjectSettings>>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
@@ -276,6 +278,7 @@ impl Navigation {
             omarchy: None,
             settings_view: None,
             settings_store,
+            project_settings_dialog: None,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
@@ -955,6 +958,7 @@ impl Navigation {
             },
             "board": self.board_dump(cx),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
+            "projectSettings": self.project_settings_dialog.as_ref().and_then(WeakEntity::upgrade).map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
