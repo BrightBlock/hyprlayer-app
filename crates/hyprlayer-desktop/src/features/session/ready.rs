@@ -1,6 +1,6 @@
 //! `ReadyForReviewCard.tsx`'s "Ready for review" card for an implement session: its plan once the
-//! turn is over, and the review's diff and notes. The validate steps, the plan's tasks, Review
-//! changes and Ship are G10 and G11b surfaces.
+//! turn is over, and the review's diff and notes. The validate steps are `review::flow`'s; the
+//! card's use of them, Review changes and Ship are G10's.
 
 use std::sync::{Arc, LazyLock};
 
@@ -188,7 +188,8 @@ async fn fetch(
 }
 
 /// `AfterImplement`'s gates for the phases this client has: an inline plan (`unavailable`) or an
-/// implemented one (`done`). An unvalidated plan doc gets the validate card, which G11b brings.
+/// implemented one (`done`). An unvalidated plan doc's phases live in `review::flow::ValidateFlow`;
+/// the card's validation variants arrive with G10's hook.
 fn card(plan: &Plan, branch: &str, review: &ReviewView, doc: Option<Document>) -> Option<Card> {
     if review.files.files.is_empty() || review.status == ReviewStatus::Approved {
         return None;
