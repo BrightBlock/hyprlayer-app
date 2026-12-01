@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
+use super::drafts;
+use super::kept::Kept;
 use super::store::{
     self, Attached, AuthWatch, Ctx, Effect, Fetched, Fold, Logins, Meta, Outgoing, QueuedMessage,
     Read, ReadFor, Revs, SessionEntry, Undo, Unsent,
@@ -108,6 +110,10 @@ pub struct SessionModel {
     auth_check: u64,
     auth_polling: bool,
     returned: Vec<QueuedMessage>,
+    /// Where the entry's sends are saved, by `drafts::key`, and what was saved last.
+    kept: Entity<Kept>,
+    kept_key: String,
+    kept_last: Unsent,
     error: Option<UiError>,
     /// False once this connection's server refused a tail read.
     tail_reads: bool,
@@ -134,6 +140,7 @@ impl SessionModel {
         connection: Entity<Connection>,
         io: Io,
         watch: Entity<Watch>,
+        kept: Entity<Kept>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (tx, mut rx) = unbounded_channel();
@@ -149,6 +156,7 @@ impl SessionModel {
         });
         let self_id = connection.read(cx).identity().client_id.clone();
         let session = &row.session;
+        let kept_key = drafts::key(&connection.read(cx).target().name(), &session.id);
         let mut this = Self {
             id: session.id.clone(),
             meta: Some(Meta {
@@ -156,7 +164,7 @@ impl SessionModel {
                 workstream_id: session.workstream_id.clone(),
                 stage: session.stage,
                 permission_mode: session.requested_permission_mode,
-                unsent,
+                unsent: unsent.clone(),
             }),
             entry: None,
             connection,
@@ -171,6 +179,9 @@ impl SessionModel {
             auth_check: 0,
             auth_polling: false,
             returned: Vec::new(),
+            kept,
+            kept_key,
+            kept_last: unsent,
             error: None,
             tail_reads: true,
             tx,
@@ -204,15 +215,6 @@ impl SessionModel {
 
     pub fn take_returned(&mut self) -> Vec<QueuedMessage> {
         std::mem::take(&mut self.returned)
-    }
-
-    /// The sends this model holds, for the next open of its session; it shows nothing after.
-    pub fn take_unsent(&mut self) -> Unsent {
-        match (self.entry.take(), self.meta.take()) {
-            (Some(entry), _) => store::unsent(entry),
-            (None, Some(meta)) => meta.unsent,
-            (None, None) => Unsent::default(),
-        }
     }
 
     pub fn is_auto_allowed(&self, tool_name: &str) -> bool {
@@ -386,8 +388,21 @@ impl SessionModel {
             f(entry, &ctx)
         };
         self.run(effects, cx);
+        self.keep_unsent(cx);
         self.watch_auth(cx);
         cx.notify();
+    }
+
+    /// `keepUnsent`: the saved copy follows every change to the sends the entry holds.
+    fn keep_unsent(&mut self, cx: &mut Context<Self>) {
+        let Some(unsent) = self.entry.as_ref().map(store::unsent) else {
+            return;
+        };
+        if unsent != self.kept_last {
+            self.kept_last = unsent.clone();
+            let key = self.kept_key.clone();
+            self.kept.update(cx, |k, _| k.set(&key, unsent));
+        }
     }
 
     fn client(&self, cx: &Context<Self>) -> Option<Arc<RpcClient>> {
@@ -651,6 +666,7 @@ impl SessionModel {
         self.entry = Some(entry);
         self.watch.update(cx, |w, _| w.schedule());
         self.run(effects, cx);
+        self.keep_unsent(cx);
         cx.notify();
     }
 

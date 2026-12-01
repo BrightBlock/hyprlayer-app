@@ -20,6 +20,7 @@ use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
 use crate::features::session::drafts::Drafts;
+use crate::features::session::kept::Kept;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
 use crate::features::terminal;
@@ -83,6 +84,7 @@ impl Desktop {
         terminal::set_font_size(look_as.terminal_font_size, cx);
         let config_dir = config.paths.config.clone();
         let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
+        let kept = cx.new(|_| Kept::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -131,12 +133,19 @@ impl Desktop {
             sessions.clone(),
             workstreams.clone(),
             watch.clone(),
-            drafts,
+            drafts.clone(),
+            kept.clone(),
             navigation.downgrade(),
         );
         kinds::register(SESSION, tabs, cx);
         terminal::register(connection.clone(), io.clone(), cx);
         let subscriptions = vec![
+            // A quit runs no destructors, so a save still waiting would be lost.
+            cx.on_app_quit(move |_, cx| {
+                drafts.read(cx).flush();
+                kept.read(cx).flush();
+                async {}
+            }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |_, _, cx| cx.notify()),

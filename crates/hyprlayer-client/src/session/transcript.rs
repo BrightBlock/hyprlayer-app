@@ -7,7 +7,7 @@ use hyprlayer_core::models::session::{
     ClientRef, ExitOutcome, Question, QuestionOption, QuestionSubject, RelaunchReason, TurnStatus,
 };
 use hyprlayer_core::{SessionEvent, SessionState};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::text::{
     compact_summary_body, is_interrupt_notice, js_trim, native_continuation, skill_body_name,
@@ -24,14 +24,14 @@ pub enum PermissionDecision {
     Withdrawn,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AttachmentKind {
     Image,
     File,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
     pub path: String,
     pub name: String,
