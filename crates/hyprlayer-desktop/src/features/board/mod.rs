@@ -709,6 +709,8 @@ fn run_until_met(path: &str) -> crate::tabs::tree::TabSpec {
             stage: Stage::Implement,
             attached: vec![path.to_string()],
         },
+        findings: Vec::new(),
+        with_validation: false,
     }))
     .tab()
 }

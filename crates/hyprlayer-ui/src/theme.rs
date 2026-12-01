@@ -73,6 +73,7 @@ pub struct Stages {
     pub plan: Hsla,
     pub implement: Hsla,
     pub validate: Hsla,
+    pub commit: Hsla,
     pub handoff: Hsla,
 }
 
@@ -83,6 +84,7 @@ impl Stages {
             plan: c(0xfbbf24),
             implement: c(0x34d399),
             validate: c(0xa78bfa),
+            commit: c(0x2dd4bf),
             handoff: c(0xfb923c),
         }
     }
@@ -93,6 +95,7 @@ impl Stages {
             plan: c(0xb45309),
             implement: c(0x047857),
             validate: c(0x6d28d9),
+            commit: c(0x0f766e),
             handoff: c(0xc2410c),
         }
     }
