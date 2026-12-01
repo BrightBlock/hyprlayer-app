@@ -410,6 +410,7 @@ impl DiffView {
         };
         let painted = self.painted.clone();
         body.relative()
+            .w_full()
             .child(
                 canvas(
                     move |bounds, window, _| {
