@@ -18,8 +18,8 @@ const SPAWN_RESULT = (taskId: string) => ({
 const WORKFLOW_SPAWN_RESULT = (taskId: string) => ({
   content: `Workflow launched in background. Task ID: ${taskId}
 Summary: Map how hyprlayer-app drives spec-driven dev stages, and what each transition actually writes
-Transcript dir: /home/jt/.claude/projects/<slug>/<session>/subagents/workflows/wf_89a9bc27-4f1
-Script file: /home/jt/.claude/projects/<slug>/<session>/workflows/scripts/map-stage-driving-wf_89a9bc27-4f1.js
+Transcript dir: /home/dev/.claude/projects/<slug>/<session>/subagents/workflows/wf_89a9bc27-4f1
+Script file: /home/dev/.claude/projects/<slug>/<session>/workflows/scripts/map-stage-driving-wf_89a9bc27-4f1.js
 (Edit this file with Write/Edit and re-invoke Workflow with {scriptPath: "…"} to iterate without resending the script.)
 Run ID: wf_89a9bc27-4f1
 To resume after editing the script: Workflow({scriptPath: "…", resumeFromRunId: "wf_89a9bc27-4f1"}) — completed agents return cached results (…).
@@ -545,7 +545,7 @@ describe("backgroundTasksFromItems, fixture replay", () => {
   it("a relaunched event clears a fire-and-forget task end-to-end", () => {
     const events: SessionEvent[] = [
       { kind: "init", claudeSessionId: "s1", model: "claude-opus-4-8" },
-      { kind: "toolUse", id: "bg-1", name: "Bash", input: JSON.stringify({ command: "ssh nexus-win 'cargo build --release'", description: "Windows build", run_in_background: true }), parentId: null },
+      { kind: "toolUse", id: "bg-1", name: "Bash", input: JSON.stringify({ command: "ssh buildbox-win 'cargo build --release'", description: "Windows build", run_in_background: true }), parentId: null },
       { kind: "toolResult", toolUseId: "bg-1", content: SPAWN_RESULT("task-z").content, isError: false, parentId: null },
       { kind: "turnDone", costUsd: null, numTurns: 1, contextTokens: null },
     ];

@@ -4269,6 +4269,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "serde_json",
+ "similar",
 ]
 
 [[package]]

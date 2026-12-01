@@ -17,6 +17,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use crate::error::UiError;
+
 pub type Pick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub type Click = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -137,6 +139,58 @@ pub fn note(text: impl Into<SharedString>, bad: bool, cx: &App) -> Div {
         .typed(Type::Ui)
         .text_color(if bad { t.bad_ink } else { t.ink_dim })
         .child(text.into())
+}
+
+/// `ErrorNote`: the message, its remedy, and a Dismiss button tracked as `id:dismiss`.
+pub fn error_note(id: &str, error: &UiError, dismiss: Option<Click>, cx: &App) -> Div {
+    let t = tokens(cx);
+    let close: SharedString = format!("{id}:dismiss").into();
+    tracked(
+        id.to_string(),
+        div()
+            .relative()
+            .p(zpx(12.0))
+            .rounded(zpx(3.0))
+            .border_1()
+            .border_color(t.bad.opacity(0.3))
+            .bg(t.bad.opacity(0.1))
+            .typed(Type::Body)
+            .child(
+                div()
+                    .text_color(t.bad)
+                    .when(dismiss.is_some(), |el| el.pr(zpx(20.0)))
+                    .child(error.message.clone()),
+            )
+            .when_some(error.remedy.clone(), |el, remedy| {
+                el.child(div().mt(zpx(4.0)).text_color(t.ink_dim).child(remedy))
+            })
+            .when_some(dismiss, |el, dismiss| {
+                el.child(dismiss_error(close, dismiss, cx))
+            }),
+    )
+}
+
+/// The "Dismiss error" × in a bad note's top-right corner; its note pads its text clear of it.
+pub fn dismiss_error(id: SharedString, dismiss: Click, cx: &App) -> Stateful<Div> {
+    let t = tokens(cx);
+    tracked(
+        id.clone(),
+        div()
+            .id(ElementId::Name(id))
+            .absolute()
+            .top(zpx(6.0))
+            .right(zpx(6.0))
+            .size(zpx(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(3.0))
+            .text_color(t.bad.opacity(0.7))
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
+            .child(icon(Key::Close, Size::Xs))
+            .on_click(move |_, window, cx| dismiss(window, cx)),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,39 +329,43 @@ pub fn switch(
     flip: Click,
     cx: &App,
 ) -> Stateful<Div> {
-    let t = tokens(cx);
     let id = id.into();
+    tracked(
+        id.clone(),
+        track(on, cx)
+            .id(ElementId::Name(id))
+            .relative()
+            .when(disabled, |el| el.opacity(0.5))
+            .when(!disabled, |el| {
+                el.cursor_pointer()
+                    .on_click(move |_, window, cx| flip(window, cx))
+            }),
+    )
+}
+
+/// The switch's track and knob alone, for a row that toggles as a whole (`Toggle`'s `<label>`).
+pub fn track(on: bool, cx: &App) -> Div {
+    let t = tokens(cx);
     // `--color-track`: ink-dim over the panel, lighter on a light theme.
     let off = if gpui_component::Theme::global(cx).is_dark() {
         0.55
     } else {
         0.267
     };
-    let track = if on {
-        t.accent
-    } else {
-        t.panel.blend(t.ink_dim.opacity(off))
-    };
-    tracked(
-        id.clone(),
-        div()
-            .id(ElementId::Name(id))
-            .relative()
-            .flex_none()
-            .w(zpx(34.0))
-            .h(zpx(18.0))
-            .p(zpx(3.0))
-            .flex()
-            .when(on, |el| el.justify_end())
-            .rounded_full()
-            .bg(track)
-            .when(disabled, |el| el.opacity(0.5))
-            .child(div().size(zpx(12.0)).rounded_full().bg(t.accent_ink))
-            .when(!disabled, |el| {
-                el.cursor_pointer()
-                    .on_click(move |_, window, cx| flip(window, cx))
-            }),
-    )
+    div()
+        .flex_none()
+        .w(zpx(34.0))
+        .h(zpx(18.0))
+        .p(zpx(3.0))
+        .flex()
+        .when(on, |el| el.justify_end())
+        .rounded_full()
+        .bg(if on {
+            t.accent
+        } else {
+            t.panel.blend(t.ink_dim.opacity(off))
+        })
+        .child(div().size(zpx(12.0)).rounded_full().bg(t.accent_ink))
 }
 
 /// `SegmentedControl`'s default variant: one tracked `id:value` per option.
