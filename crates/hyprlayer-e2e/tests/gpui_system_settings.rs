@@ -455,15 +455,9 @@ fn gpui_system_settings() {
         "the web preview's URL opens in Firefox",
         page && dialog
             && typed
-            && link == json!({ "op": "openUrl", "url": "http://localhost:3000", "browser": "Firefox" }),
-        json!({
-            "effect": link,
-            "page": page,
-            "dialog": dialog,
-            "typed": typed,
-            "route": d["shell"]["route"]["page"],
-            "tabs": d["painted"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|p| p.starts_with("tab")).collect::<Vec<_>>(),
-        }),
+            && link
+                == json!({ "op": "openUrl", "url": "http://localhost:3000", "browser": "Firefox" }),
+        json!({ "effect": link, "dialog": dialog, "typed": typed }),
     );
 
     j.step("the Interface and Code fonts apply at once");

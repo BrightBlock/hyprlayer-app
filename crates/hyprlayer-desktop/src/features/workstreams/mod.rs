@@ -113,7 +113,7 @@ impl Navigation {
         });
     }
 
-    /// The globe's web preview, which opens in the system browser (Decision 4).
+    /// The globe's web preview, which opens in the Browser card's browser (Decision 4).
     pub fn web_preview_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:3000"));
         let first = Rc::new(Cell::new(true));

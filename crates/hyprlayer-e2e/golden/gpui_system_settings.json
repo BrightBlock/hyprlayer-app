@@ -1,0 +1,383 @@
+{
+  "scenario": "gpui_system_settings",
+  "steps": [
+    {
+      "step": "Config's path copies on click and says Copied",
+      "guards": [
+        {
+          "guard": "a ready config shows its path with Reveal and Edit beside it",
+          "ok": true,
+          "evidence": {
+            "path": "$CLI_CONFIG",
+            "config": {
+              "Ready": {
+                "path": "$CLI_CONFIG",
+                "user": "e2e",
+                "backend_kind": "git",
+                "configured": true
+              }
+            }
+          }
+        },
+        {
+          "guard": "the recorder holds a copy of the path, Copied shows, then clears",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "copy",
+              "text": "$CLI_CONFIG"
+            },
+            "shown": true,
+            "cleared": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed copy says nothing, as Tauri's unhandled write does",
+      "guards": [
+        {
+          "guard": "the copy is recorded, and no Copied or toast follows",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "copy",
+              "text": "$CLI_CONFIG"
+            },
+            "row": {
+              "copied": false,
+              "editing": false,
+              "picked": null,
+              "failed": "the recorder failed this copy"
+            },
+            "toast": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "Reveal in Finder reveals the config",
+      "guards": [
+        {
+          "guard": "the recorder holds a reveal of the config's path",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "reveal",
+              "path": "$CLI_CONFIG"
+            }
+          }
+        },
+        {
+          "guard": "a failed reveal is recorded and shows nothing",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "reveal",
+              "path": "$CLI_CONFIG"
+            },
+            "row": {
+              "copied": false,
+              "editing": false,
+              "picked": null,
+              "failed": "the recorder failed this reveal"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Edit config lists Default app, then each detected app that names one",
+      "guards": [
+        {
+          "guard": "the menu has Default app and Zed, not Finder",
+          "ok": true,
+          "evidence": {
+            "editing": true
+          }
+        },
+        {
+          "guard": "it hangs end-aligned 4 under Edit config, at least 192 wide",
+          "ok": true,
+          "evidence": {
+            "placed": {
+              "right": 0.0,
+              "below": 4.0,
+              "width": 192.0
+            }
+          }
+        },
+        {
+          "guard": "Zed opens the config with its app and the menu closes",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openPath",
+              "path": "$CLI_CONFIG",
+              "app": "Zed"
+            },
+            "row": {
+              "copied": false,
+              "editing": false,
+              "picked": "Zed",
+              "failed": null
+            }
+          }
+        },
+        {
+          "guard": "Default app opens it with the system's own app",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openPath",
+              "path": "$CLI_CONFIG",
+              "app": null
+            }
+          }
+        },
+        {
+          "guard": "a failed open is recorded, closes the menu and shows nothing",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openPath",
+              "path": "$CLI_CONFIG",
+              "app": "Zed"
+            },
+            "row": {
+              "copied": false,
+              "editing": false,
+              "picked": "Zed",
+              "failed": "the recorder failed this open"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a CLI that can't run: Dismiss error clears the repair's failure",
+      "guards": [
+        {
+          "guard": "the failure shows with a Dismiss error button",
+          "ok": true,
+          "evidence": {
+            "repair": {
+              "error": "required binary `hyprlayer` was not found"
+            }
+          }
+        },
+        {
+          "guard": "the failure goes and the repair button is back",
+          "ok": true,
+          "evidence": {
+            "repair": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "a CLI whose repair exits 3: Dismiss error clears the repair's failure",
+      "guards": [
+        {
+          "guard": "the failure shows with a Dismiss error button",
+          "ok": true,
+          "evidence": {
+            "repair": {
+              "result": {
+                "ok": false,
+                "exit_code": 3,
+                "source": "unknown",
+                "stdout": "",
+                "stderr": "repair broke\n",
+                "resolved": null
+              }
+            }
+          }
+        },
+        {
+          "guard": "the failure goes and the repair button is back",
+          "ok": true,
+          "evidence": {
+            "repair": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "the Browser card lists System default and each detected browser",
+      "guards": [
+        {
+          "guard": "System default is chosen, and Firefox is offered",
+          "ok": true,
+          "evidence": {
+            "browser": null,
+            "browsers": [
+              {
+                "value": "",
+                "label": "System default"
+              },
+              {
+                "value": "Firefox",
+                "label": "Firefox"
+              }
+            ]
+          }
+        },
+        {
+          "guard": "picking Firefox saves it",
+          "ok": true,
+          "evidence": {
+            "picked": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Codex and OpenCode reveal their binary, Claude opens its settings file",
+      "guards": [
+        {
+          "guard": "codex's Open in Finder reveals its binary",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "reveal",
+              "path": "$SANDBOX/tools/codex"
+            },
+            "tab": true
+          }
+        },
+        {
+          "guard": "opencode's Open in Finder reveals its binary",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "reveal",
+              "path": "$SANDBOX/tools/opencode"
+            },
+            "tab": true
+          }
+        },
+        {
+          "guard": "a failed reveal is recorded and shows nothing",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "reveal",
+              "path": "$SANDBOX/tools/opencode"
+            },
+            "failed": "the recorder failed this reveal"
+          }
+        },
+        {
+          "guard": "Open in… opens this machine's ~/.claude/settings.json, by default or in Zed",
+          "ok": true,
+          "evidence": {
+            "default": {
+              "op": "openPath",
+              "path": "$SANDBOX/desk-home/.claude/settings.json",
+              "app": null
+            },
+            "zed": {
+              "op": "openPath",
+              "path": "$SANDBOX/desk-home/.claude/settings.json",
+              "app": "Zed"
+            },
+            "advanced": true
+          }
+        },
+        {
+          "guard": "a failed open is recorded and shows nothing",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openPath",
+              "path": "$SANDBOX/desk-home/.claude/settings.json",
+              "app": "Zed"
+            },
+            "failed": "the recorder failed this open"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a link opens in the chosen browser",
+      "guards": [
+        {
+          "guard": "the web preview's URL opens in Firefox",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openUrl",
+              "url": "http://localhost:3000",
+              "browser": "Firefox"
+            },
+            "dialog": true,
+            "typed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the Interface and Code fonts apply at once",
+      "guards": [
+        {
+          "guard": "Body and Meta move from Inter and JetBrains Mono to Geist and Fira Code",
+          "ok": true,
+          "evidence": {
+            "before": {
+              "body": "Hyprlayer Inter",
+              "meta": "Hyprlayer JetBrains Mono"
+            },
+            "after": {
+              "body": "Hyprlayer Geist",
+              "meta": "Hyprlayer Fira Code"
+            },
+            "page": {
+              "sans": "geist",
+              "mono": "fira-code"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the browser and the fonts persist across a relaunch",
+      "guards": [
+        {
+          "guard": "the client state file holds them",
+          "ok": true,
+          "evidence": {
+            "browser": "Firefox",
+            "appearance": {
+              "theme": "system",
+              "explicit": false,
+              "zoom": 0,
+              "text_size": "default",
+              "sans_font": "geist",
+              "mono_font": "fira-code",
+              "terminal_font_size": 12
+            }
+          }
+        },
+        {
+          "guard": "the relaunch draws Geist and Fira Code and the Browser card reads Firefox",
+          "ok": true,
+          "evidence": {
+            "fonts": {
+              "body": "Hyprlayer Geist",
+              "meta": "Hyprlayer Fira Code"
+            },
+            "browser": "Firefox"
+          }
+        },
+        {
+          "guard": "System default clears the choice",
+          "ok": true,
+          "evidence": {
+            "browser": null
+          }
+        }
+      ]
+    }
+  ]
+}
