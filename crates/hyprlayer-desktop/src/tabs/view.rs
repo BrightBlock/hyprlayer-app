@@ -403,6 +403,52 @@ impl Navigation {
                 .on_click(cx.listener(|this, _, window, cx| this.web_preview_dialog(window, cx)))
                 .child(icon(Key::Globe, Size::Md)),
         );
+        // `ScrollableTabStrip`'s chevrons, over each overflowing edge. `max_offset` is last
+        // paint's, so a tab added now moves them on the following frame.
+        let (at, span) = (scroll.offset().x, scroll.max_offset().x);
+        let chevrons: Vec<AnyElement> = [(true, Key::ChevronLeft), (false, Key::ChevronRight)]
+            .into_iter()
+            .filter(|(back, _)| match back {
+                true => f32::from(at) < -1.0,
+                false => f32::from(span + at) > 1.0,
+            })
+            .map(|(back, key)| {
+                let id = format!("tab-scroll-{}:{pane}", if back { "left" } else { "right" });
+                let handle = scroll.clone();
+                tracked(
+                    id.clone(),
+                    div()
+                        .id(SharedString::from(id))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .map(|el| if back { el.left_0() } else { el.right_0() })
+                        .flex()
+                        .items_center()
+                        .pl(zpx(if back { 4.0 } else { 24.0 }))
+                        .pr(zpx(if back { 24.0 } else { 4.0 }))
+                        .bg(gpui::linear_gradient(
+                            if back { 90.0 } else { 270.0 },
+                            gpui::linear_color_stop(t.panel, 0.5),
+                            gpui::linear_color_stop(t.panel.opacity(0.0), 1.0),
+                        ))
+                        .cursor_pointer()
+                        .text_color(t.ink_dim)
+                        .hover(move |s| s.text_color(t.ink))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let step = f32::from(handle.bounds().size.width) * 0.7;
+                            let at = f32::from(handle.offset().x);
+                            let x = at + if back { step } else { -step };
+                            let y = handle.offset().y;
+                            let x = x.clamp(-f32::from(span), 0.0);
+                            handle.set_offset(gpui::point(gpui::px(x), y));
+                            cx.notify();
+                        }))
+                        .child(icon(key, Size::Md)),
+                )
+                .into_any_element()
+            })
+            .collect();
         let split = self.split_menu(workstream, pane, cx);
         let close_pane = (tabs.layout.leaves().len() > 1).then(|| {
             let id = format!("tab-close-pane:{pane}");
@@ -455,14 +501,22 @@ impl Navigation {
                                 .gap(zpx(4.0))
                                 .child(
                                     div()
-                                        .id(SharedString::from(format!("tab-strip:{pane}")))
+                                        .relative()
                                         .min_w_0()
                                         .flex()
                                         .items_center()
-                                        .gap(zpx(4.0))
-                                        .overflow_x_scroll()
-                                        .track_scroll(&scroll)
-                                        .children(strip),
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("tab-strip:{pane}")))
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap(zpx(4.0))
+                                                .overflow_x_scroll()
+                                                .track_scroll(&scroll)
+                                                .children(strip),
+                                        )
+                                        .children(chevrons),
                                 )
                                 .child(new_tab)
                                 .child(preview),
