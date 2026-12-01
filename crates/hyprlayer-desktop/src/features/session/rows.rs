@@ -126,8 +126,6 @@ pub struct User {
     pub stage: Option<String>,
     pub attachments: Vec<Attachment>,
     pub prompt: Option<String>,
-    /// Epoch milliseconds, for the toolbar's time and the remote chip.
-    pub created_at: Option<f64>,
     /// The other device that sent it.
     pub from: Option<String>,
     pub review: Option<Review>,
@@ -650,7 +648,6 @@ impl<'a> Fold<'a> {
                 attachments,
                 prompt_name,
                 author,
-                created_at,
                 ..
             } => {
                 if prompt_name.as_deref() == Some(GOAL_PROMPT) {
@@ -672,7 +669,6 @@ impl<'a> Fold<'a> {
                         stage: stage.clone().filter(|s| s != "general"),
                         attachments: attachments.clone(),
                         prompt: prompt_name.clone(),
-                        created_at: *created_at,
                         from,
                         review: (prompt_name.as_deref() == Some(REVIEW_PROMPT))
                             .then(|| parse_review(text))

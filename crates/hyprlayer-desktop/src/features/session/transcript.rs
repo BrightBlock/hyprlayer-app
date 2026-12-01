@@ -2,7 +2,7 @@
 //! one scrolled container, so a selection spans every mounted row (`markdown/tests.rs`). It follows
 //! the tail while the user hasn't scrolled up, and "Show earlier" grows the window by a page.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
@@ -16,7 +16,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::hover_card::HoverCard;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
 use gpui_component::Sizable as _;
-use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ToolResult};
+use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ItemKind, ToolResult};
 use hyprlayer_core::Harness;
 use hyprlayer_ui::button::{web_button, Look, Scale};
 use hyprlayer_ui::icon::{icon, spinner, Key, Size};
@@ -72,6 +72,8 @@ pub struct Transcript {
     local_rev: u64,
     divider_seq: Option<i64>,
     open: HashSet<String>,
+    /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
+    sent_at: HashMap<String, f64>,
     /// After "Show earlier", the row that keeps its place on screen.
     anchor: Option<String>,
     /// Bumped per rebuild; `painted` is the one the last frame drew.
@@ -118,6 +120,7 @@ impl Transcript {
             local_rev: 0,
             divider_seq: None,
             open: HashSet::new(),
+            sent_at: HashMap::new(),
             anchor: None,
             built_at: 0,
             painted: 0,
@@ -154,6 +157,18 @@ impl Transcript {
                 && s.working_device.is_none()
                 && (s.remote_rev > s.local_rev || !s.pending_turns.is_empty())
         });
+        self.sent_at = entry
+            .view
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                ItemKind::User {
+                    created_at: Some(at),
+                    ..
+                } => Some((it.id.clone(), *at)),
+                _ => None,
+            })
+            .collect();
         self.local_rev = entry.sync.as_ref().map_or(0, |s| s.local_rev);
         self.divider_seq = entry.divider.as_ref().map(|d| d.seq);
         self.queued = entry.queued.clone();
@@ -469,9 +484,9 @@ impl Transcript {
             .bg(t.panel_2)
             .px(zpx(14.))
             .py(zpx(10.));
+        let created_at = self.sent_at.get(id).copied();
         if let Some(device) = &user.from {
-            let when = user
-                .created_at
+            let when = created_at
                 .map(|at| format!(" · {}", relative_time(at)))
                 .unwrap_or_default();
             bubble = bubble.child(
@@ -537,7 +552,7 @@ impl Transcript {
             .flex_col()
             .items_end()
             .child(bubble)
-            .child(self.user_toolbar(id, &user.text, user.created_at, group, cx))
+            .child(self.user_toolbar(id, &user.text, created_at, group, cx))
             .into_any_element()
     }
 
