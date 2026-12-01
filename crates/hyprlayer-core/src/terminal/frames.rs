@@ -453,7 +453,13 @@ impl Out {
                 list.push(row);
                 sent += 1;
             }
-            self.push(&list);
+            // Print through the last history row before it scrolls offscreen.
+            let continuation = model
+                .screen
+                .first()
+                .filter(|row| sent == pending && row.continues)
+                .filter(|_| list.last().is_some_and(|above| above.wraps));
+            self.push(&list, continuation);
             self.client.backlog = pending - sent;
             self.client.history = model.pushed;
         }
@@ -534,15 +540,16 @@ impl Out {
     /// Rows into the client's history, oldest first: each takes the top row, which is
     /// repainted first when it isn't that row already, and rows past the screen's height
     /// are written at the bottom as they scroll, so a soft-wrapped row stays joined.
-    fn push(&mut self, list: &[Row]) {
+    fn push(&mut self, list: &[Row], continuation: Option<&Row>) {
         if list.is_empty() {
             return;
         }
         self.changed = true;
         let height = usize::from(self.height);
         let bottom = self.height - 1;
-        for (y, row) in list.iter().take(height).enumerate() {
-            if self.client.rows[y].as_ref() != Some(row) {
+        let mut rows = list.iter().chain(continuation);
+        for (y, row) in rows.by_ref().take(height).enumerate() {
+            if y == list.len() || self.client.rows[y].as_ref() != Some(row) {
                 self.paint(y as u16, row);
             }
         }
@@ -551,7 +558,7 @@ impl Out {
         self.cup(bottom, 0);
         for k in 0..list.len() {
             let above = &list[(k + height - 1).min(list.len() - 1)];
-            match list.get(k + height) {
+            match rows.next() {
                 Some(row) if row.continues && above.wraps => {
                     self.pending_wrap(bottom, above);
                     self.pen(Style::default());
@@ -592,11 +599,13 @@ impl Out {
         }
         self.changed = true;
         let unknown = self.client.rows.iter().any(Option::is_none);
+        // Clearing the viewport would sever its first row's wrap from history.
+        let can_clear = !rows.first().is_some_and(|row| row.continues);
         let mut out = self.fork();
-        if !unknown {
+        if !unknown || !can_clear {
             out.paint_rows(rows);
         }
-        if unknown || stale * 2 > rows.len() {
+        if can_clear && (unknown || stale * 2 > rows.len()) {
             let mut full = self.fork();
             full.link(None);
             full.pen(Style::default());
@@ -782,5 +791,36 @@ impl Out {
             Color::Palette(i) => write!(self.bytes, ";{extended};5;{i}"),
             Color::Rgb(r, g, b) => write!(self.bytes, ";{extended};2;{r};{g};{b}"),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_continues_the_last_history_row() {
+        for leading in ["", "zero\r\none\r\ntwo\r\n"] {
+            let mut model = Terminal::new(8, 3, 64 * 1024).unwrap();
+            model.write(format!("{leading}abcdefghij\r\nsecond\r\nthird").as_bytes());
+            let expected = read_row(&model, RowAt::Viewport(0)).unwrap();
+            assert!(expected.continues);
+
+            let mut client = Terminal::new(8, 3, 64 * 1024).unwrap();
+            let (mut frames, _) = Frames::new(&model, None);
+            let initial = frames.render(&model).unwrap();
+            client.write(&initial.bytes);
+            frames.commit();
+            let history = frames.render(&model).unwrap();
+            client.write(&history.bytes);
+
+            let painted = read_row(&client, RowAt::Viewport(0)).unwrap();
+            assert_eq!(painted.text, expected.text);
+            assert!(painted.continues);
+            assert_eq!(
+                client.scrollback_rows().unwrap(),
+                model.scrollback_rows().unwrap()
+            );
+        }
     }
 }

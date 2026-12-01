@@ -16,6 +16,19 @@ use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
 
+/// A closing dialog unmounts on a frame drawn after its exit, and the test window draws only when
+/// notified, so each poll asks for one as a display would.
+fn closed(shell: &mut Shell, gone: impl Fn(&Value) -> bool) -> bool {
+    let deadline = std::time::Instant::now() + SETTLE;
+    std::iter::from_fn(|| {
+        (std::time::Instant::now() < deadline).then(|| {
+            shell.nav(|_, window, _| window.refresh());
+            shell.wait(Duration::from_millis(100), &gone).0
+        })
+    })
+    .any(|done| done)
+}
+
 fn route_ws(dump: &Value) -> Option<String> {
     dump["shell"]["route"]["workstream"]
         .as_str()
@@ -55,7 +68,7 @@ fn gpui_workstreams() {
     let dump = shell.dump();
     j.guard(
         "a click opens the project's board",
-        clicked && page(&dump) == "board" && painted(&dump, "board-new"),
+        clicked && page(&dump) == "board" && painted(&dump, "board-blank-new"),
         json!({ "route": dump["shell"]["route"] }),
     );
     j.guard(
@@ -72,13 +85,18 @@ fn gpui_workstreams() {
     j.note("ws.new", json!(keystroke));
     j.guard("the chord opens the dialog", handled && open, json!({}));
     shell.type_text("GPUI tabs");
+    // Create waits for the branch types, as Tauri's does.
+    shell.wait(SETTLE, |d| {
+        d["shell"]["createWorkstream"]["primary"]["enabled"] == json!(true)
+    });
     shell.click("create-submit");
     let (created, dump) = shell.wait(SETTLE, |d| page(d) == "workstream" && route_ws(d).is_some());
     let ws = route_ws(&dump).unwrap_or_default();
     j.alias(&ws, "$WS");
+    let dismissed = closed(&mut shell, |d| d["shell"]["createWorkstream"].is_null());
     j.guard(
         "the workstream opens with one Agent tab",
-        created && panes(&dump) == vec![(1, vec!["Agent".to_string()], Some(1))],
+        created && dismissed && panes(&dump) == vec![(1, vec!["Agent".to_string()], Some(1))],
         json!({ "panes": dump["shell"]["tabs"]["panes"] }),
     );
     let row = format!("workstreams:{ws}");

@@ -132,9 +132,7 @@ fn gpui_attach_pr() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_attach_pr", &sandbox);
-    let gh_state = sandbox.root.join("gh-state");
-    std::fs::create_dir_all(&gh_state).expect("create the gh state dir");
-    sandbox.stage_tool("gh", &fake_gh::script(&gh_state));
+    let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     sandbox.git(&repo, &["remote", "add", "github", fake_gh::GITHUB_REMOTE]);
     set_pr(&gh_state, "7", &pr(7, "Fix the flaky login", "fix/login"));

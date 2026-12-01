@@ -50,6 +50,8 @@ pub struct Tokens {
     pub attention: Hsla,
     /// `--color-handoff`: a handoff doc's tone.
     pub handoff: Hsla,
+    pub ship: Hsla,
+    pub commit: Hsla,
     pub stages: Stages,
     pub nebula: Nebula,
     pub tints: Tints,
@@ -186,6 +188,8 @@ impl Tokens {
             brand_soft: c(0x7dd3fc),
             attention: c(0xd4a056),
             handoff: c(0xfb923c),
+            ship: c(0x34d399),
+            commit: c(0x2dd4bf),
             stages: Stages::dark(),
             nebula: Nebula::of(hex7(NEBULA_DARK)),
             tints: Tints {
@@ -230,6 +234,8 @@ impl Tokens {
             brand_soft: c(0x7c3aed),
             attention: c(0xb45309),
             handoff: c(0xc2410c),
+            ship: c(0x047857),
+            commit: c(0x0f766e),
             stages: Stages::light(),
             nebula: Nebula::of(hex7(NEBULA_LIGHT)),
             tints: Tints::light(),
@@ -432,6 +438,7 @@ impl Tokens {
             brand_soft: rgb3(p.brand_soft),
             attention: rgb3(attention),
             handoff: rgb3(hex3(if light { 0xc2410c } else { 0xfb923c })),
+            // A palette sets neither `--color-ship` nor `--color-commit`.
             stages: if light {
                 Stages::light()
             } else {
@@ -443,6 +450,7 @@ impl Tokens {
             } else {
                 Tints::derived(p)
             },
+            ..if light { Self::light() } else { Self::dark() }
         }
     }
 }
