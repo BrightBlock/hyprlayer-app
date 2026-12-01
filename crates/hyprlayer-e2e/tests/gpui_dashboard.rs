@@ -2,9 +2,8 @@
 //! status line, the stat pills from linked docs, Latest activity with a merged PR's archive, its View all and row clicks, an agent
 //! waiting on a permission going live and ending in review, and an idle Home drawing no frames
 //! but its slow clock's. Needs `--features gpui`.
-// Gated here rather than by a `[[test]]` stanza: a Cargo.toml edit sends `scripts/e2e.sh` to the full tier.
 // windows: the agent is a `#!/bin/sh` stub.
-#![cfg(all(feature = "gpui", unix))]
+#![cfg(unix)]
 
 use std::time::Duration;
 

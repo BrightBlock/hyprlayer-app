@@ -486,8 +486,10 @@ impl Dashboard {
                         .children(inline)
                         .child(stat_pills(pills, t))
                         .when(home.no_docs, |el| {
-                            el.child(
+                            el.child(tracked(
+                                "dashboard:no-docs",
                                 div()
+                                    .relative()
                                     .max_w(zpx(420.0))
                                     .text_center()
                                     .typed(Type::Ui)
@@ -496,7 +498,7 @@ impl Dashboard {
                                         "No documents yet. Agents file research, plans, and notes \
                                          here as they work, and they light up as a connected graph.",
                                     ),
-                            )
+                            ))
                         }),
                 )
             })
@@ -504,14 +506,16 @@ impl Dashboard {
             .when_some(home.panels.as_ref(), |el, panels| {
                 el.child(self.panels(panels, t, zoom))
             });
-        div()
+        let page = div()
             .id("dashboard")
             .relative()
             .size_full()
             .min_h(zpx(560.0))
             .overflow_hidden()
             .bg(t.surface)
-            .when(home.scrim, |el| el.child(scrim(t)))
+            .when(home.scrim, |el| {
+                el.child(tracked("dashboard:scrim", scrim(t)))
+            })
             .when(self.wide && !home.pins.is_empty(), |el| {
                 el.child(self.pins(&home.pins, t))
             })
@@ -532,8 +536,8 @@ impl Dashboard {
                 )
             })
             .child(content)
-            .when(home.setup, |el| el.child(self.setup_pill(t)))
-            .into_any_element()
+            .when(home.setup, |el| el.child(self.setup_pill(t)));
+        tracked("dashboard", page).into_any_element()
     }
 
     fn header(&self, home: &Home, t: Tokens) -> Div {
@@ -571,17 +575,21 @@ impl Dashboard {
             .child(
                 div()
                     .min_w_0()
-                    .child(label(&home.date, t))
-                    .child(
+                    .child(tracked("dashboard:date", label(&home.date, t).relative()))
+                    .child(tracked(
+                        "dashboard:greeting",
                         div()
+                            .relative()
                             .mt(zpx(6.0))
                             .truncate()
                             .typed(Type::H1)
                             .text_color(t.ink)
                             .child(home.greeting.clone()),
-                    )
-                    .child(
+                    ))
+                    .child(tracked(
+                        "dashboard:status",
                         div()
+                            .relative()
                             .mt(zpx(10.0))
                             .flex()
                             .items_center()
@@ -595,7 +603,7 @@ impl Dashboard {
                                 status.pulse,
                             ))
                             .child(status.text.clone()),
-                    ),
+                    )),
             )
             .child(actions)
     }
@@ -653,9 +661,17 @@ impl Dashboard {
         let live = !panels.live.is_empty();
         // `lg:grid-cols-[3fr_2fr]` while agents are live, else `[2fr_3fr]`.
         let (left, right) = if live { (3.0, 2.0) } else { (2.0, 3.0) };
+        // An unpadded track: a padded flex item's basis can't drop below its padding, so `fr`
+        // shares would skew by the panels' 34px.
         let cell = |el: Div, grow: f32| {
             if self.wide {
-                el.flex_grow(grow).flex_basis(relative(0.0))
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_grow(grow)
+                    .flex_basis(relative(0.0))
+                    .child(el.flex_1())
             } else {
                 el
             }
@@ -704,7 +720,10 @@ impl Dashboard {
                 .children(panels.live.iter().map(|c| self.agent_card(c, t)))
                 .into_any_element()
         };
-        glass(t, zoom).child(head).child(body)
+        tracked(
+            "dashboard:live-panel",
+            glass(t, zoom).child(head).child(body),
+        )
     }
 
     fn live_empty(&self, panels: &Panels, t: Tokens) -> AnyElement {
@@ -995,7 +1014,10 @@ impl Dashboard {
                     );
                 tracked(key, on_click(el, &self.nav, go))
             }));
-        glass(t, zoom).child(head).child(list)
+        tracked(
+            "dashboard:activity-panel",
+            glass(t, zoom).child(head).child(list),
+        )
     }
 
     fn setup_pill(&self, t: Tokens) -> AnyElement {
@@ -1048,6 +1070,7 @@ fn spacer(min: f32, grow: f32) -> Div {
 /// `GLASS_PANEL`, less the backdrop blur GPUI has no per-element form of.
 fn glass(t: Tokens, zoom: f32) -> Div {
     div()
+        .relative()
         .flex()
         .flex_col()
         .min_h(zpx(150.0))
@@ -1158,6 +1181,17 @@ fn hero_search(
         1 => "1 document, ".into(),
         n => format!("{n} documents, "),
     };
+    // `ChordHint`'s 0.14em tracking on macOS: a gap after each key, as letter-spacing leaves one.
+    let tracked_keys = |chord: String| -> Vec<AnyElement> {
+        if !MAC {
+            return vec![chord.into_any_element()];
+        }
+        let track = zpx(Type::Meta.size().0 * 16.0 * 0.14);
+        chord
+            .chars()
+            .map(|key| div().pr(track).child(key.to_string()).into_any_element())
+            .collect()
+    };
     let kbd = chord.map(|chord| {
         div()
             .flex_none()
@@ -1173,7 +1207,7 @@ fn hero_search(
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink_dim)
             .whitespace_nowrap()
-            .child(chord)
+            .children(tracked_keys(chord))
     });
     let open: Go = Arc::new(|_, window, cx| {
         if let Some(cmd) = keymap::command("search.open") {
