@@ -2,6 +2,7 @@
 //! boxes, and the pinned and busiest projects.
 
 use gpui::prelude::FluentBuilder as _;
+use gpui::Focusable as _;
 use gpui::{
     anchored, deferred, div, AnyElement, App, Context, FontWeight, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
@@ -257,7 +258,7 @@ impl LibraryPage {
         cx.notify();
     }
 
-    pub(super) fn render_nav(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_nav(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let counts = self.counts(cx).cloned();
         let active_box = self.search.library_box();
@@ -479,11 +480,11 @@ impl LibraryPage {
             .child(group_label("projects", "Projects", Some(find), t))
             .children(projects)
             .children(all_row)
-            .children(self.render_picker(cx))
+            .children(self.render_picker(window, cx))
             .into_any_element()
     }
 
-    fn render_picker(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_picker(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Popup::Picker(anchor) = self.popup else {
             return None;
         };
@@ -498,6 +499,11 @@ impl LibraryPage {
         let query = self.picker_input.read(cx).value().to_string();
         let active = self.picker_active.min(options.len().saturating_sub(1));
         let current = self.search.project.clone();
+        let typing = self
+            .picker_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let rows: Vec<AnyElement> = options
             .into_iter()
             .enumerate()
@@ -626,8 +632,12 @@ impl LibraryPage {
                                 .px(zpx(8.0))
                                 .rounded(zpx(3.0))
                                 .border_1()
-                                .border_color(t.info)
-                                .child(div().text_color(t.ink).child(icon(Key::Search, Size::Xs)))
+                                .border_color(if typing { t.info } else { t.edge })
+                                .child(
+                                    div()
+                                        .text_color(if typing { t.ink } else { t.ink_4 })
+                                        .child(icon(Key::Search, Size::Xs)),
+                                )
                                 .child(
                                     div().flex_1().min_w_0().child(
                                         Input::new(&self.picker_input)
