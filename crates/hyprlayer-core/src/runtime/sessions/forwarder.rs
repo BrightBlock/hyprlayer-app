@@ -1250,7 +1250,7 @@ impl ActorState {
                 false
             }
             SessionEvent::PermissionResolved { request_id, .. }
-            | SessionEvent::QuestionAnswered { request_id } => {
+            | SessionEvent::QuestionAnswered { request_id, .. } => {
                 self.open_asks.remove(request_id) && self.open_asks.is_empty()
             }
             SessionEvent::TurnDone { .. } | SessionEvent::Exited { .. } => {

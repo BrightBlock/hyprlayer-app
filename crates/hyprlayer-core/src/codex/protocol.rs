@@ -464,6 +464,7 @@ impl Translator {
                 request_id,
                 allow: false,
                 withdrawn: false,
+                by: None,
             }];
         }
         let question = self
@@ -474,7 +475,10 @@ impl Translator {
         question
             .map(|request_id| {
                 self.pending_questions.remove(&request_id);
-                SessionEvent::QuestionAnswered { request_id }
+                SessionEvent::QuestionAnswered {
+                    request_id,
+                    by: None,
+                }
             })
             .into_iter()
             .collect()
