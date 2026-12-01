@@ -425,7 +425,7 @@ impl AccountButton {
                 .pb(zpx(6.0))
                 // A `lbl` span in a block sits on the body text's 18px line box.
                 .child(
-                    div().h(zpx(18.0)).pt(zpx(4.0)).child(
+                    div().h(zpx(18.0)).pt(zpx(4.5)).child(
                         // GPUI has no text transform, so it is written in capitals.
                         div()
                             .typed(Type::Label)
