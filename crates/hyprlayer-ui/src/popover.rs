@@ -41,7 +41,7 @@ pub fn bar_panel(cx: &App) -> Div {
 }
 
 /// `--elevation-pop`; GPUI's blur radius is CSS's halved.
-fn pop_shadow(dark: bool) -> Vec<BoxShadow> {
+pub fn pop_shadow(dark: bool) -> Vec<BoxShadow> {
     let ink = hsla(0., 0., 0., if dark { 0.6 } else { 0.12 });
     vec![BoxShadow::new(px(0.), px(8.), ink).blur_radius(px(10.))]
 }

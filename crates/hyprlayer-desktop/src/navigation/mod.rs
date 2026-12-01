@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Task, Window,
 };
@@ -45,6 +45,12 @@ use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 mod titlebar;
+pub mod toast;
+
+pub use toast::{Toast, Tone};
+
+/// Above the hosts layer's 30, so a blocking overlay never covers a toast.
+const TOAST_LAYER: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -104,13 +110,6 @@ pub enum Overlay {
     Archive(Entity<ArchivePanel>),
 }
 
-/// A status line from the last action, shown as a toast until replaced or dismissed.
-#[derive(Clone, Debug)]
-pub struct Toast {
-    pub message: SharedString,
-    pub bad: bool,
-}
-
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
@@ -152,7 +151,7 @@ pub struct Navigation {
     pub sessions_open: bool,
     /// Each pane's tab scroller and the tab it last scrolled to.
     pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
-    pub toast: Option<Toast>,
+    pub toast: Option<toast::Shown>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
@@ -251,11 +250,8 @@ impl Navigation {
             }),
             cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| match event {
                 HostsEvent::Toast { message, bad } => {
-                    this.toast = Some(Toast {
-                        message: message.clone().into(),
-                        bad: *bad,
-                    });
-                    cx.notify();
+                    let tone = if *bad { Tone::Bad } else { Tone::Ok };
+                    this.show_toast(Toast::new(message.clone(), tone), cx);
                 }
             }),
             cx.observe(&settings_store, |_, store, cx| {
@@ -739,19 +735,11 @@ impl Navigation {
 
     pub fn fail(&mut self, error: &UiError, cx: &mut Context<Self>) {
         log::warn!("{}: {}", error.code, error.message);
-        self.toast = Some(Toast {
-            message: error.message.clone().into(),
-            bad: true,
-        });
-        cx.notify();
+        self.show_toast(Toast::new(error.message.clone(), Tone::Bad), cx);
     }
 
     pub fn note(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.toast = Some(Toast {
-            message: message.into(),
-            bad: false,
-        });
-        cx.notify();
+        self.show_toast(Toast::new(message, Tone::Ok), cx);
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -985,7 +973,7 @@ impl Navigation {
             "openIn": self.open_in.read(cx).dump(cx),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
-            "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
+            "toast": self.toast.as_ref().map(toast::Shown::dump),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),
@@ -1162,7 +1150,11 @@ impl Render for Navigation {
                             .child(self.render_status_bar(window, cx)),
                     ),
             )
-            .children(self.render_toast(cx))
+            // Above every layer, as `<Toast />` is last in Root.tsx.
+            .children(
+                self.render_toast(cx)
+                    .map(|toast| deferred(toast).with_priority(TOAST_LAYER)),
+            )
             .when_some(overlay, |el, overlay| {
                 el.child(tracked(
                     "overlay",
