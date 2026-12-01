@@ -1,7 +1,7 @@
 //! The met goal card's hand-off (`GoalHandoff`) in a GPUI session tab, against `goal_stub`'s
 //! claude: Validate plan, Review changes and Ship after a plan goal is met, the validation it
 //! starts, no Validate plan once the goal carried a Validation check, and Ship and Review changes
-//! reaching G10's Ship check and review tab. Needs `--features gpui`.
+//! reaching G10's Ship check and the review workspace. Needs `--features gpui`.
 #![cfg(unix)] // windows: the goal's checks are POSIX shell
 
 use std::time::{Duration, Instant};
@@ -272,7 +272,7 @@ fn gpui_goal_handoff() {
         }),
     );
 
-    j.step("Ship opens G10's Ship check and Review changes opens the review tab");
+    j.step("Ship opens G10's Ship check and Review changes opens the review");
     let worktree = std::path::PathBuf::from(text(&created, "/item/worktreePath"));
     std::fs::write(worktree.join("README.md"), "# demo\n\nShipped.\n").expect("edit the readme");
     let both = ["goal-handoff-review", "goal-handoff-ship"];
@@ -285,9 +285,7 @@ fn gpui_goal_handoff() {
     let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "ship-check"));
     shell.click("goal-handoff-review");
     let (reviewing, d) = shell.wait(SETTLE, |d| {
-        tabs(d)
-            .iter()
-            .any(|t| t["kind"] == "review" && t["key"] == ws.as_str())
+        !d["shell"]["review"].is_null() && d["shell"]["route"]["workstream"] == ws.as_str()
     });
     j.guard(
         "with work in the worktree both are enabled, Ship opens the check, and Review changes opens the review",
@@ -295,7 +293,7 @@ fn gpui_goal_handoff() {
         json!({
             "enabled": handoff_list(&d, &validated.session_id, "enabled"),
             "shipCheck": checked,
-            "reviewTab": reviewing,
+            "review": reviewing,
         }),
     );
 
