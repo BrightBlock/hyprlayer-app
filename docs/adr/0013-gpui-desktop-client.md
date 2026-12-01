@@ -106,7 +106,8 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `clipboard {text?}` | writes the text if given, answers the clipboard's |
 | `fonts` | each type token's family, weight, size, `H` advance in font units, and whether the running text system fell back |
 | `specimen {on?}` | shows every type token in place of the page, for a parity capture beside Tauri; answers the rows |
-| `quit` | quits after answering |
+| `fail {effect, on?}` | the recorder answers that effect (`copy`, `openPath`, `reveal`, `notify`…) as failed until turned off |
+| `quit` | quits after answering, whatever confirm-quit says |
 
 A terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` puts the grid's painted text
 (`painted`, recorded at the paint call) beside the `FrameScreen` it painted from (`screen`), with

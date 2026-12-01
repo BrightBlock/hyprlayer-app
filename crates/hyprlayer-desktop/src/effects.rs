@@ -37,7 +37,8 @@ pub enum Effect {
 }
 
 /// An effect's kind, which the recorder can be told to fail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Op {
     Copy,
     OpenPath,
