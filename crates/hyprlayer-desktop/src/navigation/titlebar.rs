@@ -255,6 +255,16 @@ impl Navigation {
             .children(ahead_behind)
             .child(self.quick_settings.clone())
             .children(lead_toggle)
+            // `mx-0.5 h-4 w-px shrink-0 bg-edge`, then the account button, last as in Root.tsx.
+            .child(
+                div()
+                    .flex_none()
+                    .mx(zpx(2.0))
+                    .h(zpx(16.0))
+                    .w(zpx(1.0))
+                    .bg(t.edge),
+            )
+            .child(self.account.clone())
             .into_any_element()
     }
 }

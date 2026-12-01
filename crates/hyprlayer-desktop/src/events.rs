@@ -13,6 +13,7 @@ pub enum Topic {
     Goals,
     /// Detected binaries, and the probes and CLI state that follow them.
     Binaries,
+    Account,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
@@ -35,6 +36,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             ..
         } => &[Topic::Docs],
         E::GoalChanged { .. } => &[Topic::Goals],
+        E::AccountChanged => &[Topic::Account],
         _ => &[],
     }
 }

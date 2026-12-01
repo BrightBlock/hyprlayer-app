@@ -1,3 +1,4 @@
+pub mod account;
 pub mod archive;
 pub mod board;
 pub mod changes;

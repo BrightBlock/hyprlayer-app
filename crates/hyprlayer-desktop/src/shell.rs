@@ -96,6 +96,7 @@ pub fn run(config: Config, io: Io, instance: Guard, relaunch_args: Vec<String>) 
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             init(cx);
+            crate::effects::install(&config.identifier, cx);
             cx.set_global(crate::relaunch::Relaunch {
                 args: relaunch_args.clone(),
             });

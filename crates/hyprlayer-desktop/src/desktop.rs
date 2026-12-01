@@ -327,6 +327,7 @@ impl Desktop {
             "watches": self.watch.read(cx).sends(),
             "painted": painted,
             "renders": self.renders,
+            "effects": crate::effects::dump(cx),
             "shell": self.navigation.read(cx).dump(cx),
             "hosts": {
                 "model": self.hosts.read(cx).dump(cx),
