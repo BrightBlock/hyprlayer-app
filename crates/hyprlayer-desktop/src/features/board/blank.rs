@@ -97,16 +97,21 @@ fn art(t: Tokens) -> Div {
         .absolute()
         .inset_0()
         .overflow_hidden()
-        .child(
-            svg()
+        .child(tracked(
+            "board-blank-art",
+            div()
                 .absolute()
                 .left_0()
                 .bottom_0()
                 .w_full()
                 .aspect_ratio(1440.0 / 940.0)
-                .data(SESSION_ART)
-                .text_color(mix(t.ink, t.surface, 0.88)),
-        )
+                .child(
+                    svg()
+                        .size_full()
+                        .data(SESSION_ART)
+                        .text_color(mix(t.ink, t.surface, 0.88)),
+                ),
+        ))
         .child(band(0.0, 0.12, solid, solid))
         .child(band(0.12, 0.34, solid, faded))
         .child(band(0.46, 0.32, faded, clear))

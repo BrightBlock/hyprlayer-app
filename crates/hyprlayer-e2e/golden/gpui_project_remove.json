@@ -85,6 +85,17 @@
           }
         },
         {
+          "guard": "the session art fills the blank's width at its 1440:940 ratio, sitting on its bottom",
+          "ok": true,
+          "evidence": {
+            "art": {
+              "fullWidth": true,
+              "ratio": true,
+              "bottom": true
+            }
+          }
+        },
+        {
           "guard": "Restore an archived one opens the archived worktrees",
           "ok": true,
           "evidence": {
