@@ -21,12 +21,11 @@ const MARGIN: f32 = 8.0;
 /// Half the diagonal of `CARET`, a 9px square turned 45°.
 const CARET_HALF: f32 = 6.364;
 
-/// `Popover` with `BAR_POPOVER`: `rounded-card border border-edge bg-panel p-1.5 shadow-pop`.
-pub fn bar_panel(cx: &App) -> Div {
+/// `Popover`'s panel: `rounded-card border border-edge bg-panel p-1 shadow-pop`.
+pub fn panel(cx: &App) -> Div {
     let t = tokens(cx);
     div()
-        .w(zpx(BAR_WIDTH))
-        .p(zpx(6.0))
+        .p(zpx(4.0))
         .flex()
         .flex_col()
         .rounded(zpx(5.0))
@@ -36,18 +35,23 @@ pub fn bar_panel(cx: &App) -> Div {
         .shadow(pop_shadow(gpui_component::Theme::global(cx).is_dark()))
 }
 
+/// `Popover` with `BAR_POPOVER`: 306 wide, `p-1.5`.
+pub fn bar_panel(cx: &App) -> Div {
+    panel(cx).w(zpx(BAR_WIDTH)).p(zpx(6.0))
+}
+
 /// `--elevation-pop`; GPUI's blur radius is CSS's halved.
 fn pop_shadow(dark: bool) -> Vec<BoxShadow> {
     let ink = hsla(0., 0., 0., if dark { 0.6 } else { 0.12 });
     vec![BoxShadow::new(px(0.), px(8.), ink).blur_radius(px(10.))]
 }
 
-/// `Popover align="end" caret` under a trigger `trigger_width` wide, as a child of the trigger's
-/// positioned wrapper: `panel` hangs `offset` below it with its right edge on the trigger's, over
-/// a backdrop that takes any press outside and calls `dismiss`.
+/// `Popover align="end"`, as a child of the trigger's positioned wrapper: `panel` hangs `offset`
+/// below it with its right edge on the trigger's, over a backdrop that takes any press outside
+/// and calls `dismiss`. Given the trigger's width, `caret` draws a notch over its centre.
 pub fn end_aligned(
     id: &str,
-    trigger_width: Rems,
+    caret: Option<Rems>,
     offset: Rems,
     panel: impl IntoElement,
     dismiss: impl Fn(&mut Window, &mut App) + 'static,
@@ -57,7 +61,6 @@ pub fn end_aligned(
     let t = tokens(cx);
     let rem = window.rem_size();
     let viewport = window.viewport_size();
-    let half_trigger = trigger_width.to_pixels(rem) / 2.;
     let backdrop = anchored().position(point(px(0.), px(0.))).child(
         div()
             .id(SharedString::from(format!("{id}:backdrop")))
@@ -82,7 +85,7 @@ pub fn end_aligned(
             div()
                 .relative()
                 .child(panel)
-                .child(caret(half_trigger, t.panel, t.edge)),
+                .children(caret.map(|w| notch(w.to_pixels(rem) / 2., t.panel, t.edge))),
         );
     div()
         .absolute()
@@ -93,7 +96,7 @@ pub fn end_aligned(
 
 /// The notch over the panel's top border. Tauri's lands 1px right of the trigger's centre, since
 /// its `left` counts from inside the border.
-fn caret(half_trigger: Pixels, fill: Hsla, edge: Hsla) -> impl IntoElement {
+fn notch(half_trigger: Pixels, fill: Hsla, edge: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {

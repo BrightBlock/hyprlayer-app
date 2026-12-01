@@ -743,7 +743,7 @@ impl Render for QuickSettings {
                 let _ = this.update(cx, |q, cx| q.close(window, cx));
             };
             let panel = self.render_panel(cx);
-            end_aligned(ID, zpx(GEAR), zpx(10.0), panel, dismiss, window, cx)
+            end_aligned(ID, Some(zpx(GEAR)), zpx(10.0), panel, dismiss, window, cx)
         });
         // Its own `Desktop` scope: focus inside sits outside Navigation's, where ⌘, and Escape bind.
         div()
