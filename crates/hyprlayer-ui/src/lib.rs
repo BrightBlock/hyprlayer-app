@@ -4,6 +4,7 @@ pub mod brand;
 pub mod button;
 pub mod code;
 pub mod dialog;
+pub mod elevation;
 pub mod fonts;
 pub mod icon;
 pub mod markdown;

@@ -11,6 +11,7 @@ use gpui::{
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
+use hyprlayer_client::ssh::SshSetup;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::drive;
@@ -41,6 +42,18 @@ fn proxy(io: &Io, profile: &Path, upstream: PathBuf) {
             }
         }
     });
+}
+
+/// An ssh for the desktop that reaches nothing and asks nothing of the user's `~/.ssh`;
+/// `program` is the test's `CARGO_BIN_EXE_fake-ssh`.
+pub fn unreachable_ssh(sandbox: &Sandbox, program: &str) -> SshSetup {
+    SshSetup {
+        program: PathBuf::from(program),
+        askpass: None,
+        socket_dir: sandbox.given.join("askpass"),
+        control_dir: None,
+        prompt_timeout: Duration::from_secs(95),
+    }
 }
 
 pub struct Shell {
@@ -83,18 +96,6 @@ impl Shell {
         Self::launch(io, sandbox, "proxy", None)
     }
 
-    /// Moves the pointer onto a tracked element, for its hover state.
-    pub fn hover(&mut self, id: &str) -> bool {
-        self.cx.run_until_parked();
-        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
-            return false;
-        };
-        let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
-        vcx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
-        self.cx.run_until_parked();
-        true
-    }
-
     fn launch(io: &Io, sandbox: &Sandbox, proxy_name: &str, omarchy: Option<PathBuf>) -> Self {
         let proxy_dir = sandbox.root.join(proxy_name);
         let dir = sandbox.root.join("desktop");
@@ -112,6 +113,39 @@ impl Shell {
             )
             .expect("prepare the desktop's profile")
         };
+        Self::start(io, config)
+    }
+
+    /// A desktop on the profile `<root>/<name>`, attached to the sandbox's server unless `setup`
+    /// points it elsewhere.
+    pub fn open_as(
+        io: &Io,
+        sandbox: &Sandbox,
+        name: &str,
+        setup: impl FnOnce(Config) -> Config,
+    ) -> Self {
+        let proxy_dir = sandbox.root.join(format!("proxy-{name}"));
+        let dir = sandbox.root.join(name);
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = setup(
+            Config::new(
+                "ai.brightblock.hyprlayer.e2e".into(),
+                paths,
+                Some(Target::LocalProfile(proxy_dir.clone())),
+            )
+            .expect("prepare the desktop's profile"),
+        );
+        if config.target == Target::LocalProfile(proxy_dir.clone()) {
+            proxy(io, &proxy_dir, sandbox.socket());
+        }
+        Self::start(io, config)
+    }
+
+    fn start(io: &Io, config: Config) -> Self {
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);
@@ -198,6 +232,43 @@ impl Shell {
             })
             .is_ok();
         self.cx.run_until_parked();
+        clicked
+    }
+
+    /// Moves the pointer onto `id`'s centre, as a hover does.
+    pub fn hover(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let moved = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::hover(window, bounds.center(), cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        moved
+    }
+
+    /// The test platform's clipboard text.
+    pub fn clipboard_text(&mut self) -> Option<String> {
+        self.cx.read_from_clipboard().and_then(|c| c.text())
+    }
+
+    /// Selects everything in the focused field and deletes it.
+    pub fn clear_field(&mut self) {
+        self.key(if mac() { "cmd-a" } else { "ctrl-a" });
+        self.key("backspace");
+    }
+
+    /// Clicks a field, empties it and types `text`.
+    pub fn fill(&mut self, id: &str, text: &str) -> bool {
+        let clicked = self.click(id);
+        self.clear_field();
+        if !text.is_empty() {
+            self.type_text(text);
+        }
         clicked
     }
 

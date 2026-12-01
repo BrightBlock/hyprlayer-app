@@ -87,9 +87,10 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw one frame in place, since the window may draw none on its own |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click`, `hover` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
+| `hover {id}` | a mouse move to its centre, for hover-only surfaces |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
 | `type {text}` | text typed into the open session's composer, which it focuses |
@@ -118,6 +119,19 @@ its tab is the shell's `tab:<pane>:<id>`.
 Tracked ids are cleared at the top of each root render and recorded in prepaint, clipped to the
 content mask, so `ids` lists what the last frame painted. On Wayland a synthetic in-app key has
 no input serial and cannot set the clipboard, so copy checks use the compositor mode.
+
+### Hosts
+
+The client reaches its server as the Tauri app does: `hyprlayer-client`'s supervisor,
+provisioning and ssh, with `hosts.json` as the switch. The launch connect never asks; a launch
+that needed a sign-in gets one asking attempt, and a drop's retries may ask. A cancelled sign-in
+or a protocol mismatch halts the retries until the user acts. ssh's questions are answered in the
+window, through this binary as `SSH_ASKPASS` (`main` answers before GPUI starts). A host switch
+relaunches with the same `--identifier` and `--profile-dir`, never `--attach`; the new process
+waits up to 10 s for this one's instance lock (`HYPRLAYER_NATIVE_RELAUNCH`). The idle server
+auto-update runs only with `HYPRLAYER_AUTO_UPDATE_SERVER` set until G13, and never for another
+profile's server: a debug build reads every rebuild as outdated, and a drive-bridge exe would
+restart whatever server it was pointed at.
 
 ### Quitting
 
@@ -228,8 +242,8 @@ ctrl+_ for zoom. `terminal.open` opens a shell tab and `scripts.run` starts or s
 ## Open items
 
 - The unsupported-GPU screen is not built yet.
-- `hosts.json` is read once at launch. A host switch made in the Tauri client needs a relaunch,
-  and the client cannot answer ssh prompts yet (batch only).
+- `hosts.json` is read once at launch, so a host switch made in the Tauri client needs a
+  relaunch.
 - The Tauri app's quit confirmation (`settings.quit.confirm`) is not built yet.
 - Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
   after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows

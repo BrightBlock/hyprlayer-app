@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# E2E runs for agents. `affected` runs the scenarios this branch's own changes reach
+# (crates/hyprlayer-e2e/affected.toml), `full` runs them all, `list` prints the choice.
+# Both reuse a server built once per main commit while the branch leaves the server alone.
+#
+#   scripts/e2e.sh affected|full [nextest args…]
+#   scripts/e2e.sh list
+#   scripts/e2e.sh check         # every line of affected.toml names a tracked file and real tests (pnpm lint)
+#   scripts/e2e.sh server        # resolve (or build) the shared server and print its path
+# Scenario names and SHA dirs never hold whitespace, so word splitting them is safe.
+# shellcheck disable=SC2045,SC2046,SC2207
+set -euo pipefail
+
+self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+e2e=crates/hyprlayer-e2e
+map=$e2e/affected.toml
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/hyprlayer-e2e
+keep=3
+server_inputs=(crates/hyprlayer-server crates/hyprlayer-core crates/hyprlayer-models
+  crates/hyprlayer-proto crates/ghostty-vt Cargo.toml Cargo.lock .cargo
+  rust-toolchain rust-toolchain.toml mise.toml)
+
+say() { echo "e2e: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+base() {
+  git fetch -q origin main 2>/dev/null || say "fetch failed; diffing against the local origin/main"
+  git merge-base origin/main HEAD
+}
+
+# The branch's own changes, committed or not: a merge of main adds nothing past the merge base.
+changed() {
+  { git diff --name-only --no-renames "$1"; git ls-files --others --exclude-standard; } | sort -u
+}
+
+globs=() tests=()
+load_map() {
+  local i n line names re='^"([^"]+)"[[:space:]]*=[[:space:]]*\[(.*)\]'
+  while IFS= read -r line; do
+    [[ $line =~ $re ]] || continue
+    globs+=("${BASH_REMATCH[1]}")
+    tests+=("$(tr -d '",' <<<"${BASH_REMATCH[2]}")")
+  done <"$map"
+  # Expand `@group` references; a group line itself is no glob.
+  local -a kept_globs=() kept_tests=()
+  for i in "${!globs[@]}"; do
+    [[ ${globs[i]} == @* ]] && continue
+    names=
+    for n in ${tests[i]}; do
+      if [[ $n == @* ]]; then n=$(group "$n") || exit 1; fi
+      names+=" $n"
+    done
+    kept_globs+=("${globs[i]}") kept_tests+=("$names")
+  done
+  globs=("${kept_globs[@]}") tests=("${kept_tests[@]}")
+  local t stale=()
+  for i in "${!globs[@]}"; do
+    [[ -n $(git ls-files -- "${globs[i]}" | head -1) ]] || stale+=("${globs[i]}")
+    for t in ${tests[i]}; do
+      [[ -f $e2e/tests/$t.rs ]] || stale+=("${globs[i]} names $t, which has no $e2e/tests/$t.rs")
+    done
+  done
+  ((${#stale[@]} == 0)) && return
+  say "$map is stale: a file or test it names was moved or deleted. Retarget each line to where the code lives now, or remove it:"
+  printf '  %s\n' "${stale[@]}" >&2
+  exit 1
+}
+
+group() {
+  local i
+  for i in "${!globs[@]}"; do [[ ${globs[i]} == "$1" ]] && { echo "${tests[i]}"; return; }; done
+  die "$map: no group $1"
+}
+
+# A changed golden runs the scenario that names it.
+golden_owner() {
+  grep -l -- "\"$(basename "$1" .json)\"" "$e2e"/tests/*.rs 2>/dev/null | xargs -n1 basename 2>/dev/null | sed 's/\.rs$//'
+}
+
+# Prints the scenarios to run, one per line, or `full` when a change falls outside the map.
+select_tests() {
+  local f i hit owners
+  load_map
+  while IFS= read -r f; do
+    case $f in
+      "$e2e"/tests/*.rs) [[ -f $f ]] && basename "$f" .rs; continue ;;
+      "$e2e"/golden/*.json)
+        owners=$(golden_owner "$f")
+        [[ -n $owners ]] && { echo "$owners"; continue; } ;;
+    esac
+    hit=
+    for i in "${!globs[@]}"; do
+      # shellcheck disable=SC2053 # the glob is the pattern
+      [[ $f == ${globs[i]} ]] && { hit=1; tr ' ' '\n' <<<"${tests[i]}"; }
+    done
+    [[ -n $hit ]] || { say "$f is outside $map"; echo full; }
+  done < <(changed "$1") | sed '/^$/d' | sort -u
+}
+
+touches_server() {
+  local f p
+  while IFS= read -r f; do
+    for p in "${server_inputs[@]}"; do
+      [[ $f == "$p" || $f == "$p"/* ]] && return 0
+    done
+  done < <(changed "$1")
+  return 1
+}
+
+# The last main commit that changed the server's inputs: branches on different merge bases share it.
+server_key() { git rev-list -1 "$1" -- "${server_inputs[@]}"; }
+
+# Under the lock: build $1 unless a run we waited on already did, then prune all but the newest $keep.
+build_locked() {
+  local key=$1 out=$cache/server/$1 src=$cache/src start=$SECONDS d
+  if [[ -x $out/hyprlayer-server ]]; then
+    say "server $key reused (built while we waited)"
+    touch "$out"
+    return
+  fi
+  say "building server $key in $src"
+  [[ -d $src/.git ]] || git clone -q --no-checkout "$(git rev-parse --path-format=absolute --git-common-dir)" "$src"
+  git -C "$src" fetch -q "$(git rev-parse --path-format=absolute --git-common-dir)" "+refs/remotes/origin/main:refs/remotes/origin/main"
+  git -C "$src" -c advice.detachedHead=false checkout -q --force --detach "$key"
+  # From the worktree, not $src: mise refuses an untrusted mise.toml, and $src's .cargo matches ours.
+  cargo build -q -p hyprlayer-server --bin hyprlayer-server \
+    --manifest-path "$src/Cargo.toml" --target-dir "$cache/target"
+  mkdir -p "$out"
+  cp "$cache/target/debug/hyprlayer-server" "$out/.hyprlayer-server.tmp"
+  mv "$out/.hyprlayer-server.tmp" "$out/hyprlayer-server"
+  say "server $key built in $((SECONDS - start))s"
+  for d in $(ls -t "$cache/server"); do
+    [[ $d =~ ^[0-9a-f]{40}$ ]] || continue
+    ((keep-- > 0)) && continue
+    say "pruning server $d"
+    rm -rf -- "${cache:?}/server/${d:?}"
+  done
+}
+
+# The shared server's path, or nothing when the branch changes the server and must build its own.
+shared_server() {
+  local base=$1 key bin
+  [[ -n ${HYPRLAYER_E2E_SERVER_BIN:-} ]] && { echo "$HYPRLAYER_E2E_SERVER_BIN"; return; }
+  if touches_server "$base"; then
+    say "branch changes the server; tests build their own"
+    return
+  fi
+  key=$(server_key "$base")
+  bin=$cache/server/$key/hyprlayer-server
+  if [[ -x $bin ]]; then
+    say "server $key reused"
+    touch "$cache/server/$key"
+    echo "$bin"
+    return
+  fi
+  mkdir -p "$cache/server"
+  # perl: macOS has no flock(1). The kernel drops the lock if this run dies mid-build.
+  perl -MFcntl=:flock -e '
+    open(my $l, ">>", shift) or die "lock: $!\n";
+    flock($l, LOCK_EX | LOCK_NB) or do { print STDERR "e2e: waiting for another run'"'"'s server build\n"; flock($l, LOCK_EX) };
+    exit(system(@ARGV) >> 8);
+  ' "$cache/server/.lock" "$self" __build "$key" >&2
+  [[ -x $bin ]] || die "no server at $bin"
+  echo "$bin"
+}
+
+nextest_args() {
+  local -a args=(nextest run -p hyprlayer-e2e)
+  if [[ $1 == full ]]; then
+    args+=(--features gpui)
+  else
+    [[ $* == *gpui_* ]] && args+=(--features gpui)
+    local t
+    for t in "$@"; do args+=(--test "$t"); done
+  fi
+  echo "${args[*]}"
+}
+
+# run <base> <scenario…|full> -- <nextest args…>
+run() {
+  local base=$1 bin
+  shift
+  local -a sel=() args
+  while [[ $# -gt 0 && $1 != -- ]]; do sel+=("$1"); shift; done
+  [[ ${1:-} == -- ]] && shift
+  args=($(nextest_args "${sel[@]}") "$@")
+  bin=$(shared_server "$base")
+  [[ -n $bin ]] && export HYPRLAYER_E2E_SERVER_BIN=$bin
+  say "cargo ${args[*]}"
+  exec cargo "${args[@]}"
+}
+
+selection() {
+  local sel
+  sel=$(select_tests "$1") || exit 1
+  if grep -qx full <<<"$sel"; then echo full; else echo "$sel"; fi
+}
+
+# ghostty-vt's build script needs the Zig mise.toml pins, for the server and the tests alike.
+zig=$(mise which zig 2>/dev/null) && export PATH="${zig%/*}:$PATH"
+
+cmd=${1:-}
+shift || true
+case $cmd in
+  affected)
+    b=$(base)
+    sel=$(selection "$b")
+    [[ -z $sel ]] && { say "no scenario covers this branch's changes"; exit 0; }
+    say "running: $(echo $sel)"
+    run "$b" $sel -- "$@"
+    ;;
+  full) run "$(base)" full -- "$@" ;;
+  list)
+    b=$(base)
+    sel=$(selection "$b")
+    [[ -z $sel ]] && { say "no scenario covers this branch's changes"; exit 0; }
+    echo "$sel"
+    say "cargo $(nextest_args $sel)"
+    ;;
+  check) load_map && say "$map: ${#globs[@]} paths, all tracked" ;;
+  server) shared_server "$(base)" ;;
+  __build) build_locked "$1" ;;
+  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

@@ -97,7 +97,7 @@ fn tool(id: &str, name: &str, input: Value, parent: Option<&str>) -> String {
         "type": "assistant",
         "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] },
         "parent_tool_use_id": parent,
-        "session_id": "$SID",
+        "session_id": "{sid}",
     })
     .to_string()
 }
@@ -107,7 +107,7 @@ fn result(id: &str, content: &str, parent: Option<&str>) -> String {
         "type": "user",
         "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": id, "content": content }] },
         "parent_tool_use_id": parent,
-        "session_id": "$SID",
+        "session_id": "{sid}",
     })
     .to_string()
 }
@@ -223,11 +223,11 @@ fn gpui_session_followups() {
     let (first, d) = shell.wait(START, |d| idle(d, 1));
     let session = d["session"]["id"].as_str().unwrap_or_default().to_string();
     j.alias(&session, "$SESSION");
-    goal_stub::control(&sandbox, "emit", &tracking_turn());
+    goal_stub::control(&sandbox, "script", &tracking_turn());
     shell.type_text("E2E_TWO");
     shell.key("enter");
     let (second, d) = shell.wait(START, |d| idle(d, 2) && !tasks(d).is_empty());
-    goal_stub::clear(&sandbox, "emit");
+    goal_stub::clear(&sandbox, "script");
     j.guard(
         "both turns end",
         shown && first && second,

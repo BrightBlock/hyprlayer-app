@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use tokio::sync::broadcast;
 
 pub use hyprlayer_models::agent::Harness;
-use hyprlayer_models::session::QuestionAnswers;
+use hyprlayer_models::session::{ClientRef, QuestionAnswers};
 
 use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
 use crate::codex::{CodexDriver, CollabMode};
@@ -14,6 +14,30 @@ use crate::error::{CoreError, Result};
 const KILL_NONE: u8 = 0;
 const KILL_USER: u8 = 1;
 const KILL_DETACH: u8 = 2;
+
+/// A spawner's reply to its child's ask.
+#[derive(Debug, Clone)]
+pub enum AskReply {
+    Permission {
+        allow: bool,
+        message: Option<String>,
+    },
+    Answers(QuestionAnswers),
+}
+
+impl AskReply {
+    pub fn answers_question(&self) -> bool {
+        matches!(self, AskReply::Answers(_))
+    }
+}
+
+/// What `reply_as` found: it took the ask, or the ask is gone or of the other kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskTaken {
+    Answered,
+    NotPending,
+    OtherKind,
+}
 
 #[derive(Debug, Default)]
 pub struct KillFlag(AtomicU8);
@@ -134,6 +158,11 @@ pub trait AgentDriver: Send + Sync {
 
     fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()>;
 
+    /// Replies only to an ask still pending and of `reply`'s kind, naming `by` on its resolution.
+    fn reply_as(&self, _request_id: &str, _reply: AskReply, _by: ClientRef) -> Result<AskTaken> {
+        Ok(AskTaken::NotPending)
+    }
+
     /// Request ids of the permission asks and questions the harness still waits on; `None` when not tracked.
     fn pending_requests(&self) -> Option<Vec<String>> {
         None
@@ -197,6 +226,9 @@ impl AgentDriver for ClaudeDriver {
     }
     fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
         self.answer_question(request_id, answers)
+    }
+    fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        self.reply_as(request_id, reply, by)
     }
     fn pending_requests(&self) -> Option<Vec<String>> {
         Some(self.pending_requests())
@@ -272,6 +304,9 @@ impl AgentDriver for CodexDriver {
     }
     fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
         self.answer_question(request_id, answers)
+    }
+    fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        self.reply_as(request_id, reply, by)
     }
     fn pending_requests(&self) -> Option<Vec<String>> {
         Some(self.pending_requests())

@@ -24,8 +24,8 @@ use tokio::task::JoinHandle;
 use super::drafts;
 use super::kept::Kept;
 use super::store::{
-    self, Attached, AuthWatch, Ctx, Effect, Fetched, Fold, Logins, Meta, Outgoing, QueuedMessage,
-    Read, ReadFor, Revs, SessionEntry, Undo, Unsent,
+    self, Attached, AuthWatch, Ctx, Effect, Fetched, Fold, Link, Logins, Meta, Outgoing,
+    QueuedMessage, Read, ReadFor, Revs, SessionEntry, Undo, Unsent,
 };
 use super::sync::SyncPhase;
 use crate::connection::{Connection, Notice};
@@ -49,6 +49,15 @@ pub enum SessionNotice {
     NeedsYou,
     /// Messages handed back to the composer; `take_returned` collects them.
     Returned,
+    /// `onRewind`: `text` becomes the draft, and a rewind to the first message starts the tab over.
+    Rewind {
+        text: String,
+        first: bool,
+    },
+    Toast {
+        title: &'static str,
+        body: &'static str,
+    },
 }
 
 impl EventEmitter<SessionNotice> for SessionModel {}
@@ -67,13 +76,17 @@ struct Opened {
     /// The mode the session last asked for, which a relaunch uses.
     requested: Option<PermissionMode>,
 }
-type Attach = (Attached, u64, SessionEvents, Arc<RpcClient>);
+/// A session stream's answer, its id, its frames and the client it runs on.
+type Answered<T> = (T, u64, SessionEvents, Arc<RpcClient>);
+type Attach = Answered<Attached>;
 
 enum Msg {
     Opened(Result<Opened, WireError>),
     Read(ReadFor, Result<Fetched, WireError>),
     Attached(u8, Result<Attach, WireError>),
     Restarted(Option<QueuedMessage>, Result<Attach, WireError>),
+    /// The user turn rewound to, and whether the harness's own memory was cut too.
+    Rewound(u32, Result<Answered<bool>, WireError>),
     Frame(u64, SessionFrame),
     /// The stream ended with no `Exited`: the connection dropped.
     Ended(u64),
@@ -304,6 +317,26 @@ impl SessionModel {
 
     pub fn pull_now(&mut self, cx: &mut Context<Self>) {
         self.step(cx, store::pull_now);
+    }
+
+    /// `onRewind`. Every page is read before the entry exists, so TS's `rewindRefusal` never applies.
+    pub fn rewind(&mut self, item_id: &str, text: &str, cx: &mut Context<Self>) {
+        let Some(entry) = &self.entry else {
+            return;
+        };
+        let user_turn = store::user_turn(&entry.view.items, item_id);
+        let first = user_turn == 1;
+        // A stream already opening would race the rewind's.
+        if user_turn == 0 || (!first && entry.link == Link::Resuming) {
+            return;
+        }
+        cx.emit(SessionNotice::Rewind {
+            text: text.to_string(),
+            first,
+        });
+        if !first {
+            self.step(cx, |e, ctx| store::rewind(e, user_turn, ctx));
+        }
     }
 
     /// The sign-in card's Retry.
@@ -574,9 +607,25 @@ impl SessionModel {
                     self.step(cx, |e, ctx| store::send_message(e, message, false, ctx));
                 }
             }
-            // Not attempt 1: a failed restart leaves the session idle rather than resuming it.
-            Msg::Restarted(_, Err(error)) => {
+            // Not attempt 1: a failed restart or rewind leaves the session idle rather than resuming it.
+            Msg::Restarted(_, Err(error)) | Msg::Rewound(_, Err(error)) => {
                 self.step(cx, |e, ctx| store::attach_failed(e, error, 0, ctx))
+            }
+            Msg::Rewound(user_turn, Ok((live_rewound, stream_id, mut events, client))) => {
+                if self.entry.is_none() {
+                    return;
+                }
+                if !live_rewound {
+                    cx.emit(SessionNotice::Toast {
+                        title: "Rewound the transcript only",
+                        body: "The agent still remembers the removed turns. Its memory couldn't be truncated in place.",
+                    });
+                }
+                let (replayed, drained) = received(&mut events);
+                self.pump(client, stream_id, events, drained);
+                self.step(cx, |e, ctx| {
+                    store::rewound(e, user_turn, live_rewound, replayed, ctx)
+                });
             }
             Msg::Frame(epoch, frame) if epoch == self.epoch => {
                 self.step(cx, |e, ctx| store::dispatch(e, frame, ctx))
@@ -687,6 +736,7 @@ impl SessionModel {
             Effect::ReadLog { fold, purpose } => self.read_log(fold, purpose, cx),
             Effect::Attach { attempt } => self.attach(attempt, cx),
             Effect::Restart { resend } => self.restart(resend, cx),
+            Effect::Rewind { user_turn } => self.rewind_stream(user_turn, cx),
             Effect::Detach => self.detach(),
             Effect::Send(send) => {
                 let message = send.message.clone();
@@ -859,7 +909,8 @@ impl SessionModel {
             with_meta: self.synced(cx),
             all_partials: false,
         };
-        self.open_stream(request, move |result| Msg::Attached(attempt, result), cx);
+        let done = move |result| Msg::Attached(attempt, result);
+        self.open_stream(request, attached_answer, done, cx);
     }
 
     fn restart(&mut self, resend: Option<QueuedMessage>, cx: &mut Context<Self>) {
@@ -875,13 +926,35 @@ impl SessionModel {
             with_meta: self.synced(cx),
             all_partials: false,
         };
-        self.open_stream(request, move |result| Msg::Restarted(resend, result), cx);
+        let done = move |result| Msg::Restarted(resend, result);
+        self.open_stream(request, attached_answer, done, cx);
     }
 
-    fn open_stream(
+    fn rewind_stream(&mut self, user_turn: u32, cx: &mut Context<Self>) {
+        let Some(entry) = &self.entry else {
+            return;
+        };
+        let request = StreamRequest::RewindSession {
+            session_id: self.id.clone(),
+            user_turn,
+            permission_mode: entry.permission_mode,
+            echo_user_messages: true,
+            with_meta: self.synced(cx),
+            all_partials: false,
+        };
+        let answer = |response: StreamResponse| match response {
+            StreamResponse::RewindSession { live_rewound, .. } => Some(live_rewound),
+            _ => None,
+        };
+        let done = move |result| Msg::Rewound(user_turn, result);
+        self.open_stream(request, answer, done, cx);
+    }
+
+    fn open_stream<T: Send + 'static>(
         &self,
         request: StreamRequest,
-        done: impl FnOnce(Result<Attach, WireError>) -> Msg + Send + 'static,
+        answer: fn(StreamResponse) -> Option<T>,
+        done: impl FnOnce(Result<Answered<T>, WireError>) -> Msg + Send + 'static,
         cx: &Context<Self>,
     ) {
         let command = request.command();
@@ -889,24 +962,13 @@ impl SessionModel {
             cx,
             move |client| async move {
                 let (response, stream_id, events) = client.open_session_stream(request).await?;
-                let StreamResponse::Session {
-                    session,
-                    permission_mode,
-                    turn_started_at,
-                    ..
-                } = response
-                else {
+                let Some(answered) = answer(response) else {
                     let _ = client.cancel_stream(stream_id).await;
                     return Err(WireError::protocol(format!(
                         "{command} was answered with another command's response"
                     )));
                 };
-                let attached = Attached {
-                    harness: session.harness,
-                    permission_mode,
-                    turn_started_at,
-                };
-                Ok((attached, stream_id, events, client))
+                Ok((answered, stream_id, events, client))
             },
             done,
         );
@@ -1047,6 +1109,23 @@ async fn logins(client: &RpcClient, harness: Harness) -> Result<Logins, WireErro
             .map(|e| e.provider)
             .collect(),
     })
+}
+
+/// What a resume or a restart answered.
+fn attached_answer(response: StreamResponse) -> Option<Attached> {
+    match response {
+        StreamResponse::Session {
+            session,
+            permission_mode,
+            turn_started_at,
+            ..
+        } => Some(Attached {
+            harness: session.harness,
+            permission_mode,
+            turn_started_at,
+        }),
+        _ => None,
+    }
 }
 
 /// An exit is a stream's last frame.

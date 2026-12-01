@@ -1,6 +1,8 @@
 //! One chat session: the store ported from the webview, the entity that runs its effects, and
 //! the transcript and composer that show it.
 
+pub mod activity;
+pub mod background;
 pub mod complete;
 pub mod composer;
 pub mod drafts;
