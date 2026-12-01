@@ -166,7 +166,7 @@ impl Dashboard {
             });
             cx.new(|cx| Query::new((), &[Topic::Docs], read, connection, io, cx))
         };
-        let recents = cx.new(|_| Recents::new(connection.clone(), io.clone()));
+        let recents = cx.new(|cx| Recents::new(connection.clone(), io.clone(), cx));
         let ptys = {
             let read = fetch(|c: Arc<RpcClient>, ()| async move { c.list_pty_agents(None).await });
             cx.new(|cx| Query::new((), &[Topic::PtyAgents], read, connection, io, cx))

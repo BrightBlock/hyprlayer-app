@@ -10,7 +10,7 @@ use std::time::Duration;
 use chrono::DateTime;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, percentage, Animation, AnimationExt as _, AnyElement, AppContext as _, Context,
+    div, percentage, Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context,
     CursorStyle, Div, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, TextRun,
@@ -224,12 +224,24 @@ pub struct Recents {
     /// `dataUpdatedAt`.
     synced: Option<f64>,
     fetching: bool,
+    /// A read asked for with no server connected (its `force`); the next connection runs it.
+    waiting: Option<bool>,
     fetches: u64,
+    _connection: Subscription,
 }
 
 impl Recents {
-    pub fn new(connection: Entity<Connection>, io: Io) -> Self {
+    pub fn new(connection: Entity<Connection>, io: Io, cx: &mut Context<Self>) -> Self {
+        let _connection = cx.observe(&connection, |this: &mut Self, connection, cx| {
+            if connection.read(cx).client().is_some() {
+                if let Some(force) = this.waiting.take() {
+                    this.want(force, cx);
+                }
+            }
+        });
         Self {
+            _connection,
+            waiting: None,
             connection,
             io,
             repos: None,
@@ -242,10 +254,12 @@ impl Recents {
     /// Reads unless one is in flight or, short of `force` (Refresh), the last read is fresh.
     pub fn want(&mut self, force: bool, cx: &mut Context<Self>) {
         let fresh = self.synced.is_some_and(|at| now_ms() - at < STALE_MS);
-        let client =
-            (self.connection.read(cx).client()).filter(|_| !self.fetching && (force || !fresh));
-        let Some(client) = client else {
+        if self.fetching || (fresh && !force) {
             return;
+        }
+        let Some(client) = self.connection.read(cx).client() else {
+            self.waiting = Some(force);
+            return cx.notify();
         };
         self.fetching = true;
         self.fetches += 1;
@@ -272,6 +286,7 @@ impl Recents {
         json!({
             "fetches": self.fetches,
             "fetching": self.fetching,
+            "waiting": self.waiting.is_some(),
             "repos": self.repos.as_ref().map(Vec::len),
         })
     }
@@ -368,47 +383,48 @@ impl Discover {
     }
 
     fn rail(&self, l: &Listing, t: Tokens, cx: &mut Context<Self>) -> impl IntoElement {
-        let org = |id: String, active: bool, count: usize, lead: AnyElement, name: String| {
-            let owner = (id != "all").then(|| name.clone());
-            let key = format!("discover:owner:{id}");
-            let el = keeps_focus(div().id(SharedString::from(key.clone())))
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(zpx(8.0))
-                .rounded(zpx(6.0))
-                .px(zpx(10.0))
-                .py(zpx(6.0))
-                .typed(Type::Body)
-                .cursor_pointer()
-                .map(|el| {
-                    if active {
-                        el.bg(t.panel_2)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.ink)
-                    } else {
-                        el.text_color(t.ink_dim).hover(move |s| s.bg(t.panel_2))
-                    }
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.owner = owner.clone();
-                    cx.notify();
-                }))
-                .child(lead)
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(
-                    div()
-                        .flex_none()
-                        .typed(Type::UiSm)
-                        .when(active, |el| el.font_weight(FontWeight::MEDIUM))
-                        .text_color(t.ink_dim)
-                        .child(count.to_string()),
-                );
-            tracked(key, el)
-        };
+        let org =
+            |owner: Option<String>, active: bool, count: usize, lead: AnyElement, name: String| {
+                // A login can't start with `-`, so All's id can't collide with an owner's.
+                let key = format!("discover:owner:{}", owner.as_deref().unwrap_or("-all"));
+                let el = keeps_focus(div().id(SharedString::from(key.clone())))
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .rounded(zpx(6.0))
+                    .px(zpx(10.0))
+                    .py(zpx(6.0))
+                    .typed(Type::Body)
+                    .cursor_pointer()
+                    .map(|el| {
+                        if active {
+                            el.bg(t.panel_2)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.ink)
+                        } else {
+                            el.text_color(t.ink_dim).hover(move |s| s.bg(t.panel_2))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.owner = owner.clone();
+                        cx.notify();
+                    }))
+                    .child(lead)
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(
+                        div()
+                            .flex_none()
+                            .typed(Type::UiSm)
+                            .when(active, |el| el.font_weight(FontWeight::MEDIUM))
+                            .text_color(t.ink_dim)
+                            .child(count.to_string()),
+                    );
+                tracked(key, el)
+            };
         let all = org(
-            "all".into(),
+            None,
             l.owner.is_none(),
             l.total,
             icon(Key::Globe, IconSize::Md).into_any_element(),
@@ -416,7 +432,7 @@ impl Discover {
         );
         let owners = l.owners.iter().map(|o| {
             org(
-                o.name.clone(),
+                Some(o.name.clone()),
                 l.owner.as_deref() == Some(o.name.as_str()),
                 o.count,
                 avatar(&o.name, 16.0, t).into_any_element(),
@@ -438,7 +454,7 @@ impl Discover {
             .text_color(t.ink_dim)
             .map(|el| {
                 if l.fetching {
-                    el.child(spinner(t))
+                    el.child(spinner(t, cx))
                 } else {
                     el.cursor_pointer()
                         .hover(move |s| s.text_color(t.ink))
@@ -564,7 +580,7 @@ impl Discover {
                     .flex()
                     .items_center()
                     .gap(zpx(8.0))
-                    .child(spinner(t))
+                    .child(spinner(t, cx))
                     .child("Loading your GitHub repositories…")
                     .into_any_element(),
             ),
@@ -707,7 +723,7 @@ impl Render for Discover {
             let boot = self.bootstrap.read(cx).last();
             listing(&Inputs {
                 repos: recents.repos.as_deref(),
-                fetching: recents.fetching,
+                fetching: recents.fetching || recents.waiting.is_some(),
                 synced: recents.synced,
                 projects: boot.map_or(&[][..], |b| b.projects.as_slice()),
                 owner: self.owner.as_deref(),
@@ -804,16 +820,23 @@ fn avatar(name: &str, size: f32, t: Tokens) -> impl IntoElement {
         .child(letter)
 }
 
-/// `Spinner size="sm"`: `animate-spin`, a turn a second.
-fn spinner(t: Tokens) -> impl IntoElement {
+/// `Spinner size="sm"`: `animate-spin`, a turn a second, still under reduced motion.
+fn spinner(t: Tokens, cx: &App) -> impl IntoElement {
+    let glyph = icon(Key::Loading, IconSize::Sm);
     div()
         .flex()
         .text_color(t.ink_dim)
-        .child(icon(Key::Loading, IconSize::Sm).with_animation(
-            "spin",
-            Animation::new(Duration::from_secs(1)).repeat(),
-            |icon, turn| icon.transform(Transformation::rotate(percentage(turn))),
-        ))
+        .child(if cx.reduce_motion() {
+            glyph.into_any_element()
+        } else {
+            glyph
+                .with_animation(
+                    "spin",
+                    Animation::new(Duration::from_secs(1)).repeat(),
+                    |icon, turn| icon.transform(Transformation::rotate(percentage(turn))),
+                )
+                .into_any_element()
+        })
 }
 
 /// One centred paragraph with `gh auth login` in mono.

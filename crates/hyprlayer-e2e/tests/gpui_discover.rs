@@ -363,7 +363,7 @@ fn gpui_discover() {
             ])
             && discover(&d)["total"] == json!(5)
             && discover(&d)["owner"].is_null()
-            && painted(&d, "discover:owner:all")
+            && painted(&d, "discover:owner:-all")
             && painted(&d, "discover:owner:acme"),
         json!({ "owners": owners(&d), "total": discover(&d)["total"], "owner": discover(&d)["owner"] }),
     );
@@ -514,11 +514,22 @@ fn gpui_discover() {
         json!({ "focusWithin": within, "open": !gone }),
     );
 
-    j.step("when gh lists nothing, Discover says how to sign in and Refresh stays");
+    j.step("when gh lists nothing, Discover says how to sign in and Refresh stays, after waiting out a lost server");
     set_repos(&gh_state, &[]);
     reopen(&mut shell);
+    shell.link().cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
     shell.click("discover:refresh");
-    let (read, d) = shell.wait(SETTLE, |d| read_landed(d, 4));
+    let (waits, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["dashboard"]["recents"]["waiting"] == json!(true)
+    });
+    j.guard(
+        "with the server gone, Refresh waits for it and the list reads Loading",
+        lost && waits && discover(&d)["body"] == json!({ "kind": "loading" }),
+        json!({ "lost": lost, "body": discover(&d)["body"] }),
+    );
+    shell.link().cut(false);
+    let (read, d) = shell.wait(Duration::from_secs(60), |d| read_landed(d, 4));
     j.guard(
         "the signed-out note, a zero count and Refresh",
         read && discover(&d)["body"] == json!({ "kind": "empty" })
