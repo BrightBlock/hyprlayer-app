@@ -68,6 +68,10 @@ name = "gpui_workstreams"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_workstream_dialogs"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_archive"
 required-features = ["gpui"]
 
