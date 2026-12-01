@@ -54,7 +54,9 @@
             "download": true,
             "ship": true,
             "tool": true,
-            "chevronDown": true
+            "chevronDown": true,
+            "workshop": true,
+            "trash": true
           }
         }
       ]
@@ -246,6 +248,35 @@
               "key": null
             },
             "route": "workstream"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Settings' Workshop link and the agent bundle's Manage open the Workshop on Your agents",
+      "guards": [
+        {
+          "guard": "the nav's Workshop link leaves Settings for Your agents, one Back away",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            },
+            "grew": 1
+          }
+        },
+        {
+          "guard": "the bundle card's Manage opens the Workshop on Your agents, not the section last shown",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            },
+            "grew": 1
           }
         }
       ]
