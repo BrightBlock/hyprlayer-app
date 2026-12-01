@@ -86,11 +86,17 @@ impl WebPreview {
                 .placeholder("localhost:3000")
                 .default_value(url.clone().unwrap_or_default())
         });
-        let enter = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.commit(window, cx);
-            }
-        });
+        let enter =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.commit(window, cx),
+                    // The field's border follows focus.
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    _ => {}
+                },
+            );
         Self {
             place,
             input,

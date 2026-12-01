@@ -55,6 +55,7 @@
 "crates/hyprlayer-desktop/src/features/workstreams/*" = ["@window"]
 "crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page"]
 "crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal"]
+"crates/hyprlayer-desktop/src/features/web/mod.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/web/*" = ["gpui_workstreams"]
 # every workstream page mounts the dock, and the status bar its button
 "crates/hyprlayer-desktop/src/features/scripts/*" = ["@window"]

@@ -454,6 +454,16 @@
           }
         },
         {
+          "guard": "Reload and Open in browser do nothing without a URL",
+          "ok": true,
+          "evidence": {
+            "view": {
+              "url": null,
+              "opened": []
+            }
+          }
+        },
+        {
           "guard": "Enter stores http://localhost:3000/, titles the tab by its host and opens it in the browser",
           "ok": true,
           "evidence": {
@@ -470,6 +480,20 @@
               }
             },
             "browser": "http://localhost:3000/"
+          }
+        },
+        {
+          "guard": "Reload and Open in browser open the stored URL again",
+          "ok": true,
+          "evidence": {
+            "view": {
+              "url": "http://localhost:3000/",
+              "opened": [
+                "http://localhost:3000/",
+                "http://localhost:3000/",
+                "http://localhost:3000/"
+              ]
+            }
           }
         }
       ]

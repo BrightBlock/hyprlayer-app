@@ -313,6 +313,15 @@ fn gpui_workstreams() {
             && painted(&d, &format!("web-empty:{id}")),
         json!({ "tab": tab }),
     );
+    let pressed =
+        shell.click(&format!("web-reload:{id}")) && shell.click(&format!("web-open:{id}"));
+    let d = shell.dump();
+    j.guard(
+        "Reload and Open in browser do nothing without a URL",
+        pressed && shown_tab(&d)["view"]["opened"] == json!([]) && shell.cx.opened_url().is_none(),
+        json!({ "view": shown_tab(&d)["view"] }),
+    );
+    shell.click(&format!("web-url:{id}"));
     shell.type_text("localhost:3000");
     shell.key("enter");
     let d = shell.dump();
@@ -325,6 +334,16 @@ fn gpui_workstreams() {
             && tab["view"]["opened"] == json!(["http://localhost:3000/"])
             && browser.as_deref() == Some("http://localhost:3000/"),
         json!({ "tab": tab, "browser": browser }),
+    );
+    let pressed =
+        shell.click(&format!("web-reload:{id}")) && shell.click(&format!("web-open:{id}"));
+    let d = shell.dump();
+    j.guard(
+        "Reload and Open in browser open the stored URL again",
+        pressed
+            && shown_tab(&d)["view"]["opened"] == json!(vec!["http://localhost:3000/"; 3])
+            && shell.cx.opened_url().as_deref() == Some("http://localhost:3000/"),
+        json!({ "view": shown_tab(&d)["view"] }),
     );
 
     j.step("the web tab survives a relaunch without opening the browser again");
