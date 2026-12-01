@@ -72,6 +72,10 @@ fn gpui_workstreams() {
     j.note("ws.new", json!(keystroke));
     j.guard("the chord opens the dialog", handled && open, json!({}));
     shell.type_text("GPUI tabs");
+    // Create waits for the branch types, as Tauri's does.
+    shell.wait(SETTLE, |d| {
+        d["shell"]["createWorkstream"]["primary"]["enabled"] == json!(true)
+    });
     shell.click("create-submit");
     let (created, dump) = shell.wait(SETTLE, |d| page(d) == "workstream" && route_ws(d).is_some());
     let ws = route_ws(&dump).unwrap_or_default();
