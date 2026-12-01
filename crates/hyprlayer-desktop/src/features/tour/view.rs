@@ -700,13 +700,16 @@ impl Tour {
                         ),
                 ))
         });
+        // Tracker rects are window pixels; the chip's CSS-px offsets follow the zoom.
+        let rem = window.rem_size();
+        let css = |v: f32| zpx(v).to_pixels(rem);
         let also = anchored
             .and(also_rect)
             .zip(step.also.as_ref())
             .map(|(rect, also)| {
-                let above = f32::from(rect.origin.y) > 32.0;
+                let above = rect.origin.y > css(32.0);
                 let outline = grow(rect, 2.0);
-                let right = (viewport.width - (rect.origin.x + rect.size.width)).max(gpui::px(8.0));
+                let right = (viewport.width - (rect.origin.x + rect.size.width)).max(css(8.0));
                 div()
                     .absolute()
                     .inset_0()
@@ -726,9 +729,9 @@ impl Tour {
                         div()
                             .absolute()
                             .right(right)
-                            .when(above, |el| el.top(rect.origin.y - gpui::px(28.0)))
+                            .when(above, |el| el.top(rect.origin.y - css(28.0)))
                             .when(!above, |el| {
-                                el.top(rect.origin.y + rect.size.height + gpui::px(6.0))
+                                el.top(rect.origin.y + rect.size.height + css(6.0))
                             })
                             .px(zpx(6.0))
                             .py(zpx(2.0))
