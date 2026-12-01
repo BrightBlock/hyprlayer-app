@@ -7,7 +7,7 @@ mod agent_control;
 mod appearance;
 mod binaries;
 pub mod branch_types;
-mod bundle;
+pub(crate) mod bundle;
 mod general;
 mod git;
 mod goals;

@@ -9,6 +9,7 @@ use gpui::{
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_core::repos::RepoPathStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
+use hyprlayer_core::worktree::thoughts_links::LinkStatus;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -18,6 +19,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use crate::features::workstreams;
 use crate::navigation::{Navigation, Route};
 
 pub mod add;
@@ -835,6 +837,7 @@ impl Navigation {
             .context_menu({
                 let id = id.clone();
                 let title = w.item.title.clone();
+                let broken = w.git.exists && w.git.thoughts == LinkStatus::Broken;
                 // `isFolderWorkstream`: a folder has no PR to attach.
                 let (folder, pr) = (
                     w.item.worktree_mode == WorktreeMode::Folder,
@@ -844,7 +847,7 @@ impl Navigation {
                     let (open, pin, rename, archive) =
                         (nav.clone(), nav.clone(), nav.clone(), nav.clone());
                     let (i1, i2, i3, i4) = (id.clone(), id.clone(), id.clone(), id.clone());
-                    let title = title.clone();
+                    let (title, repaired) = (title.clone(), title.clone());
                     let menu = sized_menu(menu, window);
                     menu.item(menu_item("menu:open", "Open").on_click(move |_, _, cx| {
                         open.update(cx, |n, cx| n.open_workstream(&i1, cx))
@@ -866,6 +869,9 @@ impl Navigation {
                         },
                     ))
                     .map(|menu| pr_items(menu, &nav, &id, pr, !folder))
+                    .when(broken, |menu| {
+                        menu.item(workstreams::repair_item(nav.clone(), id.clone(), repaired))
+                    })
                     .item(
                         danger_menu_item("menu:archive", "Archive workstream…").on_click(
                             move |_, window, cx| {

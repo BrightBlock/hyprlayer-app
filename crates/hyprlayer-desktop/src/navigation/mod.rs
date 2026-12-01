@@ -181,6 +181,10 @@ pub struct Navigation {
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
+    pub create_form: Option<WeakEntity<crate::features::workstreams::create::CreateWorkstream>>,
+    /// The create dialog's reads by project, kept across opens.
+    pub create_reads: HashMap<String, crate::features::workstreams::create::Reads>,
+    pub rename_form: Option<WeakEntity<crate::features::workstreams::rename::RenameWorkstream>>,
     pub add_dialog: Option<WeakEntity<AddProject>>,
     pub add_reads: Option<crate::features::projects::add::Reads>,
     pub remove_dialog: Option<WeakEntity<crate::features::projects::remove::RemoveProject>>,
@@ -362,6 +366,9 @@ impl Navigation {
             lost_at: None,
             pending_stage: None,
             stage_write: None,
+            create_form: None,
+            create_reads: HashMap::new(),
+            rename_form: None,
             add_dialog: None,
             add_reads: None,
             remove_dialog: None,
@@ -1074,6 +1081,8 @@ impl Navigation {
             "status": self.status_dump(cx),
             "controls": self.controls_dump(cx),
             "toast": self.toast.as_ref().map(toast::Shown::dump),
+            "createWorkstream": self.create_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
+            "renameWorkstream": self.rename_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),

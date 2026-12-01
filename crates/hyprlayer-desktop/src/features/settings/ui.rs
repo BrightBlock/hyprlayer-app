@@ -1,19 +1,21 @@
 //! The settings controls (`components/ui.tsx`'s `Card`, `SettingRow`, `Switch`, `DropdownSelect`,
 //! `SegmentedControl`, `NumberField`), each tracked under its id so the drive bridge can click it.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter,
-    Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    deferred, div, px, AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
+    EventEmitter, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -445,13 +447,25 @@ pub fn track(on: bool, cx: &App) -> Div {
 
 /// `SegmentedControl`'s default variant: one tracked `id:value` per option.
 pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: &App) -> Div {
+    let options: Vec<(&str, &str, bool)> = options.iter().map(|(v, l)| (*v, *l, false)).collect();
+    segmented_with(id, &options, value, on, cx)
+}
+
+/// `segmented` whose `(value, label, disabled)` options may be disabled: dimmed and deaf to clicks.
+pub fn segmented_with(
+    id: &str,
+    options: &[(&str, &str, bool)],
+    value: &str,
+    on: Pick,
+    cx: &App,
+) -> Div {
     let t = tokens(cx);
     div()
         .flex()
         .p(zpx(2.0))
         .rounded(zpx(3.0))
         .bg(t.panel_2)
-        .children(options.iter().map(|(v, label)| {
+        .children(options.iter().map(|(v, label, disabled)| {
             let selected = *v == value;
             let (on, v) = (on.clone(), v.to_string());
             let key: SharedString = format!("{id}:{v}").into();
@@ -464,18 +478,21 @@ pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: 
                     .py(zpx(2.0))
                     .rounded(zpx(2.0))
                     .typed(Type::Ui)
-                    .cursor_pointer()
                     .when(selected, |el| {
                         el.bg(t.panel)
                             .shadow_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.ink)
                     })
-                    .when(!selected, |el| {
-                        el.text_color(t.ink_2).hover(move |s| s.text_color(t.ink))
-                    })
+                    .when(!selected, |el| el.text_color(t.ink_2))
                     .child(label.to_string())
-                    .on_click(move |_, window, cx| on(&v, window, cx)),
+                    .map(|el| match disabled {
+                        true => el.opacity(0.5),
+                        false => el
+                            .cursor_pointer()
+                            .when(!selected, |el| el.hover(move |s| s.text_color(t.ink)))
+                            .on_click(move |_, window, cx| on(&v, window, cx)),
+                    }),
             )
         }))
 }
@@ -550,13 +567,47 @@ impl Choice {
     }
 }
 
-/// Which dropdown is open, one at a time across the page.
+/// Which dropdown is open, one at a time across the page, and where its list goes.
 #[derive(Default)]
 pub struct Menus {
     pub open: Option<SharedString>,
+    place: Placement,
+    scroll: ScrollHandle,
+    /// The list scrolls its pick into view once, on the first frame after it opens.
+    reveal: Cell<bool>,
 }
 
-/// `DropdownSelect`: opens downward at its trigger's width, sharing its border (`feedback_subtle_blended_ui`).
+/// `DropdownSelect`'s placement, measured from the trigger when the list opens.
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    up: bool,
+    max_h: Option<Pixels>,
+}
+
+/// `DropdownSelect`'s `GAP` and `MARGIN`: the list sits 4px off its trigger and 8px inside the window.
+fn placement(trigger: Option<Bounds<Pixels>>, window: &Window) -> Placement {
+    let Some(b) = trigger else {
+        return Placement::default();
+    };
+    let (gap, margin) = (
+        zpx(4.0).to_pixels(window.rem_size()),
+        zpx(8.0).to_pixels(window.rem_size()),
+    );
+    // The tracker holds the trigger's padding box; its 1px border is outside it.
+    let below = window.viewport_size().height - b.bottom() - px(1.0) - gap - margin;
+    let above = b.top() - px(1.0) - gap - margin;
+    let up = below < zpx(160.0).to_pixels(window.rem_size()) && above > below;
+    let room = if up { above } else { below };
+    let max_h = zpx(288.0)
+        .to_pixels(window.rem_size())
+        .min(room.max(zpx(120.0).to_pixels(window.rem_size())));
+    Placement {
+        up,
+        max_h: Some(max_h),
+    }
+}
+
+/// `DropdownSelect`: opens below its trigger, or above when there is no room, at least its width, sharing its border (`feedback_subtle_blended_ui`).
 /// The trigger is `id`, each option `id:value`; callers set its width, as Tauri's call sites do.
 pub fn select(
     id: impl Into<SharedString>,
@@ -591,15 +642,25 @@ pub fn select_as(
     let open = !disabled && menus.read(cx).open.as_ref() == Some(&id);
     let toggle = {
         let (menus, id) = (menus.clone(), id.clone());
-        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            let place = placement(Tracker::find(cx, &id), window);
             menus.update(cx, |m, cx| {
                 m.open = (m.open.as_ref() != Some(&id)).then(|| id.clone());
+                // A fresh offset per open, as each `DropdownSelect` mounts its own list.
+                (m.place, m.scroll) = (place, ScrollHandle::new());
+                m.reveal.set(m.open.is_some());
                 cx.notify();
             })
         }
     };
-    // `DropdownSelect`'s menu: a card 4px under the trigger, at least as wide, a check on the pick.
+    // `DropdownSelect`'s menu: a card 4px off the trigger, at least as wide, a check on the pick.
     let list = open.then(|| {
+        // The pick's child index: each group heading is a child before its first row.
+        let picked = choices
+            .iter()
+            .position(|c| c.value == value)
+            .map(|i| i + choices[..=i].iter().filter(|c| c.group.is_some()).count());
+        let headers = choices.iter().filter(|c| c.group.is_some()).count();
         let items: Vec<AnyElement> = choices
             .into_iter()
             .enumerate()
@@ -652,33 +713,68 @@ pub fn select_as(
                 header.into_iter().chain([row])
             })
             .collect();
-        let menus = menus.clone();
+        let m = menus.read(cx);
+        let Placement { up, max_h } = m.place;
+        // Rows are 30px, group headings about 22; index.css's 8px scrollbar takes from the rows.
+        let content = 10.0 + 30.0 * (items.len() - headers) as f32 + 22.0 * headers as f32;
+        let tall = px(content) > max_h.unwrap_or(px(288.0));
+        // DropdownSelect's scrollIntoView runs while its maxHeight is still 0, so the pick lands on
+        // top, as far as the list can scroll.
+        if let Some(ix) = picked.filter(|_| m.reveal.replace(false)) {
+            m.scroll.scroll_to_top_of_item(ix);
+        }
+        let scroll = m.scroll.clone();
+        let (menus, trigger) = (menus.clone(), id.clone());
+        // Insets resolve against the trigger's padding box: the frame steps out over its 1px
+        // border, so the list is at least the trigger's border box wide, as `minWidth` is.
         deferred(
             div()
-                .id(ElementId::Name(format!("{id}:list").into()))
                 .absolute()
-                // Insets resolve against the trigger's padding box: step out over its 1px border.
-                .top_full()
-                .mt(zpx(5.0))
-                .left(zpx(-1.0))
-                .min_w_full()
-                .whitespace_nowrap()
-                .max_h(zpx(288.0))
-                .overflow_y_scroll()
-                .occlude()
-                .p(zpx(4.0))
-                .bg(t.panel)
-                .border_1()
-                .border_color(t.edge)
-                .rounded(zpx(5.0))
-                .shadow_lg()
-                .on_mouse_down_out(move |_, _, cx| {
-                    menus.update(cx, |m, cx| {
-                        m.open = None;
-                        cx.notify();
-                    })
+                .map(|el| match up {
+                    true => el.bottom_full().mb(zpx(5.0)),
+                    false => el.top_full().mt(zpx(5.0)),
                 })
-                .children(items),
+                .left(zpx(-1.0))
+                .right(zpx(-1.0))
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("{id}:list").into()))
+                        // Out of flow, a list wider than a narrow trigger grows past the frame.
+                        .absolute()
+                        .left_0()
+                        .map(|el| match up {
+                            true => el.bottom_0(),
+                            false => el.top_0(),
+                        })
+                        .min_w_full()
+                        .whitespace_nowrap()
+                        .map(|el| match max_h {
+                            Some(h) => el.max_h(h),
+                            None => el.max_h(zpx(288.0)),
+                        })
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .occlude()
+                        .p(zpx(4.0))
+                        .when(tall, |el| el.pr(zpx(12.0)))
+                        .bg(t.panel)
+                        .border_1()
+                        .border_color(t.edge)
+                        .rounded(zpx(5.0))
+                        .shadow_lg()
+                        // A press on the trigger is its own toggle, which closes the list.
+                        .on_mouse_down_out(move |e, _, cx| {
+                            let on_trigger = Tracker::find(cx, &trigger)
+                                .is_some_and(|b| b.contains(&e.position));
+                            if !on_trigger {
+                                menus.update(cx, |m, cx| {
+                                    m.open = None;
+                                    cx.notify();
+                                })
+                            }
+                        })
+                        .children(items),
+                ),
         )
         // gpui-base's POPUP_PRIORITY: dialogs defer at 10 and up, and a list in one must paint over it.
         .with_priority(100)
