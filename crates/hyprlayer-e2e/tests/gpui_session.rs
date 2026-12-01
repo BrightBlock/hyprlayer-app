@@ -1460,8 +1460,13 @@ fn gpui_session() {
     compare(&mut j, "ready.built", &built);
 
     j.step("the card's Ship is ready once the PR lookup settles, and its Review changes opens the review tab");
+    // `open` shows the page before the turn writes, so the panel's status trails the card.
     let (gated, dump) = run.wait(SETTLE, |d| {
-        painted(d, "ready-ship") && !d["shell"]["changes"]["ship"].is_null()
+        painted(d, "ready-ship")
+            && !d["shell"]["changes"]["ship"].is_null()
+            && d["shell"]["changes"]["unstaged"]
+                .as_array()
+                .is_some_and(|u| !u.is_empty())
     });
     let ship = dump["shell"]["changes"]["ship"].clone();
     let pressed = run.press("ready-review");
