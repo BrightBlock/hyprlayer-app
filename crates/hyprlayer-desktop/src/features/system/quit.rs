@@ -2,8 +2,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, App, Context, ElementId, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, SharedString, Stateful,
+    deferred, div, AnyElement, App, Context, ElementId, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::spinner::Spinner;
@@ -38,6 +38,8 @@ pub(super) struct Dialog {
     error: Option<UiError>,
     /// Set by a request; the next frame focuses Quit, which `autoFocus` does.
     focus_pending: bool,
+    /// What held focus before, which gets it back on close, as `useFocusTrap` restores it.
+    opener: Option<FocusHandle>,
 }
 
 impl Dialog {
@@ -85,9 +87,10 @@ impl System {
     }
 
     fn ask(&mut self, cx: &mut Context<Self>) {
-        self.quit = super::quit::Dialog {
+        self.quit = Dialog {
             open: true,
             focus_pending: true,
+            opener: self.quit.opener.take(),
             ..Default::default()
         };
         cx.activate(true);
@@ -129,7 +132,8 @@ impl System {
         match saved {
             Ok(()) => {
                 effects::run(Effect::Quit, cx);
-                self.quit = Default::default();
+                self.quit.open = false;
+                self.quit.busy = false;
             }
             Err(e) => {
                 self.quit.error = Some(e);
@@ -145,13 +149,19 @@ impl System {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.quit.open {
-            // Hands the keys back to the shell, which takes focus when nothing holds it.
+            // In this frame, so a key pressed before the next one still reaches the shell.
             if self.focus.is_focused(window) {
-                window.blur(cx);
+                let shell = self.nav.upgrade().map(|nav| nav.read(cx).focus_handle(cx));
+                if let Some(back) = self.quit.opener.take().or(shell) {
+                    back.focus(window, cx);
+                }
             }
             return div().into_any_element();
         }
         if std::mem::take(&mut self.quit.focus_pending) {
+            if !self.focus.is_focused(window) {
+                self.quit.opener = window.focused(cx);
+            }
             self.focus.focus(window, cx);
             window.activate_window();
         }
