@@ -166,6 +166,20 @@
             "agesMatch": true,
             "private": true
           }
+        },
+        {
+          "guard": "hovering a row swaps its age for Clone…, and only that row's",
+          "ok": true,
+          "evidence": {
+            "hovered": [
+              true,
+              false
+            ],
+            "other": [
+              false,
+              true
+            ]
+          }
         }
       ]
     },
@@ -314,6 +328,40 @@
           "ok": true,
           "evidence": {
             "open": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "forty repos scroll in the list, under a fixed header, rail and footer",
+      "guards": [
+        {
+          "guard": "all forty listed; the first row and the chrome paint, the last sits below the fold",
+          "ok": true,
+          "evidence": {
+            "rows": 40,
+            "first": true,
+            "last": false,
+            "chrome": [
+              true,
+              true,
+              true,
+              true
+            ]
+          }
+        },
+        {
+          "guard": "the wheel brings the last row in and the first out, and the chrome stays",
+          "ok": true,
+          "evidence": {
+            "first": false,
+            "last": true,
+            "chrome": [
+              true,
+              true,
+              true,
+              true
+            ]
           }
         }
       ]

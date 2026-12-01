@@ -118,6 +118,18 @@ fn repos(with_acme: bool) -> Vec<FakeRepo> {
         .collect()
 }
 
+/// `n` repos under one owner, more than the dialog shows at once.
+fn many(n: usize) -> Vec<FakeRepo> {
+    (1..=n)
+        .map(|i| FakeRepo {
+            full_name: format!("spread/repo-{i:02}").leak(),
+            description: None,
+            private: false,
+            pushed_at: None,
+        })
+        .collect()
+}
+
 /// A command's default chord as the hint formats it.
 fn hint_chord(id: &str) -> Option<String> {
     let cmd = keymap::command(id)?;
@@ -382,6 +394,19 @@ fn gpui_discover() {
             && row(&d, "acme/web")["private"] == json!(false),
         json!({ "agesMatch": ages == ["2d", "5h", "3w", "", "1mo"], "private": row(&d, "acme/api")["private"] }),
     );
+    shell.hover("discover:repo:acme/web");
+    let d = shell.dump();
+    let swapped = |r: &str| {
+        (
+            painted(&d, &format!("discover:repo:{r}:clone")),
+            painted(&d, &format!("discover:repo:{r}:age")),
+        )
+    };
+    j.guard(
+        "hovering a row swaps its age for Clone…, and only that row's",
+        swapped("acme/web") == (true, false) && swapped("acme/infra") == (false, true),
+        json!({ "hovered": swapped("acme/web"), "other": swapped("acme/infra") }),
+    );
 
     j.step("an owner scopes the list and the filter narrows it within the owner");
     shell.click("discover:owner:acme");
@@ -506,6 +531,43 @@ fn gpui_discover() {
     shell.click("discover:close");
     let (gone, _) = closed(&mut shell);
     j.guard("the close button closes it", gone, json!({ "open": !gone }));
+
+    j.step("forty repos scroll in the list, under a fixed header, rail and footer");
+    set_repos(&gh_state, &many(40));
+    reopen(&mut shell);
+    shell.click("discover:refresh");
+    let (read, d) = shell.wait(SETTLE, |d| read_landed(d, 5));
+    let (first, last) = (
+        "discover:repo:spread/repo-01",
+        "discover:repo:spread/repo-40",
+    );
+    let fixed = |d: &Value| {
+        [
+            "discover:filter",
+            "discover:refresh",
+            "discover:count",
+            "discover:title",
+        ]
+        .map(|id| painted(d, id))
+    };
+    j.guard(
+        "all forty listed; the first row and the chrome paint, the last sits below the fold",
+        read && rows(&d).len() == 40
+            && painted(&d, first)
+            && !painted(&d, last)
+            && fixed(&d).iter().all(|p| *p),
+        json!({ "rows": rows(&d).len(), "first": painted(&d, first), "last": painted(&d, last), "chrome": fixed(&d) }),
+    );
+    let at = shell.bounds_of(first).map(|b| b.center());
+    if let Some(at) = at {
+        shell.scroll(at, -60.0);
+    }
+    let d = shell.dump();
+    j.guard(
+        "the wheel brings the last row in and the first out, and the chrome stays",
+        painted(&d, last) && !painted(&d, first) && fixed(&d).iter().all(|p| *p),
+        json!({ "first": painted(&d, first), "last": painted(&d, last), "chrome": fixed(&d) }),
+    );
 
     shell.quit();
     drop(server);
