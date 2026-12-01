@@ -9,7 +9,9 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
 USAGE="usage: windows.sh <setup.exe> <hyprlayer-server.exe> [out-dir], or windows.sh --check"
-HOST="${HYPRLAYER_WIN_TEST_HOST:-nexus-win}"
+. scripts/hosts.sh
+HOST="${HYPRLAYER_WIN_TEST_HOST:-${HL_WINDOWS_HOST:-}}"
+[[ -n $HOST ]] || { hl_need HL_WINDOWS_HOST; exit 1; }
 # cmd.exe is the guest's sshd shell, so %VAR% expands remotely.
 REMOTE='%LOCALAPPDATA%\Temp\hl-smoke'
 REMOTE_SCP='AppData/Local/Temp/hl-smoke'

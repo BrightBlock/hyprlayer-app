@@ -1070,6 +1070,7 @@ mod tests {
 
     /// The credential and sign-in routes of OpenCode 2's API, over one store that outlives any
     /// one `OpenCodeServer`, as its data dir outlives a restart.
+    #[cfg(unix)]
     #[derive(Default)]
     struct FakeApi {
         credentials: Vec<Value>,
@@ -1078,8 +1079,10 @@ mod tests {
         deleted: Vec<String>,
     }
 
+    #[cfg(unix)]
     type Fake = Arc<StdMutex<FakeApi>>;
 
+    #[cfg(unix)]
     async fn serve_fake(api: Fake) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1091,6 +1094,7 @@ mod tests {
         url
     }
 
+    #[cfg(unix)]
     async fn answer_fake(mut stream: tokio::net::TcpStream, api: Fake) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut raw = Vec::new();
@@ -1158,11 +1162,13 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     fn sign_in_credential(id: &str, provider: &str) -> Value {
         json!({ "id": id, "integrationID": provider, "label": SIGN_IN_LABEL,
                 "value": { "type": "oauth", "methodID": "device" } })
     }
 
+    #[cfg(unix)]
     fn records(dir: &Path) -> (PathBuf, SignInRecords) {
         let auth = dir.join("auth.json");
         std::fs::write(&auth, "{}").unwrap();

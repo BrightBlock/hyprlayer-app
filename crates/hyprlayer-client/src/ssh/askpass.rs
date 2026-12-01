@@ -410,7 +410,7 @@ fn classify(message: &str, hint: Option<&str>) -> Classified {
                 .to_string()
         })
         .filter(|f| !f.is_empty());
-    // "The authenticity of host 'nexus (100.64.0.5)' can't be established."
+    // "The authenticity of host 'buildbox (192.0.2.5)' can't be established."
     // Ends at " (", not a quote: a `HostKeyAlias` may hold one.
     let key_host = message
         .split_once("authenticity of host '")

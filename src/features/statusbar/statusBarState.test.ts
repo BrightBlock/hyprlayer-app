@@ -12,7 +12,7 @@ import {
 } from "./statusBarState";
 
 const NOW = Date.UTC(2026, 8, 24, 12, 0, 0);
-const NEXUS: Host = { destination: "nexus", label: "Nexus" };
+const BUILDBOX: Host = { destination: "buildbox", label: "Buildbox" };
 const IDLE: ReconnectSnapshot = { lostAt: null, attempting: false, halted: null, keyChanged: null };
 
 function status(patch: Partial<ConnectionStatus> = {}): ConnectionStatus {
@@ -31,16 +31,16 @@ function status(patch: Partial<ConnectionStatus> = {}): ConnectionStatus {
 const lost = (patch: Partial<ConnectionStatus> = {}) =>
   status({
     state: "lost",
-    host: NEXUS,
+    host: BUILDBOX,
     error: { code: "server_disconnected", message: "The connection ended.", remedy: null },
     ...patch,
   });
 const failed = (patch: Partial<ConnectionStatus> = {}) =>
   status({
     state: "failed",
-    host: NEXUS,
+    host: BUILDBOX,
     serverVersion: null,
-    error: { code: "remote_unreachable", message: "Could not reach nexus.", remedy: null },
+    error: { code: "remote_unreachable", message: "Could not reach buildbox.", remedy: null },
     ...patch,
   });
 const droppedAgo = (ms: number): ReconnectSnapshot => ({ ...IDLE, lostAt: NOW - ms });
@@ -107,9 +107,9 @@ describe("syncLabel", () => {
   });
 
   it("names a remote host in the label", () => {
-    expect(syncLabel(status({ host: NEXUS }), IDLE, NOW)).toMatchObject({
-      text: "connected · Nexus",
-      title: "Server: Nexus",
+    expect(syncLabel(status({ host: BUILDBOX }), IDLE, NOW)).toMatchObject({
+      text: "connected · Buildbox",
+      title: "Server: Buildbox",
       tone: "ok",
     });
   });
@@ -123,8 +123,8 @@ describe("syncLabel", () => {
   });
 
   it("falls back to the destination when a remote host has no label", () => {
-    const host: Host = { destination: "jt@nexus.local", label: "" };
-    expect(syncLabel(status({ host }), IDLE, NOW)?.title).toBe("Server: jt@nexus.local");
+    const host: Host = { destination: "dev@buildbox.local", label: "" };
+    expect(syncLabel(status({ host }), IDLE, NOW)?.title).toBe("Server: dev@buildbox.local");
   });
 
   it("keeps reading 'connected' whatever version the server reports", () => {
@@ -132,9 +132,9 @@ describe("syncLabel", () => {
   });
 
   it("warns about an outdated server while still connected", () => {
-    expect(syncLabel(status({ host: NEXUS, serverOutdated: true }), IDLE, NOW)).toMatchObject({
-      text: "connected · Nexus",
-      title: "Server update available on Nexus",
+    expect(syncLabel(status({ host: BUILDBOX, serverOutdated: true }), IDLE, NOW)).toMatchObject({
+      text: "connected · Buildbox",
+      title: "Server update available on Buildbox",
       tone: "warn",
     });
     expect(syncLabel(status({ serverOutdated: true }), IDLE, NOW)?.title).toBe(
@@ -145,11 +145,11 @@ describe("syncLabel", () => {
   it("reads 'updating' through an update's planned drop, never 'offline' or 'retrying'", () => {
     const updating = {
       text: "updating",
-      title: "Updating the server on Nexus",
+      title: "Updating the server on Buildbox",
       tone: "warn",
       ticking: false,
     };
-    expect(syncLabel(status({ host: NEXUS, serverOutdated: true }), IDLE, NOW, true)).toEqual(updating);
+    expect(syncLabel(status({ host: BUILDBOX, serverOutdated: true }), IDLE, NOW, true)).toEqual(updating);
     expect(syncLabel(lost(), droppedAgo(9_000), NOW, true)).toEqual(updating);
     expect(syncLabel(lost(), { ...droppedAgo(9_000), attempting: true }, NOW, true)).toEqual(updating);
   });
@@ -157,7 +157,7 @@ describe("syncLabel", () => {
   it("counts up from the drop while lost", () => {
     expect(syncLabel(lost(), droppedAgo(9_000), NOW)).toEqual({
       text: "offline · 9s",
-      title: "Connection to Nexus lost",
+      title: "Connection to Buildbox lost",
       tone: "warn",
       ticking: true,
     });
@@ -182,7 +182,7 @@ describe("syncLabel", () => {
   it("reads 'offline' with no counter when never connected", () => {
     expect(syncLabel(failed(), droppedAgo(9_000), NOW)).toEqual({
       text: "offline",
-      title: "Not connected to Nexus",
+      title: "Not connected to Buildbox",
       tone: "bad",
       ticking: false,
     });
@@ -192,13 +192,13 @@ describe("syncLabel", () => {
     const attempting = { ...droppedAgo(9_000), attempting: true };
     expect(syncLabel(lost(), attempting, NOW)).toMatchObject({
       text: "retrying",
-      title: "Connection to Nexus lost",
+      title: "Connection to Buildbox lost",
       tone: "warn",
       ticking: false,
     });
     expect(syncLabel(failed(), attempting, NOW)).toMatchObject({
       text: "retrying",
-      title: "Not connected to Nexus",
+      title: "Not connected to Buildbox",
       tone: "bad",
     });
   });
@@ -208,30 +208,30 @@ describe("syncLabel", () => {
     const label = syncLabel(lost(), halted, NOW);
     expect(label?.text).toBe("offline · 9s");
     expect(label?.title).toBe(
-      "Connection to Nexus lost · stopped retrying (protocol mismatch)",
+      "Connection to Buildbox lost · stopped retrying (protocol mismatch)",
     );
   });
 
   it("lets a live connection win over a stale reconnect state", () => {
     const stale = { ...IDLE, lostAt: NOW - 9_000, attempting: true, halted: "protocol" as const };
-    expect(syncLabel(status({ host: NEXUS }), stale, NOW)?.text).toBe("connected · Nexus");
+    expect(syncLabel(status({ host: BUILDBOX }), stale, NOW)?.text).toBe("connected · Buildbox");
   });
 
 });
 
 describe("initials", () => {
   it("uppercases a two-letter handle", () => {
-    expect(initials("jt")).toBe("JT");
+    expect(initials("ar")).toBe("AR");
   });
 
   it("takes one letter per word across the usual separators", () => {
-    for (const handle of ["jon tsiros", "jon.tsiros", "jon_tsiros", "jon-tsiros"]) {
-      expect(initials(handle)).toBe("JT");
+    for (const handle of ["alex rivera", "alex.rivera", "alex_rivera", "alex-rivera"]) {
+      expect(initials(handle)).toBe("AR");
     }
   });
 
   it("takes the first two letters of a single word", () => {
-    expect(initials("jonathan")).toBe("JO");
+    expect(initials("alexander")).toBe("AL");
   });
 
   it("has none for a blank or missing handle", () => {

@@ -31,6 +31,15 @@ Preconditions:
 - **Signed in (shared, read-only).** This needs the user's own session, which a container never has. If the user is already signed in on `.dev`, the button's `aria-label` is `Account: <name>`. The popover shows the name, the email and `Sign out`. Screenshot it and stop. <!-- src: src/features/account/AccountPopover.tsx:75 --> <!-- src: src/features/account/AccountPopover.tsx:85 -->
 - **Proof.** Save screenshots of the waiting state and the restored state, the `account_status` JSON, and the two `dev.log` lines (`grep 'account sign-in' <run-dir>/dev.log`).
 
+## Driving it in the GPUI client
+
+Launch `hyprlayer-native` with `HYPRLAYER_EFFECTS=record`, so Sign in records the browser's URL in `state.effects` and opens nothing. <!-- src: crates/hyprlayer-desktop/src/effects.rs:1 -->
+
+- **Read state.** `state.shell.account` has `status` (`loading`, `error`, `signedOut`, `signedIn`), `name`, `email`, `letters`, `label` and `title` (Tauri's `aria-label` and `title`), `signIn` and `signOut` (`{state: idle|pending|failed, code?}`), the shown `error`, and `open`. <!-- src: crates/hyprlayer-desktop/src/features/account/mod.rs:1 -->
+- **Ids.** `account` (the button), `account:panel`, `account:heading`, `account:loading`, `account:status-error`, `account:sign-in`, `account:waiting`, `account:cancel`, `account:error` and `account:error:dismiss`, `account:who`, `account:sign-out`, `account:sign-out-error` and its `:dismiss`.
+- **Start and Cancel.** Click `account:sign-in`: `signIn.state` turns `pending`, `account:waiting` paints, and the URL lands in `effects`. The loopback holds 1430 or 1420 until Cancel; check with `lsof -nP -iTCP:1430 -iTCP:1420 -sTCP:LISTEN` before and after. Click `account:cancel` before quitting.
+- **Complete.** Not drivable live, as above. The `gpui_account` E2E scenario walks the recorded URL against the stub.
+
 ## Gotchas
 
 - Never click `Sign out` in a shared profile. It revokes the refresh token, and getting it back needs the user's browser sign-in.

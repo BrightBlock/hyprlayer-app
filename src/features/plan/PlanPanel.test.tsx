@@ -386,7 +386,7 @@ describe("PlanPanel draft preview", () => {
 
 describe("PlanPanel for plans without phases", () => {
   const claude = (status: string | null) => {
-    const doc = parsePlanDoc("# Plan creation flow\n\n## Context\n\nWhy we build it.\n\n### 1. Parser\n", "/Users/jt/.claude/plans/x.md");
+    const doc = parsePlanDoc("# Plan creation flow\n\n## Context\n\nWhy we build it.\n\n### 1. Parser\n", "/Users/dev/.claude/plans/x.md");
     return trackPlan({ ...doc, status }, [], { ...working, stage: "plan" });
   };
 
@@ -412,7 +412,7 @@ describe("PlanPanel for plans without phases", () => {
   });
 
   it("switches an approved Claude plan to tracking, listing the agent's todos", () => {
-    const doc = parsePlanDoc("# P\n\nBody\n", "/Users/jt/.claude/plans/x.md");
+    const doc = parsePlanDoc("# P\n\nBody\n", "/Users/dev/.claude/plans/x.md");
     const tracker = trackPlan({ ...doc, status: "approved" }, [todo("Write the parser", "in_progress")], working);
     renderPanel(tracker);
     expect(tracker.mode).toBe("tracking");

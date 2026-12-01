@@ -15,6 +15,8 @@ else
   log_dir() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/$1/logs"; }
 fi
 CONTAINER="$REPO/.claude/skills/verify-hyprlayer/container.sh"
+# The Mac's containers run on the Linux test host, as container.sh's do.
+[ "$(uname)" != Darwin ] || [ -n "${DOCKER_HOST:-}" ] || eval "$("$REPO/scripts/remote-host.sh" env)"
 # On Hyprland, a rule per identifier sends only this app's window (class Hyprlayer-Debug-<suffix>) to a silent workspace.
 hypr_rule() {
   [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null || return 0
