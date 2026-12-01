@@ -1,0 +1,1100 @@
+//! `AgentSessionsButton.tsx`, `AgentSessionsPopover.tsx` and `ArchivedSessionsList.tsx`: the
+//! status bar's sessions button for the shown workstream, its current and archived lists, and
+//! `view.toggleArchivedAgents`.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+};
+use gpui::{Anchor, Focusable as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::WindowExt as _;
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::{Harness, SessionState, Stage};
+use hyprlayer_models::{PtyAgent, PtyAgentState, Session};
+use hyprlayer_proto::WireError;
+use hyprlayer_ui::button::{button as ui_button, Variant};
+use hyprlayer_ui::dialog::{sized, Size as DialogSize};
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::popover::popover;
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::widgets::{row_action, Trigger};
+use super::{extras, now_ms};
+use crate::connection::Connection;
+use crate::events::Topic;
+use crate::features::terminal::TERMINAL;
+use crate::io::Io;
+use crate::navigation::Navigation;
+use crate::query::{fetch, Query};
+use crate::tabs::tree::TabSpec;
+
+const ROW: &str = "agent-session-row";
+/// The window header, the caret gap, the panel's header and filter rows, a margin and the bar.
+const CHROME: f32 = 40. + 10. + 38. + 38. + 8. + 34.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Current,
+    Archived,
+}
+
+/// `ArchivedStatus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    Done,
+    Stopped,
+    Idle,
+}
+
+impl Status {
+    fn of(state: Option<SessionState>) -> Self {
+        match state {
+            Some(SessionState::Completed) => Self::Done,
+            Some(s) if hyprlayer_client::session::transcript::is_terminal(s) => Self::Stopped,
+            _ => Self::Idle,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Done => "Done",
+            Self::Stopped => "Stopped",
+            Self::Idle => "Idle",
+        }
+    }
+
+    fn dot(self, t: Tokens) -> Hsla {
+        match self {
+            Self::Done => t.ok,
+            Self::Stopped => t.warn,
+            Self::Idle => t.ink_4,
+        }
+    }
+}
+
+/// One row of the current list: a session, or a running PTY agent with no tab here.
+enum Current {
+    Session {
+        session: Session,
+        title: String,
+        live: bool,
+        local: bool,
+    },
+    Pty {
+        agent: PtyAgent,
+        title: String,
+    },
+}
+
+impl Current {
+    fn key(&self) -> String {
+        match self {
+            Self::Session { session, .. } => session.id.clone(),
+            Self::Pty { agent, .. } => format!("pty:{}", agent.terminal_id),
+        }
+    }
+
+    fn matches(&self, q: &str) -> bool {
+        match self {
+            Self::Session { session, title, .. } => {
+                title.to_lowercase().contains(q)
+                    || session
+                        .preview
+                        .as_ref()
+                        .is_some_and(|p| p.to_lowercase().contains(q))
+                    || stage_label(session.stage).to_lowercase().contains(q)
+            }
+            Self::Pty { agent, title } => {
+                title.to_lowercase().contains(q) || agent.engine_id.to_lowercase().contains(q)
+            }
+        }
+    }
+}
+
+/// `ArchivedRow`: the server's archived session, this device's archived tab, or both.
+struct Archived {
+    key: String,
+    title: String,
+    model: String,
+    status: Status,
+    archived_at: Option<f64>,
+    tab: Option<u32>,
+    session: Option<String>,
+}
+
+fn stage_label(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Research => "Research",
+        Stage::Plan => "Plan",
+        Stage::Implement => "Implement",
+        Stage::Validate => "Validate",
+        _ => "General",
+    }
+}
+
+/// `harnessOption(...).label`.
+fn harness_label(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Codex => "Codex",
+        Harness::Opencode => "OpenCode",
+        Harness::Claude => "Claude Code",
+    }
+}
+
+/// `formatCompactAge`.
+fn compact_age(epoch_ms: f64) -> String {
+    let minutes = ((now_ms() - epoch_ms) / 60_000.0).max(0.0).floor() as u64;
+    let (hours, days) = (minutes / 60, minutes / 1440);
+    match () {
+        _ if minutes < 60 => format!("{minutes}m"),
+        _ if hours < 24 => format!("{hours}h"),
+        _ if days < 7 => format!("{days}d"),
+        _ if days / 7 < 5 => format!("{}w", days / 7),
+        _ if days < 365 => format!("{}mo", days / 30),
+        _ => format!("{}y", days / 365),
+    }
+}
+
+fn session_title(s: &Session) -> String {
+    s.title
+        .clone()
+        .or_else(|| s.preview.clone())
+        .unwrap_or_else(|| stage_label(s.stage).to_string())
+}
+
+type Sessions = Entity<Query<String, Vec<Session>>>;
+type Ptys = Entity<Query<String, Vec<PtyAgent>>>;
+
+pub struct AgentSessions {
+    connection: Entity<Connection>,
+    io: Io,
+    nav: WeakEntity<Navigation>,
+    open: bool,
+    view: View,
+    workstream: Option<String>,
+    sessions: Option<Sessions>,
+    ptys: Option<Ptys>,
+    filter: Option<Entity<InputState>>,
+    _follow: Vec<Subscription>,
+}
+
+impl AgentSessions {
+    pub fn new(
+        connection: Entity<Connection>,
+        io: Io,
+        nav: WeakEntity<Navigation>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let follow = vec![cx.observe(&connection, |this, c, cx| {
+            // Closed while disconnected: it needs the server.
+            if this.open && c.read(cx).client().is_none() {
+                this.close(cx);
+            }
+        })];
+        Self {
+            connection,
+            io,
+            nav,
+            open: false,
+            view: View::Current,
+            workstream: None,
+            sessions: None,
+            ptys: None,
+            filter: None,
+            _follow: follow,
+        }
+    }
+
+    /// The list is one workstream's; switching or leaving closes it.
+    fn follow(&mut self, workstream: Option<&str>, cx: &mut Context<Self>) {
+        if self.workstream.as_deref() == workstream {
+            return;
+        }
+        self.workstream = workstream.map(str::to_string);
+        self.open = false;
+        self._follow.truncate(1);
+        (self.sessions, self.ptys) = match workstream {
+            None => (None, None),
+            Some(ws) => {
+                let (connection, io) = (self.connection.clone(), self.io.clone());
+                let sessions: Sessions =
+                    cx.new(|cx| {
+                        Query::new(
+                            ws.to_string(),
+                            &[Topic::Sessions],
+                            fetch(|c: Arc<RpcClient>, ws: String| async move {
+                                c.list_sessions(ws).await
+                            }),
+                            connection.clone(),
+                            io.clone(),
+                            cx,
+                        )
+                    });
+                let ptys: Ptys = cx.new(|cx| {
+                    Query::new(
+                        ws.to_string(),
+                        &[Topic::PtyAgents],
+                        fetch(|c: Arc<RpcClient>, ws: String| async move {
+                            c.list_pty_agents(Some(ws)).await
+                        }),
+                        connection,
+                        io,
+                        cx,
+                    )
+                });
+                self._follow
+                    .push(cx.observe(&sessions, |_, _, cx| cx.notify()));
+                self._follow.push(cx.observe(&ptys, |_, _, cx| cx.notify()));
+                (Some(sessions), Some(ptys))
+            }
+        };
+        cx.notify();
+    }
+
+    fn set_open(&mut self, open: bool, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = open;
+        self.view = view;
+        if !open {
+            self.clear_filter(window, cx);
+        } else if let Some(filter) = &self.filter {
+            filter.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        if open {
+            if let Some(nav) = self.nav.upgrade() {
+                nav.update(cx, |n, cx| {
+                    n.status_open = false;
+                    cx.notify();
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        cx.notify();
+    }
+
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = &self.filter {
+            filter.update(cx, |f, cx| f.set_value("", window, cx));
+        }
+    }
+
+    /// ⌘⇧A: straight to the archive, or closes it when it is already showing.
+    fn toggle_archived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.open && self.view == View::Archived;
+        self.set_open(!shown, View::Archived, window, cx);
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.filter
+            .as_ref()
+            .map(|f| f.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default()
+    }
+
+    fn sessions<'a>(&self, cx: &'a App) -> &'a [Session] {
+        self.sessions
+            .as_ref()
+            .and_then(|q| q.read(cx).last())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn count(&self, cx: &App) -> usize {
+        self.sessions(cx)
+            .iter()
+            .filter(|s| s.archived_at.is_none())
+            .count()
+    }
+
+    fn current(&self, cx: &App) -> Vec<Current> {
+        let Some((ws, nav)) = self.workstream.as_deref().zip(self.nav.upgrade()) else {
+            return Vec::new();
+        };
+        let nav = nav.read(cx);
+        let tabs = nav.state.tabs.get(ws);
+        let keys: Vec<&str> = tabs
+            .into_iter()
+            .flat_map(|t| t.tabs.iter().filter_map(|t| t.spec.key.as_deref()))
+            .collect();
+        let live: Vec<String> = nav
+            .sessions
+            .read(cx)
+            .last()
+            .map(|rows| rows.iter().map(|a| a.session.id.clone()).collect())
+            .unwrap_or_default();
+        let multiplexer = nav
+            .settings
+            .read(cx)
+            .last()
+            .is_some_and(|s| s.multiplexer.enabled);
+        let bound = |terminal: &str| {
+            keys.iter()
+                .any(|k| k.rsplit_once('@').is_some_and(|(_, id)| id == terminal))
+        };
+        // PTY agents lead: they are running and have no start time to sort by.
+        let ptys = self
+            .ptys
+            .as_ref()
+            .and_then(|q| q.read(cx).last())
+            .into_iter()
+            .flatten()
+            .filter(|a| multiplexer && a.state != PtyAgentState::Exited && !bound(&a.terminal_id))
+            .map(|a| Current::Pty {
+                title: a.title.clone().unwrap_or_else(|| a.engine_id.clone()),
+                agent: a.clone(),
+            });
+        let mut sessions: Vec<&Session> = self
+            .sessions(cx)
+            .iter()
+            .filter(|s| s.archived_at.is_none())
+            .collect();
+        sessions.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
+        ptys.chain(sessions.into_iter().map(|s| Current::Session {
+            title: session_title(s),
+            live: live.contains(&s.id),
+            local: keys.contains(&s.id.as_str()),
+            session: s.clone(),
+        }))
+        .collect()
+    }
+
+    /// A tab still archived here shows even when the server never heard of its archive.
+    fn archived(&self, cx: &App) -> Vec<Archived> {
+        let Some((ws, nav)) = self.workstream.as_deref().zip(self.nav.upgrade()) else {
+            return Vec::new();
+        };
+        let sessions = self.sessions(cx);
+        let local = nav
+            .read(cx)
+            .state
+            .tabs
+            .get(ws)
+            .map(|t| t.archived.clone())
+            .unwrap_or_default();
+        let by_id = |id: &str| sessions.iter().find(|s| s.id == id);
+        let model = |s: &Session| {
+            s.model
+                .clone()
+                .unwrap_or_else(|| harness_label(s.harness).to_string())
+        };
+        let tabs = local.iter().map(|a| {
+            let session = a.spec.key.as_deref().and_then(by_id);
+            let engine = a.spec.key.as_deref().and_then(|k| {
+                k.strip_prefix("agent:")
+                    .map(|e| e.split('@').next().unwrap_or(e).to_string())
+            });
+            Archived {
+                key: format!("tab:{}", a.id),
+                title: session.map_or_else(|| a.spec.title.clone(), session_title),
+                model: session.map(model).or(engine).unwrap_or_default(),
+                status: Status::of(session.map(|s| s.state)),
+                archived_at: session.and_then(|s| s.archived_at),
+                tab: Some(a.id),
+                session: session.map(|s| s.id.clone()),
+            }
+        });
+        let claimed: Vec<&str> = local.iter().filter_map(|a| a.spec.key.as_deref()).collect();
+        let server = sessions
+            .iter()
+            .filter(|s| s.archived_at.is_some() && !claimed.contains(&s.id.as_str()))
+            .map(|s| Archived {
+                key: format!("session:{}", s.id),
+                title: session_title(s),
+                model: model(s),
+                status: Status::of(Some(s.state)),
+                archived_at: s.archived_at,
+                tab: None,
+                session: Some(s.id.clone()),
+            });
+        let mut rows: Vec<Archived> = tabs.chain(server).collect();
+        rows.sort_by(|a, b| {
+            b.archived_at
+                .unwrap_or_default()
+                .total_cmp(&a.archived_at.unwrap_or_default())
+        });
+        rows
+    }
+
+    fn refresh(&self, cx: &mut Context<Self>) {
+        if let Some(q) = &self.sessions {
+            q.update(cx, |q, cx| q.invalidate(cx));
+        }
+    }
+
+    /// `setSessionArchived` and `deleteServerSession`: each re-reads the list after.
+    fn call(
+        &self,
+        what: &'static str,
+        run: impl FnOnce(
+                Arc<RpcClient>,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<(), WireError>> + Send>,
+            > + Send
+            + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        let done = self.io.spawn(run(client));
+        cx.spawn(async move |this, cx| {
+            let result = done.await;
+            let _ = this.update(cx, |this, cx| {
+                if !matches!(result, Ok(Ok(()))) {
+                    log::warn!("agent sessions: {what} failed");
+                    if let Some(nav) = this.nav.upgrade() {
+                        nav.update(cx, |n, cx| {
+                            n.toast = Some(crate::navigation::Toast {
+                                message: what.into(),
+                                bad: true,
+                            });
+                            cx.notify();
+                        });
+                    }
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn archive(&mut self, id: String, cx: &mut Context<Self>) {
+        self.call(
+            "Couldn't archive the agent",
+            move |c| Box::pin(async move { c.set_session_archived(id, true).await }),
+            cx,
+        );
+    }
+
+    /// `restoreArchivedRow`: an archived tab comes back as it was; a server row opens a tab.
+    fn restore(&mut self, row: &Archived, cx: &mut Context<Self>) {
+        self.open = false;
+        let (Some(ws), Some(nav)) = (self.workstream.clone(), self.nav.upgrade()) else {
+            return;
+        };
+        if let Some(id) = row.session.clone() {
+            self.call(
+                "Couldn't restore the agent",
+                move |c| Box::pin(async move { c.set_session_archived(id, false).await }),
+                cx,
+            );
+        }
+        let (tab, session, title) = (row.tab, row.session.clone(), row.title.clone());
+        nav.update(cx, |n, cx| {
+            match (tab, session) {
+                (Some(tab), _) => {
+                    n.tabs(&ws).unarchive(tab);
+                }
+                (None, Some(session)) => n.select_agent_tab(&ws, &session, &title, cx),
+                (None, None) => {}
+            }
+            n.save();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// `deleteArchivedRow`; a tab archived before server archiving existed is archived first.
+    fn delete(&mut self, row: &Archived, cx: &mut Context<Self>) {
+        if let (Some(tab), Some(ws), Some(nav)) =
+            (row.tab, self.workstream.clone(), self.nav.upgrade())
+        {
+            nav.update(cx, |n, cx| {
+                n.tabs(&ws).archived.retain(|a| a.id != tab);
+                n.save();
+                cx.notify();
+            });
+        }
+        if let Some(id) = row.session.clone() {
+            self.call(
+                "Couldn't delete the agent",
+                move |c| {
+                    Box::pin(async move {
+                        c.set_session_archived(id.clone(), true).await?;
+                        c.delete_session(id).await
+                    })
+                },
+                cx,
+            );
+        }
+    }
+
+    fn open_current(&mut self, row: &Current, cx: &mut Context<Self>) {
+        self.open = false;
+        let (Some(ws), Some(nav)) = (self.workstream.clone(), self.nav.upgrade()) else {
+            return;
+        };
+        match row {
+            Current::Session { session, title, .. } => {
+                let (id, title) = (session.id.clone(), title.clone());
+                nav.update(cx, |n, cx| n.select_agent_tab(&ws, &id, &title, cx));
+            }
+            Current::Pty { agent, title } => {
+                let spec = TabSpec {
+                    kind: TERMINAL.into(),
+                    key: Some(format!("attach@{}", agent.terminal_id)),
+                    title: title.clone(),
+                    adopted: true,
+                };
+                nav.update(cx, |n, cx| {
+                    n.open_tab(&ws, spec, cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(filter) = &self.filter {
+            return filter.clone();
+        }
+        let filter = cx.new(|cx| InputState::new(window, cx));
+        self._follow
+            .push(cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+        self.filter = Some(filter.clone());
+        filter
+    }
+}
+
+fn sessions_entity(cx: &App) -> Option<Entity<AgentSessions>> {
+    extras(cx).map(|e| e.sessions.clone())
+}
+
+/// `view.toggleArchivedAgents`, from the workstream page's key context.
+pub fn toggle_archived(window: &mut Window, cx: &mut App) {
+    if let Some(s) = sessions_entity(cx) {
+        s.update(cx, |s, cx| {
+            if s.workstream.is_some() {
+                s.toggle_archived(window, cx);
+            }
+        });
+    }
+}
+
+/// A palette or overlay opening closes it, as Root does in the webview.
+pub fn close(cx: &mut App) {
+    if let Some(s) = sessions_entity(cx) {
+        s.update(cx, |s, cx| s.close(cx));
+    }
+}
+
+fn segmented(
+    view: View,
+    current: usize,
+    archived: usize,
+    me: &WeakEntity<AgentSessions>,
+    t: Tokens,
+) -> impl IntoElement {
+    let counted = |label: &str, n: usize| match n {
+        0 => label.to_string(),
+        n => format!("{label} {n}"),
+    };
+    let segment = |id: &'static str, label: String, which: View| {
+        let on = view == which;
+        let me = me.clone();
+        tracked(
+            id,
+            div()
+                .id(id)
+                .relative()
+                .rounded(zpx(2.))
+                .px(zpx(10.))
+                .py(zpx(2.))
+                .typed(Type::Ui)
+                .cursor_pointer()
+                .map(|el| match on {
+                    true => el
+                        .bg(t.panel)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.ink)
+                        .shadow_sm(),
+                    false => el.text_color(t.ink_2).hover(move |s| s.text_color(t.ink)),
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = me.update(cx, |s, cx| {
+                        s.view = which;
+                        cx.notify();
+                    });
+                })
+                .child(label),
+        )
+    };
+    div()
+        .flex()
+        .rounded(zpx(3.))
+        .bg(t.panel_2)
+        .p(zpx(2.))
+        .child(segment(
+            "sessions-view:current",
+            counted("Current", current),
+            View::Current,
+        ))
+        .child(segment(
+            "sessions-view:archived",
+            counted("Archived", archived),
+            View::Archived,
+        ))
+}
+
+fn empty(text: impl IntoElement, t: Tokens) -> gpui::Div {
+    div()
+        .border_t_1()
+        .border_color(t.edge_2)
+        .px(zpx(12.))
+        .py(zpx(24.))
+        .flex()
+        .justify_center()
+        .gap(zpx(4.))
+        .typed(Type::Ui)
+        .text_color(t.ink_dim)
+        .child(text)
+}
+
+fn row_shell(id: String, t: Tokens) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(id))
+        .group(ROW)
+        .relative()
+        .flex()
+        .items_center()
+        .gap(zpx(11.))
+        .border_t_1()
+        .border_color(t.edge_2)
+        .px(zpx(14.))
+        .py(zpx(10.))
+        .hover(move |s| s.bg(t.panel_2))
+}
+
+/// `AgentStateDot` over `toAgentState`; `--color-working` is the info blue.
+fn agent_dot(agent: &PtyAgent, t: Tokens) -> Hsla {
+    match agent.state {
+        PtyAgentState::Working => t.info,
+        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion => t.warn,
+        PtyAgentState::Idle if agent.last_reply.is_some() => t.ok,
+        _ => t.ink_dim.opacity(0.5),
+    }
+}
+
+fn dot(color: Hsla) -> impl IntoElement {
+    div().flex_none().size(zpx(7.)).rounded_full().bg(color)
+}
+
+fn titled(title: String, meta: Option<String>, t: Tokens) -> impl IntoElement {
+    div()
+        .min_w_0()
+        .flex_1()
+        .child(
+            div()
+                .truncate()
+                .typed(Type::Meta)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.ink)
+                .group_hover(ROW, |s| s.font_weight(FontWeight::SEMIBOLD))
+                .child(title),
+        )
+        .children(meta.map(|m| {
+            div()
+                .mt(zpx(2.))
+                .truncate()
+                .typed(Type::Meta)
+                .tabular()
+                .text_color(t.ink_dim)
+                .child(m)
+        }))
+}
+
+/// The row's hover actions sit over its right end, so the row lays out as it does unhovered.
+fn hover_actions(actions: Vec<AnyElement>, t: Tokens) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(zpx(14.))
+        .flex()
+        .items_center()
+        .gap(zpx(6.))
+        .pl(zpx(8.))
+        .bg(t.panel_2)
+        .opacity(0.)
+        .group_hover(ROW, |s| s.opacity(1.))
+        .children(actions)
+}
+
+fn no_matches(q: &str, me: &WeakEntity<AgentSessions>, t: Tokens) -> impl IntoElement {
+    let me = me.clone();
+    empty(
+        div()
+            .flex()
+            .gap(zpx(4.))
+            .child(format!("No matches for \"{q}\""))
+            .child(
+                div()
+                    .id("sessions-filter-clear")
+                    .cursor_pointer()
+                    .text_color(t.ink)
+                    .hover(|s| s.underline())
+                    .on_click(move |_, window, cx| {
+                        let _ = me.update(cx, |s, cx| {
+                            s.clear_filter(window, cx);
+                            cx.notify();
+                        });
+                    })
+                    .child("Clear"),
+            ),
+        t,
+    )
+}
+
+fn confirm_delete(
+    title: String,
+    window: &mut Window,
+    cx: &mut App,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let on_confirm = Rc::new(on_confirm);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let t = tokens(cx);
+        let go = on_confirm.clone();
+        sized(dialog, DialogSize::Md, window)
+            .title(hyprlayer_ui::dialog::title(format!("Delete {title}?")))
+            .child(div().typed(Type::Body).text_color(t.ink_2).child(
+                "It is removed from this workstream on every device and can't be restored. \
+                     Its branch and worktree belong to the workstream and stay put.",
+            ))
+            .footer(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .gap(zpx(8.0))
+                    .child(
+                        ui_button("dialog-cancel", "Cancel", Variant::Subtle, cx)
+                            .on_click(|_, w, cx| w.close_dialog(cx)),
+                    )
+                    .child(tracked(
+                        "archived-delete-confirm",
+                        ui_button("archived-delete-confirm", "Delete", Variant::Danger, cx)
+                            .on_click(move |_, w, cx| {
+                                w.close_dialog(cx);
+                                go(w, cx);
+                            }),
+                    )),
+            )
+    });
+}
+
+impl AgentSessions {
+    fn render_current(&self, me: &WeakEntity<Self>, window: &mut Window, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let rows = self.current(cx);
+        let q = self.query(cx);
+        if rows.is_empty() {
+            return empty("No agent sessions.", t).into_any_element();
+        }
+        let visible: Vec<Current> = rows
+            .into_iter()
+            .filter(|r| q.is_empty() || r.matches(&q))
+            .collect();
+        if visible.is_empty() {
+            return no_matches(&q, me, t).into_any_element();
+        }
+        let items = visible.into_iter().map(|row| {
+            let key = row.key();
+            let me_open = me.clone();
+            let id = format!("sessions:{key}");
+            let el = row_shell(id.clone(), t).cursor_pointer();
+            let el = match &row {
+                Current::Session {
+                    session,
+                    title,
+                    live,
+                    local,
+                } => {
+                    let meta = [
+                        stage_label(session.stage).to_string(),
+                        harness_label(session.harness).to_string(),
+                        compact_age(session.started_at),
+                    ]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    let archivable = !local && !session.working;
+                    let archive = archivable.then(|| {
+                        let (me, sid) = (me.clone(), session.id.clone());
+                        row_action(
+                            format!("sessions-archive:{}", session.id),
+                            "Archive",
+                            false,
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = me.update(cx, |s, cx| s.archive(sid.clone(), cx));
+                        })
+                        .into_any_element()
+                    });
+                    el.child(dot(if *live {
+                        t.ok
+                    } else {
+                        gpui::transparent_black()
+                    }))
+                    .child(titled(title.clone(), Some(meta), t))
+                    .when(*local, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .typed(Type::Meta)
+                                .text_color(t.ink_dim)
+                                .child("Open"),
+                        )
+                    })
+                    .when_some(archive, |el, a| el.child(hover_actions(vec![a], t)))
+                }
+                Current::Pty { agent, title } => {
+                    el.child(dot(agent_dot(agent, t)))
+                        .child(titled(title.clone(), None, t))
+                }
+            };
+            tracked(
+                id,
+                el.on_click(move |_, _, cx| {
+                    let _ = me_open.update(cx, |s, cx| s.open_current(&row, cx));
+                }),
+            )
+            .into_any_element()
+        });
+        div()
+            .id("sessions-list")
+            .max_h(window.viewport_size().height - px(CHROME))
+            .overflow_y_scroll()
+            .children(items.collect::<Vec<_>>())
+            .into_any_element()
+    }
+
+    fn render_archived(&self, me: &WeakEntity<Self>, window: &mut Window, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let rows = self.archived(cx);
+        let q = self.query(cx);
+        if rows.is_empty() {
+            return empty("No archived sessions.", t).into_any_element();
+        }
+        let visible: Vec<Archived> = rows
+            .into_iter()
+            .filter(|r| {
+                q.is_empty()
+                    || r.title.to_lowercase().contains(&q)
+                    || r.model.to_lowercase().contains(&q)
+            })
+            .collect();
+        if visible.is_empty() {
+            return no_matches(&q, me, t).into_any_element();
+        }
+        let items = visible.into_iter().map(|row| {
+            let row = Rc::new(row);
+            let meta = [
+                row.model.clone(),
+                row.archived_at.map(compact_age).unwrap_or_default(),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let (restore_me, restore_row) = (me.clone(), row.clone());
+            let restore = row_action(
+                format!("archived-restore:{}", row.key),
+                "Restore",
+                false,
+                cx,
+            )
+            .on_click(move |_, _, cx| {
+                let _ = restore_me.update(cx, |s, cx| s.restore(&restore_row, cx));
+            })
+            .into_any_element();
+            let (delete_me, delete_row) = (me.clone(), row.clone());
+            let delete = row_action(format!("archived-delete:{}", row.key), "Delete", true, cx)
+                .on_click(move |_, window, cx| {
+                    let (me, row) = (delete_me.clone(), delete_row.clone());
+                    confirm_delete(row.title.clone(), window, cx, move |_, cx| {
+                        let _ = me.update(cx, |s, cx| s.delete(&row, cx));
+                    });
+                })
+                .into_any_element();
+            let id = format!("archived:{}", row.key);
+            tracked(
+                id.clone(),
+                row_shell(id, t)
+                    .child(dot(row.status.dot(t)))
+                    .child(titled(row.title.clone(), Some(meta), t))
+                    .child(hover_actions(vec![restore, delete], t)),
+            )
+            .into_any_element()
+        });
+        div()
+            .id("archived-list")
+            .max_h(window.viewport_size().height - px(CHROME))
+            .overflow_y_scroll()
+            .children(items.collect::<Vec<_>>())
+            .into_any_element()
+    }
+
+    fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let me = cx.weak_entity();
+        let filter = self.filter(window, cx);
+        let placeholder = match self.view {
+            View::Current => "Filter by title or prompt",
+            View::Archived => "Filter by name or model",
+        };
+        filter.update(cx, |f, cx| f.set_placeholder(placeholder, window, cx));
+        let current = self.current(cx).len();
+        let archived = self.archived(cx).len();
+        let list = match self.view {
+            View::Current => self.render_current(&me, window, cx),
+            View::Archived => self.render_archived(&me, window, cx),
+        };
+        tracked(
+            "sessions-popover",
+            div()
+                .relative()
+                .w(zpx(440.))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(zpx(12.))
+                        .pb(zpx(10.))
+                        .pt(zpx(12.))
+                        .child(segmented(self.view, current, archived, &me, t)),
+                )
+                .child(
+                    div().px(zpx(12.)).pb(zpx(10.)).child(tracked(
+                        "sessions-filter",
+                        div()
+                            .relative()
+                            .h(zpx(28.))
+                            .flex()
+                            .items_center()
+                            .gap(zpx(6.))
+                            .pl(zpx(8.))
+                            .pr(zpx(8.))
+                            .rounded(zpx(3.))
+                            .border_1()
+                            .border_color(t.edge)
+                            .bg(t.surface)
+                            .typed(Type::Ui)
+                            .child(
+                                div()
+                                    .text_color(t.ink_dim)
+                                    .child(icon(Key::Search, Size::Sm)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&filter).appearance(false).typed(Type::Ui)),
+                            ),
+                    )),
+                )
+                .child(list),
+        )
+        .into_any_element()
+    }
+}
+
+/// The status bar's sessions button and its popover, flush left of Server; `None` off a workstream.
+pub fn button(workstream: Option<&str>, cx: &mut Context<Navigation>) -> Option<AnyElement> {
+    let entity = sessions_entity(cx)?;
+    entity.update(cx, |s, cx| s.follow(workstream, cx));
+    workstream?;
+    let t = tokens(cx);
+    let (open, count, live) = {
+        let s = entity.read(cx);
+        (
+            s.open,
+            s.count(cx),
+            s.connection.read(cx).client().is_some(),
+        )
+    };
+    let shown = open && live;
+    let trigger = tracked(
+        "status-sessions",
+        div()
+            .id("status-sessions")
+            .relative()
+            .h(zpx(24.))
+            .min_w(zpx(26.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(zpx(4.))
+            .rounded(zpx(3.))
+            .px(zpx(4.))
+            .cursor_pointer()
+            .text_color(t.ink_dim)
+            .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+            .when(shown, |el| el.bg(t.edge.opacity(0.6)).text_color(t.ink))
+            .child(icon(Key::Sessions, Size::Xs))
+            .when(count > 0, |el| {
+                el.child(div().tabular().child(count.to_string()))
+            }),
+    );
+    let (toggle, content) = (entity.downgrade(), entity.downgrade());
+    let menu = popover("agent-sessions")
+        .anchor(Anchor::BottomLeft)
+        .offset(px(10.))
+        .open(shown)
+        .on_open_change(move |open, window, cx| {
+            let _ = toggle.update(cx, |s, cx| s.set_open(*open, View::Current, window, cx));
+        })
+        .p_0()
+        .shadow_lg()
+        .trigger(Trigger(trigger, shown))
+        .content(move |_, window, cx| match content.upgrade() {
+            Some(s) => s.update(cx, |s, cx| s.panel(window, cx)),
+            None => div().into_any_element(),
+        });
+    Some(menu.into_any_element())
+}
+
+pub fn dump(cx: &App) -> Value {
+    let Some(entity) = sessions_entity(cx) else {
+        return Value::Null;
+    };
+    let s = entity.read(cx);
+    json!({
+        "open": s.open,
+        "view": format!("{:?}", s.view).to_lowercase(),
+        "workstream": s.workstream,
+        "current": s.current(cx).iter().map(|r| match r {
+            Current::Session { session, live, local, .. } => json!({
+                "key": session.id,
+                "live": live,
+                "open": local,
+                "archivable": !local && !session.working,
+            }),
+            Current::Pty { agent, .. } => json!({ "key": format!("pty:{}", agent.terminal_id) }),
+        }).collect::<Vec<_>>(),
+        "archived": s.archived(cx).iter().map(|r| json!({
+            "key": r.key,
+            "status": r.status.label(),
+        })).collect::<Vec<_>>(),
+    })
+}

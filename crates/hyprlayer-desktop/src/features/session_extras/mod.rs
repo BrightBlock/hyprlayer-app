@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui::{App, Entity, EntityId, Global, WeakEntity};
+use gpui::{App, AppContext as _, Entity, EntityId, Global, WeakEntity};
 use serde_json::{json, Value};
 
 use crate::connection::Connection;
@@ -16,6 +16,7 @@ use crate::navigation::Navigation;
 pub mod activity;
 pub mod background;
 pub mod prompts;
+pub mod sessions;
 pub mod skill;
 mod widgets;
 
@@ -27,6 +28,7 @@ struct Extras {
     io: Io,
     nav: WeakEntity<Navigation>,
     bars: HashMap<EntityId, Entity<activity::ActivityBar>>,
+    sessions: Entity<sessions::AgentSessions>,
     /// The pinned prompts the composer last drew.
     chips: Vec<String>,
 }
@@ -34,11 +36,16 @@ struct Extras {
 impl Global for Extras {}
 
 pub fn register(connection: Entity<Connection>, io: Io, nav: WeakEntity<Navigation>, cx: &mut App) {
+    let sessions = {
+        let (connection, io, nav) = (connection.clone(), io.clone(), nav.clone());
+        cx.new(|cx| sessions::AgentSessions::new(connection, io, nav, cx))
+    };
     cx.set_global(Extras {
         connection,
         io,
         nav,
         bars: HashMap::new(),
+        sessions,
         chips: Vec::new(),
     });
 }
@@ -65,5 +72,6 @@ pub fn dump(desktop: &Desktop, cx: &App) -> Value {
         "activity": model.as_ref().and_then(|m| activity::dump(m, cx)),
         "tasks": model.as_ref().map_or(json!([]), |m| background::dump(m, cx)),
         "chips": extras(cx).map(|e| e.chips.clone()),
+        "sessions": sessions::dump(cx),
     })
 }

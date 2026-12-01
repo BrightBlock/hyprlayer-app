@@ -1,13 +1,18 @@
-//! What the extras share: a popover trigger and the spinner.
+//! What the extras share: a popover trigger, the spinner and the row actions.
 
 use std::time::Duration;
 
 use gpui::{
-    radians, svg, App, Div, Hsla, IntoElement, RenderOnce, Stateful, Styled as _,
-    TimedTransformation, Transformation, Window,
+    div, radians, svg, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, Stateful, Styled as _, TimedTransformation,
+    Transformation, Window,
 };
 use gpui_component::{IconName, IconNamed as _, Selectable};
 use hyprlayer_ui::icon::Size;
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 /// A popover's trigger: an element that only reports whether its popover is open.
 #[derive(IntoElement)]
@@ -44,4 +49,42 @@ pub(super) fn spinner(color: Hsla) -> impl IntoElement {
             )
             .with_max_fps(20.),
         )
+}
+
+/// `ROW_ACTION` and `ROW_ACTION_DANGER`.
+pub(super) fn row_action(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    danger: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let id = id.into();
+    tracked(
+        id.clone(),
+        div()
+            .id(id)
+            .relative()
+            .h(zpx(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded(zpx(3.))
+            .border_1()
+            .border_color(if danger { t.bad.opacity(0.4) } else { t.edge })
+            .bg(t.panel)
+            .px(zpx(8.))
+            .typed(Type::UiSm)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if danger { t.bad_ink } else { t.ink_2 })
+            .cursor_pointer()
+            .hover(move |s| {
+                if danger {
+                    s.bg(t.bad.opacity(0.1))
+                } else {
+                    s.bg(t.edge.opacity(0.5))
+                }
+            })
+            .child(label),
+    )
 }
