@@ -20,6 +20,11 @@ use serde_json::{json, Value};
 use crate::connection::Status;
 use crate::navigation::Navigation;
 
+mod cluster;
+pub mod controls;
+
+pub use cluster::ControlsState;
+
 const SESSION_ROW: &str = "session-row";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +290,8 @@ impl Navigation {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(zpx(4.0)),
+                    .gap(zpx(4.0))
+                    .children(self.render_session_controls(cx)),
             ))
             .child(
                 div()
@@ -495,35 +501,7 @@ impl Navigation {
                 .into_any_element(),
             );
         }
-        let toast = self.toast.clone()?;
-        Some(
-            tracked(
-                "toast",
-                card()
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .typed(Type::Ui)
-                            .text_color(if toast.bad { t.bad_ink } else { t.ink })
-                            .child(toast.message),
-                    )
-                    .child(
-                        div()
-                            .id("toast-dismiss")
-                            .cursor_pointer()
-                            .text_color(t.ink_4)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toast = None;
-                                cx.notify();
-                            }))
-                            .child(icon(Key::Close, Size::Xs)),
-                    ),
-            )
-            .into_any_element(),
-        )
+        self.render_toast_card(cx)
     }
 
     pub fn status_dump(&self, cx: &App) -> Value {

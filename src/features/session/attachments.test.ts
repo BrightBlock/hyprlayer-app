@@ -76,7 +76,7 @@ describe("large attachments", () => {
         return "blob:x";
       };
       URL.revokeObjectURL = () => {};
-      b.connectionStatus.mockResolvedValue({ status: "ok", data: { host: "nexus" } });
+      b.connectionStatus.mockResolvedValue({ status: "ok", data: { host: "buildbox" } });
       const client = new QueryClient();
       const wrapper = ({ children }: { children: ReactNode }) =>
         createElement(QueryClientProvider, { client }, children);

@@ -9,11 +9,17 @@ LABEL=hyprlayer-verify
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/crates/hyprlayer-server/Cargo.toml" | head -1)
 die() { echo "container.sh: $*" >&2; exit 1; }
 
-# The client relays only to Linux x86_64 (triple_for_uname), so Apple silicon runs the amd64 image.
-case "$(uname -s)/$(uname -m)" in
-  Darwin/*) TAG=amd64 SUFFIX=-amd64 ;;
-  Linux/x86_64) TAG=native SUFFIX='' ;;
-  *) die "no container recipe for $(uname -sm)" ;;
+# The Mac has no Docker of its own: its containers run on the Linux test host unless DOCKER_HOST says otherwise.
+[ "$(uname -s)" != Darwin ] || [ -n "${DOCKER_HOST:-}" ] || eval "$("$ROOT/scripts/remote-host.sh" env)"
+case ${DOCKER_HOST:-} in
+  ssh://*) REMOTE=1 DEST=${DOCKER_HOST#ssh://} DEST=${DEST%:*} ;;
+  *) REMOTE='' ;;
+esac
+# The client relays only to Linux x86_64 (triple_for_uname), so an arm64 daemon runs the amd64 image.
+case "$(docker version --format '{{.Server.Arch}}')" in
+  amd64) TAG=native SUFFIX='' ;;
+  arm64) TAG=amd64 SUFFIX=-amd64 ;;
+  *) die "no container recipe for this Docker daemon" ;;
 esac
 PLATFORM=linux/amd64
 # The tier's remote-host Dockerfile on trixie: the released hyprlayer CLI needs glibc 2.38, bookworm has 2.36.
@@ -30,14 +36,22 @@ build() {
   image builder hyprlayer-e2e/rust-base:$TAG hyprlayer-e2e/builder:$TAG
   image remote-host hyprlayer-verify/host-base:$TAG "$IMAGE"
   mkdir -p "$OUT"
+  # A bind mount names a path on the daemon's machine, so a remote build works on a synced copy.
+  local src=$ROOT out=$OUT
+  if [ -n "$REMOTE" ]; then
+    src=$("$ROOT/scripts/remote-host.sh" sync | tail -1)
+    out=$src.out
+  fi
   # Two builds, so the server's features match the tier's and its cache doesn't churn.
-  docker run --rm --platform $PLATFORM -v "$ROOT:/src:ro" -v "$OUT:/out" \
+  docker run --rm --platform $PLATFORM -v "$src:/src:ro" -v "$out:/out" \
     -v hyprlayer-e2e-cargo$SUFFIX:/usr/local/cargo/registry -v hyprlayer-e2e-target$SUFFIX:/target \
     -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_LTO=off -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
     -w /src hyprlayer-e2e/builder:$TAG sh -c '
       cargo build --release --locked --quiet --package hyprlayer-server --bin hyprlayer-server \
       && cargo build --release --locked --quiet --package hyprlayer-e2e --bin goal_claude \
       && for b in hyprlayer-server goal_claude; do cp /target/release/$b /out/.$b.tmp && mv -f /out/.$b.tmp /out/$b; done'
+  [ -z "$REMOTE" ] || rsync -a -e "$ROOT/scripts/remote-host-ssh/ssh -p 22" \
+    "$DEST:$out/hyprlayer-server" "$DEST:$out/goal_claude" "$OUT/"
   # The host's CLI version, as the E2E tier pins it; a git import runs `thoughts init` through it.
   local cli
   cli=$(hyprlayer --version | awk '{print $2}')
@@ -94,7 +108,8 @@ start() {
   [ "${2:-}" != --profile ] || profile=$(cd "${3:?--profile needs a dir}" && pwd -P)
   MODE=$mode
   [ "$mode" = ssh ] || [ "$mode" = socket ] || die "start ssh|socket [--profile <dir>]"
-  [ "$mode" = ssh ] || [ "$(uname -s)" = Linux ] || die "socket mode needs Linux: Docker Desktop doesn't carry a Unix socket across its VM"
+  [ "$mode" = ssh ] || { [ "$(uname -s)" = Linux ] && [ -z "$REMOTE" ]; } || die "socket mode needs a local Docker on Linux: a Unix socket doesn't cross a VM or a network"
+  [ -z "$profile" ] || [ -z "$REMOTE" ] || die "--profile mounts a local dir, which a remote Docker can't see"
   [ -z "$profile" ] || [ -d "$profile/app-data" ] || die "$profile has no app-data: not a sandbox"
   [ -x "$OUT/hyprlayer-server" ] && [ -x "$OUT/goal_claude" ] && [ -x "$OUT/hyprlayer" ] || die "run container.sh build first"
   # Short, so the client's sockets under it bind.
@@ -115,6 +130,9 @@ start() {
   else
     CONF=/home/e2e/.config/ai.brightblock.hyprlayer DATA=/home/e2e/.local/share/ai.brightblock.hyprlayer LOGS='' HHOME=/home/e2e
   fi
+  # The test host's firewall drops published ports, so a remote container's sshd is reached through an ssh hop.
+  local proxy=''
+  [ -z "$REMOTE" ] || proxy="ProxyCommand $ROOT/scripts/remote-host-ssh/ssh -p 22 -W 127.0.0.1:%p $DEST"
   # PermitUserEnvironment lets --profile point the relay's server at the mounted profile.
   docker run --detach --rm --label "$LABEL=1" --label "$LABEL.run=$R" --name "$NAME" \
     --platform $PLATFORM --publish 127.0.0.1::22 ${mount[@]+"${mount[@]}"} "$IMAGE" \
@@ -139,6 +157,7 @@ EOF
   cat > "$R/ssh/config" << EOF
 Host $NAME
   HostName 127.0.0.1
+  $proxy
   Port $PORT
   User e2e
   IdentityFile $R/ssh/id_ed25519

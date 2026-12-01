@@ -18,6 +18,8 @@ dunce = "1"
 sha2 = "0.10"
 tempfile = "3"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
+# The Cloud stub's URLs and its browser.
+reqwest = { version = "0.12", default-features = false }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"], optional = true }
 gpui-component = { version = "=0.11.0", optional = true }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", optional = true }
@@ -32,7 +34,6 @@ gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_apple", "dep:gpui_platform",
 [dev-dependencies]
 ghostty-vt.workspace = true
 hyprlayer-client = { path = "../hyprlayer-client" }
-reqwest = { version = "0.12", default-features = false }
 vt100 = "0.16"
 
 [target.'cfg(unix)'.dependencies]
@@ -84,6 +85,30 @@ name = "gpui_goal_handoff"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_quick_settings"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_account"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_open_in"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_quit"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_system"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_system_settings"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_project_surfaces"
 required-features = ["gpui"]
 
@@ -116,9 +141,33 @@ name = "gpui_agent_tab"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_docs"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_review"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_worktree"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_session_followups"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_transcript"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_hosts"
 required-features = ["gpui"]
 
 [[test]]
 name = "remote_gpui_hosts"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_session_controls"
 required-features = ["gpui"]

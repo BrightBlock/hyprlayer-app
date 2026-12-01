@@ -37,7 +37,7 @@ PS
 step "wrun.sh: syntax, USERPROFILE derivation, idle_ok"
 bash -n "$D/wrun.sh" || fail=1
 bash <<SH || fail=1
-set -u; N=hl-verify W=$T
+set -u; N=hl-verify W=$T HL_WINDOWS_HOST=windows-test-host
 ssh() { printf 'C:\\\\Users\\\\someone\r\n'; }
 source "$D/wrun.sh"
 [ "\$B" = 'C:\\Users\\someone\\hl-verify' ] || { echo "B=\$B"; exit 1; }
@@ -54,7 +54,7 @@ case_ stop eval 's | sed "3s/600000/119999/"' || r=1
 exit \$r
 SH
 ssh() { printf 'garbage\r\n'; }; export -f ssh
-( N=x W=$T; source "$D/wrun.sh" >/dev/null ) && { echo "WRONG: sourced with no USERPROFILE"; fail=1; } || echo "ok refuses a bad USERPROFILE"
+( N=x W=$T HL_WINDOWS_HOST=windows-test-host; source "$D/wrun.sh" >/dev/null ) && { echo "WRONG: sourced with no USERPROFILE"; fail=1; } || echo "ok refuses a bad USERPROFILE"
 
 step "credential files: named only in SKILL.md's rule 6 and mtimes.ps1's metadata-only list"
 S=$(dirname "$D")/SKILL.md; C='\.credentials\.json|auth\.json'

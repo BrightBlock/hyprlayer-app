@@ -146,28 +146,33 @@
             "closed": [
               {
                 "allow": false,
+                "by": null,
                 "kind": "permissionResolved",
                 "requestId": "denied",
                 "withdrawn": false
               },
               {
                 "allow": true,
+                "by": null,
                 "kind": "permissionResolved",
                 "requestId": "subagent",
                 "withdrawn": false
               },
               {
+                "by": null,
                 "kind": "questionAnswered",
                 "requestId": "question"
               },
               {
                 "allow": true,
+                "by": null,
                 "kind": "permissionResolved",
                 "requestId": "permission",
                 "withdrawn": false
               },
               {
                 "allow": false,
+                "by": null,
                 "kind": "permissionResolved",
                 "requestId": "cancelled",
                 "withdrawn": false

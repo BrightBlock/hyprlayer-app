@@ -1,6 +1,6 @@
 //! `ReadyForReviewCard.tsx`'s "Ready for review" card for an implement session: its plan once the
 //! turn is over, and the review's diff and notes. The validate steps are `review::flow`'s; the
-//! card's use of them, Review changes and Ship are G10's.
+//! card's use of them, the plan's tasks and Ship aren't ported yet.
 
 use std::sync::{Arc, LazyLock};
 
@@ -23,9 +23,18 @@ use super::tools;
 use crate::connection::{Connection, Notice};
 use crate::io::Io;
 
+/// `AfterImplement`'s card. The validation layer adds its `Validate the plan`, `Validation found N
+/// issues` and `Validating in a new agent` cards here (ReadyForReviewCard.tsx:80-133).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Review,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {
+    #[serde(skip)]
+    pub phase: Phase,
     pub title: String,
     pub branch: String,
     pub base: String,
@@ -100,6 +109,10 @@ impl Ready {
     }
 
     /// `None` while a turn runs, unless the plan already passed validation.
+    pub fn workstream(&self) -> &Workstream {
+        &self.workstream
+    }
+
     pub fn card(&self) -> Option<&Card> {
         self.card.as_ref().filter(|c| c.passed || !self.busy)
     }
@@ -205,6 +218,7 @@ fn card(plan: &Plan, branch: &str, review: &ReviewView, doc: Option<Document>) -
         }
     };
     Some(Card {
+        phase: Phase::Review,
         title,
         branch: branch.to_string(),
         base: review.files.base.clone(),
