@@ -243,6 +243,8 @@ pub struct ChangesPanel {
     pr: Option<Read<String, PrLookup>>,
     /// Read when the ship check opens, as `useReview` is.
     review: Option<Read<String, ReviewView>>,
+    /// Every session, ended ones too, which name the implement agent in the check.
+    history: Option<Read<String, Vec<Session>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -704,6 +706,7 @@ impl ChangesPanel {
             sessions,
             pr,
             review: None,
+            history: None,
             _subscriptions: subscriptions,
         };
         this.watch(cx);
@@ -1044,6 +1047,16 @@ impl ChangesPanel {
         ship::newest(self.active(cx), Stage::Implement)
     }
 
+    /// `newestImplementSession` over every session, for the check's agent label.
+    fn implement_label(&self, cx: &App) -> &'static str {
+        let ended = self
+            .history
+            .as_ref()
+            .and_then(|q| q.read(cx).last())
+            .and_then(|all| ship::newest(all.iter(), Stage::Implement));
+        harness_label(ended.or(self.implement(cx)).map(|s| s.harness))
+    }
+
     /// Ship for this git workstream; `None` for a folder or before the lists load.
     pub fn ship_gate(&self, cx: &App) -> Option<ship::Gate> {
         let view = self.view(cx).filter(|_| !self.folder)?;
@@ -1074,18 +1087,25 @@ impl ChangesPanel {
         if !self.ship_gate(cx).is_some_and(|g| g.ready && !g.shipping) {
             return;
         }
-        match &self.review {
-            Some(q) => q.update(cx, |q, cx| q.invalidate(cx)),
-            None => {
+        match (&self.review, &self.history) {
+            (Some(review), Some(history)) => {
+                review.update(cx, |q, cx| q.invalidate(cx));
+                history.update(cx, |q, cx| q.invalidate(cx));
+            }
+            _ => {
                 let get =
                     fetch(|c: Arc<RpcClient>, ws: String| async move { c.get_review(ws).await });
+                let list =
+                    fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await });
+                let ws = self.workstream.clone();
                 self.review = Some(read(
                     &self.services,
-                    self.workstream.clone(),
+                    ws.clone(),
                     get,
                     &mut self._subscriptions,
                     cx,
                 ));
+                self.history = Some(read(&self.services, ws, list, &mut self._subscriptions, cx));
             }
         }
         ship::open_check(cx.entity(), window, cx);

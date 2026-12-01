@@ -293,7 +293,7 @@ fn check_dialog(
         return sized(dialog, Size::Md, window);
     };
     let gate = p.ship_gate(cx);
-    let agent = harness_label(p.implement(cx).map(|s| s.harness));
+    let agent = p.implement_label(cx);
     let review = p.review.as_ref().map(|q| q.read(cx));
     let rows = review.and_then(|q| q.last()).map(|r| readiness(r, agent));
     let all_ok = rows.as_ref().is_none_or(|rows| rows.iter().all(|r| r.ok));
