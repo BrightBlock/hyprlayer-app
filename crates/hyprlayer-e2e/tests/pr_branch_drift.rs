@@ -323,9 +323,7 @@ fn first_number(value: &Value) -> Value {
 async fn pr_branch_drift() {
     let sandbox = Sandbox::new();
     sandbox.stage_tool("claude", FAKE_CLAUDE);
-    let gh_state = sandbox.root.join("gh-state");
-    std::fs::create_dir_all(&gh_state).expect("create the gh state dir");
-    sandbox.stage_tool("gh", &fake_gh::script(&gh_state));
+    let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     sandbox.git(&repo, &["remote", "add", "github", fake_gh::GITHUB_REMOTE]);
     let mut j = Journey::new("pr_branch_drift", &sandbox);

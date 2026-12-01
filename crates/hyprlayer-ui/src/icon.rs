@@ -29,6 +29,7 @@ pub enum Key {
     Comment,
     Clear,
     Close,
+    CloudUpload,
     Code,
     Commit,
     Console,
@@ -140,6 +141,7 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const CLOUD_UPLOAD: &[u8] = include_bytes!("../assets/icons/cloud-upload.svg");
 const ARCHIVE: &[u8] = include_bytes!("../assets/icons/archive.svg");
 const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
 const HAMMER: &[u8] = include_bytes!("../assets/icons/hammer.svg");
@@ -200,6 +202,7 @@ impl Key {
             Self::ChevronRight => IconName::ChevronRight,
             Self::Clear => return Source::Data(ERASER),
             Self::Close => IconName::Close,
+            Self::CloudUpload => return Source::Data(CLOUD_UPLOAD),
             Self::Code => return Source::Data(CODE),
             Self::Commit => return Source::Data(GIT_COMMIT_HORIZONTAL),
             Self::Console => IconName::SquareTerminal,
