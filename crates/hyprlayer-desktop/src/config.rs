@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use hyprlayer_client::client_identity::{self, ClientIdentity};
+use hyprlayer_client::editors::EditorTarget;
 use hyprlayer_client::hosts::{self, Target};
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::{Ssh, SshSetup};
@@ -73,6 +74,38 @@ impl Launch {
     }
 }
 
+/// Where the Open in menu's apps come from (`detect_editors`).
+#[derive(Clone, Debug)]
+pub enum Editors {
+    /// This machine's, read off the foreground; none for a remote server's paths.
+    Detect,
+    Fixed(Vec<EditorTarget>),
+}
+
+impl Editors {
+    /// A drive build takes `HYPRLAYER_EDITORS=<json file>` instead, so a parity run shows one list
+    /// on both clients.
+    pub fn for_launch() -> Self {
+        let file = cfg!(any(debug_assertions, feature = "drive-bridge"))
+            .then(|| std::env::var_os("HYPRLAYER_EDITORS"))
+            .flatten();
+        let Some(file) = file else {
+            return Self::Detect;
+        };
+        std::fs::read(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+            .map(Self::Fixed)
+            .unwrap_or_else(|e| {
+                log::warn!(
+                    "HYPRLAYER_EDITORS {}: {e}; detecting instead",
+                    file.display()
+                );
+                Self::Detect
+            })
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub identifier: String,
@@ -85,6 +118,8 @@ pub struct Config {
     pub omarchy: Option<PathBuf>,
     /// The Cloud sign-in's loopback candidates; a test takes `[0]` over the registered ports.
     pub loopback_ports: Vec<u16>,
+    /// `main` sets it, so a test never probes the machine's apps.
+    pub editors: Editors,
 }
 
 impl Config {
@@ -106,6 +141,7 @@ impl Config {
             ssh: Ssh::new(SshSetup::for_app(&paths.data)),
             omarchy: None,
             loopback_ports: hyprlayer_client::account::LOOPBACK_PORTS.to_vec(),
+            editors: Editors::Fixed(Vec::new()),
             identifier,
             paths,
         })

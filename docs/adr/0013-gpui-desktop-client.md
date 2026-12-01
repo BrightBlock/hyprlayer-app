@@ -121,6 +121,9 @@ Outside effects (clipboard, open a path or URL, reveal, sound, notification, qui
 `effects::run`. A drive build launched with `HYPRLAYER_EFFECTS=record`, and every E2E shell,
 records them in `state.effects` instead of performing them, so a live check never writes the
 user's clipboard or opens their browser; `effects` is `null` when they are performed.
+`effects::fail_opens` makes the recorder answer each open as failed, for a scenario's failure
+path. The Open in menu's apps come from `Config::editors`: `main` detects them, every E2E shell
+starts with none, and a drive build takes `HYPRLAYER_EDITORS=<json file>` in place of detection.
 
 Tracked ids are cleared at the top of each root render and recorded in prepaint, clipped to the
 content mask, so `ids` lists what the last frame painted. On Wayland a synthetic in-app key has

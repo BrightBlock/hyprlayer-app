@@ -7,6 +7,7 @@ pub mod goals;
 pub mod hosts;
 pub mod lead;
 pub mod library;
+pub mod open_in;
 pub mod plan;
 pub mod projects;
 pub mod quick_settings;

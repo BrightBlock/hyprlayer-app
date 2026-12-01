@@ -81,6 +81,10 @@ name = "gpui_account"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_open_in"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_project_surfaces"
 required-features = ["gpui"]
 

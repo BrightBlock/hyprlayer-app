@@ -31,6 +31,7 @@ use crate::events::Topic;
 use crate::features::account::AccountButton;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::{Hosts, HostsEvent};
+use crate::features::open_in::OpenIn;
 use crate::features::quick_settings::QuickSettings;
 use crate::features::search::SearchPalette;
 use crate::features::session::tasks;
@@ -155,6 +156,7 @@ pub struct Navigation {
     pub settings_store: Entity<Settings>,
     pub quick_settings: Entity<QuickSettings>,
     pub account: Entity<AccountButton>,
+    pub open_in: Entity<OpenIn>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
@@ -224,6 +226,10 @@ impl Navigation {
         let account = {
             let (connection, io) = (connection.clone(), io.clone());
             cx.new(|cx| AccountButton::new(connection, io, cx))
+        };
+        let open_in = {
+            let nav = cx.weak_entity();
+            cx.new(|cx| OpenIn::new(nav, &connection, &io, cx))
         };
         let archived = list(
             &[Topic::Workstreams],
@@ -319,6 +325,7 @@ impl Navigation {
             settings_store,
             quick_settings,
             account,
+            open_in,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
@@ -1005,6 +1012,7 @@ impl Navigation {
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "quickSettings": self.quick_settings.read(cx).dump(cx),
             "account": self.account.read(cx).dump(cx),
+            "openIn": self.open_in.read(cx).dump(cx),
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "status": self.status_dump(cx),

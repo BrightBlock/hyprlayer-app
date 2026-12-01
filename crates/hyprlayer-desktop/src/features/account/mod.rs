@@ -667,7 +667,7 @@ impl Render for AccountButton {
                 let _ = this.update(cx, |a, cx| a.close(window, cx));
             };
             let panel = self.render_panel(cx);
-            end_aligned(ID, zpx(BUTTON), zpx(10.0), panel, dismiss, window, cx)
+            end_aligned(ID, Some(zpx(BUTTON)), zpx(10.0), panel, dismiss, window, cx)
         });
         // Its own `Desktop` scope: focus inside sits outside Navigation's, where Escape binds.
         div()
