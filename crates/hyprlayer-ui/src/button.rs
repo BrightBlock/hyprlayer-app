@@ -7,6 +7,8 @@ use gpui::{
     div, App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
     Stateful, Styled,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::Disableable as _;
 
 use crate::icon::{icon, Key, Size};
 use crate::theme::tokens;
@@ -177,4 +179,69 @@ pub fn icon_button(
 /// `Button size="sm"`'s `h-6 px-2`.
 pub fn sm(button: Stateful<Div>) -> Stateful<Div> {
     button.h(zpx(24.0)).px(zpx(8.0))
+}
+
+/// Primary styling for `gpui_component::button::Button` that keeps Tauri's `bg-accent
+/// text-accent-ink` disabled look (`opacity-50`) instead of gpui-component's `muted_foreground`.
+pub fn primary(button: Button, disabled: bool, cx: &App) -> Button {
+    let button = button.primary().disabled(disabled);
+    if !disabled {
+        return button;
+    }
+    let t = tokens(cx);
+    button.bg(t.accent).text_color(t.accent_ink).opacity(0.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        px, size, AppContext as _, Context, IntoElement, Render, TestAppContext, VisualTestContext,
+        Window,
+    };
+    use gpui_component::Root;
+
+    struct DisabledButtonView;
+
+    impl Render for DisabledButtonView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(primary(
+                Button::new("disabled-primary").label("Submit"),
+                true,
+                cx,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn disabled_primary_button_uses_accent_and_dark_ink(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let _ = crate::fonts::register(cx);
+            gpui_component::init(cx);
+            crate::theme::install(crate::theme::Mode::Dark, crate::theme::Tokens::dark(), cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|_| DisabledButtonView);
+            Root::new(view, window, cx)
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.simulate_resize(size(px(300.), px(120.)));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let t = tokens(cx);
+            let theme = gpui_component::Theme::global(cx);
+            assert_eq!(theme.button_primary, t.accent);
+            assert_eq!(theme.button_primary_foreground, t.accent_ink);
+            let quads = window.painted_quads();
+            let has_accent = quads.iter().any(|q| {
+                q.background == gpui::Background::from(t.accent)
+                    || q.background == gpui::Background::from(t.accent.opacity(0.5))
+            });
+            assert!(
+                has_accent,
+                "disabled primary button must paint Tauri accent background, not muted 15%"
+            );
+        });
+    }
 }

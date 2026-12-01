@@ -30,6 +30,7 @@ use hyprlayer_core::skills::SlashCommand;
 use hyprlayer_models::{GoalSource, Harness, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
+use hyprlayer_ui::button::primary as primary_button;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
 use hyprlayer_ui::popover::{self, popover, trigger as menu_tile};
@@ -1375,19 +1376,23 @@ impl Composer {
     fn notice_view(&self, notice: &Notice, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = tokens(cx);
         let model = self.session.clone();
-        let pull = move |label: &str, primary: bool, disabled: bool| {
+        let pull = move |label: &str, primary: bool, disabled: bool, cx: &App| {
             let model = model.clone();
             let b = Button::new("composer:pull")
                 .relative()
                 .label(label.to_string())
                 .small()
-                .disabled(disabled)
                 .on_click(move |_, _, cx| {
                     if let Some(model) = &model {
                         model.update(cx, |m, cx| m.pull_now(cx));
                     }
                 });
-            tracked("composer:pull", if primary { b.primary() } else { b })
+            let b = if primary {
+                primary_button(b, disabled, cx)
+            } else {
+                b.disabled(disabled)
+            };
+            tracked("composer:pull", b)
         };
         let line = || {
             div()
@@ -1432,7 +1437,7 @@ impl Composer {
                             .truncate()
                             .child(format!("{lead}{device}")),
                     )
-                    .child(pull("Load", true, false))
+                    .child(pull("Load", true, false, cx))
                     .child(tracked(
                         "composer:dismiss",
                         div()
@@ -1460,7 +1465,7 @@ impl Composer {
                 line()
                     .child(dot(t.info))
                     .child(format!("Couldn't pull {what} · retrying in {seconds}s"))
-                    .child(pull("now", false, false))
+                    .child(pull("now", false, false, cx))
                     .into_any_element()
             }
             Notice::Syncing { count } => line()
@@ -1518,7 +1523,7 @@ impl Composer {
                             .flex()
                             .items_center()
                             .gap(zpx(8.))
-                            .child(pull(&label, true, *syncing))
+                            .child(pull(&label, true, *syncing, cx))
                             .child(tracked(
                                 "composer:send-anyway",
                                 Button::new("composer:send-anyway")
