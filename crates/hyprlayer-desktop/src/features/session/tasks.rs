@@ -2,16 +2,14 @@
 //! in a panel a side column mounts with `tasks_panel`. One collapse flag serves every session.
 
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, ease_in_out, percentage, px, Animation, AnimationExt as _, AnyElement, App, Entity,
-    FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Transformation,
+    div, px, AnyElement, App, Entity, FontWeight, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
 };
 use hyprlayer_client::session::transcript::{ItemKind, ToolResult, TranscriptItem};
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -274,15 +272,7 @@ fn glyph(status: &Status, working: bool, cx: &App) -> AnyElement {
     match status {
         Status::InProgress if working => tracked(
             "tasks:spinner",
-            div().relative().flex().child(
-                icon(Key::Loading, Size::Xs)
-                    .text_color(t.ink_dim)
-                    .with_animation(
-                        "tasks:spin",
-                        Animation::new(Duration::from_secs(1)).repeat(),
-                        |i, delta| i.transform(Transformation::rotate(percentage(delta))),
-                    ),
-            ),
+            div().relative().flex().child(spinner(Size::Xs, t.ink_dim)),
         )
         .into_any_element(),
         Status::InProgress => div()
@@ -314,24 +304,9 @@ pub fn tasks_panel(session: &Entity<SessionModel>, cx: &App) -> Option<AnyElemen
     let open = !collapsed(cx);
     let t = tokens(cx);
     let active = tasks.iter().any(|t| t.status == Status::InProgress);
-    let mark = icon(Key::Tasks, Size::Sm);
     let mark = match active && working {
-        true => mark
-            .with_animation(
-                "tasks:pulse",
-                Animation::new(Duration::from_millis(1500)).repeat(),
-                // `work-pulse`: 0.95→1.05→0.95 scale, 0.85→1→0.85 opacity, eased each half.
-                move |i, delta| {
-                    let wave = ease_in_out(1. - (2. * delta - 1.).abs());
-                    i.transform(Transformation::scale(gpui::size(
-                        0.95 + 0.1 * wave,
-                        0.95 + 0.1 * wave,
-                    )))
-                    .opacity(0.85 + 0.15 * wave)
-                },
-            )
-            .into_any_element(),
-        false => mark.into_any_element(),
+        true => work_pulse(Key::Tasks, Size::Sm, t.ink_dim).into_any_element(),
+        false => icon(Key::Tasks, Size::Sm).into_any_element(),
     };
     let header = div()
         .id("tasks:header")

@@ -91,12 +91,13 @@
       "step": "a send queued behind a held turn, and a draft typed just before quitting, survive a relaunch",
       "guards": [
         {
-          "guard": "the tasks panel draws while the held turn works, its in-progress row a spinner",
+          "guard": "the tasks panel spins and pulses while the held turn works, and twenty frames ask for no view redraw",
           "ok": true,
           "evidence": {
             "rows": 4,
             "spinner": true,
-            "streaming": true
+            "streaming": true,
+            "redraws": 0
           }
         },
         {
@@ -170,6 +171,13 @@
               319.0,
               36.0
             ]
+          }
+        },
+        {
+          "guard": "with a task in progress and no turn running, twenty frames ask for no view redraw",
+          "ok": true,
+          "evidence": {
+            "redraws": 0
           }
         },
         {
