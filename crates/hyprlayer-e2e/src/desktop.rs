@@ -225,6 +225,42 @@ impl Shell {
         clicked
     }
 
+    /// Moves the pointer onto `id`'s centre, as a hover does.
+    pub fn hover(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let moved = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::hover(window, bounds.center(), cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        moved
+    }
+
+    /// Delivers `n` frames, as the display would, and counts the view redraws they asked for:
+    /// an element animated with `with_animation` asks for one every frame.
+    pub fn next_frames(&mut self, n: usize) -> usize {
+        (0..n)
+            .map(|_| {
+                self.cx.run_until_parked();
+                self.cx
+                    .update_window(self.window.into(), |_, window, cx| {
+                        window.simulate_next_frame(cx)
+                    })
+                    .unwrap_or(0)
+            })
+            .sum()
+    }
+
+    /// The test platform's clipboard text.
+    pub fn clipboard_text(&mut self) -> Option<String> {
+        self.cx.read_from_clipboard().and_then(|c| c.text())
+    }
+
     /// Selects everything in the focused field and deletes it.
     pub fn clear_field(&mut self) {
         self.key(if mac() { "cmd-a" } else { "ctrl-a" });

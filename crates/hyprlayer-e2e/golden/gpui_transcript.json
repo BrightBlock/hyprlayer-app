@@ -1,0 +1,186 @@
+{
+  "scenario": "gpui_transcript",
+  "steps": [
+    {
+      "step": "a short transcript sits in Tauri's column: 90% of the pane less its 20px padding, centred, 20px under the tab strip",
+      "guards": [
+        {
+          "guard": "the column's width and inset match, the first row is 20px down, and no header strip sits above",
+          "ok": true,
+          "evidence": {
+            "pane": [
+              316.0,
+              84.0,
+              664.0,
+              742.0
+            ],
+            "tab": [
+              337.0,
+              90.5,
+              106.0,
+              26.0
+            ],
+            "transcript": [
+              316.0,
+              124.0,
+              664.0,
+              636.0
+            ],
+            "row": [
+              367.0,
+              144.0,
+              562.0,
+              68.0
+            ],
+            "width": 561.5999755859375,
+            "inset": 51.20001220703125
+          }
+        }
+      ]
+    },
+    {
+      "step": "a user message has Tauri's toolbar: copy, rewind and its time",
+      "guards": [
+        {
+          "guard": "its copy, rewind and time are painted, and copy puts the prompt on the clipboard",
+          "ok": true,
+          "evidence": {
+            "toolbar": true,
+            "copied": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a turn of every kind: the subagent runs in the background until its task ends",
+      "guards": [
+        {
+          "guard": "while Explore runs, the activity bar waits for 1 background agent and the composer's chip counts 1 task",
+          "ok": true,
+          "evidence": {
+            "activity": "Waiting for 1 background agent to finish",
+            "background": [
+              "Explore: Survey callers"
+            ]
+          }
+        },
+        {
+          "guard": "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
+          "ok": true,
+          "evidence": {
+            "settling": 2,
+            "redraws": 0
+          }
+        },
+        {
+          "guard": "the Explore subagent shows running after its launch ack, and stops once its task ends",
+          "ok": true,
+          "evidence": {
+            "before": true,
+            "after": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "an Edit's file card shows its diff on hover",
+      "guards": [
+        {
+          "guard": "hovering the card opens the diff popover",
+          "ok": true,
+          "evidence": {
+            "hovered": true,
+            "painted": [
+              "activity",
+              "breadcrumb-agents",
+              "breadcrumb-project",
+              "breadcrumb-title",
+              "change-toggle:u:counter.txt",
+              "change:u:counter.txt",
+              "changes",
+              "changes-ahead-behind",
+              "changes-base",
+              "changes-commit",
+              "changes-fetch",
+              "changes-memory",
+              "changes-pane:changes",
+              "changes-pane:commits",
+              "changes-pane:files",
+              "changes-refresh",
+              "changes-review",
+              "changes-ship",
+              "changes-stage-all",
+              "changes-view:list",
+              "changes-view:tree",
+              "composer:attach",
+              "composer:box",
+              "composer:clear",
+              "composer:goal",
+              "composer:input",
+              "composer:mode",
+              "composer:send",
+              "diff:i21",
+              "file:i21",
+              "pane:1",
+              "projects",
+              "projects-add",
+              "projects-new:$SANDBOX/home/code/demo",
+              "projects:$SANDBOX/home/code/demo",
+              "rail-home",
+              "rail-library",
+              "rail-projects",
+              "row:i17",
+              "row:i18",
+              "row:i19",
+              "row:i19:copy",
+              "row:i19:rewind",
+              "row:i21",
+              "row:i22",
+              "status",
+              "status-sessions",
+              "tab-new:1",
+              "tab-preview:1",
+              "tab-split:1",
+              "tab:1:1",
+              "titlebar-sidebar",
+              "transcript",
+              "workstream-archive",
+              "workstream-title",
+              "workstreams:$WS",
+              "workstreams:$WS"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Rewind to here: the transcript ends before that message, its prompt is the draft again, and the next turn runs",
+      "guards": [
+        {
+          "guard": "rewinding to the next-to-last message cuts the transcript before it, makes its prompt the draft and warns the agent kept its memory; sending the draft runs the turn again",
+          "ok": true,
+          "evidence": {
+            "before": [
+              "E2E_SHOWCASE",
+              "E2E_NEXT",
+              "E2E_REWIND_A",
+              "E2E_REWIND_B"
+            ],
+            "rewound": [
+              "E2E_SHOWCASE",
+              "E2E_NEXT"
+            ],
+            "draft": "E2E_REWIND_A",
+            "toast": "Rewound the transcript only. The agent still remembers the removed turns. Its memory couldn't be truncated in place.",
+            "rewindControl": false,
+            "after": [
+              "E2E_SHOWCASE",
+              "E2E_NEXT",
+              "E2E_REWIND_A"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -127,7 +127,7 @@ fn answer(
     let id = text(request, "id").unwrap_or_default();
     // A read paints first: a covered macOS window, or a Hyprland one behind a lock screen that
     // still reports visible, draws no frame on its own.
-    if matches!(op, "ids" | "find" | "click" | "state") {
+    if matches!(op, "ids" | "find" | "click" | "hover" | "state") {
         let _ = window.update(cx, |_, window, cx| frame(window, cx));
     }
     Answer::Now(match op {
@@ -158,6 +158,16 @@ fn answer(
                     .update(cx, |_, window, cx| click(window, at, cx))
                     .is_ok();
                 json!({ "ok": clicked, "id": id, "at": [f32::from(at.x), f32::from(at.y)] })
+            }
+            None => failed(&format!("{id} is not painted")),
+        },
+        "hover" => match Tracker::find(cx, id) {
+            Some(b) => {
+                let at = b.center();
+                let moved = window
+                    .update(cx, |_, window, cx| hover(window, at, cx))
+                    .is_ok();
+                json!({ "ok": moved, "id": id, "at": [f32::from(at.x), f32::from(at.y)] })
             }
             None => failed(&format!("{id} is not painted")),
         },
@@ -433,16 +443,20 @@ fn frame(window: &mut Window, cx: &mut App) {
 }
 
 /// The `click` op's events, public so the E2E tier clicks the same way.
-pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
-    let modifiers = Modifiers::default();
+pub fn hover(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
     window.dispatch_event(
         PlatformInput::MouseMove(MouseMoveEvent {
             position,
             pressed_button: None,
-            modifiers,
+            modifiers: Modifiers::default(),
         }),
         cx,
     );
+}
+
+pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
+    let modifiers = Modifiers::default();
+    hover(window, position, cx);
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
             button: MouseButton::Left,
