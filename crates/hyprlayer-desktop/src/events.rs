@@ -40,7 +40,8 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             change: DocStateChange::Agent,
             ..
         } => &[Topic::Docs],
-        E::GoalChanged { .. } => &[Topic::Goals],
+        // A session row's goal brief is the event's payload, which the webview patches in place.
+        E::GoalChanged { .. } => &[Topic::Goals, Topic::ActiveSessions],
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
         _ => &[],
     }

@@ -17,6 +17,7 @@ use hyprlayer_client::session::transcript::{
 };
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::SessionState;
+use hyprlayer_models::GoalStatus;
 use hyprlayer_ui::brand::hyprlayer_mark;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -261,13 +262,34 @@ fn next_turn(prev: Option<(bool, &Turn)>, next: &SessionEntry, tasks: &[Task], n
     }
 }
 
-/// `recapWanted`, without the goal check: the entry holds no goal.
-fn recap_wanted(prev: Option<&LastTurn>, last: Option<&LastTurn>, entry: &SessionEntry) -> bool {
+/// `recapWanted`; a running goal's turns get none, so a goal never pays for a recap per iteration.
+fn recap_wanted(
+    prev: Option<&LastTurn>,
+    last: Option<&LastTurn>,
+    entry: &SessionEntry,
+    goal_running: bool,
+) -> bool {
     last.is_some_and(|l| {
         Some(l) != prev
             && l.waiting.is_none()
             && entry.turn_author != TurnAuthor::Other
             && !is_terminal(entry.view.state)
+            && !goal_running
+    })
+}
+
+/// `goal?.status === "running"`, from the live sessions list, which `GoalChanged` re-reads.
+fn goal_running(session: &str, cx: &App) -> bool {
+    extras(cx).and_then(|e| e.nav.upgrade()).is_some_and(|nav| {
+        nav.read(cx).sessions.read(cx).last().is_some_and(|rows| {
+            rows.iter().any(|a| {
+                a.session.id == session
+                    && a.session
+                        .goal
+                        .as_ref()
+                        .is_some_and(|g| g.status == GoalStatus::Running)
+            })
+        })
     })
 }
 
@@ -597,7 +619,8 @@ impl ActivityBar {
         let tasks = background::tasks(&entry.view.items);
         let prev = self.seen.then_some((self.busy, &self.turn));
         let turn = next_turn(prev, entry, &tasks, now);
-        let wanted = recap_wanted(self.turn.last.as_ref(), turn.last.as_ref(), entry)
+        let goal = goal_running(m.id(), cx);
+        let wanted = recap_wanted(self.turn.last.as_ref(), turn.last.as_ref(), entry, goal)
             .then(|| (m.id().to_string(), entry.workstream_id.clone()));
         self.started = tasks
             .iter()
