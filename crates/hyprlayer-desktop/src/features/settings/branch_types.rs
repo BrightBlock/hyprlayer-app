@@ -36,26 +36,19 @@ const PLACEHOLDERS: [&str; 3] = [
 pub struct Commit(pub Vec<BranchPrefix>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Heading {
-    /// A `SettingRow` title.
-    Row,
-    /// `SectionHeading`.
-    Section,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Finish {
-    /// Edit and Done buttons; a blur only commits.
-    Buttons,
-    /// A pencil opens the row; Enter, or focus leaving the row, closes it.
-    Blur,
+pub enum Look {
+    /// The Settings page's own: a row title, Edit and Done buttons, a blur only commits, and core's
+    /// wording for a bad prefix.
+    Settings,
+    /// `BranchPrefixEditor` as Project settings shows it: a section heading, a pencil, and Enter or
+    /// focus leaving the row closes it.
+    Dialog,
 }
 
 pub struct Scope {
     pub id: &'static str,
-    pub heading: Heading,
     pub description: &'static str,
-    pub finish: Finish,
+    pub look: Look,
 }
 
 /// A branch type as typed, before trimming.
@@ -95,9 +88,16 @@ impl Row {
 
 type RowError = (Option<String>, Option<String>);
 
-/// `validateBranchPrefix`'s wording over core's rule, e.g. "Prefix must not start with '-'."
-fn prefix_rule(prefix: &str) -> Option<String> {
+/// Core's rule, capitalised; for `Look::Dialog` in `validateBranchPrefix`'s words, e.g. "Prefix
+/// must not start with '-'."
+fn prefix_rule(prefix: &str, look: Look) -> Option<String> {
     validate_prefix(prefix).err().map(|e| {
+        if look == Look::Settings {
+            let e = e.to_string();
+            return e.chars().next().map_or(e.clone(), |c| {
+                format!("{}{}.", c.to_uppercase(), &e[c.len_utf8()..])
+            });
+        }
         let detail = match e {
             CoreError::BranchPrefixInvalid { detail } => detail,
             other => other.to_string(),
@@ -114,7 +114,7 @@ fn prefix_rule(prefix: &str) -> Option<String> {
 }
 
 /// `validatePrefixList`: (label, prefix) errors per row.
-fn row_errors(rows: &[Row]) -> Vec<RowError> {
+fn row_errors(rows: &[Row], look: Look) -> Vec<RowError> {
     let mut seen = HashSet::new();
     rows.iter()
         .map(|r| {
@@ -125,7 +125,7 @@ fn row_errors(rows: &[Row]) -> Vec<RowError> {
                 .then(|| "Every branch type needs a label.".to_string());
             let prefix = match r.prefix.trim() {
                 "" => Some("This branch type needs a prefix.".to_string()),
-                p => prefix_rule(p)
+                p => prefix_rule(p, look)
                     .or_else(|| (!seen.insert(p.to_string())).then(|| DUPLICATE.into())),
             };
             (label, prefix)
@@ -300,7 +300,7 @@ impl BranchTypes {
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {
-        if row_errors(&self.rows)
+        if row_errors(&self.rows, self.scope.look)
             .iter()
             .any(|(l, p)| l.is_some() || p.is_some())
         {
@@ -375,7 +375,7 @@ impl BranchTypes {
                     InputEvent::PressEnter { .. } => this.done(cx),
                     InputEvent::Blur => {
                         this.commit(cx);
-                        if this.scope.finish == Finish::Blur {
+                        if this.scope.look == Look::Dialog {
                             // Focus lands on its next field after the blur.
                             cx.defer_in(window, move |this, window, cx| {
                                 let moved_within =
@@ -402,7 +402,7 @@ impl BranchTypes {
     /// Leaves row `i` unless it is invalid.
     fn close(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.editing.as_ref().is_some_and(|(at, _)| *at == i)
-            && valid(&row_errors(&self.rows), i)
+            && valid(&row_errors(&self.rows, self.scope.look), i)
         {
             self.editing = None;
             cx.notify();
@@ -447,7 +447,7 @@ impl BranchTypes {
         if prefix.is_empty() {
             return None;
         }
-        prefix_rule(prefix).or_else(|| {
+        prefix_rule(prefix, self.scope.look).or_else(|| {
             self.rows
                 .iter()
                 .any(|r| r.prefix.trim() == prefix)
@@ -480,7 +480,30 @@ impl BranchTypes {
         })
     }
 
-    /// `TextInput className="py-1"`, at a fixed width or the rest of the row.
+    fn settings(&self) -> bool {
+        self.scope.look == Look::Settings
+    }
+
+    /// A glyph button: the Settings page's 24px `IconButton`, or the dialog's `ROW_BUTTON`.
+    #[allow(clippy::too_many_arguments)]
+    fn glyph(
+        &self,
+        id: String,
+        key: Key,
+        size: Size,
+        disabled: bool,
+        danger: bool,
+        on: ui::Click,
+        cx: &App,
+    ) -> Stateful<Div> {
+        if self.settings() {
+            ui::icon_button(id, key, disabled, on, cx)
+        } else {
+            row_button(id, key, size, disabled, danger, on, cx)
+        }
+    }
+
+    /// A field at a fixed width or the rest of the row; the dialog's is `TextInput className="py-1"`.
     fn field(
         &self,
         id: String,
@@ -490,13 +513,17 @@ impl BranchTypes {
         invalid: bool,
         cx: &App,
     ) -> Div {
-        let t = tokens(cx);
-        let body = Type::Body.spec();
-        let field: Input = ui::input(input, cx)
-            .disabled(self.disabled)
-            .when(mono, |el| el.font_family(fonts::MONO))
-            .when(invalid, |el| el.border_color(t.bad.opacity(0.6)));
-        let field = <Input as gpui::Styled>::h(field, zpx(body.size * body.line_height + 10.0));
+        let field: Input = if self.settings() {
+            ui::input(input, cx)
+        } else {
+            let t = tokens(cx);
+            let body = Type::Body.spec();
+            let field = ui::input(input, cx)
+                .disabled(self.disabled)
+                .when(mono, |el| el.font_family(fonts::MONO))
+                .when(invalid, |el| el.border_color(t.bad.opacity(0.6)));
+            <Input as gpui::Styled>::h(field, zpx(body.size * body.line_height + 10.0))
+        };
         tracked(
             id,
             div()
@@ -509,50 +536,54 @@ impl BranchTypes {
         )
     }
 
-    fn alert(&self, id: String, message: String, cx: &App) -> Div {
-        tracked(
-            id,
+    /// A row's error under it.
+    fn message(&self, id: String, message: String, cx: &App) -> Div {
+        let el = if self.settings() {
+            div().child(ui::note(message, true, cx))
+        } else {
             div()
                 .mt(zpx(4.0))
-                .pl(zpx(4.0))
                 .typed(Type::Ui)
                 .text_color(tokens(cx).bad)
-                .child(message),
-        )
+                .child(message)
+        };
+        tracked(id, el.pl(zpx(4.0)))
     }
 
     fn render_row(&self, i: usize, row: &Row, error: &RowError, cx: &App) -> Div {
         let t = tokens(cx);
         let disabled = self.disabled;
+        let settings = self.settings();
         let last = self.rows.len().saturating_sub(1);
         let editing = self.editing.as_ref().filter(|(at, _)| *at == i);
         let cell = |w: Option<f32>| {
             div()
                 .px(zpx(10.0))
-                .py(zpx(4.0))
+                .when(!settings, |el| el.py(zpx(4.0)))
                 .truncate()
                 .map(|el| match w {
                     Some(w) => el.w(zpx(w)).flex_none(),
                     None => el.flex_1().min_w_0(),
                 })
         };
-        let open = |this: &Self| match this.scope.finish {
-            Finish::Buttons => ui::button(
-                this.key(format!("{i}:edit")),
+        let open = if settings {
+            ui::button(
+                self.key(format!("{i}:edit")),
                 "Edit",
                 disabled,
-                this.act(move |this, window, cx| this.edit(i, window, cx)),
+                self.act(move |this, window, cx| this.edit(i, window, cx)),
                 cx,
-            ),
-            Finish::Blur => row_button(
-                this.key(format!("{i}:edit")),
+            )
+        } else {
+            row_button(
+                self.key(format!("{i}:edit")),
                 Key::Edit,
                 Size::Xs,
                 disabled,
                 false,
-                this.act(move |this, window, cx| this.edit(i, window, cx)),
+                self.act(move |this, window, cx| this.edit(i, window, cx)),
                 cx,
-            ),
+            )
         };
         let fields: Vec<gpui::AnyElement> = match editing {
             Some((_, inputs)) => [
@@ -585,7 +616,7 @@ impl BranchTypes {
                 .into_any_element(),
             ]
             .into_iter()
-            .chain((self.scope.finish == Finish::Buttons).then(|| {
+            .chain(settings.then(|| {
                 ui::button(
                     self.key(format!("{i}:done")),
                     "Done",
@@ -616,7 +647,7 @@ impl BranchTypes {
                         row.keywords.clone()
                     })
                     .into_any_element(),
-                open(self).into_any_element(),
+                open.into_any_element(),
             ],
         };
         let swap = move |delta: isize| {
@@ -629,19 +660,30 @@ impl BranchTypes {
                 this.change(rows, cx);
             }
         };
-        let message = editing
-            .and(error.0.clone().or_else(|| error.1.clone()))
-            .map(|m| self.alert(self.key(format!("{i}:error")), m, cx));
+        // The Settings page shows a row's error while it's closed too.
+        let message = (settings || editing.is_some())
+            .then(|| error.0.clone().or_else(|| error.1.clone()))
+            .flatten()
+            .map(|m| self.message(self.key(format!("{i}:error")), m, cx));
         div()
             .flex()
             .flex_col()
+            .when(settings, |el| el.gap(zpx(4.0)))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(zpx(8.0))
-                    .children(fields)
-                    .child(row_button(
+                    .gap(zpx(if settings { 4.0 } else { 8.0 }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(zpx(8.0))
+                            .children(fields),
+                    )
+                    .child(self.glyph(
                         self.key(format!("{i}:up")),
                         Key::ArrowUp,
                         Size::Sm,
@@ -650,7 +692,7 @@ impl BranchTypes {
                         self.act(swap(-1)),
                         cx,
                     ))
-                    .child(row_button(
+                    .child(self.glyph(
                         self.key(format!("{i}:down")),
                         Key::ArrowDown,
                         Size::Sm,
@@ -659,7 +701,7 @@ impl BranchTypes {
                         self.act(swap(1)),
                         cx,
                     ))
-                    .child(row_button(
+                    .child(self.glyph(
                         self.key(format!("{i}:remove")),
                         Key::Close,
                         Size::Sm,
@@ -685,12 +727,14 @@ impl BranchTypes {
 
     fn render_adding(&self, inputs: &Inputs, cx: &App) -> Div {
         let t = tokens(cx);
+        let settings = self.settings();
         let row = inputs.values(cx);
         let error = self.add_error(&row);
         let ready = self.can_add(&row) && !self.disabled;
         div()
             .flex()
             .flex_col()
+            .when(settings, |el| el.gap(zpx(4.0)))
             .p(zpx(6.0))
             .rounded(zpx(6.0))
             .border_1()
@@ -725,11 +769,11 @@ impl BranchTypes {
                         false,
                         cx,
                     ))
-                    .child(row_button(
+                    .child(self.glyph(
                         self.key("new:cancel"),
                         Key::Close,
                         Size::Xs,
-                        self.disabled,
+                        !settings && self.disabled,
                         true,
                         self.act(|this, _, cx| {
                             this.adding = None;
@@ -738,7 +782,7 @@ impl BranchTypes {
                         cx,
                     ))
                     .child(
-                        row_button(
+                        self.glyph(
                             self.key("new:confirm"),
                             Key::Add,
                             Size::Xs,
@@ -747,16 +791,16 @@ impl BranchTypes {
                             self.act(|this, _, cx| this.confirm_add(cx)),
                             cx,
                         )
-                        .text_color(t.accent),
+                        .when(!settings, |el| el.text_color(t.accent)),
                     ),
             )
-            .children(error.map(|m| self.alert(self.key("new:error"), m, cx)))
+            .children(error.map(|m| self.message(self.key("new:error"), m, cx)))
     }
 
     pub fn dump(&self, cx: &App) -> Value {
         json!({
             "rows": self.rows.iter().map(Row::json).collect::<Vec<_>>(),
-            "errors": row_errors(&self.rows).into_iter().map(|(l, p)| json!({ "label": l, "prefix": p })).collect::<Vec<_>>(),
+            "errors": row_errors(&self.rows, self.scope.look).into_iter().map(|(l, p)| json!({ "label": l, "prefix": p })).collect::<Vec<_>>(),
             "editing": self.editing.as_ref().map(|(i, inputs)| json!({ "index": i, "values": inputs.values(cx).json() })),
             "adding": self.adding.as_ref().map(|inputs| {
                 let r = inputs.values(cx);
@@ -769,17 +813,19 @@ impl BranchTypes {
 impl Render for BranchTypes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
+        let settings = self.settings();
         let empty = self.rows.is_empty() && self.adding.is_none();
-        let errors = row_errors(&self.rows);
-        let title = match self.scope.heading {
-            Heading::Row => div()
+        let errors = row_errors(&self.rows, self.scope.look);
+        let title = if settings {
+            div()
                 .typed(Type::Body)
                 .text_color(t.ink)
-                .child("Branch types"),
-            Heading::Section => div()
+                .child("Branch types")
+        } else {
+            div()
                 .typed(Type::Label)
                 .text_color(t.ink_dim)
-                .child("BRANCH TYPES"),
+                .child("BRANCH TYPES")
         };
         let inherited = empty.then(|| {
             div()
@@ -797,15 +843,17 @@ impl Render for BranchTypes {
                 )
                 .child(self.inherited.clone())
         });
-        let add = icon_button(
-            self.key("add"),
-            Key::Add,
-            self.disabled || self.adding.is_some(),
-            self.act(|this, window, cx| this.open_add(window, cx)),
-            cx,
-        );
+        let add_disabled = self.disabled || self.adding.is_some();
+        let on_add = self.act(|this, window, cx| this.open_add(window, cx));
+        let add = if settings {
+            ui::icon_button(self.key("add"), Key::Add, add_disabled, on_add, cx).size(zpx(32.0))
+        } else {
+            icon_button(self.key("add"), Key::Add, add_disabled, on_add, cx)
+        };
+        // The Settings page pads each header cell; the dialog pads the header row.
         let label = |text: &'static str, w: Option<f32>| {
             div()
+                .when(settings, |el| el.px(zpx(10.0)))
                 .map(|el| match w {
                     Some(w) => el.w(zpx(w)).flex_none(),
                     None => el.flex_1().min_w_0(),
@@ -814,9 +862,16 @@ impl Render for BranchTypes {
                 .text_color(t.ink_dim)
                 .child(text)
         };
+        let rows = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| self.render_row(i, row, &errors[i], cx))
+            .chain(self.adding.as_ref().map(|a| self.render_adding(a, cx)));
         div()
             .flex()
             .flex_col()
+            .when(settings, |el| el.gap(zpx(6.0)))
             .child(
                 div()
                     .flex()
@@ -837,16 +892,14 @@ impl Render for BranchTypes {
             .when(empty, |el| {
                 el.child(
                     ui::card_desc(self.scope.description, cx)
-                        .mt(zpx(6.0))
                         .mb(zpx(12.0))
-                        .max_w(zpx(576.0)),
+                        .when(!settings, |el| el.mt(zpx(6.0)).max_w(zpx(576.0))),
                 )
             })
             .when(!empty, |el| {
                 el.child(
                     div()
-                        .mb(zpx(4.0))
-                        .px(zpx(10.0))
+                        .when(!settings, |el| el.mb(zpx(4.0)).px(zpx(10.0)))
                         .flex()
                         .items_center()
                         .gap(zpx(8.0))
@@ -856,17 +909,11 @@ impl Render for BranchTypes {
                 )
                 .child(
                     div()
-                        .mb(zpx(12.0))
+                        .when(!settings, |el| el.mb(zpx(12.0)))
                         .flex()
                         .flex_col()
-                        .gap(zpx(2.0))
-                        .children(
-                            self.rows
-                                .iter()
-                                .enumerate()
-                                .map(|(i, row)| self.render_row(i, row, &errors[i], cx)),
-                        )
-                        .children(self.adding.as_ref().map(|a| self.render_adding(a, cx))),
+                        .gap(zpx(if settings { 6.0 } else { 2.0 }))
+                        .children(rows),
                 )
             })
     }

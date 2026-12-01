@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use crate::connection::Connection;
 use crate::error::UiError;
-use crate::features::settings::branch_types::{BranchTypes, Commit, Finish, Heading, Scope};
+use crate::features::settings::branch_types::{BranchTypes, Commit, Look, Scope};
 use crate::io::Io;
 use crate::navigation::Navigation;
 
@@ -290,10 +290,9 @@ impl ProjectSettings {
                 BranchTypes::new(
                     Scope {
                         id: "psettings-types",
-                        heading: Heading::Section,
                         description:
                             "Customize the branch types for what you're working on in this repo.",
-                        finish: Finish::Blur,
+                        look: Look::Dialog,
                     },
                     cx,
                 )

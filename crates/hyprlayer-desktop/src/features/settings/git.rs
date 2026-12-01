@@ -18,7 +18,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::branch_types::{BranchTypes, Commit, Finish, Heading, Scope};
+use super::branch_types::{BranchTypes, Commit, Look, Scope};
 use super::ui::{self, click, Committed, Field};
 use super::{Ctx, Tab};
 use crate::query::{fetch, Query};
@@ -79,9 +79,8 @@ impl Git {
             BranchTypes::new(
                 Scope {
                     id: "settings:git:types",
-                    heading: Heading::Row,
                     description: "Picking one replaces the prefix above for that workstream.",
-                    finish: Finish::Buttons,
+                    look: Look::Settings,
                 },
                 cx,
             )
