@@ -49,7 +49,7 @@ path = "src/bin/fake_ssh.rs"
 
 # gpui_fonts measures with the Mac text system directly: the Mac platform only builds on the main thread.
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit", "test-support"], optional = true }
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"], optional = true }
 
 [[test]]
 name = "gpui_skeleton"
@@ -116,13 +116,5 @@ name = "gpui_dashboard"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_dashboard_capture"
-required-features = ["gpui"]
-
-[[test]]
 name = "gpui_discover"
-required-features = ["gpui"]
-
-[[test]]
-name = "gpui_discover_capture"
 required-features = ["gpui"]
