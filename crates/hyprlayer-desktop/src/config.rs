@@ -83,6 +83,8 @@ pub struct Config {
     pub ssh: Ssh,
     /// The Omarchy state dir to follow; `main` sets it, so a test never reads the user's.
     pub omarchy: Option<PathBuf>,
+    /// The Cloud sign-in's loopback candidates; a test takes `[0]` over the registered ports.
+    pub loopback_ports: Vec<u16>,
 }
 
 impl Config {
@@ -103,6 +105,7 @@ impl Config {
             target: target.unwrap_or_else(|| hosts::target(&paths.config)),
             ssh: Ssh::new(SshSetup::for_app(&paths.data)),
             omarchy: None,
+            loopback_ports: hyprlayer_client::account::LOOPBACK_PORTS.to_vec(),
             identifier,
             paths,
         })
