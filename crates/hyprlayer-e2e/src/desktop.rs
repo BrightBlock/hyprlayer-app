@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext as _, Context, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, Window,
-    WindowHandle,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, Window, WindowHandle,
 };
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
@@ -75,6 +75,14 @@ impl Shell {
         Self::launch(io, sandbox, sandbox.root.join("proxy"), proxy, None)
     }
 
+    /// `reopen`, but the quit runs the app's quit handlers as the platform's terminate does;
+    /// the test platform's own `quit` skips them.
+    pub fn relaunch(self, io: &Io, sandbox: &Sandbox) -> Self {
+        let Self { cx, proxy, .. } = self;
+        cx.quit();
+        Self::launch(io, sandbox, sandbox.root.join("proxy"), proxy, None)
+    }
+
     fn launch(
         io: &Io,
         sandbox: &Sandbox,
@@ -108,24 +116,41 @@ impl Shell {
         name: &str,
         setup: impl FnOnce(Config) -> Config,
     ) -> Self {
+        let config = setup(Self::config_as(sandbox, name));
         let proxy_dir = sandbox.root.join(format!("proxy-{name}"));
+        let proxy = (config.target == Target::LocalProfile(proxy_dir.clone()))
+            .then(|| Proxy::start(io.handle(), &proxy_dir, sandbox.socket()));
+        Self::start(io, config, proxy)
+    }
+
+    /// Quits and relaunches `open_as`'s desktop on the same profile, through the proxy it bound.
+    pub fn reopen_as(
+        self,
+        io: &Io,
+        sandbox: &Sandbox,
+        name: &str,
+        setup: impl FnOnce(Config) -> Config,
+    ) -> Self {
+        let Self { cx, proxy, .. } = self;
+        cx.update(|cx| cx.quit());
+        Self::start(io, setup(Self::config_as(sandbox, name)), proxy)
+    }
+
+    fn config_as(sandbox: &Sandbox, name: &str) -> Config {
         let dir = sandbox.root.join(name);
         let paths = AppPaths {
             config: dir.join("config"),
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let config = setup(
-            Config::new(
-                "ai.brightblock.hyprlayer.e2e".into(),
-                paths,
-                Some(Target::LocalProfile(proxy_dir.clone())),
-            )
-            .expect("prepare the desktop's profile"),
-        );
-        let proxy = (config.target == Target::LocalProfile(proxy_dir.clone()))
-            .then(|| Proxy::start(io.handle(), &proxy_dir, sandbox.socket()));
-        Self::start(io, config, proxy)
+        Config::new(
+            "ai.brightblock.hyprlayer.e2e".into(),
+            paths,
+            Some(Target::LocalProfile(
+                sandbox.root.join(format!("proxy-{name}")),
+            )),
+        )
+        .expect("prepare the desktop's profile")
     }
 
     fn start(io: &Io, config: Config, proxy: Option<Proxy>) -> Self {
@@ -213,41 +238,6 @@ impl Shell {
         (keystroke, handled)
     }
 
-    /// A right click on a tracked element, as `click` sends a left one.
-    pub fn right_click(&mut self, id: &str) -> bool {
-        self.cx.run_until_parked();
-        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
-            return false;
-        };
-        let (position, modifiers) = (bounds.center(), Modifiers::default());
-        let sent = self
-            .cx
-            .update_window(self.window.into(), |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Right,
-                        position,
-                        modifiers,
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    cx,
-                );
-                window.dispatch_event(
-                    PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Right,
-                        position,
-                        modifiers,
-                        click_count: 1,
-                    }),
-                    cx,
-                );
-            })
-            .is_ok();
-        self.cx.run_until_parked();
-        sent
-    }
-
     /// A taller window paints a long page whole, so every row is clickable without scrolling.
     pub fn resize(&mut self, width: f32, height: f32) {
         let vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
@@ -273,6 +263,58 @@ impl Shell {
             .is_ok();
         self.cx.run_until_parked();
         clicked
+    }
+
+    /// Opens `id`'s context menu as a right-click does; the menu paints on the next frame.
+    pub fn right_click(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let clicked = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::right_click(window, bounds.center(), cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        clicked
+    }
+
+    /// Moves the pointer onto `id`'s centre, as a hover does.
+    pub fn hover(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let moved = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::hover(window, bounds.center(), cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        moved
+    }
+
+    /// Delivers `n` frames, as the display would, and counts the view redraws they asked for:
+    /// an element animated with `with_animation` asks for one every frame.
+    pub fn next_frames(&mut self, n: usize) -> usize {
+        (0..n)
+            .map(|_| {
+                self.cx.run_until_parked();
+                self.cx
+                    .update_window(self.window.into(), |_, window, cx| {
+                        window.simulate_next_frame(cx)
+                    })
+                    .unwrap_or(0)
+            })
+            .sum()
+    }
+
+    /// The test platform's clipboard text.
+    pub fn clipboard_text(&mut self) -> Option<String> {
+        self.cx.read_from_clipboard().and_then(|c| c.text())
     }
 
     /// Selects everything in the focused field and deletes it.
@@ -352,6 +394,29 @@ impl Shell {
         read
     }
 
+    /// The window's close button, as the platform asks the app; whether the window closed.
+    pub fn close_window(&mut self) -> bool {
+        let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
+        let closed = vcx.simulate_close();
+        self.cx.run_until_parked();
+        closed
+    }
+
+    /// An action by its registered name, as a menu item sends it; whether that name exists.
+    pub fn action(&mut self, name: &str) -> bool {
+        let Ok(action) = self.cx.update(|cx| cx.build_action(name, None)) else {
+            return false;
+        };
+        let sent = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_action(action, cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        sent
+    }
+
     pub fn set_visible(&mut self, visible: bool) {
         let visibility = if visible {
             gpui::WindowVisibility::Visible
@@ -364,6 +429,97 @@ impl Shell {
 
     pub fn quit(self) {
         self.cx.update(|cx| cx.quit());
+    }
+
+    fn input(&mut self, events: impl IntoIterator<Item = PlatformInput>) {
+        self.cx.run_until_parked();
+        let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+            for event in events {
+                window.dispatch_event(event, cx);
+            }
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// The pointer moves to `at`, in window coordinates, with no button down.
+    pub fn move_to(&mut self, at: Point<Pixels>) {
+        self.input([PlatformInput::MouseMove(MouseMoveEvent {
+            position: at,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        })]);
+    }
+
+    /// A left-button press at `from`, a move to `to` and the release there.
+    pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.input([
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: from,
+                pressed_button: None,
+                modifiers,
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: from,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: to,
+                modifiers,
+                click_count: 1,
+            }),
+        ]);
+    }
+
+    pub fn double_click(&mut self, at: Point<Pixels>) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.input((1..=2).flat_map(|click_count| {
+            [
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                }),
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                }),
+            ]
+        }));
+    }
+
+    /// A mouse wheel's `lines` at `at`; positive rolls away from the user.
+    pub fn scroll(&mut self, at: Point<Pixels>, lines: f32) {
+        self.input([PlatformInput::Scroll(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(gpui::point(0.0, lines)),
+            ..Default::default()
+        })]);
+    }
+
+    /// The window gains or loses the user's focus, as switching apps does.
+    pub fn set_active(&mut self, active: bool) {
+        if active {
+            let _ = self
+                .cx
+                .update_window(self.window.into(), |_, window, _| window.activate_window());
+        } else {
+            VisualTestContext::from_window(self.window.into(), &self.cx).deactivate_window();
+        }
+        self.cx.run_until_parked();
     }
 }
 

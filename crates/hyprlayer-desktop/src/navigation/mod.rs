@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
+    deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Task, WeakEntity, Window,
 };
@@ -29,21 +29,35 @@ use serde_json::{json, Value};
 
 use crate::appearance::{self, Appearance};
 use crate::connection::{Connection, Notice, Status};
+use crate::effects;
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::account::AccountButton;
 use crate::features::archive::ArchivePanel;
+use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
+use crate::features::open_in::OpenIn;
+use crate::features::quick_settings::QuickSettings;
 use crate::features::search::SearchPalette;
+use crate::features::session::tasks;
+use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
+use crate::features::system::System;
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
-use crate::state::{ClientState, HostState};
+use crate::state::{ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 mod titlebar;
+pub mod toast;
+
+pub use toast::{Toast, Tone};
+
+/// Above the hosts layer's 30, so a blocking overlay never covers a toast.
+const TOAST_LAYER: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -109,13 +123,6 @@ pub enum Overlay {
     ),
 }
 
-/// A status line from the last action, shown as a toast until replaced or dismissed.
-#[derive(Clone, Debug)]
-pub struct Toast {
-    pub message: SharedString,
-    pub bad: bool,
-}
-
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
@@ -158,6 +165,14 @@ pub struct Navigation {
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
     pub settings_view: Option<Entity<SettingsPage>>,
+    /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
+    pub settings_store: Entity<Settings>,
+    pub dashboard: Entity<Dashboard>,
+    pub quick_settings: Entity<QuickSettings>,
+    pub account: Entity<AccountButton>,
+    pub open_in: Entity<OpenIn>,
+    /// Quitting, Full Disk Access, diagnostics; it draws the quit dialog.
+    pub system: Entity<System>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
@@ -167,7 +182,9 @@ pub struct Navigation {
     pub sessions_open: bool,
     /// Each pane's tab scroller and the tab it last scrolled to.
     pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
-    pub toast: Option<Toast>,
+    /// The status bar's session controls.
+    pub controls: crate::features::statusbar::ControlsState,
+    pub toast: Option<toast::Shown>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
@@ -215,6 +232,34 @@ impl Navigation {
         let hosts = crate::features::hosts::new(&connection, &io, cx);
         let state = store.get();
         let appearance = store.appearance();
+        cx.set_global(effects::LinkBrowser(store.browser()));
+        let settings_store = services.settings.clone();
+        let quick_settings = {
+            let (nav, connection, store, io) = (
+                cx.weak_entity(),
+                connection.clone(),
+                settings_store.clone(),
+                io.clone(),
+            );
+            cx.new(|cx| QuickSettings::new(nav, connection, store, io, cx))
+        };
+        let account = {
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| AccountButton::new(connection, io, cx))
+        };
+        let open_in = {
+            let nav = cx.weak_entity();
+            cx.new(|cx| OpenIn::new(nav, &connection, &io, cx))
+        };
+        let system = {
+            let (nav, connection, io, store) = (
+                cx.weak_entity(),
+                connection.clone(),
+                io.clone(),
+                settings_store.clone(),
+            );
+            cx.new(|cx| System::new(nav, connection, io, store, cx))
+        };
         let archived = list(
             &[Topic::Workstreams],
             fetch(|c: Arc<RpcClient>, ()| async move { c.list_archived_workstreams().await }),
@@ -236,6 +281,7 @@ impl Navigation {
             &io,
             cx,
         );
+        let dashboard = dashboard::new(&connection, &io, &settings_store, cx);
         let subscriptions = vec![
             Self::watch_prompt_chords(cx),
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
@@ -250,11 +296,8 @@ impl Navigation {
             }),
             cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| match event {
                 HostsEvent::Toast { message, bad } => {
-                    this.toast = Some(Toast {
-                        message: message.clone().into(),
-                        bad: *bad,
-                    });
-                    cx.notify();
+                    let tone = if *bad { Tone::Bad } else { Tone::Ok };
+                    this.show_toast(Toast::new(message.clone(), tone), cx);
                 }
             }),
             cx.observe(&services.settings, |_, store, cx| {
@@ -269,7 +312,13 @@ impl Navigation {
                     cx.notify();
                 }
             }),
+            cx.observe_global::<tasks::Collapsed>(|this, cx| {
+                this.state.tasks_collapsed = tasks::collapsed(cx);
+                this.save();
+                cx.notify();
+            }),
         ];
+        cx.set_global(tasks::Collapsed(state.tasks_collapsed));
         let nav = cx.weak_entity();
         cx.set_global(Services {
             nav,
@@ -303,11 +352,18 @@ impl Navigation {
             appearance,
             omarchy: None,
             settings_view: None,
+            settings_store,
+            dashboard,
+            quick_settings,
+            account,
+            open_in,
+            system,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
             sessions_open: false,
             tab_scroll: HashMap::new(),
+            controls: Default::default(),
             toast: None,
             lost_at: None,
             pending_stage: None,
@@ -373,6 +429,28 @@ impl Navigation {
         self.appearance = next;
         self.store.save_appearance(&self.appearance);
         cx.emit(AppearanceChanged);
+        cx.notify();
+    }
+
+    pub fn browser(&self) -> Option<String> {
+        self.store.browser()
+    }
+
+    /// `useBrowser.setBrowser`: saved, and links open there from now on.
+    pub fn set_browser(&mut self, browser: Option<String>, cx: &mut Context<Self>) {
+        cx.set_global(effects::LinkBrowser(browser.clone()));
+        self.store.save_browser(browser);
+        cx.notify();
+    }
+
+    pub fn toggles(&self) -> Toggles {
+        self.store.toggles()
+    }
+
+    pub fn set_toggles(&mut self, change: impl FnOnce(&mut Toggles), cx: &mut Context<Self>) {
+        let mut next = self.store.toggles();
+        change(&mut next);
+        self.store.save_toggles(next);
         cx.notify();
     }
 
@@ -611,6 +689,13 @@ impl Navigation {
         Some(tab)
     }
 
+    /// Open tabs' views in (workstream, tab id) order.
+    pub fn tab_views(&self) -> Vec<&AnyView> {
+        let mut views: Vec<_> = self.views.iter().collect();
+        views.sort_by(|a, b| a.0.cmp(b.0));
+        views.into_iter().map(|(_, view)| view).collect()
+    }
+
     /// The shown workstream's focused tab's view, once it has rendered.
     pub fn active_view(&self) -> Option<AnyView> {
         let (workstream, tabs) = self.current_tabs()?;
@@ -742,21 +827,24 @@ impl Navigation {
         .detach();
     }
 
+    /// What a feature's own entity reads and calls the server through.
+    pub fn services(&self) -> crate::services::Services {
+        crate::services::Services {
+            connection: self.connection.clone(),
+            io: self.io.clone(),
+            workstreams: self.workstreams.clone(),
+            sessions: self.sessions.clone(),
+            settings: self.settings_store.clone(),
+        }
+    }
+
     pub fn fail(&mut self, error: &UiError, cx: &mut Context<Self>) {
         log::warn!("{}: {}", error.code, error.message);
-        self.toast = Some(Toast {
-            message: error.message.clone().into(),
-            bad: true,
-        });
-        cx.notify();
+        self.show_toast(Toast::new(error.message.clone(), Tone::Bad), cx);
     }
 
     pub fn note(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.toast = Some(Toast {
-            message: message.into(),
-            bad: false,
-        });
-        cx.notify();
+        self.show_toast(Toast::new(message, Tone::Ok), cx);
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -992,11 +1080,17 @@ impl Navigation {
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
+            "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump(cx)),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
+            "quickSettings": self.quick_settings.read(cx).dump(cx),
+            "account": self.account.read(cx).dump(cx),
+            "openIn": self.open_in.read(cx).dump(cx),
+            "system": self.system.read(cx).dump(),
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "status": self.status_dump(cx),
-            "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
+            "controls": self.controls_dump(cx),
+            "toast": self.toast.as_ref().map(toast::Shown::dump),
             "workshop": self.workshop.as_ref().map(|p| p.read(cx).dump(cx)),
             "prompts": crate::features::prompts::run::dump(cx),
             "archived": self.archived.read(cx).current(cx).map(|list| {
@@ -1009,7 +1103,7 @@ impl Navigation {
 impl Navigation {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match self.route.clone() {
-            Route::Home => self.render_home(cx),
+            Route::Home => self.dashboard.clone().into_any_element(),
             Route::Library => placeholder("Library", cx),
             Route::Settings => self.settings_page(cx).into_any_element(),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
@@ -1085,13 +1179,8 @@ impl Render for Navigation {
                 };
                 this.go(to, cx)
             }))
-            .on_action(cx.listener(|this, _: &NavSettings, _, cx| {
-                let to = if this.route == Route::Settings {
-                    Route::Home
-                } else {
-                    Route::Settings
-                };
-                this.go(to, cx)
+            .on_action(cx.listener(|this, _: &NavSettings, window, cx| {
+                this.quick_settings.update(cx, |q, cx| q.toggle(window, cx))
             }))
             .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
@@ -1201,7 +1290,12 @@ impl Render for Navigation {
                             .child(self.render_status_bar(window, cx)),
                     ),
             )
-            .children(self.render_toast(cx))
+            // Above every layer, as `<Toast />` is last in Root.tsx.
+            .children(
+                self.render_toast(cx)
+                    .map(|toast| deferred(toast).with_priority(TOAST_LAYER)),
+            )
+            .child(self.system.clone())
             .when_some(overlay, |el, overlay| {
                 el.child(tracked(
                     "overlay",

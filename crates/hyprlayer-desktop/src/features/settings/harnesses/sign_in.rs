@@ -158,7 +158,7 @@ impl SignIn {
                 match result {
                     Ok(attempt) => {
                         if !attempt.url.is_empty() {
-                            cx.open_url(&attempt.url);
+                            crate::effects::open_link(attempt.url.clone(), cx);
                         }
                         this.attempt = Some(attempt);
                         this.check(window, cx);
@@ -272,7 +272,7 @@ impl SignIn {
 }
 
 impl Render for SignIn {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let Some(attempt) = self.attempt.clone() else {
@@ -321,7 +321,7 @@ impl Render for SignIn {
                     format!("{ID}:reopen"),
                     "Open the sign-in page again",
                     false,
-                    ui::click(move |_, cx| cx.open_url(&url)),
+                    ui::click(move |_, cx| crate::effects::open_link(url.clone(), cx)),
                     cx,
                 ))
             })
@@ -349,7 +349,7 @@ impl Render for SignIn {
                                 .gap(zpx(8.0))
                                 .child(tracked(
                                     format!("{ID}:code"),
-                                    div().relative().flex_1().child(ui::input(&self.code, cx)),
+                                    div().relative().flex_1().child(ui::input(&self.code, window, cx)),
                                 ))
                                 .child(primary(
                                     format!("{ID}:finish"),

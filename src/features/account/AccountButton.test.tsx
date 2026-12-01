@@ -64,7 +64,7 @@ beforeEach(() => {
   b.connectionStatus.mockImplementation(() => ok({ state: "connected", host: null }));
   // The thoughts handle must never reach the button.
   b.getBootstrap.mockImplementation(() =>
-    ok({ config: { state: "ready", path: "/c", user: "jon tsiros", backendKind: "git", configured: true } }),
+    ok({ config: { state: "ready", path: "/c", user: "alex rivera", backendKind: "git", configured: true } }),
   );
   b.accountCancelSignIn.mockImplementation(() => Promise.resolve());
   status(OUT);
@@ -82,7 +82,7 @@ describe("AccountButton", () => {
     const button = await screen.findByRole("button", { name: "Sign in" });
     expect(button.getAttribute("title")).toBe("Sign in with GitHub");
     expect(button.textContent).toBe("");
-    expect(screen.queryByText("JT")).toBeNull();
+    expect(screen.queryByText("AR")).toBeNull();
   });
 
   it("shows the initials of author.name when signed in", async () => {

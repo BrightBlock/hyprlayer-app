@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { INLINE_PLAN_KEY, planKeyForSession, planPresentations, presentationFor } from "./planPresentation";
 import type { TranscriptItem } from "./transcript";
 
-const CLAUDE_PLAN = "/Users/jt/.claude/plans/staged-sleeping-octopus.md";
+const CLAUDE_PLAN = "/Users/dev/.claude/plans/staged-sleeping-octopus.md";
 const THOUGHTS_PLAN = "/t/repos/app/shared/plans/2026-09-24-og.md";
 
 let n = 0;

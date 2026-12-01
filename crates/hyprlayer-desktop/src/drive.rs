@@ -1,8 +1,8 @@
 //! The debug-only drive bridge: newline JSON over a Unix socket or a named pipe so a script can
-//! find, click and key tracked elements, type into and paste into the composer, read the state
-//! dump, capture the window and post a notification. Each line is `{"op": …}`; each answer is one
-//! line with `"ok"`. Ops are listed in `answer`. Release builds have it only with the
-//! `drive-bridge` feature.
+//! find, click, right-click and key tracked elements, type into and paste into the composer, read
+//! the state dump, capture the window and post a notification. Each line is `{"op": …}`; each
+//! answer is one line with `"ok"`. Ops are listed in `answer`. Release builds have it only with
+//! the `drive-bridge` feature.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -27,6 +27,8 @@ use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
 use crate::features::files::editor::TextEditor;
+use crate::features::session::model::SessionModel;
+use crate::features::session::tasks;
 use crate::features::terminal::{self, Kind};
 use crate::io::Io;
 use crate::navigation::Navigation;
@@ -129,7 +131,10 @@ fn answer(
     let id = text(request, "id").unwrap_or_default();
     // A read paints first: a covered macOS window, or a Hyprland one behind a lock screen that
     // still reports visible, draws no frame on its own.
-    if matches!(op, "ids" | "find" | "click" | "hover" | "state") {
+    if matches!(
+        op,
+        "ids" | "find" | "click" | "right_click" | "hover" | "state"
+    ) {
         let _ = window.update(cx, |_, window, cx| frame(window, cx));
     }
     Answer::Now(match op {
@@ -149,16 +154,24 @@ fn answer(
             });
             json!({ "ok": true, "on": on, "rows": specimen_rows() })
         }
+        "tasks" => {
+            let on = request.get("on").and_then(Value::as_bool).unwrap_or(true);
+            desktop.update(cx, |d, cx| {
+                d.tasks_aside = on;
+                cx.notify();
+            });
+            json!({ "ok": true, "on": on })
+        }
         "find" => match Tracker::find(cx, id) {
             Some(b) => json!({ "ok": true, "id": id, "bounds": bounds(b) }),
             None => failed(&format!("{id} is not painted")),
         },
-        "click" => match Tracker::find(cx, id) {
+        "click" | "right_click" => match Tracker::find(cx, id) {
             Some(b) => {
                 let at = b.center();
-                let button = match text(request, "button") {
-                    Some("right") => MouseButton::Right,
-                    _ => MouseButton::Left,
+                let button = match op {
+                    "click" => MouseButton::Left,
+                    _ => MouseButton::Right,
                 };
                 let clicked = window
                     .update(cx, |_, window, cx| press(window, at, button, cx))
@@ -173,7 +186,7 @@ fn answer(
                 let moved = window
                     .update(cx, |_, window, cx| hover(window, at, cx))
                     .is_ok();
-                json!({ "ok": moved, "id": id })
+                json!({ "ok": moved, "id": id, "at": [f32::from(at.x), f32::from(at.y)] })
             }
             None => failed(&format!("{id} is not painted")),
         },
@@ -240,7 +253,7 @@ fn answer(
                 .await;
                 match sent {
                     Ok(Ok(())) => json!({ "ok": true }),
-                    Ok(Err(e)) => failed(&e),
+                    Ok(Err(e)) => failed(&e.to_string()),
                     Err(e) => failed(&e.to_string()),
                 }
             }));
@@ -412,6 +425,19 @@ fn answer(
                 .is_ok();
             json!({ "ok": done, "width": f32::from(w), "height": f32::from(h) })
         }
+        // The recorder's failure paths, for a live check of a failure toast or note.
+        "fail" => {
+            let op = request
+                .get("effect")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<crate::effects::Op>(v).ok());
+            let Some(op) = op else {
+                return Answer::Now(failed("fail needs an effect: copy, openPath, reveal, notify…"));
+            };
+            let on = request.get("on").and_then(Value::as_bool).unwrap_or(true);
+            crate::effects::fail(op, on, cx);
+            json!({ "ok": true, "on": on })
+        }
         // Answers first: quitting now would close the socket before the reply is written.
         "quit" => {
             cx.spawn(async |cx| {
@@ -424,7 +450,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, hover, key, pick, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, quit"
+            "unknown op {other:?}; ops: ids, find, click, right_click, hover, key, pick, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, fail, quit, tasks"
         )),
     })
 }
@@ -458,9 +484,26 @@ fn frame(window: &mut Window, cx: &mut App) {
     window.draw(cx).clear(cx);
 }
 
+/// The `hover` op's events, public so the E2E tier moves the pointer the same way.
+pub fn hover(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    );
+}
+
 /// The `click` op's events, public so the E2E tier clicks the same way.
 pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
     press(window, position, MouseButton::Left, cx);
+}
+
+/// The `right_click` op's events: what opens a `context_menu`.
+pub fn right_click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
+    press(window, position, MouseButton::Right, cx);
 }
 
 fn press(
@@ -487,17 +530,6 @@ fn press(
             position,
             modifiers,
             click_count: 1,
-        }),
-        cx,
-    );
-}
-
-fn hover(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
-    window.dispatch_event(
-        PlatformInput::MouseMove(MouseMoveEvent {
-            position,
-            pressed_button: None,
-            modifiers: Modifiers::default(),
         }),
         cx,
     );
@@ -649,6 +681,33 @@ fn specimen_rows() -> Value {
             json!({ "token": format!("{token:?}"), "weight": weight, "tabular": tabular, "text": text })
         })
         .collect()
+}
+
+/// A stand-in for the right aside that will hold the focused session's tasks panel, beside
+/// the page so the session tab keeps focus and its chords.
+pub fn tasks_aside(
+    page: gpui::AnyElement,
+    session: Option<Entity<SessionModel>>,
+    cx: &App,
+) -> gpui::AnyElement {
+    use gpui::{IntoElement as _, ParentElement as _, Styled as _};
+    let t = hyprlayer_ui::theme::tokens(cx);
+    let panel = session.and_then(|s| tasks::tasks_panel(&s, cx));
+    gpui::div()
+        .size_full()
+        .flex()
+        .child(gpui::div().flex_1().min_w_0().flex().flex_col().child(page))
+        .child(
+            gpui::div()
+                .w(hyprlayer_ui::scale::zpx(320.))
+                .flex()
+                .flex_col()
+                .border_l_1()
+                .border_color(t.edge)
+                .child(gpui::div().flex_1())
+                .children(panel),
+        )
+        .into_any_element()
 }
 
 pub fn specimen(t: Tokens) -> gpui::AnyElement {

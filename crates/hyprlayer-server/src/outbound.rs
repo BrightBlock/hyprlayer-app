@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -63,8 +64,8 @@ impl Credit {
 enum Done {
     Nothing,
     Signal(oneshot::Sender<()>),
-    /// Gives a stream's queued bytes back.
-    Grant(Arc<Credit>, u64),
+    /// Gives a stream's queued bytes back; the last holds where on the link the frame ends.
+    Grant(Arc<Credit>, u64, Arc<AtomicU64>),
 }
 
 impl Done {
@@ -74,7 +75,7 @@ impl Done {
             Done::Signal(tx) => {
                 let _ = tx.send(());
             }
-            Done::Grant(queue, bytes) => queue.grant(bytes),
+            Done::Grant(queue, bytes, _) => queue.grant(bytes),
         }
     }
 }
@@ -530,8 +531,15 @@ impl Outbound {
         }
     }
 
-    /// `queue` gets the frame's bytes back once the writer has written it.
-    pub(crate) fn push_data(&self, stream_id: u64, bytes: Vec<u8>, queue: Arc<Credit>) -> bool {
+    /// `queue` gets the frame's bytes back once the writer has written it, and `ended` its end
+    /// on a windowed link.
+    pub(crate) fn push_data(
+        &self,
+        stream_id: u64,
+        bytes: Vec<u8>,
+        queue: Arc<Credit>,
+        ended: Arc<AtomicU64>,
+    ) -> bool {
         let mut lanes = self.lock();
         if lanes.closed || lanes.ending {
             return false;
@@ -539,7 +547,7 @@ impl Outbound {
         let len = bytes.len() as u64;
         lanes.data.push(
             Some(stream_id),
-            Queued::new(bytes.into(), Done::Grant(queue, len)),
+            Queued::new(bytes.into(), Done::Grant(queue, len, ended)),
         );
         drop(lanes);
         self.0.wake.notify_one();
@@ -562,10 +570,6 @@ impl Outbound {
         }
         self.0.wake.notify_one();
         self.0.reported.notify_waiters();
-    }
-
-    pub(crate) fn link_written(&self) -> Option<u64> {
-        self.lock().link.as_ref().map(|link| link.written())
     }
 
     pub(crate) async fn read_through(&self, offset: u64) {
@@ -639,6 +643,9 @@ impl Outbound {
                     let waiting = lanes.has_queued();
                     if let Some(link) = &mut lanes.link {
                         link.wrote(unit.bytes.len(), waiting, Instant::now());
+                        if let Done::Grant(_, _, ended) = &unit.done {
+                            ended.store(link.written(), Relaxed);
+                        }
                     }
                     return Some(unit);
                 }

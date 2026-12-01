@@ -133,7 +133,9 @@ fn gpui_agents() {
     });
 
     j.step("a new agent in Global saves to the home library with what was typed and picked");
-    let folder_open = matches!(Assets.load(&Key::FolderOpen.path()), Ok(Some(_)));
+    let folder_open = Key::FolderOpen
+        .asset_path()
+        .is_none_or(|path| matches!(Assets.load(&path), Ok(Some(_))));
     shell.click("agent-new");
     let (blank, _) = shell.wait(SETTLE, |d| {
         library(d)["selected"] == "new" && painted(d, "agent-field:name")

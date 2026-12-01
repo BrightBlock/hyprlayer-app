@@ -23,7 +23,7 @@ import {
 import { SyncComposerNotice, syncNotice } from "./SyncComposerNotice";
 
 const SELF: ClientRef = { clientId: "me", device: "my-mac" };
-const OTHER: ClientRef = { clientId: "them", device: "jons-macbook-pro" };
+const OTHER: ClientRef = { clientId: "them", device: "example-laptop" };
 
 function synced(over: Partial<SyncState> = {}): SyncState {
   return {
@@ -315,8 +315,8 @@ describe("transition", () => {
     const { state } = run(synced({ draft: true }), { kind: "stale", rev: 9, committedRev: 8 });
     expect(deviceLabel(state)).toBe("another device");
     expect(deviceLabel(synced({ authorDevice: "" }))).toBe("another device");
-    expect(deviceLabel(synced({ workingDevice: "nexus" }))).toBe("nexus");
-    expect(deviceLabel(synced({ authorDevice: "mbp", workingDevice: "nexus" }))).toBe("mbp");
+    expect(deviceLabel(synced({ workingDevice: "buildbox" }))).toBe("buildbox");
+    expect(deviceLabel(synced({ authorDevice: "mbp", workingDevice: "buildbox" }))).toBe("mbp");
   });
 
   it("a partial page loops without advancing localRev past the rows read", () => {
@@ -590,10 +590,10 @@ describe("manual pull: another device's turns wait for Pull", () => {
   it("M3 the behind notice names the turns and the device, with a Load button", () => {
     const behind = run(synced(), remote(), remote({ rev: 7, turns: [{ rev: 7, kinds: ["assistant"] }] })).state;
     const text = noticeText(behind);
-    expect(text).toContain("2 new turns from jons-macbook-pro");
+    expect(text).toContain("2 new turns from example-laptop");
     expect(text).toContain("Load");
     expect(text).not.toContain("pulls when you're idle");
-    expect(noticeText(run(synced(), remote()).state)).toContain("1 new turn from jons-macbook-pro");
+    expect(noticeText(run(synced(), remote()).state)).toContain("1 new turn from example-laptop");
   });
 
   it("M4 an explicit pull fetches", () => {
@@ -627,7 +627,7 @@ describe("manual pull: another device's turns wait for Pull", () => {
     expect(effects).toEqual([]);
     expect(state.phase).toBe("behind");
     expect(canSend(state)).toBe(false);
-    expect(noticeText(state)).toContain("New from jons-macbook-pro");
+    expect(noticeText(state)).toContain("New from example-laptop");
     const drafting = run(state, { kind: "composer", draft: true }).state;
     expect(drafting.phase).toBe("guard");
   });

@@ -267,7 +267,12 @@ impl ProviderPicker {
             })
     }
 
-    fn render_key_entry(&self, p: &CatalogProvider, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_key_entry(
+        &self,
+        p: &CatalogProvider,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let count = p.models.len();
@@ -312,7 +317,15 @@ impl ProviderPicker {
                             "Docs",
                             Some(Key::External),
                             false,
-                            ui::click(move |_, cx| cx.open_url(&url)),
+                            ui::click(move |_, cx| {
+                                crate::effects::run(
+                                    crate::effects::Effect::OpenUrl {
+                                        url: url.clone(),
+                                        browser: None,
+                                    },
+                                    cx,
+                                )
+                            }),
                             cx,
                         ))
                     }),
@@ -343,7 +356,7 @@ impl ProviderPicker {
             .child(ui::copy(format!("API key{env}"), cx))
             .child(tracked(
                 format!("{ID}:key"),
-                div().relative().child(ui::input(&self.key, cx)),
+                div().relative().child(ui::input(&self.key, window, cx)),
             ))
             .child(ui::copy(
                 "Saved to OpenCode's auth.json (0600), and handed to Hyprlayer's OpenCode server.",
@@ -374,9 +387,9 @@ impl ProviderPicker {
 }
 
 impl Render for ProviderPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.picked.clone() {
-            Some(p) => self.render_key_entry(&p, cx),
+            Some(p) => self.render_key_entry(&p, window, cx),
             None => self.render_list(cx),
         }
     }

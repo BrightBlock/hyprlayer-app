@@ -158,6 +158,22 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// `usage` holds "<context tokens> <window>": the turn reports that fill and window.
+    fn usage(&self) -> String {
+        let setting = self.setting("usage");
+        let mut numbers = setting
+            .split_whitespace()
+            .filter_map(|w| w.parse::<u64>().ok());
+        let (Some(tokens), Some(window)) = (numbers.next(), numbers.next()) else {
+            return String::new();
+        };
+        emit(&format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[],"usage":{{"input_tokens":{tokens},"output_tokens":1}}}},"session_id":"{}"}}"#,
+            self.sid
+        ));
+        format!(r#","modelUsage":{{"claude-e2e":{{"contextWindow":{window}}}}}"#)
+    }
+
     fn reply(&self, text: &str) {
         emit(&format!(
             r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{text}"}}]}},"session_id":"{}"}}"#,
@@ -255,6 +271,7 @@ impl Session {
             std::process::exit(1);
         }
         self.ask(stdin);
+        self.script();
         self.answer();
         self.tick_plan();
         let mut turns = 1;
@@ -266,7 +283,8 @@ impl Session {
             self.reply("still working");
             turns = 2;
         }
-        self.result("success", false, turns, "");
+        let usage = self.usage();
+        self.result("success", false, turns, &usage);
         if self.ctl("crash-after") {
             std::process::exit(1);
         }
@@ -392,6 +410,17 @@ impl Session {
             fs::write("counter.txt", format!("{n}\n")).expect("write the counter");
             self.reply(&format!("counter is {n}"));
         }
+    }
+
+    /// Emits each line of `script` as is, with `{sid}` as the session id and `{cwd}` as its dir.
+    fn script(&self) {
+        let cwd = std::env::current_dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        self.setting("script")
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .for_each(|l| emit(&l.replace("{sid}", &self.sid).replace("{cwd}", &cwd)));
     }
 
     /// Ticks every unchecked box in the plan `tick-plan` names, on the turn its second line names.

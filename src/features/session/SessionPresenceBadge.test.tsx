@@ -6,7 +6,7 @@ import type { ClientRef } from "@/lib/bindings";
 import { SessionPresenceBadge } from "./SessionPresenceBadge";
 import { useTranscriptSync } from "./syncStore";
 
-const MAC: ClientRef = { clientId: "a", device: "jons-macbook-pro" };
+const MAC: ClientRef = { clientId: "a", device: "example-laptop" };
 const MINI: ClientRef = { clientId: "b", device: "studio-mini" };
 
 afterEach(() => {
@@ -30,7 +30,7 @@ describe("SessionPresenceBadge", () => {
     view([MAC, MINI]);
     render(<SessionPresenceBadge sessionId="s1" />);
     expect(screen.getByText("2 clients")).toBeTruthy();
-    expect(screen.getByText("JM")).toBeTruthy();
+    expect(screen.getByText("EL")).toBeTruthy();
     expect(screen.getByText("SM")).toBeTruthy();
   });
 

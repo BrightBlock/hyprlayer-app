@@ -186,7 +186,12 @@ fn gpui_workshop() {
         ("trash", Key::Trash),
     ]
     .into_iter()
-    .map(|(name, key)| (name, matches!(Assets.load(&key.path()), Ok(Some(_)))))
+    .map(|(name, key)| {
+        let loads = key
+            .asset_path()
+            .is_none_or(|path| matches!(Assets.load(&path), Ok(Some(_))));
+        (name, loads)
+    })
     .collect();
     j.guard(
         "every icon the libraries draw loads from the app's asset source",

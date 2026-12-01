@@ -190,7 +190,7 @@ impl OllamaTab {
         cx.notify();
     }
 
-    fn server_card(&self, cx: &mut Context<Self>) -> Div {
+    fn server_card(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let this = cx.weak_entity();
         let q = self.status.read(cx);
         let fetching = !q.settled();
@@ -220,7 +220,7 @@ impl OllamaTab {
                     .gap(zpx(8.0))
                     .child(tracked(
                         format!("{ID}:url"),
-                        div().relative().flex_1().child(ui::input(&self.url, cx)),
+                        div().relative().flex_1().child(ui::input(&self.url, window, cx)),
                     ))
                     .child(primary(
                         format!("{ID}:url:save"),
@@ -232,7 +232,7 @@ impl OllamaTab {
             )
             .child(
                 ui::copy(
-                    format!("Default {DEFAULT_OLLAMA_ENDPOINT}. Point at any reachable host (e.g. http://nexus:11434)."),
+                    format!("Default {DEFAULT_OLLAMA_ENDPOINT}. Point at any reachable host (e.g. http://buildbox:11434)."),
                     cx,
                 )
                 .mt(zpx(4.0)),
@@ -430,7 +430,7 @@ impl OllamaTab {
 }
 
 impl Render for OllamaTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reachable = self.status.read(cx).last().is_some_and(|s| s.reachable);
         let opencode = installed(binary(&self.ctx, BinaryKind::OpenCode, cx).as_ref());
         let local = binary(&self.ctx, BinaryKind::Ollama, cx).is_some();
@@ -467,7 +467,7 @@ impl Render for OllamaTab {
                         ),
                 )
             })
-            .child(self.server_card(cx))
+            .child(self.server_card(window, cx))
             .when(reachable, |el| el.child(self.models_card(cx)))
             .when(local, |el| {
                 el.child(
