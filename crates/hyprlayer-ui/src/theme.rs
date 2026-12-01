@@ -48,6 +48,22 @@ pub struct Tokens {
     pub brand: Hsla,
     pub brand_soft: Hsla,
     pub stages: Stages,
+    pub tints: Tints,
+}
+
+/// The status tints and diff inks `index.css` derives with `color-mix()`.
+#[derive(Clone, Copy, Debug)]
+pub struct Tints {
+    pub diff_add: Hsla,
+    pub diff_del: Hsla,
+    pub q_card_bg: Hsla,
+    pub q_card_border: Hsla,
+    pub q_label: Hsla,
+    pub fail_card_bg: Hsla,
+    pub fail_card_border: Hsla,
+    pub radio_border: Hsla,
+    /// `--color-background`: background work.
+    pub background: Hsla,
 }
 
 /// `--color-research` and the rest: the agent modes' tones, and a handoff doc's.
@@ -114,6 +130,17 @@ impl Tokens {
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
             stages: Stages::dark(),
+            tints: Tints {
+                diff_add: c(0x6ccf45),
+                diff_del: c(0xff7389),
+                q_card_bg: c(0x1d1a11),
+                q_card_border: c(0x4a3d1d),
+                q_label: c(0xf2c14e),
+                fail_card_bg: c(0x211315),
+                fail_card_border: c(0x5a2330),
+                radio_border: c(0x48484f),
+                background: c(0xa78bfa),
+            },
         }
     }
 
@@ -144,6 +171,7 @@ impl Tokens {
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
             stages: Stages::light(),
+            tints: Tints::light(),
         }
     }
 
@@ -239,6 +267,38 @@ impl Named {
     }
 }
 
+impl Tints {
+    /// `html.light`'s literals, which every light palette takes.
+    fn light() -> Self {
+        Self {
+            diff_add: c(0x2c6f10),
+            diff_del: c(0xc4001f),
+            q_card_bg: c(0xfffdf5),
+            q_card_border: c(0xf0e2b4),
+            q_label: c(0x7a5a00),
+            fail_card_bg: c(0xfff7f8),
+            fail_card_border: c(0xf6c9d1),
+            radio_border: c(0xc9c9c9),
+            background: c(0x6d28d9),
+        }
+    }
+
+    /// The base derivations, for a dark named palette or Omarchy.
+    fn derived(p: &Palette) -> Self {
+        Self {
+            diff_add: rgb3(p.ok),
+            diff_del: rgb3(p.bad),
+            q_card_bg: rgb3(mix(p.warn, p.panel, 0.06)),
+            q_card_border: rgb3(mix(p.warn, p.panel, 0.28)),
+            q_label: rgb3(p.warn),
+            fail_card_bg: rgb3(mix(p.bad, p.panel, 0.06)),
+            fail_card_border: rgb3(mix(p.bad, p.panel, 0.28)),
+            radio_border: rgb3(p.ink_dim).opacity(0.5),
+            background: c(0xa78bfa),
+        }
+    }
+}
+
 impl Tokens {
     pub fn derived(p: &Palette, light: bool) -> Self {
         let bad = if light { hex3(0xef0028) } else { p.bad };
@@ -289,6 +349,11 @@ impl Tokens {
             } else {
                 Stages::dark()
             },
+            tints: if light {
+                Tints::light()
+            } else {
+                Tints::derived(p)
+            },
         }
     }
 }
@@ -316,8 +381,8 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         cx,
     );
     Theme::update(cx, |theme| {
-        theme.font_family = crate::fonts::SANS.into();
-        theme.mono_font_family = crate::fonts::MONO.into();
+        theme.font_family = crate::fonts::sans().family.into();
+        theme.mono_font_family = crate::fonts::mono().family.into();
         let colors = &mut theme.colors;
         colors.background = t.surface;
         colors.foreground = t.ink;

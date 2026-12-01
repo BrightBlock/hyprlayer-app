@@ -83,6 +83,69 @@ fn frame(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> 
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Primary,
+    Ghost,
+    Danger,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    Sm,
+    Md,
+}
+
+/// `<Button variant size>` from `ui.tsx`: md is `px-3 py-1.5 text-body`, sm `h-6 px-2 text-ui`.
+pub fn web_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    look: Look,
+    scale: Scale,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let sized = match scale {
+        Scale::Md => div()
+            .px(zpx(12.0))
+            .py(zpx(6.0))
+            .gap(zpx(8.0))
+            .typed(Type::Body),
+        Scale::Sm => div()
+            .h(zpx(24.0))
+            .px(zpx(8.0))
+            .gap(zpx(6.0))
+            .typed(Type::Ui),
+    };
+    let base = sized
+        .id(id)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .rounded(zpx(3.0))
+        .border_1()
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .child(label.into());
+    match look {
+        Look::Primary => base
+            .border_color(t.accent)
+            .bg(t.accent)
+            .text_color(t.accent_ink)
+            .hover(move |s| s.bg(t.accent_hover)),
+        Look::Ghost => base
+            .border_color(t.edge)
+            .bg(t.panel_2)
+            .text_color(t.ink)
+            .hover(move |s| s.bg(t.edge.opacity(0.6))),
+        Look::Danger => base
+            .border_color(t.bad.opacity(0.25))
+            .text_color(t.bad_ink)
+            .hover(move |s| s.bg(t.bad.opacity(0.1))),
+    }
+}
+
 /// `IconButton`, the 32px chrome tier; the caller adds the glyph and, unless `disabled`, `on_click`.
 pub fn icon_button(
     id: impl Into<ElementId>,

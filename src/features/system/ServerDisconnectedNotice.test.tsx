@@ -36,8 +36,8 @@ vi.mock("@/features/hosts/serverAutoUpdate", async () => {
 
 const KEY_CHANGED: AppError = {
   code: "remote_host_key_changed",
-  message: "The host key for Nexus has changed.",
-  remedy: "If you expected it, remove the old key with `ssh-keygen -R nexus` and connect again.",
+  message: "The host key for Buildbox has changed.",
+  remedy: "If you expected it, remove the old key with `ssh-keygen -R buildbox` and connect again.",
 };
 
 function mockState(state: "connected" | "lost", dataUpdatedAt: number) {

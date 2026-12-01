@@ -58,8 +58,8 @@ the plan checked against the five builds installed on the development machine:
 code that differs byte for byte.
 
 - **The key.** Every UTF-16 code unit outside `[a-zA-Z0-9]` becomes `-`, so
-  `/home/jt/hyprlayer/repos/hyprlayer-app` becomes
-  `-home-jt-hyprlayer-repos-hyprlayer-app`, and an emoji becomes two dashes. A
+  `/home/dev/hyprlayer/repos/hyprlayer-app` becomes
+  `-home-dev-hyprlayer-repos-hyprlayer-app`, and an emoji becomes two dashes. A
   key longer than 200 characters gets cut at 200 and suffixed with `-` and a
   base-36 Java-style hash (`h * 31 + c`) of the original path.
 - **The root.** Claude maps a linked worktree to its repository's main checkout,
@@ -363,7 +363,7 @@ B.
   catches an encoder change only after a Claude session in that workstream has
   run under the new build.
 - macOS and Windows. Every manual check ran on Linux. The key encoding has a
-  Windows fixture (`C:\Users\jt\repo` becomes `C--Users-jt-repo`), and the plan
+  Windows fixture (`C:\Users\dev\repo` becomes `C--Users-dev-repo`), and the plan
   reasons about Windows `CREATE_NEW` and rename-over-existing behaviour without
   having observed either.
 - A remote server. The listing and the save run on the server's machine, where

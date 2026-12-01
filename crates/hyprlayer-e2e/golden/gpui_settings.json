@@ -39,7 +39,7 @@
       ]
     },
     {
-      "step": "the settings chord opens Settings on General",
+      "step": "the settings chord's All settings opens Settings on General",
       "guards": [
         {
           "guard": "the page and its section nav paint",

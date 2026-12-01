@@ -497,35 +497,7 @@ impl Navigation {
                 .into_any_element(),
             );
         }
-        let toast = self.toast.clone()?;
-        Some(
-            tracked(
-                "toast",
-                card()
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .typed(Type::Ui)
-                            .text_color(if toast.bad { t.bad_ink } else { t.ink })
-                            .child(toast.message),
-                    )
-                    .child(
-                        div()
-                            .id("toast-dismiss")
-                            .cursor_pointer()
-                            .text_color(t.ink_4)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toast = None;
-                                cx.notify();
-                            }))
-                            .child(icon(Key::Close, Size::Xs)),
-                    ),
-            )
-            .into_any_element(),
-        )
+        self.render_toast_card(cx)
     }
 
     pub fn status_dump(&self, cx: &App) -> Value {
