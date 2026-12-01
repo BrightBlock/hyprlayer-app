@@ -115,6 +115,10 @@ name = "gpui_project_surfaces"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_add_project"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_lead_ask"
 required-features = ["gpui"]
 

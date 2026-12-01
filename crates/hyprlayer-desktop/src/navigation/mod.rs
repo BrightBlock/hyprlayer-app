@@ -34,6 +34,7 @@ use crate::features::archive::ArchivePanel;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::open_in::OpenIn;
+use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::quick_settings::QuickSettings;
 use crate::features::search::SearchPalette;
 use crate::features::session::tasks;
@@ -178,6 +179,8 @@ pub struct Navigation {
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
+    pub add_dialog: Option<WeakEntity<AddProject>>,
+    pub add_reads: Option<crate::features::projects::add::Reads>,
     focus: FocusHandle,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -353,6 +356,8 @@ impl Navigation {
             lost_at: None,
             pending_stage: None,
             stage_write: None,
+            add_dialog: None,
+            add_reads: None,
             focus: cx.focus_handle(),
             shown: None,
             _tick: None,
@@ -1061,6 +1066,7 @@ impl Navigation {
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),
+            "addProject": self.add_dialog.as_ref().and_then(WeakEntity::upgrade).map(|a| a.read(cx).dump(cx)),
         })
     }
 }
@@ -1148,9 +1154,9 @@ impl Render for Navigation {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_lead_panel))
             .on_action(cx.listener(Self::on_lead_open))
-            .on_action(
-                cx.listener(|this, _: &ProjectOpen, window, cx| this.open_project(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ProjectOpen, window, cx| {
+                this.add_project(AddMode::Disk, None, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
             .on_action(cx.listener(|this, _: &WsCommit, window, cx| {
