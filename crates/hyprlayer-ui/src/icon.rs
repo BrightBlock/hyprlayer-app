@@ -115,6 +115,8 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+/// `Icon.tsx`'s `FILLED`: stop is a solid square.
+const SQUARE_FILLED: &[u8] = include_bytes!("../assets/icons/square-filled.svg");
 const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const SPARKLE: &[u8] = include_bytes!("../assets/icons/sparkle.svg");
@@ -182,7 +184,7 @@ impl Key {
             Self::Sidebar => IconName::PanelLeft,
             Self::Skill => return Icon::default().data(SPARKLE),
             Self::Star => IconName::Star,
-            Self::Stop => IconName::Square,
+            Self::Stop => return Icon::default().data(SQUARE_FILLED),
             Self::Tasks => return Icon::default().data(LIST_CHECKS),
             Self::Terminal => return Icon::default().data(TERMINAL),
             Self::Tool => return Icon::default().data(WRENCH),

@@ -139,7 +139,8 @@ impl Transcript {
         };
         let ctx = rows::Ctx {
             self_id: Some(model.self_id()),
-            busy: store::is_busy(&entry.view),
+            // `busy={working}`: a pending ask stops the spinners.
+            busy: store::is_working(&entry.view),
             naming: Naming {
                 harness: entry.harness,
                 mcp_servers: &entry.view.mcp_servers,
@@ -1779,8 +1780,6 @@ fn file_card(id: &str, path: &str, diff: Option<EditDiff>, cx: &App) -> AnyEleme
         .bg(t.panel_2)
         .p(zpx(2.))
         .pr(zpx(4.))
-        .font_family(fonts::SANS)
-        .typed(Type::Ui)
         .text_color(t.ink)
         .child(
             div()
