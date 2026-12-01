@@ -17,8 +17,6 @@ mod notifications;
 pub mod store;
 pub mod ui;
 
-pub(crate) use bundle::relative;
-
 use std::collections::HashMap;
 use std::rc::Rc;
 

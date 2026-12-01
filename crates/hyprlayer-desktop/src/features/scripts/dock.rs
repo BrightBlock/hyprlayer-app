@@ -1310,10 +1310,7 @@ impl DockView {
                     (_, Some(code)) => format!("Failed (exit {code})"),
                     _ => "Failed".to_string(),
                 };
-                format!(
-                    "{outcome} · ran {}",
-                    crate::features::settings::relative(s.at / 1000.0)
-                )
+                format!("{outcome} · ran {}", crate::format::relative_time(s.at))
             }
         };
         let glyph = status.as_ref().and_then(|s| match s.phase {

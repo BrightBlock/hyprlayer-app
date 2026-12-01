@@ -380,6 +380,14 @@ fn gpui_terminal() {
     j.guard("the desktop attaches", connected, json!({}));
     // Narrow enough that the link step's URL wraps.
     cx.simulate_window_resize(any, size(px(1400.0), px(900.0)));
+    // The terminal takes the page's width, as before the changes sidebar shared it.
+    cx.update(|cx| {
+        let nav = desktop.read(cx).navigation.clone();
+        nav.update(cx, |n, cx| {
+            n.state.changes_hidden = true;
+            cx.notify();
+        });
+    });
 
     j.step("a tab attaches to the PTY running claude's /effort capture");
     let attach = Kind::Attach {
@@ -1299,6 +1307,16 @@ printf '\033[?2004l'; stty sane
     );
 
     j.step("on the right it is a 420 wide column; it folds to its header and maximizes to 760");
+    // The right dock sits at the changes aside's foot, so it shows only with the aside.
+    let changes_hidden = |cx: &mut TestAppContext, hidden: bool| {
+        cx.update(|cx| {
+            nav.update(cx, |n, cx| {
+                n.state.changes_hidden = hidden;
+                cx.notify();
+            })
+        })
+    };
+    changes_hidden(&mut cx, false);
     let moved = click(&mut cx, any, "scripts-dock:position");
     let (right, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         scripts(d)["position"] == json!("right") && painted(d, "scripts-aside")
@@ -1332,6 +1350,8 @@ printf '\033[?2004l'; stty sane
             && max_size[1] == json!(760.0),
         json!({ "width": column[0], "header": header[1], "folded": folded_size[1], "maximized": max_size[1] }),
     );
+
+    changes_hidden(&mut cx, true);
 
     j.step("at the bottom its edge resizes it between 140 and 760, and the size persists");
     let moved = click(&mut cx, any, "scripts-dock:position");
