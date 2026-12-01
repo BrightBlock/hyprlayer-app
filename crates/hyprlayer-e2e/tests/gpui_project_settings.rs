@@ -259,7 +259,17 @@ fn gpui_project_settings() {
     );
     fill(&mut shell, "psettings-types:0:prefix", "bugfix/");
     shell.key("enter");
-    shell.wait(SETTLE, |d| ps(d)["types"]["editor"]["editing"].is_null());
+    let (fixed, _) = shell.wait(SETTLE, |d| ps(d)["types"]["editor"]["editing"].is_null());
+
+    j.step("Escape still closes the dialog once the row's fields are gone");
+    let closed = close(&mut shell);
+    j.guard(
+        "the fixed row closes on Enter, and Escape then closes the dialog",
+        fixed && closed,
+        json!({ "rowClosed": fixed, "dialogClosed": closed }),
+    );
+    open(&mut shell, &project);
+    shell.wait(SETTLE, |d| ready(d, "scripts"));
 
     j.step("a script typed autosaves after the pause");
     fill(&mut shell, "psettings-script:setup", SETUP);

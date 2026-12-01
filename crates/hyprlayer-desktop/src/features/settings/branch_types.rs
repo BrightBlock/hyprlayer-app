@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter,
+    div, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
@@ -283,6 +283,16 @@ impl BranchTypes {
         self.disabled = disabled;
         self.inherited = SharedString::from(inherited.to_string());
         cx.notify();
+    }
+
+    /// Whether `focus` is one of the open row's or the add row's fields.
+    pub fn owns(&self, focus: &FocusHandle, cx: &App) -> bool {
+        self.editing
+            .iter()
+            .map(|(_, inputs)| inputs)
+            .chain(&self.adding)
+            .flat_map(|inputs| &inputs.fields)
+            .any(|f| f.read(cx).focus_handle(cx) == *focus)
     }
 
     fn key(&self, what: impl std::fmt::Display) -> String {

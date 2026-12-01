@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, ParentElement as _, ScrollHandle, Styled as _,
-    Subscription, Task, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, ParentElement as _, ScrollHandle,
+    Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::WindowExt as _;
@@ -154,6 +154,7 @@ pub struct ProjectSettings {
     types: Option<Types>,
     scripts: Scripts,
     health: Health,
+    focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -207,6 +208,7 @@ impl ProjectSettings {
                 checking: false,
                 runs: 0,
             },
+            focus: cx.focus_handle(),
             _subs: vec![cx.on_release(|this: &mut Self, cx| this.flush(cx))],
         };
         this.load_detail(window, cx);

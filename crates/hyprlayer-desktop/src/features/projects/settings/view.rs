@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    div, AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable as _, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
 };
 use gpui_component::input::{Input, InputState};
 use hyprlayer_core::runtime::projects::{BackendHealthCheck, HealthStatus, ProjectInspection};
@@ -684,11 +684,39 @@ impl ProjectSettings {
     }
 }
 
+impl ProjectSettings {
+    fn owns(&self, focus: &FocusHandle, cx: &App) -> bool {
+        let fields = self
+            .files
+            .iter()
+            .map(|f| f.input.read(cx).focus_handle(cx))
+            .chain(
+                self.scripts
+                    .editors
+                    .iter()
+                    .map(|(_, s)| s.read(cx).focus_handle(cx)),
+            );
+        fields.into_iter().any(|f| f == *focus)
+            || self
+                .types
+                .as_ref()
+                .is_some_and(|t| t.editor.read(cx).owns(focus, cx))
+    }
+}
+
 impl Render for ProjectSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A field that goes away leaves focus on its dropped handle; Escape must still reach the dialog.
+        if !window
+            .focused(cx)
+            .is_some_and(|f| f == self.focus || self.owns(&f, cx))
+        {
+            self.focus.focus(window, cx);
+        }
         tracked(
             "psettings",
             div()
+                .track_focus(&self.focus)
                 .relative()
                 .flex_1()
                 .min_h_0()
