@@ -182,6 +182,22 @@ impl Shell {
         clicked
     }
 
+    /// Opens `id`'s context menu as a right-click does; the menu paints on the next frame.
+    pub fn right_click(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let clicked = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::right_click(window, bounds.center(), cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        clicked
+    }
+
     /// Typed into whatever has focus, as an IME commit would arrive.
     pub fn type_text(&mut self, text: &str) {
         let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
