@@ -136,7 +136,7 @@ build_locked() {
 
 # The shared server's path, or nothing when the branch changes the server and must build its own.
 shared_server() {
-  local base=$1 key bin zig
+  local base=$1 key bin
   [[ -n ${HYPRLAYER_E2E_SERVER_BIN:-} ]] && { echo "$HYPRLAYER_E2E_SERVER_BIN"; return; }
   if touches_server "$base"; then
     say "branch changes the server; tests build their own"
@@ -151,7 +151,6 @@ shared_server() {
     return
   fi
   mkdir -p "$cache/server"
-  zig=$(mise which zig 2>/dev/null) && export PATH="${zig%/*}:$PATH"
   # perl: macOS has no flock(1). The kernel drops the lock if this run dies mid-build.
   perl -MFcntl=:flock -e '
     open(my $l, ">>", shift) or die "lock: $!\n";
@@ -193,6 +192,9 @@ selection() {
   sel=$(select_tests "$1") || exit 1
   if grep -qx full <<<"$sel"; then echo full; else echo "$sel"; fi
 }
+
+# ghostty-vt's build script needs the Zig mise.toml pins, for the server and the tests alike.
+zig=$(mise which zig 2>/dev/null) && export PATH="${zig%/*}:$PATH"
 
 cmd=${1:-}
 shift || true
