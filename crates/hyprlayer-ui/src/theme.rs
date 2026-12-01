@@ -47,6 +47,7 @@ pub struct Tokens {
     pub diff_del: Hsla,
     pub brand: Hsla,
     pub brand_soft: Hsla,
+    pub attention: Hsla,
     pub stages: Stages,
     pub tints: Tints,
 }
@@ -74,6 +75,10 @@ pub struct Stages {
     pub implement: Hsla,
     pub validate: Hsla,
     pub commit: Hsla,
+    pub ship: Hsla,
+    pub revise: Hsla,
+    /// The `general` stage's tone.
+    pub working: Hsla,
     pub handoff: Hsla,
 }
 
@@ -85,6 +90,9 @@ impl Stages {
             implement: c(0x34d399),
             validate: c(0xa78bfa),
             commit: c(0x2dd4bf),
+            ship: c(0x34d399),
+            revise: c(0xc084fc),
+            working: c(0x38bdf8),
             handoff: c(0xfb923c),
         }
     }
@@ -96,6 +104,9 @@ impl Stages {
             implement: c(0x047857),
             validate: c(0x6d28d9),
             commit: c(0x0f766e),
+            ship: c(0x047857),
+            revise: c(0x7e22ce),
+            working: c(0x0284c7),
             handoff: c(0xc2410c),
         }
     }
@@ -132,6 +143,7 @@ impl Tokens {
             diff_del: c(0xff7389),
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
+            attention: c(0xd4a056),
             stages: Stages::dark(),
             tints: Tints {
                 diff_add: c(0x6ccf45),
@@ -173,6 +185,7 @@ impl Tokens {
             diff_del: c(0xc4001f),
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
+            attention: c(0xb45309),
             stages: Stages::light(),
             tints: Tints::light(),
         }
@@ -305,13 +318,14 @@ impl Tints {
 impl Tokens {
     pub fn derived(p: &Palette, light: bool) -> Self {
         let bad = if light { hex3(0xef0028) } else { p.bad };
-        let [accent_hover, accent_soft, info, warn_ink, bad_ink] = if light {
+        let [accent_hover, accent_soft, info, warn_ink, bad_ink, attention] = if light {
             [
                 [0, 0, 0],
                 mix(p.accent, p.panel, 0.063),
                 hex3(0x206eec),
                 hex3(0x7a5a00),
                 hex3(0xb80020),
+                hex3(0xb45309),
             ]
         } else {
             [
@@ -320,6 +334,7 @@ impl Tokens {
                 p.brand,
                 p.warn,
                 bad,
+                hex3(0xd4a056),
             ]
         };
         Self {
@@ -347,6 +362,7 @@ impl Tokens {
             diff_del: rgb3(bad),
             brand: rgb3(p.brand),
             brand_soft: rgb3(p.brand_soft),
+            attention: rgb3(attention),
             stages: if light {
                 Stages::light()
             } else {

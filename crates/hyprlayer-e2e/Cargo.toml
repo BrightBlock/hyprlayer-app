@@ -171,3 +171,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_session_controls"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_dashboard"
+required-features = ["gpui"]
