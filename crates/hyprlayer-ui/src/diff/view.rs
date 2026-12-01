@@ -365,7 +365,7 @@ impl DiffView {
                     div()
                         .flex()
                         .flex_col()
-                        .child(self.cell(line, side, n.unwrap_or(0), &numbers, true, &t, cx))
+                        .child(self.cell(line, side, n.unwrap_or(0), &numbers, true, cx))
                         .child(under(None, width + self.gutter()))
                 }
                 Some(Row::Collapsed { id, count }) => self.collapsed(*id, *count, &t, cx),
@@ -389,7 +389,6 @@ impl DiffView {
                                         n.unwrap_or(0),
                                         &[(n, width)],
                                         false,
-                                        &t,
                                         cx,
                                     ))
                                     .child(under(Some(side), width + self.gutter()))
@@ -434,9 +433,9 @@ impl DiffView {
         n: u32,
         numbers: &[(Option<u32>, f32)],
         unified: bool,
-        t: &Tokens,
         cx: &App,
     ) -> Div {
+        let t = tokens(cx);
         let tag = side_tag(side);
         let (bg, mark, bar) = match line.kind {
             Kind::Added => (
