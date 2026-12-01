@@ -276,6 +276,34 @@ fn gpui_workstreams() {
         tab_counts(&d) == [4] && d["shell"]["tabs"]["focused"] == json!(1),
         json!({ "panes": d["shell"]["tabs"]["panes"] }),
     );
+
+    j.step("the strip's close-pane button drops a split pane with its tabs");
+    let (split, d) = press(&mut shell, &mut chords, "tab.toggleSplit");
+    let pane = d["shell"]["tabs"]["focused"].as_u64().unwrap_or_default();
+    let button = format!("tab-close-pane:{pane}");
+    let (offered, _) = shell.wait(SETTLE, |d| painted(d, &button));
+    let clicked = shell.click(&button);
+    let (gone, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);
+    j.guard(
+        "it closes the pane and takes its tab, where pane.close kept them",
+        split && offered && clicked && gone && !painted(&d, &button),
+        json!({ "panes": d["shell"]["tabs"]["panes"] }),
+    );
+
+    j.step("an overflowing tab strip scrolls by its chevrons");
+    // Enough tabs that the strip cannot show them all; each new one scrolls to the end.
+    let added = (0..8).all(|_| shell.chord("tab.new").1);
+    let left = "tab-scroll-left:1";
+    let (overflows, before) = shell.wait(SETTLE, |d| painted(d, left));
+    let active = before["shell"]["tabs"]["panes"][0]["active"].clone();
+    let nudged = shell.click(left);
+    let (scrolled, d) = shell.wait(SETTLE, |d| painted(d, "tab-scroll-right:1"));
+    j.guard(
+        "the left chevron appears, scrolls back, and does not select the tab under it",
+        added && overflows && nudged && scrolled
+            && d["shell"]["tabs"]["panes"][0]["active"] == active,
+        json!({ "active": active, "chevrons": [painted(&d, left), painted(&d, "tab-scroll-right:1")] }),
+    );
     let (h, d) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");
     let hidden = h && d["shell"]["sidebarCollapsed"] == json!(true) && !painted(&d, "projects");
     let (_, d) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");

@@ -24,57 +24,96 @@ use crate::navigation::Navigation;
 use crate::tabs::seed;
 use crate::tabs::tree::{Dir, Layout, Tab, SESSION};
 
-/// `DOT_COLOR[describeState(state, streaming).tone]`. The working tone is `--color-working`,
-/// which is `--color-research`'s value in both themes.
-fn state_tone(state: SessionState, streaming: bool, t: &Tokens) -> Hsla {
-    match state {
-        SessionState::Starting => t.stages.research,
-        SessionState::Running if streaming => t.stages.research,
-        SessionState::Running | SessionState::Completed => t.ok,
-        SessionState::AwaitingPermission | SessionState::AwaitingQuestion => t.warn,
-        SessionState::Crashed | SessionState::SpawnFailed => t.bad,
-        SessionState::Idle | SessionState::Interrupted | SessionState::Killed => {
-            t.ink_dim.opacity(0.5)
+/// A tab dot's tone, named so a test reads it off what was painted. `Working` is
+/// `--color-working`, which holds `--color-research`'s value in both themes, and pulses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Working,
+    Ok,
+    Warn,
+    Bad,
+    Idle,
+}
+
+impl Tone {
+    /// `DOT_COLOR[describeState(state, streaming).tone]`.
+    fn of(state: SessionState, streaming: bool) -> Self {
+        match state {
+            SessionState::Starting => Self::Working,
+            SessionState::Running if streaming => Self::Working,
+            SessionState::Running | SessionState::Completed => Self::Ok,
+            SessionState::AwaitingPermission | SessionState::AwaitingQuestion => Self::Warn,
+            SessionState::Crashed | SessionState::SpawnFailed => Self::Bad,
+            SessionState::Idle | SessionState::Interrupted | SessionState::Killed => Self::Idle,
+        }
+    }
+
+    /// `toAgentState`. Tauri's `started` is sticky in its runtime; the server's `last_reply`
+    /// stands in for it, so an idle agent that has replied reads done.
+    fn of_pty(agent: &PtyAgent) -> Self {
+        match agent.state {
+            PtyAgentState::Working => Self::Working,
+            PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion => Self::Warn,
+            PtyAgentState::Idle if agent.last_reply.is_some() => Self::Ok,
+            _ => Self::Idle,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Bad => "bad",
+            Self::Idle => "idle",
+        }
+    }
+
+    fn color(self, t: &Tokens) -> Hsla {
+        match self {
+            Self::Working => t.stages.research,
+            Self::Ok => t.ok,
+            Self::Warn => t.warn,
+            Self::Bad => t.bad,
+            Self::Idle => t.ink_dim.opacity(0.5),
         }
     }
 }
 
-/// `AgentStateDot`'s tone for a hooked PTY agent (`toAgentState`), and whether it pulses.
-/// Tauri's `started` is sticky in its runtime; the server's `last_reply` stands in for it, so an
-/// idle agent that has replied reads done.
-fn pty_tone(agent: &PtyAgent, t: &Tokens) -> (Hsla, bool) {
-    let started = agent.last_reply.is_some();
-    match agent.state {
-        PtyAgentState::Working => (t.stages.research, true),
-        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion => (t.warn, false),
-        PtyAgentState::Idle if started => (t.ok, false),
-        _ => (t.ink_dim.opacity(0.5), false),
-    }
+/// The pill's dot, after the title; `SessionTabDot` carries `ml-0.5`, `PtyTabDot` nothing. Its
+/// id names the tone, so a guard reads the dot the user saw.
+fn tab_dot(tone: Tone, pane: u32, tab: u32, nudge: bool, t: &Tokens) -> AnyElement {
+    let id = format!("tab-dot:{pane}:{tab}:{}", tone.name());
+    tracked(
+        id,
+        div()
+            .relative()
+            .flex_none()
+            .when(nudge, |el| el.ml(zpx(2.0)))
+            .child(dot(zpx(6.0), tone.color(t), tone == Tone::Working)),
+    )
+    .into_any_element()
 }
 
-/// The pill's dot, after the title; `SessionTabDot` carries `ml-0.5`, `PtyTabDot` nothing.
-fn tab_dot(color: Hsla, working: bool, nudge: bool) -> AnyElement {
-    div()
-        .flex_none()
-        .when(nudge, |el| el.ml(zpx(2.0)))
-        .child(dot(zpx(6.0), color, working))
-        .into_any_element()
-}
-
-/// `EngineGlyph`: the engine's own character, in the colour its `accentToken` names.
-fn engine_glyph(engine: &Engine, t: &Tokens) -> AnyElement {
+/// `EngineGlyph`: the engine's own character, in the colour its `accentToken` names. Its id names
+/// the engine, so a guard reads the glyph the user saw.
+fn engine_glyph(engine: &Engine, tab: u32, t: &Tokens) -> AnyElement {
     let color = match engine.accent_token.as_str() {
         "--color-validate" => t.stages.validate,
         "--color-brand" => t.brand,
         "--color-commit" => t.commit,
         _ => t.accent,
     };
-    div()
-        .flex_none()
-        .typed(Type::UiSm)
-        .text_color(color)
-        .child(SharedString::from(engine.glyph.clone()))
-        .into_any_element()
+    tracked(
+        format!("tab-engine:{tab}:{}", engine.id),
+        div()
+            .relative()
+            .flex_none()
+            .typed(Type::UiSm)
+            .text_color(color)
+            .child(SharedString::from(engine.glyph.clone())),
+    )
+    .into_any_element()
 }
 
 /// `IconButton`.
@@ -120,21 +159,29 @@ impl Navigation {
                     .or_else(|| self.tab_stage(workstream, tab, cx))
                     .unwrap_or(Stage::General);
                 let (bg, ink) = composer::mode_tone(stage, &t);
-                div()
-                    .flex_none()
-                    .p(zpx(2.0))
-                    .rounded(zpx(4.0))
-                    .bg(bg)
-                    .text_color(ink)
-                    .child(icon(composer::mode_icon(stage), Size::Md))
-                    .into_any_element()
+                // The id names the mode, so a guard reads the badge the user saw.
+                tracked(
+                    format!("tab-mode:{}:{}", tab.id, stage.as_str()),
+                    div()
+                        .relative()
+                        .flex_none()
+                        .p(zpx(2.0))
+                        .rounded(zpx(4.0))
+                        .bg(bg)
+                        .text_color(ink)
+                        .child(icon(composer::mode_icon(stage), Size::Md)),
+                )
+                .into_any_element()
             }
             // An attached tab's key names no engine, so its agent row does.
             TERMINAL => match terminal::tab_engine(spec)
                 .map(str::to_string)
                 .or_else(|| self.tab_pty_agent(workstream, tab, cx).map(|a| a.engine_id))
             {
-                Some(id) => engine_glyph(&terminal::engine(&id, self.settings.read(cx).last()), &t),
+                Some(id) => {
+                    let engine = terminal::engine(&id, self.settings.read(cx).last());
+                    engine_glyph(&engine, tab.id, &t)
+                }
                 None => plain(Key::Terminal),
             },
             plan::KIND => plain(Key::Doc),
@@ -297,14 +344,14 @@ impl Navigation {
             .map(|tab| {
                 let (id, ws) = (tab.id, workstream.to_string());
                 let dot = match tab.spec.kind.as_str() {
-                    SESSION => (self.tab_session(workstream, tab, cx)).map(|(state, streaming)| {
-                        tab_dot(state_tone(state, streaming, &t), false, true)
-                    }),
+                    SESSION => (self.tab_session(workstream, tab, cx))
+                        .map(|(state, streaming)| Tone::of(state, streaming))
+                        .map(|tone| tab_dot(tone, pane, id, true, &t)),
                     // `PtyTabDot` falls back to idle, so an agent tab has a dot before it launches.
                     TERMINAL if terminal::is_agent_tab(&tab.spec) => {
-                        let (color, working) = (self.tab_pty_agent(workstream, tab, cx))
-                            .map_or((t.ink_dim.opacity(0.5), false), |a| pty_tone(&a, &t));
-                        Some(tab_dot(color, working, false))
+                        let tone = (self.tab_pty_agent(workstream, tab, cx))
+                            .map_or(Tone::Idle, |a| Tone::of_pty(&a));
+                        Some(tab_dot(tone, pane, id, false, &t))
                     }
                     _ => None,
                 };

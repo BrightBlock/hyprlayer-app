@@ -827,9 +827,11 @@ impl Navigation {
             cx.observe(&session, move |this, session, cx| {
                 let now = (session.read(cx).model())
                     .and_then(|m| m.read(cx).entry().map(|e| (e.view.state, e.view.streaming)));
-                let Some(now) = now else { return };
-                if this.tab_dots.insert(at.clone(), now) != Some(now) {
-                    cx.notify();
+                match now {
+                    // A started tab streams, so only a change of dot repaints the shell.
+                    Some(now) if this.tab_dots.insert(at.clone(), now) == Some(now) => {}
+                    // An unstarted one notifies rarely, and its badge follows its composer.
+                    _ => cx.notify(),
                 }
             })
             .detach();

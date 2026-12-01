@@ -227,7 +227,7 @@ pub struct SessionTab {
     /// A tab with no session yet: its composer, whose first send starts one and which the
     /// session's view then keeps.
     pending: Option<Entity<Composer>>,
-    _composer: Option<Subscription>,
+    _composer: Vec<Subscription>,
     _sessions: Subscription,
     _model: Vec<Subscription>,
 }
@@ -255,7 +255,7 @@ impl SessionTab {
             model: None,
             view: None,
             pending: None,
-            _composer: None,
+            _composer: Vec::new(),
             _sessions: sessions,
             _model: vec![workstreams],
         };
@@ -291,7 +291,9 @@ impl SessionTab {
                     .unwrap_or_default()
             }))
         });
-        self._composer = Some(
+        // Its mode badges the tab's pill, which the shell paints, so the shell hears of a change.
+        self._composer = vec![
+            cx.observe(composer, |_, _, cx| cx.notify()),
             cx.subscribe_in(composer, window, |this, _, event, window, cx| match event {
                 ComposerEvent::Started(row) => this.started(row, window, cx),
                 ComposerEvent::Goal(start) => {
@@ -307,7 +309,7 @@ impl SessionTab {
                 }
                 ComposerEvent::Sent => {}
             }),
-        );
+        ];
     }
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.
