@@ -17,7 +17,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::session::composer;
 use crate::features::terminal::TERMINAL;
-use crate::features::{goals, plan};
+use crate::features::{goals, plan, web};
 use crate::navigation::Navigation;
 use crate::tabs::seed;
 use crate::tabs::tree::{Dir, Layout, TabSpec, SESSION};
@@ -42,9 +42,11 @@ impl Navigation {
     /// `SessionTabIcon` for agent tabs, else the viewer's icon.
     fn tab_icon(&self, spec: &TabSpec, cx: &App) -> AnyElement {
         let t = tokens(cx);
+        // Tauri wraps every viewer's icon in `text-ink-dim`; only the label takes the pill's ink.
         let plain = |key: Key| {
             div()
                 .flex_none()
+                .text_color(t.ink_dim)
                 .child(icon(key, Size::Sm))
                 .into_any_element()
         };
@@ -74,6 +76,7 @@ impl Navigation {
             TERMINAL => plain(Key::Terminal),
             plan::KIND => plain(Key::Doc),
             goals::KIND => plain(Key::Goal),
+            web::KIND => plain(Key::Globe),
             _ => plain(Key::Doc),
         }
     }
@@ -322,10 +325,13 @@ impl Navigation {
                 }))
                 .child(icon(Key::Add, Size::Md)),
         );
+        let web_ws = workstream.to_string();
         let preview = tracked(
             format!("tab-preview:{pane}"),
             strip_button(format!("tab-preview:{pane}"), t)
-                .on_click(cx.listener(|this, _, window, cx| this.web_preview_dialog(window, cx)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.open_web_preview(&web_ws, pane, cx)),
+                )
                 .child(icon(Key::Globe, Size::Md)),
         );
         let split = self.split_menu(workstream, pane, cx);

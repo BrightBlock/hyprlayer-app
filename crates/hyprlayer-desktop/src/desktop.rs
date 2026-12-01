@@ -25,7 +25,7 @@ use crate::features::session::drafts::Drafts;
 use crate::features::session::kept::Kept;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
-use crate::features::terminal;
+use crate::features::{terminal, web};
 use crate::io::Io;
 use crate::navigation::{AppearanceChanged, Navigation};
 use crate::omarchy;
@@ -149,6 +149,7 @@ impl Desktop {
         );
         kinds::register(SESSION, tabs, cx);
         terminal::register(connection.clone(), io.clone(), cx);
+        web::register(cx);
         let subscriptions = vec![
             // A quit runs no destructors, so a save still waiting would be lost.
             cx.on_app_quit(move |_, cx| {

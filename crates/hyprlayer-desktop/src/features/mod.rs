@@ -20,6 +20,7 @@ pub mod settings;
 pub mod statusbar;
 pub mod system;
 pub mod terminal;
+pub mod web;
 pub mod workstreams;
 
 /// Quick settings' links, each opened by the feature that owns its page (`main.tsx`'s seams).
