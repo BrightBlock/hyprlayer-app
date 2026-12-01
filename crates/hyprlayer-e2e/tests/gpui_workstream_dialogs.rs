@@ -104,6 +104,19 @@ fn opened_new(d: &Value, before: &[String]) -> bool {
         && route_ws(d).is_some_and(|ws| !before.contains(&ws))
 }
 
+/// `wait`, drawing a frame per poll as the drive bridge's reads do: a closing dialog unmounts
+/// only once its exit transition has drawn to the end.
+fn drawn(shell: &mut Shell, done: impl Fn(&Value) -> bool) -> (bool, Value) {
+    let deadline = std::time::Instant::now() + SETTLE;
+    loop {
+        shell.ask(json!({ "op": "ids" }));
+        let (ok, d) = shell.wait(Duration::from_millis(100), &done);
+        if ok || std::time::Instant::now() >= deadline {
+            return (ok, d);
+        }
+    }
+}
+
 fn ids(io: &Io, client: &RpcClient) -> Vec<String> {
     listed(io, client).into_iter().map(|w| w.item.id).collect()
 }
@@ -242,8 +255,8 @@ fn gpui_workstream_dialogs() {
             == [
                 "develop",
                 "doomed",
-                "main",
                 &tidy_branch,
+                "main",
                 "topic",
                 "origin/shared-work",
             ]
@@ -307,7 +320,7 @@ fn gpui_workstream_dialogs() {
     );
     let before = ids(&io, &client);
     shell.click("create-submit");
-    let (created, d) = shell.wait(SETTLE, |d| opened_new(d, &before));
+    let (created, d) = drawn(&mut shell, |d| opened_new(d, &before));
     let login_id = route_ws(&d).unwrap_or_default();
     j.alias(&login_id, "$LOGIN");
     let login = row(&io, &client, &login_id);
@@ -345,6 +358,7 @@ fn gpui_workstream_dialogs() {
                 "origin/shared-work",
                 "develop",
                 "doomed",
+                &login_branch,
                 &tidy_branch,
                 "topic",
             ]
@@ -381,7 +395,7 @@ fn gpui_workstream_dialogs() {
     fill(&mut shell, "create-title", "Topic work");
     let before = ids(&io, &client);
     shell.click("create-submit");
-    let (created, d) = shell.wait(SETTLE, |d| opened_new(d, &before));
+    let (created, d) = drawn(&mut shell, |d| opened_new(d, &before));
     let topic_id = route_ws(&d).unwrap_or_default();
     j.alias(&topic_id, "$TOPIC");
     let topic = row(&io, &client, &topic_id);
@@ -502,7 +516,7 @@ fn gpui_workstream_dialogs() {
     shell.click("create-discard");
     shell.wait(SETTLE, |d| painted(d, "discard-confirm"));
     shell.click("discard-confirm");
-    let (created, d) = shell.wait(SETTLE, |d| opened_new(d, &before));
+    let (created, d) = drawn(&mut shell, |d| opened_new(d, &before));
     let here_id = route_ws(&d).unwrap_or_default();
     j.alias(&here_id, "$HERE");
     let here = row(&io, &client, &here_id);
@@ -521,6 +535,8 @@ fn gpui_workstream_dialogs() {
             "branch": here.as_ref().map(|w| w.item.branch.clone()),
             "mode": here.as_ref().map(mode),
             "readme": std::fs::read_to_string(repo.join("README.md")).ok(),
+            "head": sandbox.git(&repo, &["branch", "--show-current"]),
+            "closed": created,
         }),
     );
 
@@ -553,7 +569,7 @@ fn gpui_workstream_dialogs() {
     shell.type_text("Jot ideas");
     let before = ids(&io, &client);
     shell.click("create-submit");
-    let (created, d) = shell.wait(SETTLE, |d| opened_new(d, &before));
+    let (created, d) = drawn(&mut shell, |d| opened_new(d, &before));
     let jot = route_ws(&d).and_then(|id| row(&io, &client, &id));
     j.guard(
         "it runs in the folder itself, on no branch",
@@ -661,6 +677,9 @@ fn gpui_workstream_dialogs() {
     let (blocked, d) = shell.wait(SETTLE, |d| {
         rename(d)["checked"] == json!("Tidy docs again") && painted(d, "rename-branch-toggle")
     });
+    if let Some(branch) = rename(&d)["offered"]["branch"].as_str() {
+        j.alias(branch, "$AGAIN_BRANCH");
+    }
     shell.click("rename-branch-toggle");
     let d2 = shell.dump();
     j.guard(
@@ -698,14 +717,16 @@ fn gpui_workstream_dialogs() {
     std::fs::remove_file(&shared).expect("remove the shared link");
     reread(&mut shell);
     let shown = menu_shows(&mut shell, &login_row, "menu:repair-thoughts", true);
+    let hinted = painted(&shell.dump(), "menu:repair-thoughts:hint");
     let broken = row(&io, &client, &login_id);
     j.guard(
         "with a link gone the menu offers Repair, with Tauri's hint",
         shown
+            && hinted
             && broken
                 .as_ref()
                 .is_some_and(|w| thoughts(w) == json!("broken")),
-        json!({ "thoughts": broken.as_ref().map(thoughts) }),
+        json!({ "thoughts": broken.as_ref().map(thoughts), "hint": hinted }),
     );
     shell.click("menu:repair-thoughts");
     let (toasted, d) = shell.wait(SETTLE, |d| {
