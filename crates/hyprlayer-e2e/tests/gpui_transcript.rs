@@ -130,7 +130,8 @@ fn gpui_transcript() {
             && near(row[2], width)
             && near(row[0] - pane[0], inset)
             && near(row[1] - list[1], 20.)
-            && list[1] - (tab[1] + tab[3]) <= 2.,
+            // The pane's 40px tab strip, then the transcript: a session header would add 28.
+            && list[1] - pane[1] <= 41.,
         json!({ "pane": pane, "tab": tab, "transcript": list, "row": row, "width": width, "inset": inset }),
     );
 

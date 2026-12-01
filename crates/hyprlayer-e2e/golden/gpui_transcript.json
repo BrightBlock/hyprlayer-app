@@ -10,25 +10,25 @@
           "evidence": {
             "pane": [
               316.0,
-              78.0,
+              84.0,
               1084.0,
-              754.0
+              742.0
             ],
             "tab": [
-              320.0,
-              78.5,
-              80.0,
-              30.0
+              337.0,
+              90.5,
+              106.0,
+              26.0
             ],
             "transcript": [
               316.0,
-              110.0,
+              124.0,
               1084.0,
-              656.0
+              636.0
             ],
             "row": [
               388.0,
-              130.0,
+              144.0,
               940.0,
               68.0
             ],
@@ -92,6 +92,9 @@
             "hovered": true,
             "painted": [
               "activity",
+              "breadcrumb-agents",
+              "breadcrumb-project",
+              "breadcrumb-title",
               "composer:attach",
               "composer:box",
               "composer:clear",
@@ -104,6 +107,7 @@
               "pane:1",
               "projects",
               "projects-add",
+              "projects-new:$SANDBOX/home/code/demo",
               "projects:$SANDBOX/home/code/demo",
               "rail-home",
               "rail-library",
@@ -118,7 +122,10 @@
               "status",
               "status-sessions",
               "tab-new:1",
+              "tab-preview:1",
+              "tab-split:1",
               "tab:1:1",
+              "titlebar-sidebar",
               "transcript",
               "workstream-archive",
               "workstream-title",
