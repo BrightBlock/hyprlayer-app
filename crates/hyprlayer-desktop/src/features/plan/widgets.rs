@@ -102,6 +102,7 @@ pub fn task_box(done: bool, cx: &App) -> Div {
         .when(!done, |el| el.border_1().border_color(t.edge))
 }
 
+/// The stage badge and the plan doc's chips, both `leading-none` in the webview.
 pub fn chip(label: impl Into<SharedString>, bg: Hsla, ink: Hsla) -> Div {
     div()
         .flex_none()
@@ -111,6 +112,7 @@ pub fn chip(label: impl Into<SharedString>, bg: Hsla, ink: Hsla) -> Div {
         .bg(bg)
         .text_color(ink)
         .typed(Type::UiSm)
+        .leading_none(Type::UiSm)
         .font_weight(FontWeight::SEMIBOLD)
         .child(label.into())
 }

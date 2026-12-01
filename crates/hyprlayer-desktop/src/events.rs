@@ -41,7 +41,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             change: DocStateChange::Agent,
             ..
         } => &[Topic::Docs],
-        // A session row's goal brief is the event's payload, which the webview patches in place.
+        // Tauri patches the sessions' goal briefs in place; this re-reads them.
         E::GoalChanged { .. } => &[Topic::Goals, Topic::ActiveSessions],
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
         E::AccountChanged => &[Topic::Account],
