@@ -76,6 +76,11 @@ pub enum Key {
     Hidden,
     Visible,
     Stepper,
+    Sync,
+    Tip,
+    Hash,
+    Braces,
+    QuotaLow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +118,13 @@ const MESSAGE_SQUARE_PLUS: &[u8] = include_bytes!("../assets/icons/message-squar
 const ROCKET: &[u8] = include_bytes!("../assets/icons/rocket.svg");
 const GIT_PULL_REQUEST: &[u8] = include_bytes!("../assets/icons/git-pull-request.svg");
 const GIT_COMMIT_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/git-commit-horizontal.svg");
+const GIT_BRANCH: &[u8] = include_bytes!("../assets/icons/git-branch.svg");
+const LIGHTBULB: &[u8] = include_bytes!("../assets/icons/lightbulb.svg");
+const HASH: &[u8] = include_bytes!("../assets/icons/hash.svg");
+const BRACES: &[u8] = include_bytes!("../assets/icons/braces.svg");
+const GAUGE: &[u8] = include_bytes!("../assets/icons/gauge.svg");
+const ARROW_DOWN_TO_LINE: &[u8] = include_bytes!("../assets/icons/arrow-down-to-line.svg");
+const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -124,7 +136,7 @@ impl Key {
             Self::ArrowUp => IconName::ArrowUp,
             // Lucide's Paperclip isn't in the embedded subset.
             Self::Attachment => IconName::File,
-            Self::Branch => IconName::Network,
+            Self::Branch => return Icon::default().data(GIT_BRANCH),
             Self::Chat => return Icon::default().data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
@@ -139,7 +151,7 @@ impl Key {
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
-            Self::Doc => IconName::FileText,
+            Self::Doc => IconName::File,
             // The bundled subset has no pen; `edit` opens a check's settings.
             Self::Edit => IconName::Settings2,
             Self::Folder => IconName::Folder,
@@ -155,7 +167,7 @@ impl Key {
             Self::More => IconName::Ellipsis,
             Self::Permissions => IconName::CircleAlert,
             Self::Pin => IconName::Star,
-            Self::Pull => IconName::ArrowDown,
+            Self::Pull => return Icon::default().data(ARROW_DOWN_TO_LINE),
             Self::PullRequest => return Icon::default().data(GIT_PULL_REQUEST),
             Self::Question => IconName::CircleAlert,
             Self::Queued => IconName::Inbox,
@@ -176,7 +188,7 @@ impl Key {
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,
-            Self::External => IconName::ExternalLink,
+            Self::External => return Icon::default().data(ARROW_UP_RIGHT),
             Self::Increase => IconName::Plus,
             Self::Keyboard => IconName::CaseSensitive,
             Self::Notifications => IconName::Bell,
@@ -185,6 +197,11 @@ impl Key {
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,
+            Self::Sync => IconName::RotateCw,
+            Self::Tip => return Icon::default().data(LIGHTBULB),
+            Self::Hash => return Icon::default().data(HASH),
+            Self::Braces => return Icon::default().data(BRACES),
+            Self::QuotaLow => return Icon::default().data(GAUGE),
         };
         Icon::new(name)
     }
