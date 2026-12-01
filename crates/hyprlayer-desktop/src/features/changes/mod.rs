@@ -233,29 +233,26 @@ pub fn ship_for(workstream: &str, cx: &App) -> Option<(Entity<ChangesPanel>, shi
 
 /// `ws.commit` from the shell.
 pub fn commit(nav: &mut Navigation, cx: &mut Context<Navigation>) {
-    let Some(ws) = nav.route.item().map(str::to_string) else {
+    let Some(panel) = shown(nav, cx) else {
         return;
     };
-    let Some(panel) = nav.changes.clone().filter(|p| p.read(cx).workstream == ws) else {
-        return;
-    };
-    let reuse = commit::live_session(nav, &ws, cx);
+    let reuse = commit::live_session(nav, &panel.read(cx).workstream, cx);
     panel.update(cx, |p, cx| p.commit(reuse, cx));
 }
 
 /// `glyphForStatus`.
 fn glyph(change: &str, t: &Tokens) -> (&'static str, gpui::Hsla) {
-    if change == "conflict" {
-        return ("!", t.bad);
-    }
-    match FileChangeKind::parse(change) {
-        FileChangeKind::Added => ("+", t.ok),
-        FileChangeKind::Modified => ("M", t.accent),
-        FileChangeKind::Deleted => ("−", t.bad),
-        FileChangeKind::Renamed => ("R", t.warn_ink),
-        FileChangeKind::Copied => ("C", t.warn_ink),
-        FileChangeKind::Typechange => ("T", t.warn_ink),
-        FileChangeKind::Other => ("?", t.ink_dim),
+    match change {
+        "conflict" => ("!", t.bad),
+        change => match FileChangeKind::parse(change) {
+            FileChangeKind::Added => ("+", t.ok),
+            FileChangeKind::Modified => ("M", t.accent),
+            FileChangeKind::Deleted => ("−", t.bad),
+            FileChangeKind::Renamed => ("R", t.warn_ink),
+            FileChangeKind::Copied => ("C", t.warn_ink),
+            FileChangeKind::Typechange => ("T", t.warn_ink),
+            FileChangeKind::Other => ("?", t.ink_dim),
+        },
     }
 }
 
@@ -283,11 +280,10 @@ fn relative_time(ms: f64) -> String {
     if seconds < 10 {
         return "just now".into();
     }
-    if seconds < 60 {
-        return format!("{seconds}s ago");
-    }
     let minutes = seconds / 60;
-    let token = if minutes < 60 {
+    let token = if seconds < 60 {
+        format!("{seconds}s")
+    } else if minutes < 60 {
         format!("{minutes}m")
     } else if minutes < 60 * 24 {
         format!("{}h", minutes / 60)
@@ -438,13 +434,15 @@ impl ChangesPanel {
         notice: &Notice,
         cx: &mut Context<Self>,
     ) {
-        let Notice::Runtime(event) = notice else {
-            if matches!(notice, Notice::Connected) {
-                self.watch(cx);
-            }
-            return;
-        };
-        match &**event {
+        match notice {
+            Notice::Connected => self.watch(cx),
+            Notice::Runtime(event) => self.on_event(event, cx),
+            _ => {}
+        }
+    }
+
+    fn on_event(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        match event {
             RuntimeEvent::WorktreeChanged { workstream_id }
                 if *workstream_id == self.workstream =>
             {
@@ -477,14 +475,13 @@ impl ChangesPanel {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if let Some(q) = self.status.clone() {
+        if let Some(q) = &self.status {
             q.update(cx, |q, cx| q.invalidate(cx));
         }
-        if let Some(q) = self.commits.clone() {
+        if let Some(q) = &self.commits {
             q.update(cx, |q, cx| q.invalidate(cx));
         }
-        let dirs: Vec<_> = self.dirs.values().cloned().collect();
-        for q in dirs {
+        for q in self.dirs.values() {
             q.update(cx, |q, cx| q.invalidate(cx));
         }
     }
@@ -555,15 +552,13 @@ impl ChangesPanel {
             None => {
                 let get =
                     fetch(|c: Arc<RpcClient>, ws: String| async move { c.get_review(ws).await });
-                let mut subscriptions = std::mem::take(&mut self._subscriptions);
                 self.review = Some(read(
                     &self.services,
                     self.workstream.clone(),
                     get,
-                    &mut subscriptions,
+                    &mut self._subscriptions,
                     cx,
                 ));
-                self._subscriptions = subscriptions;
             }
         }
         ship::open_check(cx.entity(), window, cx);
@@ -662,39 +657,33 @@ impl ChangesPanel {
     }
 
     fn open_dir(&mut self, path: String, cx: &mut Context<Self>) {
-        if !self.open_dirs.insert(path.clone()) {
-            self.open_dirs.remove(&path);
-            cx.notify();
-            return;
-        }
-        if !self.dirs.contains_key(&path) {
-            let list = fetch(
-                |c: Arc<RpcClient>, (ws, path): (String, String)| async move {
-                    c.worktree_list_dir(ws, path).await
-                },
-            );
+        if !self.open_dirs.remove(&path) {
+            self.open_dirs.insert(path.clone());
             let key = (self.workstream.clone(), path.clone());
-            let query = read(&self.services, key, list, &mut self._subscriptions, cx);
-            self.dirs.insert(path, query);
+            self.dirs.entry(path).or_insert_with(|| {
+                let list = fetch(
+                    |c: Arc<RpcClient>, (ws, path): (String, String)| async move {
+                        c.worktree_list_dir(ws, path).await
+                    },
+                );
+                read(&self.services, key, list, &mut self._subscriptions, cx)
+            });
         }
         cx.notify();
     }
 
     fn expand(&mut self, sha: String, cx: &mut Context<Self>) {
-        if !self.expanded.insert(sha.clone()) {
-            self.expanded.remove(&sha);
-            cx.notify();
-            return;
-        }
-        if !self.commit_files.contains_key(&sha) {
-            let files = fetch(
-                |c: Arc<RpcClient>, (ws, sha): (String, String)| async move {
-                    c.worktree_commit_files(ws, sha).await
-                },
-            );
+        if !self.expanded.remove(&sha) {
+            self.expanded.insert(sha.clone());
             let key = (self.workstream.clone(), sha.clone());
-            let query = read(&self.services, key, files, &mut self._subscriptions, cx);
-            self.commit_files.insert(sha, query);
+            self.commit_files.entry(sha).or_insert_with(|| {
+                let files = fetch(
+                    |c: Arc<RpcClient>, (ws, sha): (String, String)| async move {
+                        c.worktree_commit_files(ws, sha).await
+                    },
+                );
+                read(&self.services, key, files, &mut self._subscriptions, cx)
+            });
         }
         cx.notify();
     }
@@ -895,10 +884,9 @@ impl ChangesPanel {
                 list.iter()
                     .map(|c| {
                         let files = self
-                            .expanded
-                            .contains(&c.sha)
-                            .then(|| self.commit_files.get(&c.sha))
-                            .flatten()
+                            .commit_files
+                            .get(&c.sha)
+                            .filter(|_| self.expanded.contains(&c.sha))
                             .and_then(|q| q.read(cx).last().cloned())
                             .map(|f| f.iter().map(entry_key).collect::<Vec<_>>());
                         json!({ "sha": c.sha, "subject": c.subject, "files": files })
@@ -994,26 +982,26 @@ impl ChangesPanel {
             .child(div().text_color(t.ink).child(base.clone()));
         let ship = self
             .ship_gate(cx)
-            .filter(|g| g.ready || g.blocked.is_some());
-        let ship = ship.map(|gate| {
-            let off = !gate.ready || gate.shipping;
-            tracked(
-                "changes-ship",
-                with_icon(
+            .filter(|g| g.ready || g.blocked.is_some())
+            .map(|gate| {
+                let off = !gate.ready || gate.shipping;
+                tracked(
                     "changes-ship",
-                    Key::PullRequest,
-                    "Ship",
-                    Variant::Primary,
-                    cx,
+                    with_icon(
+                        "changes-ship",
+                        Key::PullRequest,
+                        "Ship",
+                        Variant::Primary,
+                        cx,
+                    )
+                    .flex_1()
+                    .h(zpx(36.0))
+                    .when(off, |b| b.opacity(0.6))
+                    .when(!off, |b| {
+                        b.on_click(cx.listener(|this, _, window, cx| this.ship_check(window, cx)))
+                    }),
                 )
-                .flex_1()
-                .h(zpx(36.0))
-                .when(off, |b| b.opacity(0.6))
-                .when(!off, |b| {
-                    b.on_click(cx.listener(|this, _, window, cx| this.ship_check(window, cx)))
-                }),
-            )
-        });
+            });
         let commit = (changed > 0).then(|| {
             let busy = committing(&self.workstream, cx).is_some();
             tracked(
@@ -1168,7 +1156,6 @@ impl ChangesPanel {
 
     fn render_changes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = tokens(cx);
-        let mut out = Vec::new();
         let docs: Vec<(String, &'static str)> = self
             .docs
             .as_ref()
@@ -1177,8 +1164,43 @@ impl ChangesPanel {
             .into_iter()
             .filter_map(|d| doc_kind(&d.doc_path).map(|k| (d.doc_path, k)))
             .collect();
-        if !docs.is_empty() {
-            let rows = docs.into_iter().map(|(path, kind)| {
+        let docs = (!docs.is_empty()).then(|| self.docs_card(docs, cx));
+        let status = self.status.as_ref().map(|q| {
+            let q = q.read(cx);
+            (q.last().cloned(), q.error().map(|e| e.message.clone()))
+        });
+        let body = match status {
+            None => Vec::new(),
+            Some((None, Some(message))) => vec![div()
+                .typed(Type::Body)
+                .text_color(t.bad_ink)
+                .child(message)
+                .into_any_element()],
+            Some((None, None)) => vec![div()
+                .typed(Type::Ui)
+                .text_color(t.ink_4)
+                .child("Loading…")
+                .into_any_element()],
+            Some((Some(status), _)) if status.staged.is_empty() && status.unstaged.is_empty() => {
+                vec![Self::card(
+                    "No changes yet",
+                    "Edits in this workstream's worktree show up here.".into(),
+                    &t,
+                )]
+            }
+            Some((Some(status), _)) => vec![
+                self.section(false, &status.unstaged, cx),
+                self.section(true, &status.staged, cx),
+            ],
+        };
+        docs.into_iter().chain(body).collect()
+    }
+
+    fn docs_card(&self, docs: Vec<(String, &'static str)>, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let rows: Vec<AnyElement> = docs
+            .into_iter()
+            .map(|(path, kind)| {
                 let id = format!("changes-doc:{path}");
                 let spec = TabSpec::keyed(DOC, path.clone(), doc_title(&path));
                 tracked(
@@ -1208,57 +1230,26 @@ impl ChangesPanel {
                             cx.listener(move |this, _, _, cx| this.open_tab(spec.clone(), cx)),
                         ),
                 )
-            });
-            out.push(
+                .into_any_element()
+            })
+            .collect();
+        div()
+            .rounded(zpx(8.0))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel_2)
+            .p(zpx(8.0))
+            .child(
                 div()
-                    .rounded(zpx(8.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel_2)
-                    .p(zpx(8.0))
-                    .child(
-                        div()
-                            .px(zpx(4.0))
-                            .pb(zpx(6.0))
-                            .typed(Type::Ui)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.ink_dim)
-                            .child("Documents"),
-                    )
-                    .children(rows)
-                    .into_any_element(),
-            );
-        }
-        let Some(query) = &self.status else {
-            return out;
-        };
-        let query = query.read(cx);
-        let Some(status) = query.last().cloned() else {
-            out.push(match query.error() {
-                Some(e) => div()
-                    .typed(Type::Body)
-                    .text_color(t.bad_ink)
-                    .child(e.message.clone())
-                    .into_any_element(),
-                None => div()
+                    .px(zpx(4.0))
+                    .pb(zpx(6.0))
                     .typed(Type::Ui)
-                    .text_color(t.ink_4)
-                    .child("Loading…")
-                    .into_any_element(),
-            });
-            return out;
-        };
-        if status.staged.is_empty() && status.unstaged.is_empty() {
-            out.push(Self::card(
-                "No changes yet",
-                "Edits in this workstream's worktree show up here.".into(),
-                &t,
-            ));
-            return out;
-        }
-        out.push(self.section(false, &status.unstaged, cx));
-        out.push(self.section(true, &status.staged, cx));
-        out
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.ink_dim)
+                    .child("Documents"),
+            )
+            .children(rows)
+            .into_any_element()
     }
 
     fn section(
@@ -1399,29 +1390,27 @@ impl ChangesPanel {
                 let (p1, p2, p3) = (panel.clone(), panel.clone(), panel.clone());
                 let (path1, path2) = (path.clone(), path.clone());
                 let key = menu_key.clone();
-                let menu = menu
-                    .item(
-                        item(
-                            "change-menu:toggle",
-                            if staged { "Unstage" } else { "Stage" },
-                        )
-                        .on_click(move |_, window, cx| {
-                            p1.update(cx, |p, cx| p.git(!staged, vec![path1.clone()], window, cx))
-                        }),
+                menu.item(
+                    item(
+                        "change-menu:toggle",
+                        if staged { "Unstage" } else { "Stage" },
                     )
-                    .item(
-                        item("change-menu:diff", "Open diff").on_click(move |_, _, cx| {
-                            p2.update(cx, |p, cx| p.open_diff(key.clone(), cx))
-                        }),
-                    );
-                if staged {
-                    return menu;
-                }
-                menu.item(item("change-menu:discard", "Discard changes…").on_click(
-                    move |_, window, cx| {
-                        p3.update(cx, |p, cx| p.confirm_discard(path2.clone(), window, cx))
-                    },
-                ))
+                    .on_click(move |_, window, cx| {
+                        p1.update(cx, |p, cx| p.git(!staged, vec![path1.clone()], window, cx))
+                    }),
+                )
+                .item(
+                    item("change-menu:diff", "Open diff").on_click(move |_, _, cx| {
+                        p2.update(cx, |p, cx| p.open_diff(key.clone(), cx))
+                    }),
+                )
+                .when(!staged, |menu| {
+                    menu.item(item("change-menu:discard", "Discard changes…").on_click(
+                        move |_, window, cx| {
+                            p3.update(cx, |p, cx| p.confirm_discard(path2.clone(), window, cx))
+                        },
+                    ))
+                })
             });
         tracked(id, el).into_any_element()
     }
@@ -1443,7 +1432,10 @@ impl ChangesPanel {
                 .child(note)
                 .into_any_element()];
         };
-        let base = self.view(cx).map(|v| v.item.base_branch);
+        let (base, ahead) = self
+            .view(cx)
+            .map(|v| (v.item.base_branch, v.git.base.ahead as usize))
+            .unzip();
         if commits.is_empty() {
             let base = base.unwrap_or_else(|| "its base branch".into());
             return vec![Self::card(
@@ -1452,24 +1444,25 @@ impl ChangesPanel {
                 &t,
             )];
         }
-        let mut out: Vec<AnyElement> = commits.iter().map(|c| self.commit_row(c, cx)).collect();
-        let total = self.view(cx).map(|v| v.git.base.ahead as usize);
-        if commits.len() == LISTED_COMMITS && total.is_some_and(|n| n > LISTED_COMMITS) {
-            out.push(
+        let more = ahead
+            .filter(|&total| commits.len() == LISTED_COMMITS && total > LISTED_COMMITS)
+            .map(|total| {
                 div()
                     .px(zpx(6.0))
                     .py(zpx(8.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child(format!(
-                        "Showing the newest {LISTED_COMMITS} of {} commits. git log {}..HEAD lists the rest.",
-                        total.unwrap_or_default(),
+                        "Showing the newest {LISTED_COMMITS} of {total} commits. git log {}..HEAD lists the rest.",
                         base.unwrap_or_else(|| "<base>".into())
                     ))
-                    .into_any_element(),
-            );
-        }
-        out
+                    .into_any_element()
+            });
+        commits
+            .iter()
+            .map(|c| self.commit_row(c, cx))
+            .chain(more)
+            .collect()
     }
 
     fn commit_row(&self, commit: &CommitEntry, cx: &mut Context<Self>) -> AnyElement {
@@ -1584,99 +1577,91 @@ impl ChangesPanel {
         .into_any_element()
     }
 
-    fn render_dir(
-        &self,
-        path: &str,
-        depth: usize,
-        cx: &mut Context<Self>,
-        out: &mut Vec<AnyElement>,
-    ) {
+    fn render_dir(&self, path: &str, depth: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = tokens(cx);
         let Some(query) = self.dirs.get(path) else {
-            return;
+            return Vec::new();
         };
         let query = query.read(cx);
         let Some(entries) = query.last().cloned() else {
             let note = query
                 .error()
                 .map_or("Loading…".to_string(), |e| e.message.clone());
-            out.push(
-                div()
-                    .pl(indent(depth, 8.))
-                    .py(zpx(4.0))
-                    .typed(Type::Ui)
-                    .text_color(t.ink_4)
-                    .child(note)
-                    .into_any_element(),
-            );
-            return;
+            return vec![div()
+                .pl(indent(depth, 8.))
+                .py(zpx(4.0))
+                .typed(Type::Ui)
+                .text_color(t.ink_4)
+                .child(note)
+                .into_any_element()];
         };
-        for entry in entries {
-            if entry.is_dir {
-                let open = self.open_dirs.contains(&entry.path);
-                let id = format!("files-dir:{}", entry.path);
-                let dir = entry.path.clone();
-                out.push(
-                    tracked(
-                        id.clone(),
-                        row(SharedString::from(id), Tier::Compact, cx)
-                            .gap(zpx(6.0))
-                            .pl(indent(depth, 8.))
-                            .child(icon(
-                                if open {
-                                    Key::ChevronDown
-                                } else {
-                                    Key::ChevronRight
-                                },
-                                IconSize::Xs,
-                            ))
-                            .child(
-                                div()
-                                    .text_color(t.brand)
-                                    .child(icon(Key::Folder, IconSize::Xs)),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .typed(Type::Ui)
-                                    .text_color(t.ink_dim)
-                                    .child(entry.name.clone()),
-                            )
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.open_dir(dir.clone(), cx)),
-                            ),
+        entries
+            .into_iter()
+            .flat_map(|entry| self.dir_entry(entry, depth, cx))
+            .collect()
+    }
+
+    /// An entry's row, then an open folder's contents.
+    fn dir_entry(&self, entry: DirEntry, depth: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = tokens(cx);
+        if !entry.is_dir {
+            let id = format!("files-file:{}", entry.path);
+            let spec = TabSpec::keyed(FILE, entry.path.clone(), entry.name.clone());
+            return vec![tracked(
+                id.clone(),
+                row(SharedString::from(id), Tier::Compact, cx)
+                    .gap(zpx(8.0))
+                    .pl(indent(depth + 1, 8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .typed(Type::Meta)
+                            .text_color(t.ink)
+                            .child(entry.name),
                     )
-                    .into_any_element(),
-                );
-                if open {
-                    self.render_dir(&entry.path, depth + 1, cx, out);
-                }
-            } else {
-                let id = format!("files-file:{}", entry.path);
-                let spec = TabSpec::keyed(FILE, entry.path.clone(), entry.name.clone());
-                out.push(
-                    tracked(
-                        id.clone(),
-                        row(SharedString::from(id), Tier::Compact, cx)
-                            .gap(zpx(8.0))
-                            .pl(indent(depth + 1, 8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .typed(Type::Meta)
-                                    .text_color(t.ink)
-                                    .child(entry.name.clone()),
-                            )
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.open_tab(spec.clone(), cx)),
-                            ),
-                    )
-                    .into_any_element(),
-                );
-            }
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_tab(spec.clone(), cx))),
+            )
+            .into_any_element()];
         }
+        let open = self.open_dirs.contains(&entry.path);
+        let id = format!("files-dir:{}", entry.path);
+        let dir = entry.path.clone();
+        let head = tracked(
+            id.clone(),
+            row(SharedString::from(id), Tier::Compact, cx)
+                .gap(zpx(6.0))
+                .pl(indent(depth, 8.))
+                .child(icon(
+                    if open {
+                        Key::ChevronDown
+                    } else {
+                        Key::ChevronRight
+                    },
+                    IconSize::Xs,
+                ))
+                .child(
+                    div()
+                        .text_color(t.brand)
+                        .child(icon(Key::Folder, IconSize::Xs)),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .typed(Type::Ui)
+                        .text_color(t.ink_dim)
+                        .child(entry.name),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.open_dir(dir.clone(), cx))),
+        )
+        .into_any_element();
+        let contents = if open {
+            self.render_dir(&entry.path, depth + 1, cx)
+        } else {
+            Vec::new()
+        };
+        std::iter::once(head).chain(contents).collect()
     }
 }
 
@@ -1685,11 +1670,9 @@ impl Render for ChangesPanel {
         let body = match self.pane {
             Pane::Changes => self.render_changes(cx),
             Pane::Commits => vec![div().children(self.render_commits(cx)).into_any_element()],
-            Pane::Files => {
-                let mut out = Vec::new();
-                self.render_dir("", 0, cx, &mut out);
-                vec![div().children(out).into_any_element()]
-            }
+            Pane::Files => vec![div()
+                .children(self.render_dir("", 0, cx))
+                .into_any_element()],
         };
         div()
             .size_full()

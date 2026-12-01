@@ -379,19 +379,17 @@ impl ReviewTab {
 
     /// `knownPr`'s number while that PR is open or merged.
     fn shipped(&self, cx: &App) -> Option<u32> {
-        let pr = match self.pr.read(cx).last()? {
-            PrLookup::Found { pr } => pr,
-            PrLookup::Failed { last: Some(pr), .. } => pr,
-            _ => return None,
-        };
-        matches!(pr.state, PrState::Open | PrState::Merged).then_some(pr.number)
+        match self.pr.read(cx).last()? {
+            PrLookup::Found { pr } | PrLookup::Failed { last: Some(pr), .. } => {
+                matches!(pr.state, PrState::Open | PrState::Merged).then_some(pr.number)
+            }
+            _ => None,
+        }
     }
 
     fn agent_label(&self, cx: &App) -> &'static str {
-        match self.implement(cx) {
-            Some(s) => harness_label(Some(s.harness)),
-            None => "the agent",
-        }
+        self.implement(cx)
+            .map_or("the agent", |s| harness_label(Some(s.harness)))
     }
 
     fn agent_working(&self, cx: &App) -> bool {
@@ -436,19 +434,18 @@ impl ReviewTab {
             return;
         };
         let (path, oid, binary) = (file.path.clone(), file.content_oid.clone(), file.binary);
-        let same = self.pane.as_ref().is_some_and(|p| p.path == path);
-        if !same {
+        if self.pane.as_ref().is_none_or(|p| p.path != path) {
             self.drop_new_thread_composers();
-            self.pane = Some(Pane {
-                path: path.clone(),
-                oid: String::new(),
-                sides: None,
-                diff: None,
-                slots: BTreeMap::new(),
-                blocked: None,
-            });
+            self.pane = None;
         }
-        let pane = self.pane.as_mut().expect("set above");
+        let pane = self.pane.get_or_insert_with(|| Pane {
+            path: path.clone(),
+            oid: String::new(),
+            sides: None,
+            diff: None,
+            slots: BTreeMap::new(),
+            blocked: None,
+        });
         // Binary files are known from the list; their sides aren't read at all.
         if !binary && pane.oid != oid {
             pane.oid = oid.clone();
@@ -471,11 +468,12 @@ impl ReviewTab {
                 };
                 let result = result.map(Arc::new);
                 let latest = pane.sides.as_ref().and_then(|s| s.as_ref().ok());
-                if let (Ok(new), Some(old)) = (&result, latest) {
-                    // Its diff is shown, or still building.
-                    if same_sides(new, old) {
-                        return;
-                    }
+                // Its diff is shown, or still building.
+                if latest
+                    .zip(result.as_ref().ok())
+                    .is_some_and(|(old, new)| same_sides(new, old))
+                {
+                    return;
                 }
                 match result.as_ref().ok().filter(|s| !s.binary && !s.too_large) {
                     Some(sides) => {
@@ -798,10 +796,8 @@ impl ReviewTab {
             side,
             line,
         };
-        if self.composers.contains_key(&compose) {
-            if let Some(c) = self.composers.get(&compose) {
-                c.input.update(cx, |s, cx| s.focus(window, cx));
-            }
+        if let Some(c) = self.composers.get(&compose) {
+            c.input.update(cx, |s, cx| s.focus(window, cx));
             return;
         }
         self.drop_new_thread_composers();

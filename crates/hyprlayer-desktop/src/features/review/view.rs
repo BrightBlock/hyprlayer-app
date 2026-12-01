@@ -298,37 +298,32 @@ impl ReviewTab {
             .filter(|f| changed.contains(f.path.as_str()))
             .filter(matches)
             .collect();
-        let mut sections: Vec<AnyElement> = Vec::new();
-        let ctx = RowCtx {
+        let ctx = &RowCtx {
             viewed: &viewed,
             open: &open,
             selected: selected.as_deref(),
             weak,
         };
-        if !changed.is_empty() {
-            sections.push(
-                div()
-                    .px(zpx(8.))
-                    .pt(zpx(10.))
-                    .pb(zpx(6.))
-                    .typed(Type::Ui)
-                    .text_color(t.ink_2)
-                    .child("Changed since your review")
-                    .into_any_element(),
-            );
-            sections.extend(
+        let changed_rows = (!changed.is_empty()).then(|| {
+            let title = div()
+                .px(zpx(8.))
+                .pt(zpx(10.))
+                .pb(zpx(6.))
+                .typed(Type::Ui)
+                .text_color(t.ink_2)
+                .child("Changed since your review")
+                .into_any_element();
+            std::iter::once(title).chain(
                 changed
                     .iter()
-                    .map(|f| file_row(f, "review-changed", &ctx, cx)),
-            );
-        }
-        for group in model::folder_groups(&review.files.files) {
-            let files: Vec<&ReviewFile> = group.files.into_iter().filter(matches).collect();
-            if files.is_empty() {
-                continue;
-            }
-            if let Some(title) = group.title {
-                sections.push(
+                    .map(|f| file_row(f, "review-changed", ctx, cx)),
+            )
+        });
+        let folder_rows = model::folder_groups(&review.files.files)
+            .into_iter()
+            .flat_map(|group| {
+                let files: Vec<&ReviewFile> = group.files.into_iter().filter(matches).collect();
+                let title = group.title.filter(|_| !files.is_empty()).map(|title| {
                     div()
                         .px(zpx(8.))
                         .pt(zpx(10.))
@@ -337,22 +332,20 @@ impl ReviewTab {
                         .text_color(t.ink_4)
                         .truncate()
                         .child(title)
-                        .into_any_element(),
-                );
-            }
-            sections.extend(files.iter().map(|f| file_row(f, "review-file", &ctx, cx)));
-        }
-        if sections.is_empty() {
-            sections.push(
-                div()
-                    .px(zpx(8.))
-                    .py(zpx(4.))
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim)
-                    .child("No matching files")
-                    .into_any_element(),
-            );
-        }
+                        .into_any_element()
+                });
+                title.into_iter().chain(
+                    files
+                        .into_iter()
+                        .map(move |f| file_row(f, "review-file", ctx, cx)),
+                )
+            });
+        let sections: Vec<AnyElement> = changed_rows
+            .into_iter()
+            .flatten()
+            .chain(folder_rows)
+            .collect();
+        let none_match = sections.is_empty();
         div()
             .w(zpx(288.))
             .flex_none()
@@ -383,17 +376,24 @@ impl ReviewTab {
                     .overflow_y_scroll()
                     .px(zpx(4.))
                     .pb(zpx(10.))
-                    .children(sections),
+                    .children(sections)
+                    .when(none_match, |d| {
+                        d.child(
+                            div()
+                                .px(zpx(8.))
+                                .py(zpx(4.))
+                                .typed(Type::Ui)
+                                .text_color(t.ink_dim)
+                                .child("No matching files"),
+                        )
+                    }),
             )
             .into_any_element()
     }
 
     fn pane_view(&self, review: &ReviewView, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
         let t = tokens(cx);
-        let Some(pane) = &self.pane else {
-            return div().into_any_element();
-        };
-        let Some((index, file)) = self.current(cx) else {
+        let (Some(pane), Some((index, file))) = (&self.pane, self.current(cx)) else {
             return div().into_any_element();
         };
         let ordered = self.ordered(cx);
@@ -586,28 +586,22 @@ impl ReviewTab {
                         .map(|i| div().max_w(zpx(520.)).child(item(self, weak, i, cx))),
                 )
         });
-        let content = if file.binary {
-            centered("Binary file", &t)
-        } else {
-            match &pane.sides {
-                None => centered("Loading…", &t),
-                Some(Err(e)) => div()
-                    .p(zpx(16.))
-                    .typed(Type::Ui)
-                    .text_color(t.bad_ink)
-                    .child(e.message.clone())
-                    .into_any_element(),
-                Some(Ok(s)) if s.binary => centered("Binary file", &t),
-                Some(Ok(s)) if s.too_large => centered("File too large to diff", &t),
-                Some(Ok(_)) => match &pane.diff {
-                    Some(diff) => div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(diff.clone())
-                        .into_any_element(),
-                    None => centered("Loading…", &t),
-                },
-            }
+        let content = match (&pane.sides, &pane.diff) {
+            _ if file.binary => centered("Binary file", &t),
+            (Some(Err(e)), _) => div()
+                .p(zpx(16.))
+                .typed(Type::Ui)
+                .text_color(t.bad_ink)
+                .child(e.message.clone())
+                .into_any_element(),
+            (Some(Ok(s)), _) if s.binary => centered("Binary file", &t),
+            (Some(Ok(s)), _) if s.too_large => centered("File too large to diff", &t),
+            (None, _) | (Some(Ok(_)), None) => centered("Loading…", &t),
+            (Some(Ok(_)), Some(diff)) => div()
+                .flex_1()
+                .min_h_0()
+                .child(diff.clone())
+                .into_any_element(),
         };
         let footer = div()
             .h(zpx(48.))
@@ -619,26 +613,23 @@ impl ReviewTab {
             .px(zpx(16.))
             .border_t_1()
             .border_color(t.edge)
-            .map(|d| {
-                if all_viewed {
-                    d.child(
-                        div()
-                            .typed(Type::Ui)
-                            .text_color(t.ink_dim)
-                            .child(format!("All {} viewed.", model::plural(total, "file"))),
-                    )
-                } else if let Some(next) = next {
-                    d.child(tracked(
-                        "review-next",
-                        Button::new("review-next")
-                            .relative()
-                            .primary()
-                            .label(format!("Mark viewed, next: {}", basename(&next.path)))
-                            .on_click(act(weak, |tab, _, cx| tab.viewed_next(cx))),
-                    ))
-                } else {
-                    d
-                }
+            .when(all_viewed, |d| {
+                d.child(
+                    div()
+                        .typed(Type::Ui)
+                        .text_color(t.ink_dim)
+                        .child(format!("All {} viewed.", model::plural(total, "file"))),
+                )
+            })
+            .when_some(next.filter(|_| !all_viewed), |d, next| {
+                d.child(tracked(
+                    "review-next",
+                    Button::new("review-next")
+                        .relative()
+                        .primary()
+                        .label(format!("Mark viewed, next: {}", basename(&next.path)))
+                        .on_click(act(weak, |tab, _, cx| tab.viewed_next(cx))),
+                ))
             });
         div()
             .flex_1()
