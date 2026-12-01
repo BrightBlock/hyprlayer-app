@@ -33,6 +33,121 @@
           }
         }
       ]
+    },
+    {
+      "step": "the collapsed dock expands onto the Lead's transcript beside its panel",
+      "guards": [
+        {
+          "guard": "the collapsed header shows the Lead's latest reply",
+          "ok": true,
+          "evidence": {
+            "phase": "closed",
+            "reply": "counter is 1"
+          }
+        },
+        {
+          "guard": "expand grows the dock open on the Lead's own transcript",
+          "ok": true,
+          "evidence": {
+            "phase": "open",
+            "asked": true,
+            "answered": true
+          }
+        },
+        {
+          "guard": "the panel shows Running and the host's stats",
+          "ok": true,
+          "evidence": {
+            "host": true
+          }
+        },
+        {
+          "guard": "the tour's six anchors paint while their surface shows",
+          "ok": true,
+          "evidence": [
+            {
+              "id": "lead-dock-header",
+              "painted": true
+            },
+            {
+              "id": "lead-dock-expand",
+              "painted": true
+            },
+            {
+              "id": "lead-dock-remote",
+              "painted": true
+            },
+            {
+              "id": "lead-panel-running",
+              "painted": true
+            },
+            {
+              "id": "lead-panel-host",
+              "painted": true
+            },
+            {
+              "id": "lead-panel-edge",
+              "painted": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "step": "the splitter widens the Lead panel",
+      "guards": [
+        {
+          "guard": "dragging the edge left by 80 widens the panel by 80",
+          "ok": true,
+          "evidence": {
+            "before": 300.0,
+            "after": 380.0
+          }
+        }
+      ]
+    },
+    {
+      "step": "Running lists the workstream the Lead drives",
+      "guards": [
+        {
+          "guard": "the driven workstream shows under Running",
+          "ok": true,
+          "evidence": {
+            "running": [
+              "$WS"
+            ],
+            "spawned": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Remote Control turns on and Copy link records its link",
+      "guards": [
+        {
+          "guard": "Copy link records the Remote Control link through the seam",
+          "ok": true,
+          "evidence": {
+            "url": "https://claude.ai/code/session_e2e_lead",
+            "clipboard": [
+              "https://claude.ai/code/session_e2e_lead"
+            ],
+            "toast": "Remote Control link copied"
+          }
+        }
+      ]
+    },
+    {
+      "step": "minimize returns to the collapsed dock",
+      "guards": [
+        {
+          "guard": "the dock shrinks back to its header and ask bar",
+          "ok": true,
+          "evidence": {
+            "phase": "closed"
+          }
+        }
+      ]
     }
   ]
 }

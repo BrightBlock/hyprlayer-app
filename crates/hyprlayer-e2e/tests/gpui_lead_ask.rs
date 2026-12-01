@@ -1,21 +1,96 @@
-//! The Lead's ask bar sending through the GPUI shell: the draft stays while the call is in
-//! flight and clears when it lands. Needs `--features gpui`.
+//! The Lead's dock through the GPUI shell: the ask bar sends (the draft stays while the call is in
+//! flight and clears when it lands), then the dock expands onto the Lead's transcript beside its
+//! panel (Running, Host, the splitter), Remote Control's link copies through the clipboard seam,
+//! and the dock minimizes. Needs `--features gpui`.
 
 use std::time::Duration;
 
-use gpui::Focusable as _;
+use gpui::{
+    point, px, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+};
+use gpui::{AppContext as _, Focusable as _};
+use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
 use hyprlayer_e2e::desktop::{painted, Shell};
-use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{eventually, json, text, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// `message_lead` answers once the Lead's harness has launched.
 const LEAD_START: Duration = Duration::from_secs(120);
+/// `goal_claude`'s Remote Control link.
+const REMOTE_URL: &str = "https://claude.ai/code/session_e2e_lead";
 
 fn lead(dump: &Value) -> &Value {
     &dump["shell"]["lead"]
+}
+
+fn phase(dump: &Value) -> &Value {
+    &lead(dump)["dock"]
+}
+
+/// The mounted chat's rows as `kind: text`.
+fn chat(dump: &Value) -> Vec<String> {
+    lead(dump)["chat"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|r| format!("{}: {}", text(r, "/kind"), text(r, "/text")))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn event(shell: &mut Shell, input: PlatformInput) {
+    shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| {
+            window.dispatch_event(input, cx);
+        })
+        .expect("the window is open");
+    shell.cx.run_until_parked();
+}
+
+/// Drags the centre of `id` sideways by `dx`, with a nudge first so GPUI starts the drag.
+fn drag_x(shell: &mut Shell, id: &str, dx: f32) -> bool {
+    let Some(from) = shell.bounds_of(id).map(|b| b.center()) else {
+        return false;
+    };
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    let nudge = point(from.x + px(dx.signum() * 4.0), from.y);
+    let to = point(from.x + px(dx), from.y);
+    event(
+        shell,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+    );
+    for position in [nudge, to] {
+        event(
+            shell,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+        );
+    }
+    event(
+        shell,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            modifiers,
+            click_count: 1,
+        }),
+    );
+    true
 }
 
 #[test]
@@ -30,6 +105,9 @@ fn gpui_lead_ask() {
     let project = io
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    // The Lead spawns a child below, as `lead_stage_spawn` does.
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
     let mut shell = Shell::open(&io, &sandbox);
 
     j.step("the board's ask bar sends to the Lead and clears when the send lands");
@@ -69,6 +147,129 @@ fn gpui_lead_ask() {
         "the Lead's session starts",
         started,
         json!({ "session": lead(&d)["session"].is_string() }),
+    );
+    let session = text(lead(&d), "/session");
+
+    j.step("the collapsed dock expands onto the Lead's transcript beside its panel");
+    let collapsed = shell.dump();
+    let docked_anchors = ["lead-dock-header", "lead-dock-expand", "lead-dock-remote"];
+    let (replied, d) = shell.wait(SETTLE, |d| text(lead(d), "/reply").contains("counter is 1"));
+    j.guard(
+        "the collapsed header shows the Lead's latest reply",
+        replied,
+        json!({ "phase": phase(&collapsed), "reply": lead(&d)["reply"] }),
+    );
+    let expanded = shell.click("lead-dock-expand");
+    // The user row may name the sending device, so it is matched by its start.
+    let asked = |rows: &[String]| rows.iter().any(|r| r.starts_with("user: E2E_LEAD"));
+    let answered = |rows: &[String]| rows.iter().any(|r| r == "assistant: counter is 1");
+    let (open, d) = shell.wait(SETTLE, |d| {
+        let rows = chat(d);
+        phase(d) == "open" && painted(d, "lead-dock-panel") && asked(&rows) && answered(&rows)
+    });
+    let rows = chat(&d);
+    j.guard(
+        "expand grows the dock open on the Lead's own transcript",
+        expanded && open,
+        json!({ "phase": phase(&d), "asked": asked(&rows), "answered": answered(&rows) }),
+    );
+    let split_anchors = ["lead-panel-running", "lead-panel-host", "lead-panel-edge"];
+    let (hosted, d) = shell.wait(SETTLE, |d| {
+        split_anchors.iter().all(|id| painted(d, id))
+            && lead(d)["host"]["cores"].as_u64().is_some_and(|n| n > 0)
+    });
+    j.guard(
+        "the panel shows Running and the host's stats",
+        hosted,
+        json!({ "host": lead(&d)["host"]["cores"].as_u64().is_some_and(|n| n > 0) }),
+    );
+    let anchors: Vec<(&str, bool)> = docked_anchors
+        .iter()
+        .map(|id| (*id, painted(&collapsed, id)))
+        .chain(split_anchors.iter().map(|id| (*id, painted(&d, id))))
+        .collect();
+    j.guard(
+        "the tour's six anchors paint while their surface shows",
+        anchors.iter().all(|(_, on)| *on),
+        json!(anchors
+            .iter()
+            .map(|(id, on)| json!({ "id": id, "painted": on }))
+            .collect::<Vec<_>>()),
+    );
+
+    j.step("the splitter widens the Lead panel");
+    let before = lead(&shell.dump())["width"].as_f64();
+    let dragged = drag_x(&mut shell, "lead-panel-edge", -80.0);
+    let (widened, d) = shell.wait(SETTLE, |d| {
+        lead(d)["width"].as_f64() == before.map(|w| w + 80.0)
+    });
+    j.guard(
+        "dragging the edge left by 80 widens the panel by 80",
+        dragged && widened,
+        json!({ "before": before, "after": lead(&d)["width"] }),
+    );
+
+    j.step("Running lists the workstream the Lead drives");
+    let driven = io.handle().block_on(async {
+        let view = create_workstream(&mut j, &client, &project, "Driven").await;
+        let ws = text(&view, "/item/id");
+        let has_token =
+            || !env_var(&agent_env(&sandbox, &session), "HYPRLAYER_AGENT_TOKEN").is_empty();
+        eventually(SETTLE, has_token).await;
+        let mut mcp = McpDriver::start(&agent_env(&sandbox, &session), false);
+        mcp.initialize("2025-06-18").await;
+        let spawned = mcp
+            .call(
+                "spawn_agent",
+                json!({
+                    "prompt": "E2E_DRIVEN",
+                    "title": "driven",
+                    "stage": "general",
+                    "harness": "claude",
+                    "workstream_id": ws,
+                }),
+            )
+            .await;
+        (ws, tool_text(&spawned))
+    });
+    let (ws, spawned) = driven;
+    j.alias(&ws, "$WS");
+    let running_row = format!("lead-running:{ws}");
+    let (running, d) = shell.wait(SETTLE, |d| {
+        lead(d)["running"] == json!([ws]) && painted(d, &running_row)
+    });
+    j.guard(
+        "the driven workstream shows under Running",
+        running,
+        json!({ "running": lead(&d)["running"], "spawned": !spawned.is_empty() }),
+    );
+
+    j.step("Remote Control turns on and Copy link records its link");
+    let toggled = shell.click("lead-dock-panel-remote");
+    let (linked, _) = shell.wait(SETTLE, |d| {
+        lead(d)["remoteUrl"] == json!(REMOTE_URL) && painted(d, "lead-dock-panel-copy")
+    });
+    let copied = shell.click("lead-dock-panel-copy");
+    let d = shell.dump();
+    j.guard(
+        "Copy link records the Remote Control link through the seam",
+        toggled && linked && copied && d["clipboard"] == json!([REMOTE_URL]),
+        json!({
+            "url": lead(&d)["remoteUrl"],
+            "clipboard": d["clipboard"],
+            "toast": d["shell"]["toast"]["message"],
+        }),
+    );
+
+    j.step("minimize returns to the collapsed dock");
+    let minimized = shell.click("lead-dock-minimize");
+    let (closed, d) = shell.wait(SETTLE, |d| {
+        phase(d) == "closed" && !painted(d, "lead-dock-panel") && painted(d, "lead-dock-header")
+    });
+    j.guard(
+        "the dock shrinks back to its header and ask bar",
+        minimized && closed,
+        json!({ "phase": phase(&d) }),
     );
 
     shell.quit();

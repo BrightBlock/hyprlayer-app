@@ -30,6 +30,7 @@
 "crates/hyprlayer-desktop/src/terminal_theme.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/omarchy.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/drive.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/clipboard.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/endpoint.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/notify.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/single_instance.rs" = ["@window"]
@@ -53,7 +54,8 @@
 "crates/hyprlayer-desktop/src/features/board/*" = ["@project_page"]
 "crates/hyprlayer-desktop/src/features/lead/*" = ["@project_page"]
 "crates/hyprlayer-desktop/src/features/workstreams/*" = ["@window"]
-"crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page"]
+# the expanded Lead dock shows the Lead's session tab
+"crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask"]
 "crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal"]
 "crates/hyprlayer-desktop/src/features/web/mod.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/web/*" = ["gpui_workstreams"]
@@ -69,8 +71,8 @@
 "crates/hyprlayer-ui/assets/*" = ["@gpui"]
 "crates/hyprlayer-ui/src/[a-z]*.rs" = ["@gpui"]
 "crates/hyprlayer-ui/src/terminal/*" = ["gpui_agent_tab", "gpui_terminal"]
-"crates/hyprlayer-ui/src/markdown/*" = ["@workstream_page"]
-"crates/hyprlayer-ui/src/code/*" = ["@workstream_page"]
+"crates/hyprlayer-ui/src/markdown/*" = ["@workstream_page", "gpui_lead_ask"]
+"crates/hyprlayer-ui/src/code/*" = ["@workstream_page", "gpui_lead_ask"]
 # hyprlayer-client
 "crates/hyprlayer-client/src/lib.rs" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "shared_terminal_screen"]
 "crates/hyprlayer-client/src/client.rs" = ["@window"]
@@ -84,7 +86,7 @@
 "crates/hyprlayer-client/src/supervisor.rs" = ["@window"]
 "crates/hyprlayer-client/src/ssh/*" = ["@window"]
 "crates/hyprlayer-client/src/session/*" = ["@window"]
-"crates/hyprlayer-client/src/attachments.rs" = ["@workstream_page"]
+"crates/hyprlayer-client/src/attachments.rs" = ["@workstream_page", "gpui_lead_ask"]
 "crates/hyprlayer-client/src/terminal/*" = ["gpui_agent_tab", "gpui_terminal", "shared_terminal_screen"]
 "crates/hyprlayer-client/src/account.rs" = []
 "crates/hyprlayer-client/src/diagnostics.rs" = []
@@ -94,7 +96,7 @@
 # hyprlayer-e2e harness. lib, sandbox, server, journey, cli_assets and flows reach nearly every scenario, so
 # they stay unmapped (full). e2e.sh reads Cargo.toml itself: a changed [[test]] block runs that scenario.
 "crates/hyprlayer-e2e/src/desktop.rs" = ["@window"]
-"crates/hyprlayer-e2e/src/agent_stub.rs" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "gpui_session", "gpui_terminal", "lead_stage_spawn", "library_mail", "pty_action_prompt", "pty_ask_cancelled", "pty_child_mode", "pty_hook_signals", "pty_restart_resume", "pty_status_bar", "shared_terminal_screen"]
+"crates/hyprlayer-e2e/src/agent_stub.rs" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "gpui_lead_ask", "gpui_session", "gpui_terminal", "lead_stage_spawn", "library_mail", "pty_action_prompt", "pty_ask_cancelled", "pty_child_mode", "pty_hook_signals", "pty_restart_resume", "pty_status_bar", "shared_terminal_screen"]
 "crates/hyprlayer-e2e/src/claude_stubs.rs" = ["auth_required", "gpui_session", "mid_turn_messages", "parallel_permission_asks", "plan_mode", "session_lifecycle"]
 "crates/hyprlayer-e2e/src/containers.rs" = ["remote_host", "remote_provider_auth", "remote_slow_start", "server_memory"]
 "crates/hyprlayer-e2e/src/fake_gh.rs" = ["archive_retention", "doc_status_lifecycle", "pr_branch_drift"]
