@@ -72,8 +72,16 @@ impl Workshop {
             })
         };
         let subscriptions = [
-            cx.observe(&agents, |_, _, cx| cx.notify()),
-            cx.observe(&skills, |_, _, cx| cx.notify()),
+            cx.observe(&agents, |this, _, cx| {
+                if this.open {
+                    cx.notify();
+                }
+            }),
+            cx.observe(&skills, |this, _, cx| {
+                if this.open {
+                    cx.notify();
+                }
+            }),
         ];
         Self {
             agents,
@@ -125,8 +133,17 @@ impl QuickSettings {
         let menus = cx.new(|_| Menus::default());
         let subscriptions = vec![
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
-            cx.observe(&settings, |_, _, cx| cx.notify()),
-            cx.observe(&menus, |_, _, cx| cx.notify()),
+            // Closed, the gear shows nothing from either; an idle window draws no frames.
+            cx.observe(&settings, |this, _, cx| {
+                if this.open {
+                    cx.notify();
+                }
+            }),
+            cx.observe(&menus, |this, _, cx| {
+                if this.open {
+                    cx.notify();
+                }
+            }),
         ];
         Self {
             nav,
