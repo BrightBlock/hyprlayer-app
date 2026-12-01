@@ -1,6 +1,7 @@
 //! `PromptLibrary.tsx`'s detail card: name, scope overrides, text with its variable picker,
 //! shortcut recorder and composer pin, then the preview and run cards.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -48,24 +49,24 @@ impl PromptLibrary {
             Selected::Builtin(id) => id.def().command_id,
             Selected::Custom(_) => "",
         };
-        let mut labels: Vec<String> =
-            chord::conflicts(candidate, own, &settings.keybindings.overrides, mac())
-                .into_iter()
-                .map(|c| c.label.to_string())
-                .collect();
-        for p in &settings.prompts.custom {
-            if selection == Selected::Custom(p.id.clone()) {
-                continue;
-            }
-            if p.chord.as_deref().map(chord::normalize).as_deref() == Some(candidate) {
-                labels.push(if p.name.is_empty() {
+        let prompts = settings
+            .prompts
+            .custom
+            .iter()
+            .filter(|p| !matches!(&selection, Selected::Custom(id) if *id == p.id))
+            .filter(|p| p.chord.as_deref().map(chord::normalize).as_deref() == Some(candidate))
+            .map(|p| {
+                if p.name.is_empty() {
                     "a prompt".into()
                 } else {
                     p.name.clone()
-                });
-            }
-        }
-        labels
+                }
+            });
+        chord::conflicts(candidate, own, &settings.keybindings.overrides, mac())
+            .into_iter()
+            .map(|c| c.label.to_string())
+            .chain(prompts)
+            .collect()
     }
 
     /// `useChordRecorder`: keystrokes go to the recorder first, so a bound chord records instead
@@ -92,13 +93,9 @@ impl PromptLibrary {
             return;
         };
         let bare = !keystroke.modifiers.modified();
-        match keystroke.key.as_str() {
-            "escape" if bare => self.recording = None,
-            "enter" if bare && recording.candidate.is_some() => {
-                if let Some(candidate) = recording.candidate.clone() {
-                    self.commit_chord(candidate, cx);
-                }
-            }
+        match (keystroke.key.as_str(), recording.candidate.clone()) {
+            ("escape", _) if bare => self.recording = None,
+            ("enter", Some(candidate)) if bare => self.commit_chord(candidate, cx),
             _ => {
                 if let Some(c) = chord::from_keystroke(keystroke, mac()) {
                     recording.candidate = Some(c);
@@ -237,7 +234,7 @@ impl PromptLibrary {
         self.set_scope(None, window, cx);
     }
 
-    fn toggle_menu(&mut self, which: Menu, cx: &mut Context<Self>) {
+    pub(super) fn toggle_menu(&mut self, which: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu == Some(which) {
             None
         } else {
@@ -270,11 +267,7 @@ impl PromptLibrary {
                 Selected::Builtin(id) => is_builtin_modified(settings, id),
                 Selected::Custom(_) => false,
             },
-            "overrides": prompt.as_ref().map(|p| {
-                let mut paths: Vec<&String> = p.overrides.keys().collect();
-                paths.sort();
-                paths
-            }),
+            "overrides": prompt.as_ref().map(|p| p.overrides.keys().collect::<BTreeSet<_>>()),
             "menu": self.menu.map(|m| format!("{m:?}")),
             "recording": self.recording.as_ref().map(|r| json!({
                 "candidate": r.candidate,
@@ -488,7 +481,7 @@ impl PromptLibrary {
                 })
                 .child(text)
         };
-        let mut chips = vec![tracked(
+        let global = tracked(
             "prompt-scope:global",
             chip(
                 "prompt-scope:global".into(),
@@ -497,24 +490,23 @@ impl PromptLibrary {
             )
             .on_click(cx.listener(|this, _, window, cx| this.set_scope(None, window, cx))),
         )
-        .into_any_element()];
-        let mut paths: Vec<String> = prompt.overrides.keys().cloned().collect();
-        paths.sort();
-        for path in paths {
-            let on = self.scope.as_deref() == Some(path.as_str());
-            let name = self.project_name(&path, cx);
-            let id = format!("prompt-scope:{path}");
-            let at = path.clone();
-            chips.push(
+        .into_any_element();
+        let scoped = prompt.overrides.keys().collect::<BTreeSet<_>>();
+        let chips: Vec<AnyElement> = std::iter::once(global)
+            .chain(scoped.into_iter().map(|path| {
+                let on = self.scope.as_deref() == Some(path.as_str());
+                let name = self.project_name(path, cx);
+                let id = format!("prompt-scope:{path}");
+                let at = path.clone();
                 tracked(
                     id.clone(),
                     chip(id, name, on).on_click(cx.listener(move |this, _, window, cx| {
                         this.set_scope(Some(at.clone()), window, cx)
                     })),
                 )
-                .into_any_element(),
-            );
-        }
+                .into_any_element()
+            }))
+            .collect();
         let available: Vec<(String, String)> = self
             .projects(cx)
             .into_iter()
@@ -522,33 +514,30 @@ impl PromptLibrary {
             .map(|p| (p.path, p.mapped_name))
             .collect();
         let picker = (self.menu == Some(Menu::Overrides)).then(|| {
-            let mut items = vec![div()
+            let header = div()
                 .px(px(8.0))
                 .py(px(4.0))
                 .child(label("Add override for…", cx))
-                .into_any_element()];
-            for (path, name) in &available {
+                .into_any_element();
+            let rows = available.iter().map(|(path, name)| {
                 let id = format!("prompt-override:{path}");
                 let at = path.clone();
-                items.push(
-                    menu_item(id, name.clone(), false, false, None, cx)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.add_override(at.clone(), window, cx)
-                        }))
-                        .into_any_element(),
-                );
-            }
-            if available.is_empty() {
-                items.push(
-                    div()
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child("Every project already has an override.")
-                        .into_any_element(),
-                );
-            }
+                menu_item(id, name.clone(), false, false, None, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.add_override(at.clone(), window, cx)
+                    }))
+                    .into_any_element()
+            });
+            let none = available.is_empty().then(|| {
+                div()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("Every project already has an override.")
+                    .into_any_element()
+            });
+            let items = std::iter::once(header).chain(rows).chain(none).collect();
             let this = cx.weak_entity();
             menu(
                 "prompt-override-menu",
@@ -653,47 +642,44 @@ impl PromptLibrary {
                 ))
         });
         let vars = (self.menu == Some(Menu::Vars)).then(|| {
-            let mut items: Vec<AnyElement> = PROMPT_VARS
-                .iter()
-                .map(|v| {
-                    let id = format!("prompt-var:{}", v.token);
-                    let token = v.token;
-                    let row = var_row(code_chip(v.token, t.brand), v.desc, cx);
-                    menu_item(id, row, false, false, None, cx)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.insert_variable(token, window, cx)
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            items.push(div().my(px(4.0)).h(px(1.0)).bg(t.edge).into_any_element());
-            let row = var_row(
+            let vars = PROMPT_VARS.iter().map(|v| {
+                let id = format!("prompt-var:{}", v.token);
+                let token = v.token;
+                let row = var_row(code_chip(v.token, t.brand), v.desc, cx);
+                menu_item(id, row, false, false, None, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.insert_variable(token, window, cx)
+                    }))
+                    .into_any_element()
+            });
+            let input = var_row(
                 code_chip(PROMPT_INPUT_TOKEN, t.accent),
                 "Ask me for a value when it runs",
                 cx,
             );
-            items.push(
-                menu_item("prompt-var:input", row, false, false, None, cx)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.insert_variable(PROMPT_INPUT_TOKEN, window, cx)
-                    }))
-                    .into_any_element(),
-            );
-            items.push(
-                div()
-                    .px(px(10.0))
-                    .pt(px(2.0))
-                    .pb(px(4.0))
-                    .typed(Type::UiSm)
-                    .line_height(relative(1.65))
-                    .child(with_code(
-                        "Name the field with ",
-                        "{{input:which module}}",
-                        ". Repeat a token to fill it once and use it twice.",
-                        t.ink_dim.opacity(0.8),
-                    ))
-                    .into_any_element(),
-            );
+            let items = vars
+                .chain([
+                    div().my(px(4.0)).h(px(1.0)).bg(t.edge).into_any_element(),
+                    menu_item("prompt-var:input", input, false, false, None, cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.insert_variable(PROMPT_INPUT_TOKEN, window, cx)
+                        }))
+                        .into_any_element(),
+                    div()
+                        .px(px(10.0))
+                        .pt(px(2.0))
+                        .pb(px(4.0))
+                        .typed(Type::UiSm)
+                        .line_height(relative(1.65))
+                        .child(with_code(
+                            "Name the field with ",
+                            "{{input:which module}}",
+                            ". Repeat a token to fill it once and use it twice.",
+                            t.ink_dim.opacity(0.8),
+                        ))
+                        .into_any_element(),
+                ])
+                .collect();
             let this = cx.weak_entity();
             menu_above(
                 "prompt-var-menu",
@@ -795,7 +781,6 @@ impl PromptLibrary {
                 let reserved = candidate
                     .as_deref()
                     .is_some_and(|c| chord::is_reserved(c, mac()));
-                let ready = candidate.is_some();
                 div()
                     .flex()
                     .flex_col()
@@ -819,7 +804,7 @@ impl PromptLibrary {
                                 let c = candidate.clone();
                                 Btn::new("prompt-chord:save", "Save")
                                     .primary()
-                                    .disabled(!ready || c.is_none())
+                                    .disabled(c.is_none())
                                     .render(
                                         cx.listener(move |this, _, _, cx| {
                                             if let Some(c) = c.clone() {

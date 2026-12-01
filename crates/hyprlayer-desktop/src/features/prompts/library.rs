@@ -477,11 +477,10 @@ impl PromptLibrary {
             .iter()
             .filter(|p| self.filter.keeps(p))
             .filter(|p| {
-                let mut text = p.body.clone();
-                for o in p.overrides.values() {
-                    text.push('\n');
-                    text.push_str(o);
-                }
+                let text = p
+                    .overrides
+                    .values()
+                    .fold(p.body.clone(), |text, o| text + "\n" + o);
                 hit(&p.name, &text)
             })
             .cloned()

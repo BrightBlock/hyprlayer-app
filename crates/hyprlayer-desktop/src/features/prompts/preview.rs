@@ -46,23 +46,22 @@ impl Preview {
 
 impl PromptLibrary {
     fn context_query(&mut self, workstream: &str, cx: &mut Context<Self>) -> ContextQuery {
-        if let Some((id, q, _)) = &self.preview.query {
-            if id == workstream {
-                return q.clone();
+        match &self.preview.query {
+            Some((id, q, _)) if id == workstream => q.clone(),
+            _ => {
+                let q = self.services.query(
+                    workstream.to_string(),
+                    &[Topic::Workstreams],
+                    fetch(|c: Arc<RpcClient>, id: String| async move {
+                        c.workstream_prompt_context(id).await
+                    }),
+                    cx,
+                );
+                let watch = cx.observe(&q, |_, _, cx| cx.notify());
+                self.preview.query = Some((workstream.to_string(), q.clone(), watch));
+                q
             }
         }
-        let q =
-            self.services.query(
-                workstream.to_string(),
-                &[Topic::Workstreams],
-                fetch(|c: Arc<RpcClient>, id: String| async move {
-                    c.workstream_prompt_context(id).await
-                }),
-                cx,
-            );
-        let watch = cx.observe(&q, |_, _, cx| cx.notify());
-        self.preview.query = Some((workstream.to_string(), q.clone(), watch));
-        q
     }
 
     pub(super) fn render_preview(
@@ -169,14 +168,9 @@ impl PromptLibrary {
                         .text_color(t.ink_dim)
                         .cursor_pointer()
                         .hover(move |s| s.text_color(t.ink))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.menu = if this.menu == Some(Menu::PreviewTarget) {
-                                None
-                            } else {
-                                Some(Menu::PreviewTarget)
-                            };
-                            cx.notify();
-                        }))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.toggle_menu(Menu::PreviewTarget, cx)),
+                        )
                         .child(div().min_w_0().truncate().child(title))
                         .child(icon(Key::ChevronDown, Size::Xs)),
                 ))
