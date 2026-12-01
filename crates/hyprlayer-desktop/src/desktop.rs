@@ -81,6 +81,7 @@ impl Desktop {
         }
         let omarchy = status.and_then(|s| s.theme);
         let look = appearance::look(look_as.theme, os, omarchy.as_ref());
+        look_as.apply_fonts();
         theme::install(look.mode, look.tokens, cx);
         set_text_scale(look_as.text_size.scale());
         terminal::set_font_size(look_as.terminal_font_size, cx);
@@ -209,6 +210,8 @@ impl Desktop {
     /// The only applier: the window's tokens, the text size and the server's terminal colours.
     fn restyle(&mut self, cx: &mut Context<Self>) {
         let look = self.look(cx);
+        let appearance = &self.navigation.read(cx).appearance;
+        appearance.apply_fonts();
         theme::install(look.mode, look.tokens, cx);
         let appearance = &self.navigation.read(cx).appearance;
         set_text_scale(appearance.text_size.scale());
