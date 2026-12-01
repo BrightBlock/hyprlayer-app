@@ -282,7 +282,7 @@ describe("editDiffFromTool", () => {
 
 describe("baseName", () => {
   it("returns the final path segment", () => {
-    expect(baseName("/Users/jt/repo/src/main.rs")).toBe("main.rs");
+    expect(baseName("/Users/dev/repo/src/main.rs")).toBe("main.rs");
     expect(baseName("file.ts")).toBe("file.ts");
     expect(baseName("/a/b/")).toBe("b");
   });
@@ -352,11 +352,11 @@ describe("docFromTool", () => {
     expect(
       docFromTool(
         "Write",
-        '{"file_path":"/Users/jt/thoughts/repos/x/shared/research/2026-06-15-auth.md"}',
+        '{"file_path":"/Users/dev/thoughts/repos/x/shared/research/2026-06-15-auth.md"}',
         {},
       ),
     ).toEqual({
-      path: "/Users/jt/thoughts/repos/x/shared/research/2026-06-15-auth.md",
+      path: "/Users/dev/thoughts/repos/x/shared/research/2026-06-15-auth.md",
       kind: "research",
     });
     expect(docFromTool("Edit", '{"file_path":"/t/shared/plans/big-refactor.md"}', {})).toEqual({
@@ -496,27 +496,27 @@ describe("docFromTool", () => {
   });
 
   describe("symlinked worktree paths", () => {
-    const INDEXED = "/Users/jt/thoughts/repos/app/shared/plans/2026-08-19-vm.md";
-    const NESTED = "/Users/jt/thoughts/repos/app/shared/handoffs/general/ctx.md";
+    const INDEXED = "/Users/dev/thoughts/repos/app/shared/plans/2026-08-19-vm.md";
+    const NESTED = "/Users/dev/thoughts/repos/app/shared/handoffs/general/ctx.md";
     const written = { "2026-08-19-vm.md": INDEXED, "ctx.md": NESTED };
     const write = (file_path: string) =>
       docFromTool("Write", JSON.stringify({ file_path }), written);
 
     it("reports the indexed path a shell mention would resolve to", () => {
-      expect(write("/Users/jt/wt/app/branch/thoughts/shared/plans/2026-08-19-vm.md")).toEqual({
+      expect(write("/Users/dev/wt/app/branch/thoughts/shared/plans/2026-08-19-vm.md")).toEqual({
         path: INDEXED,
         kind: "plan",
       });
-      expect(write("/Users/jt/wt/app/branch/thoughts/shared/handoffs/general/ctx.md")).toEqual({
+      expect(write("/Users/dev/wt/app/branch/thoughts/shared/handoffs/general/ctx.md")).toEqual({
         path: NESTED,
         kind: "handoff",
       });
     });
 
     it("keeps the written path when the tail says it is a different doc", () => {
-      const personal = "/Users/jt/wt/app/branch/thoughts/jt/plans/2026-08-19-vm.md";
+      const personal = "/Users/dev/wt/app/branch/thoughts/jt/plans/2026-08-19-vm.md";
       expect(write(personal)).toEqual({ path: personal, kind: "plan" });
-      const repoDoc = "/Users/jt/wt/app/branch/docs/plans/2026-08-19-vm.md";
+      const repoDoc = "/Users/dev/wt/app/branch/docs/plans/2026-08-19-vm.md";
       expect(write(repoDoc)).toEqual({ path: repoDoc, kind: "plan" });
     });
   });

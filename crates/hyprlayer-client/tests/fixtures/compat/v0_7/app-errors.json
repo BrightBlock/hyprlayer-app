@@ -111,8 +111,8 @@
   },
   "remoteUnsupported": {
     "code": "remote_unsupported",
-    "message": "Reveal in Finder is not available while connected to the remote host nexus.",
-    "remedy": "Do this on nexus directly, or connect to the local server."
+    "message": "Reveal in Finder is not available while connected to the remote host buildbox.",
+    "remedy": "Do this on buildbox directly, or connect to the local server."
   },
   "workstreamFolderNoGit": {
     "code": "folder_no_git",
@@ -126,12 +126,12 @@
   },
   "remoteCliMissing": {
     "code": "remote_cli_missing",
-    "message": "nexus does not have the Hyprlayer server this build needs.",
+    "message": "buildbox does not have the Hyprlayer server this build needs.",
     "remedy": "Install it from the Hyprlayer server panel."
   },
   "remotePlatformUnsupported": {
     "code": "remote_platform_unsupported",
-    "message": "nexus reports an unsupported platform: SunOS i86pc.",
+    "message": "buildbox reports an unsupported platform: SunOS i86pc.",
     "remedy": "Hyprlayer's server ships for Linux x86_64, macOS arm64, and Windows x86_64."
   },
   "serverDownloadFailed": {
@@ -141,17 +141,17 @@
   },
   "remoteAuthFailed": {
     "code": "remote_auth_failed",
-    "message": "Could not authenticate to nexus: Permission denied (publickey).",
+    "message": "Could not authenticate to buildbox: Permission denied (publickey).",
     "remedy": "Check your SSH credentials."
   },
   "remoteUnreachable": {
     "code": "remote_unreachable",
-    "message": "Could not reach nexus: Could not resolve hostname nexus: nodename nor servname provided, or not known",
+    "message": "Could not reach buildbox: Could not resolve hostname buildbox: nodename nor servname provided, or not known",
     "remedy": null
   },
   "hostChanged": {
     "code": "host_changed",
-    "message": "The active Hyprlayer server is now Nexus.",
+    "message": "The active Hyprlayer server is now Buildbox.",
     "remedy": "Relaunch Hyprlayer to connect to it."
   },
   "serverUnavailable": {

@@ -414,7 +414,7 @@ fn gpui_project_settings() {
     let stored = files(&io, &client, &project);
     let noted = painted(&d, "psettings-files-save-error");
     let patterns = ps(&d)["files"]["patterns"].clone();
-    shell.click("psettings-files-save-error-dismiss");
+    shell.click("psettings-files-save-error:dismiss");
     let (dismissed, _) = shell.wait(SETTLE, |d| {
         ps(d)["files"]["saveError"].is_null() && !painted(d, "psettings-files-save-error")
     });

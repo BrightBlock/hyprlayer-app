@@ -534,7 +534,7 @@ mod tests {
 
         set_ollama_provider(
             &config_path,
-            "http://nexus:11434/",
+            "http://buildbox:11434/",
             &["qwen2.5-coder:7b".into(), "llama3.2:latest".into()],
         )
         .unwrap();
@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(v["provider"]["openai"]["npm"], "x");
         assert_eq!(
             v["provider"]["ollama"]["options"]["baseURL"],
-            "http://nexus:11434/v1"
+            "http://buildbox:11434/v1"
         );
         assert_eq!(v["provider"]["ollama"]["options"]["apiKey"], "ollama");
         assert_eq!(v["provider"]["ollama"]["npm"], "@ai-sdk/openai-compatible");

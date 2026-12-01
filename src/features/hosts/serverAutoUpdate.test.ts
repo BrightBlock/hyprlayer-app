@@ -122,7 +122,7 @@ describe("isReleasePair", () => {
 
 const KEY_CHANGED: AppError = {
   code: "remote_host_key_changed",
-  message: "Nexus presented a different host key.",
+  message: "Buildbox presented a different host key.",
   remedy: null,
 };
 
@@ -281,7 +281,7 @@ describe("startServerAutoUpdate", () => {
   });
 
   it("leaves a remote host to the long quiet window, since its install takes far longer", async () => {
-    b.connectionStatus.mockResolvedValue(ok({ ...outdated, host: { destination: "nexus", label: "Nexus" } }));
+    b.connectionStatus.mockResolvedValue(ok({ ...outdated, host: { destination: "buildbox", label: "Buildbox" } }));
     await update.startServerAutoUpdate();
     await vi.advanceTimersByTimeAsync(update.LAUNCH_SETTLE_MS * 5);
     expect(install.runUpdate).not.toHaveBeenCalled();

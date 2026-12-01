@@ -167,7 +167,7 @@ describe("text coalescing", () => {
 
 describe("launched skill bodies", () => {
   const SKILL_BODY =
-    "Base directory for this skill: /Users/jt/.claude/skills/describe_pr\n\n# Generate PR Description\nYou are ...";
+    "Base directory for this skill: /Users/dev/.claude/skills/describe_pr\n\n# Generate PR Description\nYou are ...";
 
   const launched = (toolUseId: string, skill: string): SessionEvent => ({
     kind: "toolResult",
