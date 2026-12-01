@@ -60,9 +60,11 @@ pub fn chord_pill(c: Option<&str>, cx: &App) -> Div {
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2)
-            .px(zpx(10.0))
+            // `<kbd>` is mono; GPUI has no letter spacing, so the Mac's 0.1em tracking rides in the padding.
+            .px(zpx(if mac() { 11.3 } else { 10.0 }))
             .py(zpx(6.0))
             .typed(Type::Body)
+            .font_family(hyprlayer_ui::fonts::MONO)
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(t.ink)
             .child(chord::format(c, mac())),
