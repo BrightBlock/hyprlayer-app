@@ -540,10 +540,7 @@ impl ProjectSettings {
                 self.note(
                     "psettings-scripts-save-error",
                     e,
-                    Some(self.on(|this, _, cx| {
-                        this.scripts.save = super::Save::Idle;
-                        cx.notify();
-                    })),
+                    Some(self.on(|this, _, cx| this.retry_scripts(cx))),
                     cx,
                 )
             }))

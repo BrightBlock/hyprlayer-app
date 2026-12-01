@@ -127,7 +127,9 @@ impl Scripts {
     }
 
     fn status(&self) -> Option<&'static str> {
-        self.draft.as_ref().map(|_| {
+        // A refused save shows its note instead.
+        let shown = self.draft.as_ref().filter(|_| self.save.error().is_none());
+        shown.map(|_| {
             if self.save.pending() || self.dirty() {
                 "saving"
             } else {
@@ -522,6 +524,15 @@ impl ProjectSettings {
         cx.notify();
     }
 
+    /// Dismissing a refused save tries the draft again.
+    fn retry_scripts(&mut self, cx: &mut Context<Self>) {
+        self.scripts.save = Save::Idle;
+        if let Some(next) = self.scripts.pending.take() {
+            self.save_scripts(next, cx);
+        }
+        cx.notify();
+    }
+
     fn save_scripts(&mut self, next: ScriptSettings, cx: &mut Context<Self>) {
         self.scripts.sent += 1;
         let seq = self.scripts.sent;
@@ -541,14 +552,16 @@ impl ProjectSettings {
             let _ = this.update(cx, |this, cx| {
                 let newest = seq == this.scripts.sent;
                 match result {
-                    Ok(()) => {
+                    Ok(()) if newest => {
                         this.scripts.saved = Load::Ready(next);
-                        if newest {
-                            this.scripts.save = Save::Idle;
-                        }
+                        this.scripts.save = Save::Idle;
                     }
-                    Err(error) if newest => this.scripts.save = Save::Failed(error),
-                    Err(_) => {}
+                    // Re-armed, so a close or a dismiss sends the edit again.
+                    Err(error) if newest => {
+                        this.scripts.pending = this.scripts.pending.take().or(Some(next));
+                        this.scripts.save = Save::Failed(error);
+                    }
+                    _ => {}
                 }
                 cx.notify();
             });
