@@ -63,6 +63,10 @@ name = "gpui_archive"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_quick_settings"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_project_surfaces"
 required-features = ["gpui"]
 
