@@ -766,7 +766,8 @@ pub fn select_as(
                         .children(items),
                 ),
         )
-        .with_priority(1)
+        // gpui-base's POPUP_PRIORITY: dialogs defer at 10 and up, and a list in one must paint over it.
+        .with_priority(100)
     });
     tracked(
         id.clone(),

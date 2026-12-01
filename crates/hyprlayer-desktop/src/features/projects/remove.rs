@@ -178,7 +178,8 @@ impl RemoveProject {
                                     .text_color(t.accent_ink)
                                     .child(icon(Key::Check, IconSize::Xs))
                             } else {
-                                el.border_color(t.edge_2).bg(t.surface)
+                                // WebKit's native box: a light ring on the card.
+                                el.border_color(t.ink_dim)
                             }
                         }),
                 ))
@@ -368,6 +369,7 @@ impl Navigation {
             sized(d, Size::Md, window)
                 .centered()
                 .close_button(false)
+                .bg(tokens(cx).panel)
                 .keyboard(!pending)
                 .overlay_closable(!pending)
                 .pt(zpx(12.0))
