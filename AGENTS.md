@@ -23,6 +23,12 @@ change outside that map runs the full tier. Validators run `scripts/e2e.sh full`
 validation. `scripts/e2e.sh list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 A new scenario, or one that starts covering a new area, adds its lines to `affected.toml`.
+
+**Docker runs on nexus-dev.** The Mac has no Docker. `eval "$(scripts/nexus-dev.sh env)"` points `docker` at
+nexus-dev (x86_64, Tailscale) for the shell; the verify skill's `container.sh` and `verify.sh` do it themselves.
+A `-v` bind mount names a path on nexus-dev, so `scripts/nexus-dev.sh sync` copies the tree there first.
+`scripts/nexus-dev.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
+
 TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on nexus-dev
 (`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides).
 
