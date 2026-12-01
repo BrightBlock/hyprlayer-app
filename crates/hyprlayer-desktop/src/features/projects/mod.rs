@@ -15,7 +15,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{menu_item, tracked};
+use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::navigation::{Navigation, Route};
@@ -591,11 +591,12 @@ impl Navigation {
                     w.item.worktree_mode == WorktreeMode::Folder,
                     w.item.pr_number,
                 );
-                move |menu, _, _| {
+                move |menu, window, _| {
                     let (open, pin, rename, archive) =
                         (nav.clone(), nav.clone(), nav.clone(), nav.clone());
                     let (i1, i2, i3, i4) = (id.clone(), id.clone(), id.clone(), id.clone());
                     let title = title.clone();
+                    let menu = sized_menu(menu, window);
                     menu.item(menu_item("menu:open", "Open").on_click(move |_, _, cx| {
                         open.update(cx, |n, cx| n.open_workstream(&i1, cx))
                     }))
@@ -616,9 +617,8 @@ impl Navigation {
                         },
                     ))
                     .map(|menu| pr_items(menu, &nav, &id, pr, !folder))
-                    .item(PopupMenuItem::separator())
                     .item(
-                        menu_item("menu:archive", "Archive workstream…").on_click(
+                        danger_menu_item("menu:archive", "Archive workstream…").on_click(
                             move |_, window, cx| {
                                 archive.update(cx, |n, cx| n.archive_dialog(&i4, window, cx))
                             },

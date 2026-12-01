@@ -16,7 +16,7 @@ use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::{menu_item, tracked};
+use hyprlayer_ui::track::{menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -321,8 +321,8 @@ impl Navigation {
         let nav = cx.entity();
         let (id, pr) = (w.item.id.clone(), w.item.pr_number);
         let plan = self.carried_plan(&id);
-        move |menu, _, _| {
-            let menu = pr_items(menu, &nav, &id, pr, true);
+        move |menu, window, _| {
+            let menu = pr_items(sized_menu(menu, window), &nav, &id, pr, true);
             match &plan {
                 Some(path) => {
                     let (nav, id, path) = (nav.clone(), id.clone(), path.clone());
