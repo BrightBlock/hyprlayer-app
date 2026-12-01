@@ -97,12 +97,18 @@ impl gpui::Render for LeadAsk {
             .gap(zpx(6.0))
             .rounded(zpx(3.0))
             .border_1()
-            .border_color(t.accent)
-            .bg(t.accent)
             .text_color(t.accent_ink)
             .typed(Type::Ui)
             .font_weight(FontWeight::MEDIUM)
-            .when(!ready, |el| el.opacity(0.5))
+            // WebKit's opacity-50 fades the button as one layer; gpui's opacity would fade the label into the fill.
+            .map(|el| {
+                if ready {
+                    el.border_color(t.accent).bg(t.accent)
+                } else {
+                    el.border_color(gpui::transparent_black())
+                        .bg(t.accent.opacity(0.5))
+                }
+            })
             .when(ready, |el| {
                 el.cursor_pointer()
                     .hover(move |s| s.bg(t.accent_hover))
@@ -123,7 +129,12 @@ impl gpui::Render for LeadAsk {
                     .h(zpx(28.0))
                     .flex()
                     .items_center()
-                    .child(Input::new(&self.input).appearance(false).typed(Type::Body)),
+                    .child(
+                        Input::new(&self.input)
+                            .appearance(false)
+                            .typed(Type::Body)
+                            .px(zpx(0.0)),
+                    ),
             )
             .child(tracked("lead-ask-send", send))
     }
