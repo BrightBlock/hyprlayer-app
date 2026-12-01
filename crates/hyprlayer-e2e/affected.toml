@@ -31,7 +31,6 @@
 "crates/hyprlayer-desktop/src/terminal_theme.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/omarchy.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/drive.rs" = ["@window"]
-"crates/hyprlayer-desktop/src/clipboard.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/endpoint.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/notify.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/single_instance.rs" = ["@window"]
