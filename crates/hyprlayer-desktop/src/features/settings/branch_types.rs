@@ -511,14 +511,15 @@ impl BranchTypes {
         width: Option<f32>,
         mono: bool,
         invalid: bool,
+        window: &Window,
         cx: &App,
     ) -> Div {
         let field: Input = if self.settings() {
-            ui::input(input, cx)
+            ui::input(input, window, cx)
         } else {
             let t = tokens(cx);
             let body = Type::Body.spec();
-            let field = ui::input(input, cx)
+            let field = ui::input(input, window, cx)
                 .disabled(self.disabled)
                 .when(mono, |el| el.font_family(fonts::MONO))
                 .when(invalid, |el| el.border_color(t.bad.opacity(0.6)));
@@ -550,7 +551,7 @@ impl BranchTypes {
         tracked(id, el.pl(zpx(4.0)))
     }
 
-    fn render_row(&self, i: usize, row: &Row, error: &RowError, cx: &App) -> Div {
+    fn render_row(&self, i: usize, row: &Row, error: &RowError, window: &Window, cx: &App) -> Div {
         let t = tokens(cx);
         let disabled = self.disabled;
         let settings = self.settings();
@@ -593,6 +594,7 @@ impl BranchTypes {
                     Some(LABEL_W),
                     false,
                     error.0.is_some(),
+                    window,
                     cx,
                 )
                 .into_any_element(),
@@ -602,6 +604,7 @@ impl BranchTypes {
                     Some(PREFIX_W),
                     true,
                     error.1.is_some(),
+                    window,
                     cx,
                 )
                 .into_any_element(),
@@ -611,6 +614,7 @@ impl BranchTypes {
                     None,
                     false,
                     false,
+                    window,
                     cx,
                 )
                 .into_any_element(),
@@ -725,7 +729,7 @@ impl BranchTypes {
             .children(message)
     }
 
-    fn render_adding(&self, inputs: &Inputs, cx: &App) -> Div {
+    fn render_adding(&self, inputs: &Inputs, window: &Window, cx: &App) -> Div {
         let t = tokens(cx);
         let settings = self.settings();
         let row = inputs.values(cx);
@@ -751,6 +755,7 @@ impl BranchTypes {
                         Some(LABEL_W),
                         false,
                         false,
+                        window,
                         cx,
                     ))
                     .child(self.field(
@@ -759,6 +764,7 @@ impl BranchTypes {
                         Some(PREFIX_W),
                         true,
                         error.is_some(),
+                        window,
                         cx,
                     ))
                     .child(self.field(
@@ -767,6 +773,7 @@ impl BranchTypes {
                         None,
                         false,
                         false,
+                        window,
                         cx,
                     ))
                     .child(self.glyph(
@@ -811,7 +818,7 @@ impl BranchTypes {
 }
 
 impl Render for BranchTypes {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let settings = self.settings();
         let empty = self.rows.is_empty() && self.adding.is_none();
@@ -866,8 +873,12 @@ impl Render for BranchTypes {
             .rows
             .iter()
             .enumerate()
-            .map(|(i, row)| self.render_row(i, row, &errors[i], cx))
-            .chain(self.adding.as_ref().map(|a| self.render_adding(a, cx)));
+            .map(|(i, row)| self.render_row(i, row, &errors[i], window, cx))
+            .chain(
+                self.adding
+                    .as_ref()
+                    .map(|a| self.render_adding(a, window, cx)),
+            );
         div()
             .flex()
             .flex_col()

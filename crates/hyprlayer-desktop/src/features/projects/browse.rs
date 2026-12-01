@@ -334,7 +334,7 @@ impl Render for Picker {
                     .flex_1()
                     .min_w_0()
                     .capture_key_down(cx.listener(Picker::complete))
-                    .child(ui::meta_input(&self.input, cx))
+                    .child(ui::meta_input(&self.input, window, cx))
                     .children(ghost),
             ))
             .child({

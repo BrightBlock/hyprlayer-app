@@ -121,6 +121,7 @@ impl Desktop {
             sessions: sessions.clone(),
         };
         crate::features::plan::register(services.clone(), cx);
+        crate::features::review::register_lifecycle(services.clone(), &config_dir, &host, &io, cx);
         crate::features::goals::register(services, cx);
         let navigation = cx.new(|cx| {
             let (c, p, w, s) = (
