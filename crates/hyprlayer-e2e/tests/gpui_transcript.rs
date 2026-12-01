@@ -169,6 +169,16 @@ fn gpui_transcript() {
         waiting,
         json!({ "activity": composer(&w)["activity"]["label"], "background": composer(&w)["background"] }),
     );
+    // A spinning row and a pulsing chip must not redraw the view each frame: a 47fps idle
+    // redraw grew a client to 45GB. The window moves timed transforms without the view.
+    // The first frames may finish a one-off fade.
+    let settling = shell.next_frames(20);
+    let asked = shell.next_frames(20);
+    j.guard(
+        "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
+        asked == 0,
+        json!({ "settling": settling, "redraws": asked }),
+    );
     goal_stub::control_for(
         &sandbox,
         &showcase,

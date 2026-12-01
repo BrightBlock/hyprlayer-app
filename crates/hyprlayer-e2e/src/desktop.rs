@@ -244,6 +244,21 @@ impl Shell {
         moved
     }
 
+    /// Delivers `n` frames, as the display would, and counts the view redraws they asked for:
+    /// an element animated with `with_animation` asks for one every frame.
+    pub fn next_frames(&mut self, n: usize) -> usize {
+        (0..n)
+            .map(|_| {
+                self.cx.run_until_parked();
+                self.cx
+                    .update_window(self.window.into(), |_, window, cx| {
+                        window.simulate_next_frame(cx)
+                    })
+                    .unwrap_or(0)
+            })
+            .sum()
+    }
+
     /// The test platform's clipboard text.
     pub fn clipboard_text(&mut self) -> Option<String> {
         self.cx.read_from_clipboard().and_then(|c| c.text())
