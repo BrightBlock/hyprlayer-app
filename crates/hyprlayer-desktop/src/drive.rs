@@ -154,8 +154,12 @@ fn answer(
         "click" => match Tracker::find(cx, id) {
             Some(b) => {
                 let at = b.center();
+                let button = match text(request, "button") {
+                    Some("right") => MouseButton::Right,
+                    _ => MouseButton::Left,
+                };
                 let clicked = window
-                    .update(cx, |_, window, cx| click(window, at, cx))
+                    .update(cx, |_, window, cx| press(window, at, button, cx))
                     .is_ok();
                 json!({ "ok": clicked, "id": id, "at": [f32::from(at.x), f32::from(at.y)] })
             }
@@ -434,6 +438,15 @@ fn frame(window: &mut Window, cx: &mut App) {
 
 /// The `click` op's events, public so the E2E tier clicks the same way.
 pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
+    press(window, position, MouseButton::Left, cx);
+}
+
+fn press(
+    window: &mut Window,
+    position: gpui::Point<gpui::Pixels>,
+    button: MouseButton,
+    cx: &mut App,
+) {
     let modifiers = Modifiers::default();
     window.dispatch_event(
         PlatformInput::MouseMove(MouseMoveEvent {
@@ -445,7 +458,7 @@ pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
     );
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
-            button: MouseButton::Left,
+            button,
             position,
             modifiers,
             click_count: 1,
@@ -455,7 +468,7 @@ pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
     );
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Left,
+            button,
             position,
             modifiers,
             click_count: 1,

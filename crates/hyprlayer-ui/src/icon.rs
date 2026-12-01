@@ -95,6 +95,17 @@ pub enum Key {
     Sessions,
     Terminal,
     SplitDown,
+    Inbox,
+    Unread,
+    Draft,
+    Research,
+    Handoff,
+    Note,
+    /// Icon.tsx's `docText`.
+    DocText,
+    Filter,
+    Sort,
+    LinkDoc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,13 +165,24 @@ const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
 const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const ARCHIVE: &[u8] = include_bytes!("../assets/icons/archive.svg");
+const CIRCLE_DOT: &[u8] = include_bytes!("../assets/icons/circle-dot.svg");
+const PENCIL: &[u8] = include_bytes!("../assets/icons/pencil.svg");
+const FLASK_CONICAL: &[u8] = include_bytes!("../assets/icons/flask-conical.svg");
+const FORWARD: &[u8] = include_bytes!("../assets/icons/forward.svg");
+const STICKY_NOTE: &[u8] = include_bytes!("../assets/icons/sticky-note.svg");
+const LIST_FILTER: &[u8] = include_bytes!("../assets/icons/list-filter.svg");
+const ARROW_DOWN_WIDE_NARROW: &[u8] = include_bytes!("../assets/icons/arrow-down-wide-narrow.svg");
+const LINK_2: &[u8] = include_bytes!("../assets/icons/link-2.svg");
+const INBOX: &[u8] = include_bytes!("../assets/icons/inbox.svg");
+const FILE_TEXT: &[u8] = include_bytes!("../assets/icons/file-text.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
         let name = match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
-            Self::Archive => IconName::Inbox,
+            Self::Archive => return Icon::default().data(ARCHIVE),
             Self::ArrowDown => IconName::ArrowDown,
             Self::ArrowUp => IconName::ArrowUp,
             // Lucide's Paperclip isn't in the embedded subset.
@@ -242,6 +264,16 @@ impl Key {
             Self::Sessions => return Icon::default().data(MESSAGES_SQUARE),
             Self::Terminal => return Icon::default().data(TERMINAL),
             Self::SplitDown => return Icon::default().data(ROWS_2),
+            Self::Inbox => return Icon::default().data(INBOX),
+            Self::Unread => return Icon::default().data(CIRCLE_DOT),
+            Self::Draft => return Icon::default().data(PENCIL),
+            Self::Research => return Icon::default().data(FLASK_CONICAL),
+            Self::Handoff => return Icon::default().data(FORWARD),
+            Self::Note => return Icon::default().data(STICKY_NOTE),
+            Self::DocText => return Icon::default().data(FILE_TEXT),
+            Self::Filter => return Icon::default().data(LIST_FILTER),
+            Self::Sort => return Icon::default().data(ARROW_DOWN_WIDE_NARROW),
+            Self::LinkDoc => return Icon::default().data(LINK_2),
         };
         Icon::new(name)
     }

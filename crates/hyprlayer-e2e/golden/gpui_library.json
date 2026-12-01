@@ -1,0 +1,272 @@
+{
+  "scenario": "gpui_library",
+  "steps": [
+    {
+      "step": "an empty library shows the empty shelf",
+      "guards": [
+        {
+          "guard": "with no docs the page is the blank state, its New thought action shown",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "library"
+            },
+            "blank": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "seeded docs replace the blank state with the boxes",
+      "guards": [
+        {
+          "guard": "All thoughts lists all eight, and each box counts the list it opens",
+          "ok": true,
+          "evidence": {
+            "counts": {
+              "all": 8,
+              "new": 7,
+              "drafts": 2,
+              "plan": 2,
+              "research": 1,
+              "handoff": 1,
+              "note": 3,
+              "pr": 1,
+              "implemented": 2,
+              "archived": 1
+            },
+            "rows": [
+              "Alpha plan",
+              "Audit",
+              "Demo seed",
+              "Old note",
+              "Other seed",
+              "PR one",
+              "Paused",
+              "Shipped plan"
+            ]
+          }
+        },
+        {
+          "guard": "the header reads All thoughts with the spread and the new count, and nothing is selected",
+          "ok": true,
+          "evidence": {
+            "title": "All thoughts",
+            "subtitle": "8 across 2 projects · 7 new"
+          }
+        },
+        {
+          "guard": "the breadcrumb is Library › All thoughts",
+          "ok": true,
+          "evidence": {
+            "breadcrumb": {
+              "back": null,
+              "segments": [
+                "Library",
+                "All thoughts"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a type box lists only its type",
+      "guards": [
+        {
+          "guard": "Plans lists the two plans under its own title",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "Alpha plan",
+              "Shipped plan"
+            ],
+            "box": "plan"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a status box lists only its status",
+      "guards": [
+        {
+          "guard": "Implemented lists the implemented plan and PR",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "PR one",
+              "Shipped plan"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the filter popover narrows the list and the counts",
+      "guards": [
+        {
+          "guard": "Filter opens the popover with type, status, scope, author and tag",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "author sam keeps sam's two docs, and the nav's counts follow the filter",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "Other seed",
+              "PR one"
+            ],
+            "counts": {
+              "all": 2,
+              "new": 2,
+              "drafts": 0,
+              "plan": 0,
+              "research": 0,
+              "handoff": 0,
+              "note": 1,
+              "pr": 1,
+              "implemented": 1,
+              "archived": 0
+            },
+            "filters": {
+              "type": null,
+              "status": null,
+              "scope": null,
+              "author": "sam",
+              "tag": null
+            }
+          }
+        },
+        {
+          "guard": "Clear filters brings every doc back",
+          "ok": true,
+          "evidence": {
+            "filters": {
+              "type": null,
+              "status": null,
+              "scope": null,
+              "author": null,
+              "tag": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "search narrows by text",
+      "guards": [
+        {
+          "guard": "typing audit lists the audit alone",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "Audit"
+            ],
+            "q": "audit"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the row menu marks a doc read, then unread",
+      "guards": [
+        {
+          "guard": "right-clicking an unread row offers Mark as read",
+          "ok": true,
+          "evidence": {
+            "menu": {
+              "id": "$ALPHA_PLAN",
+              "unread": true
+            }
+          }
+        },
+        {
+          "guard": "the row reads as read, New drops to 6, and the server agrees",
+          "ok": true,
+          "evidence": {
+            "unread": false,
+            "new": 6
+          }
+        },
+        {
+          "guard": "a read row offers Mark as unread, which brings New back to 7",
+          "ok": true,
+          "evidence": {
+            "unread": true,
+            "new": 7
+          }
+        }
+      ]
+    },
+    {
+      "step": "the project scope narrows the list and the counts",
+      "guards": [
+        {
+          "guard": "the scope button opens the picker with All projects and both projects",
+          "ok": true,
+          "evidence": {
+            "picker": {
+              "query": "",
+              "active": 0,
+              "matches": 2,
+              "total": 2,
+              "options": [
+                null,
+                "demo",
+                "other"
+              ]
+            }
+          }
+        },
+        {
+          "guard": "scoping to demo lists its six docs and counts only them",
+          "ok": true,
+          "evidence": {
+            "scope": "demo",
+            "counts": {
+              "all": 6,
+              "new": 5,
+              "drafts": 2,
+              "plan": 2,
+              "research": 1,
+              "handoff": 1,
+              "note": 2,
+              "pr": 0,
+              "implemented": 1,
+              "archived": 1
+            }
+          }
+        },
+        {
+          "guard": "the nav's project row scopes to the other project",
+          "ok": true,
+          "evidence": {
+            "scope": "other"
+          }
+        }
+      ]
+    },
+    {
+      "step": "nav.projectDocs opens the shown project's docs",
+      "guards": [
+        {
+          "guard": "the chord opens the Library scoped to demo, with a crumb back to it",
+          "ok": true,
+          "evidence": {
+            "breadcrumb": {
+              "back": {
+                "path": "$SANDBOX/home/code/demo",
+                "label": "demo"
+              },
+              "segments": [
+                "Library",
+                "All thoughts"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

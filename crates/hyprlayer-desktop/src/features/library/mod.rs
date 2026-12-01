@@ -1,25 +1,193 @@
-//! The doc editor (`DocDetail`, `useDocSave`): a thoughts doc's body in the shared text editor,
-//! saved with its frontmatter untouched. The library page itself is G11a's.
+//! The Library page (G11a) and the doc editor tab (`DocDetail`, `useDocSave`): a thoughts doc's
+//! body in the shared text editor, saved with its frontmatter untouched.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyView, App, AppContext as _, Window};
+use gpui::{
+    canvas, div, point, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity,
+    IntoElement, Pixels, Point, Styled as _, Window,
+};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::frontmatter::FmPatch;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::runtime::library::{Document, FrontmatterEdit};
+use hyprlayer_core::store::ProjectSource;
 use hyprlayer_models::DocStateChange;
 use hyprlayer_ui::editor::Look;
 use serde_json::Value;
 
 use crate::error::UiError;
 use crate::features::files::editor::{self, Base, Source, TextEditor};
-use crate::navigation::Services;
+use crate::navigation::{Navigation, Route, Services};
 use crate::query::Fetched;
 use crate::tabs::kinds::{self, TabKind, TabPlace};
 
+mod blank;
+mod list;
+pub mod model;
+mod nav;
+mod page;
+
+pub use page::{Breadcrumb, LibraryPage};
+
+use model::Search;
+
 pub const DOC: &str = "doc";
+
+/// Each popover anchor's bounds from the last frame, recorded at prepaint.
+pub(crate) type Anchors = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
+
+pub(crate) fn probe(anchors: &Anchors, key: &'static str) -> impl IntoElement {
+    let anchors = anchors.clone();
+    canvas(
+        move |bounds, _, _| {
+            anchors.borrow_mut().insert(key, bounds);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Below the anchor by `Popover`'s 4px gap, at its left edge or, for `end`, its right.
+pub(crate) fn anchor_point(anchors: &Anchors, key: &str, end: bool) -> Option<Point<Pixels>> {
+    let b = *anchors.borrow().get(key)?;
+    let x = if end { b.right() } else { b.left() };
+    Some(point(x, b.bottom() + gpui::px(4.0)))
+}
+
+/// `RowSpine`.
+pub(crate) fn spine(t: hyprlayer_ui::theme::Tokens) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .w(hyprlayer_ui::scale::zpx(3.0))
+        .bg(t.accent)
+}
+
+/// The title bar's crumb on the Library: `‹ project › Library › <box> › <doc>`.
+pub fn breadcrumb(nav: &Navigation, cx: &App) -> Option<Breadcrumb> {
+    nav.library
+        .page
+        .as_ref()
+        .filter(|_| nav.route == Route::Library)
+        .map(|page| page.read(cx).breadcrumb(cx))
+}
+
+/// The title bar's Library actions.
+pub fn title_actions(_: &Navigation, _: &App) -> Option<AnyElement> {
+    // TODO(G11a layer 4): `LibrarySyncButton` mounts here.
+    None
+}
+
+/// What the shell keeps for the Library: its page, built on first show, and the search it opens on.
+#[derive(Default)]
+pub struct Library {
+    pub page: Option<Entity<LibraryPage>>,
+    arrival: Option<(Search, Option<String>)>,
+}
+
+impl Navigation {
+    /// `toggleLibraryNav` with no `from`: the last search, else the last project visited.
+    /// `openProjectDocs` with one: that project's own last search, scoped to it.
+    pub fn arrive_library(&mut self, from: Option<String>, cx: &App) {
+        let memory = &self.state.library;
+        let projects = self.projects.read(cx).last().cloned().unwrap_or_default();
+        let opener = from
+            .as_ref()
+            .and_then(|path| projects.iter().find(|p| &p.path == path));
+        let arrival = match opener {
+            Some(p) => {
+                let name = p.thoughts_project.clone();
+                let saved = memory.by_project.get(&name).cloned().unwrap_or_default();
+                let search = Search {
+                    project: Some(name),
+                    ..saved
+                };
+                (search, from)
+            }
+            None => {
+                let known = |n: &&String| projects.iter().any(|p| &p.thoughts_project == *n);
+                let search = memory.last_search.clone().unwrap_or_else(|| Search {
+                    project: memory.last_project.as_ref().filter(known).cloned(),
+                    ..Search::default()
+                });
+                (search, None)
+            }
+        };
+        self.library.arrival = Some(arrival);
+    }
+
+    /// `nav.projectDocs`: a git project's docs; a folder project has none.
+    pub fn open_project_docs(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self
+            .route
+            .project_path()
+            .and_then(|path| self.project(path, cx))
+            .filter(|p| p.source != ProjectSource::Folder)
+        else {
+            return;
+        };
+        self.go(Route::Library, cx);
+        self.arrive_library(Some(project.path), cx);
+    }
+
+    /// The shown project is the Library's default scope (`setLastProject`).
+    pub(crate) fn remember_project(&mut self, cx: &App) {
+        let visited = self
+            .route
+            .project_path()
+            .and_then(|path| self.project(path, cx))
+            .map(|p| p.thoughts_project);
+        if visited.is_some() && visited != self.state.library.last_project {
+            self.state.library.last_project = visited;
+            self.save();
+        }
+    }
+
+    pub(crate) fn render_library(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let memory = self.state.library.clone();
+        let nav = cx.weak_entity();
+        let page = self
+            .library
+            .page
+            .get_or_insert_with(|| cx.new(|cx| LibraryPage::new(nav, memory.clone(), window, cx)))
+            .clone();
+        if let Some((search, from)) = self.library.arrival.take() {
+            page.update(cx, |p, cx| p.arrive(search, from, memory, window, cx));
+        }
+        page.into_any_element()
+    }
+
+    /// `view.toggleProjectSidebar` on the Library folds its nav (`libraryCollapsed`).
+    pub fn toggle_library_nav(&mut self, cx: &mut Context<Self>) {
+        let collapsed = !self.state.library.nav_collapsed;
+        self.state.library.nav_collapsed = collapsed;
+        self.save();
+        if let Some(page) = &self.library.page {
+            page.update(cx, |p, cx| {
+                p.memory.nav_collapsed = collapsed;
+                cx.notify();
+            });
+        }
+    }
+
+    pub(crate) fn library_dump(&self, cx: &App) -> Value {
+        self.library
+            .page
+            .as_ref()
+            .map_or(Value::Null, |p| p.read(cx).dump(cx))
+    }
+}
 
 pub fn register(cx: &mut App) {
     kinds::register(DOC, Kind, cx);

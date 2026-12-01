@@ -1,0 +1,871 @@
+//! `MessageList`, `MailRow`, `DocAvatar`, `ListFilterPopover` and the sort menu.
+
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::Focusable as _;
+use gpui::{
+    anchored, deferred, div, AnyElement, App, Context, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
+};
+use gpui_component::input::Input;
+use gpui_component::Sizable as _;
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::docs::vocab::{DocScope, DocStatus, DocType};
+use hyprlayer_core::index::{DocMeta, QueryResult};
+use hyprlayer_ui::brand::{mark, Brand};
+use hyprlayer_ui::button::icon_button;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use super::model::{
+    date_group, doc_title, from_label, initials, mail_time, plural, row_stamp, status_label,
+    ticket_label, type_icon, type_label, Filters, Owns, Sort,
+};
+use super::page::{LibraryPage, Popup, RowMenu};
+use super::{anchor_point, probe, spine};
+use crate::features::settings::ui::{pick, select, Choice};
+use crate::navigation::Services;
+
+/// The header's "N across M projects · K new".
+pub fn subtitle(r: &QueryResult) -> String {
+    let new = if r.unread > 0 {
+        format!(" · {} new", r.unread)
+    } else {
+        String::new()
+    };
+    format!("{} across {}{new}", r.total, plural(r.projects, "project"))
+}
+
+/// `DocAvatar`: initials on ink with the agent's mark as a badge, or the mark or type icon alone.
+fn avatar(doc: &DocMeta, t: Tokens) -> AnyElement {
+    let brand = doc
+        .agent
+        .as_ref()
+        .map(|a| Brand::of_harness(a.harness.as_str()));
+    let circle = || {
+        div()
+            .size(zpx(28.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+    };
+    match doc.fm.author.as_deref().and_then(initials) {
+        None => circle()
+            .bg(t.panel_2)
+            .text_color(t.ink_2)
+            .child(match brand {
+                Some(b) => mark(b, Size::Sm).into_any_element(),
+                None => icon(type_icon(doc.fm.doc_type.as_deref()), Size::Sm).into_any_element(),
+            })
+            .into_any_element(),
+        Some(letters) => div()
+            .relative()
+            .flex_none()
+            .size(zpx(28.0))
+            .child(
+                circle()
+                    .bg(t.ink)
+                    .typed(Type::UiSm)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.panel)
+                    .child(letters),
+            )
+            .children(brand.map(|b| {
+                div()
+                    .absolute()
+                    .right(zpx(-6.0))
+                    .bottom(zpx(-6.0))
+                    .size(zpx(20.0))
+                    .rounded_full()
+                    .bg(t.panel)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .size(zpx(16.0))
+                            .rounded_full()
+                            .bg(t.panel_2)
+                            .text_color(t.ink_2)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(mark(b, Size::Xs)),
+                    )
+            }))
+            .into_any_element(),
+    }
+}
+
+/// `CHIP`.
+fn chip(t: Tokens) -> gpui::Div {
+    div()
+        .h(zpx(20.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(zpx(4.0))
+        .rounded(zpx(3.0))
+        .bg(t.panel_2)
+        .px(zpx(6.0))
+        .typed(Type::UiSm)
+        .text_color(t.ink_dim)
+}
+
+/// `DocStatusPill`.
+fn status_pill(status: &str, t: Tokens) -> AnyElement {
+    let known = DocStatus::try_parse(status);
+    let (bg, ink) = match known {
+        Some(DocStatus::Draft) => (t.warn.opacity(0.12), t.warn_ink),
+        Some(DocStatus::Active) => (t.ok.opacity(0.1), t.diff_add),
+        Some(DocStatus::Implemented) => (t.accent_soft, t.ink_2),
+        _ => (t.panel_2, t.ink_4),
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(zpx(3.0))
+        .px(zpx(6.0))
+        .py(zpx(2.0))
+        .bg(bg)
+        .typed(Type::UiSm)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .child(known.map_or_else(|| status.to_string(), |s| status_label(s).to_string()))
+        .into_any_element()
+}
+
+/// `Field`: its label over the control.
+fn field(label: &'static str, control: impl IntoElement, t: Tokens) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .mb(zpx(4.0))
+                .typed(Type::Ui)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.ink_dim)
+                .child(label),
+        )
+        .child(control)
+}
+
+/// `MenuItem`.
+fn menu_item(id: impl Into<SharedString>, t: Tokens) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    div()
+        .id(id)
+        .relative()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(zpx(8.0))
+        .rounded(zpx(3.0))
+        .px(zpx(10.0))
+        .py(zpx(6.0))
+        .typed(Type::Body)
+        .text_color(t.ink)
+        .cursor_pointer()
+        .hover(move |s| s.bg(t.panel_2))
+}
+
+/// The floating panel's chrome (`Popover`, `ContextMenu`).
+fn panel(id: &'static str, t: Tokens) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .relative()
+        .rounded(zpx(5.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+        .shadow_lg()
+        .occlude()
+}
+
+impl LibraryPage {
+    fn open_doc(&mut self, id: String, cx: &mut Context<Self>) {
+        self.selected = Some(id);
+        self.close(cx);
+    }
+
+    fn row_menu(&mut self, doc: &DocMeta, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.popup = Popup::None;
+        self.menu = Some(RowMenu {
+            id: doc.id.clone(),
+            unread: doc.unread,
+            at: e.position,
+        });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// `MailRowMenu`'s one item; the lists re-read on the server's `DocStateChanged`.
+    fn toggle_read(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else {
+            return;
+        };
+        let services = cx.global::<Services>().clone();
+        if let Some(client) = services.connection.read(cx).client() {
+            let call = async move |c: Arc<RpcClient>| {
+                if menu.unread {
+                    c.mark_doc_read(menu.id).await
+                } else {
+                    c.mark_doc_unread(menu.id).await
+                }
+            };
+            let done = services.io.spawn(call(client));
+            cx.spawn(async move |this, cx| {
+                let _ = done.await;
+                let _ = this.update(cx, |this, cx| this.invalidate(cx));
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn mail_row(
+        &self,
+        doc: &DocMeta,
+        project: Option<String>,
+        time: String,
+        divided: bool,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = self.selected.as_ref() == Some(&doc.id);
+        let from = from_label(doc);
+        let related = doc.fm.related.len();
+        let id = format!("library-row:{}", doc.id);
+        let (open_id, menu_doc) = (doc.id.clone(), doc.clone());
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .when(doc.unread, |el| {
+                el.child(div().flex_none().size(zpx(7.0)).rounded_full().bg(t.info))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if from.is_some() { t.ink } else { t.ink_4 })
+                    .child(from.unwrap_or_else(|| "Unknown author".into())),
+            )
+            .children(project.map(|p| {
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_4)
+                    .child(format!("· {p}"))
+            }))
+            .child(
+                div()
+                    .ml_auto()
+                    .flex_none()
+                    .pl(zpx(4.0))
+                    .typed(Type::Meta)
+                    .text_color(t.ink_4)
+                    .child(time),
+            );
+        let chips = div()
+            .mt(zpx(6.0))
+            .flex()
+            .gap(zpx(6.0))
+            .overflow_hidden()
+            .children(doc.fm.doc_type.as_ref().map(|ty| {
+                chip(t)
+                    .child(icon(type_icon(Some(ty)), Size::Xs))
+                    .child(ty.to_lowercase())
+            }))
+            .children(doc.fm.status.as_deref().map(|s| status_pill(s, t)))
+            .children(
+                doc.fm
+                    .ticket
+                    .as_deref()
+                    .map(|ticket| chip(t).typed(Type::Meta).child(ticket_label(ticket))),
+            )
+            .when(related > 0, |el| {
+                el.child(
+                    chip(t)
+                        .child(icon(Key::LinkDoc, Size::Xs))
+                        .child(related.to_string()),
+                )
+            });
+        tracked(
+            id.clone(),
+            div()
+                .id(SharedString::from(id))
+                .relative()
+                .w_full()
+                .flex()
+                .gap(zpx(10.0))
+                .px(zpx(14.0))
+                .py(zpx(10.0))
+                .cursor_pointer()
+                .when(divided, |el| {
+                    el.border_t_1().border_color(t.edge.opacity(0.6))
+                })
+                .map(|el| {
+                    if selected {
+                        el.bg(t.accent_soft).child(spine(t))
+                    } else {
+                        el.hover(move |s| s.bg(t.edge.opacity(0.5)))
+                    }
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.open_doc(open_id.clone(), cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.row_menu(&menu_doc, e, cx)
+                    }),
+                )
+                .child(avatar(doc, t))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(line)
+                        .child(
+                            div()
+                                .mt(zpx(2.0))
+                                .truncate()
+                                .typed(Type::Body)
+                                .font_weight(if doc.unread {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(t.ink)
+                                .child(doc_title(doc)),
+                        )
+                        .when(!doc.excerpt.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .mt(zpx(2.0))
+                                    .line_clamp(2)
+                                    .typed(Type::UiSm)
+                                    .text_color(t.ink_dim)
+                                    .child(doc.excerpt.clone()),
+                            )
+                        })
+                        .child(chips),
+                ),
+        )
+        .into_any_element()
+    }
+
+    /// `IconButton`, active while its popover is open; `dot` marks applied filters.
+    fn header_button(
+        &self,
+        id: &'static str,
+        key: Key,
+        popup: Popup,
+        dot: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let active = self.popup == popup || dot;
+        tracked(
+            id,
+            icon_button(id, active, false, cx)
+                .child(probe(&self.anchors, id))
+                .on_click(cx.listener(move |this, _, window, cx| this.open(popup, window, cx)))
+                .child(icon(key, Size::Sm))
+                .when(dot, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .right(zpx(6.0))
+                            .top(zpx(6.0))
+                            .size(zpx(6.0))
+                            .rounded_full()
+                            .bg(t.accent),
+                    )
+                }),
+        )
+        .into_any_element()
+    }
+
+    pub(super) fn render_list(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let now = chrono::Local::now();
+        let filtered = self.search.filters.active();
+        let result = self.result(cx).cloned();
+        let header = tracked(
+            "library-list-header",
+            div()
+                .relative()
+                .flex_none()
+                .h(zpx(52.0))
+                .flex()
+                .items_center()
+                .gap(zpx(8.0))
+                .px(zpx(14.0))
+                .border_b_1()
+                .border_color(t.edge)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(tracked(
+                            "library-list-title",
+                            div()
+                                .relative()
+                                .truncate()
+                                .typed(Type::Title)
+                                .text_color(t.ink)
+                                .child(self.search.library_box().label),
+                        ))
+                        .children(result.as_ref().map(|r| {
+                            tracked(
+                                "library-list-subtitle",
+                                div()
+                                    .relative()
+                                    .truncate()
+                                    .typed(Type::Meta)
+                                    .text_color(t.ink_4)
+                                    .child(subtitle(r)),
+                            )
+                        })),
+                )
+                .child(self.header_button(
+                    "library-filter",
+                    Key::Filter,
+                    Popup::Filters,
+                    filtered,
+                    cx,
+                ))
+                .child(self.header_button("library-sort", Key::Sort, Popup::Sort, false, cx)),
+        );
+        let focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let search = div()
+            .flex_none()
+            .px(zpx(14.0))
+            .py(zpx(8.0))
+            .border_b_1()
+            .border_color(t.edge_2)
+            .child(tracked(
+                "library-search",
+                div()
+                    .relative()
+                    .h(zpx(28.0))
+                    .flex()
+                    .items_center()
+                    .pl(zpx(28.0))
+                    .pr(zpx(2.0))
+                    .rounded(zpx(3.0))
+                    .border_1()
+                    .border_color(if focused {
+                        t.ink_dim.opacity(0.7)
+                    } else {
+                        t.edge
+                    })
+                    .bg(t.surface)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(zpx(10.0))
+                            .text_color(if focused { t.ink } else { t.ink_4 })
+                            .child(icon(Key::Search, Size::Xs)),
+                    )
+                    .child(
+                        Input::new(&self.search_input)
+                            .appearance(false)
+                            .bordered(false)
+                            .small()
+                            .p_0()
+                            .typed(Type::Ui),
+                    ),
+            ));
+        let grouped = self.search.grouped();
+        let sort = self.search.sort;
+        let labels: Vec<(String, String)> = self
+            .projects(cx)
+            .into_iter()
+            .map(|p| (p.thoughts_project, p.mapped_name))
+            .collect();
+        let label = |name: &str| {
+            labels
+                .iter()
+                .find(|(k, _)| k == name)
+                .map_or_else(|| name.to_string(), |(_, v)| v.clone())
+        };
+        let mut last_group = None;
+        let mut first = true;
+        let mut items: Vec<AnyElement> = Vec::new();
+        for doc in result.iter().flat_map(|r| r.items.iter()) {
+            let stamp = row_stamp(doc, sort);
+            let group = grouped.then(|| date_group(stamp.0, now));
+            if group.is_some() && group != last_group {
+                let name = group.unwrap_or_default();
+                items.push(
+                    tracked(
+                        format!("library-date:{name}"),
+                        div()
+                            .relative()
+                            .when(!first, |el| {
+                                el.border_t_1().border_color(t.edge.opacity(0.6))
+                            })
+                            .bg(t.panel)
+                            .px(zpx(14.0))
+                            .pb(zpx(6.0))
+                            .pt(zpx(10.0))
+                            .typed(Type::UiSm)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.ink_dim)
+                            .child(name),
+                    )
+                    .into_any_element(),
+                );
+                first = false;
+            }
+            last_group = group;
+            let project = doc
+                .project
+                .as_ref()
+                .or(doc.fm.project.as_ref())
+                .map(|p| label(p));
+            items.push(self.mail_row(doc, project, mail_time(stamp, now), !first, t, cx));
+            first = false;
+        }
+        let empty = result.as_ref().filter(|r| r.items.is_empty()).map(|_| {
+            let project = self.search.project.as_ref().map(|p| label(p));
+            match project.filter(|_| !self.search.narrowed()) {
+                Some(name) => div()
+                    .px(zpx(16.0))
+                    .py(zpx(24.0))
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(format!("no thoughts in {name} yet"))
+                    .into_any_element(),
+                None => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .p(zpx(48.0))
+                    .typed(Type::Title)
+                    .text_color(t.ink)
+                    .child("Nothing here")
+                    .into_any_element(),
+            }
+        });
+        let error = self.list_error(cx).map(|message| {
+            div()
+                .p(zpx(12.0))
+                .typed(Type::Ui)
+                .text_color(t.bad_ink)
+                .child(message)
+        });
+        let (offset, max) = (self.scroll.offset().y, self.scroll.max_offset().y);
+        if self.has_more(cx) && !self.loading(cx) && f32::from(max + offset) < 200.0 {
+            cx.defer_in(window, |this, _, cx| this.next_page(cx));
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .bg(t.panel)
+            .child(header)
+            .child(search)
+            .child(
+                div()
+                    .id("library-scroller")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                    .children(error)
+                    .children(empty)
+                    .children(items),
+            )
+            .children(self.render_filters(cx))
+            .children(self.render_sort(cx))
+            .into_any_element()
+    }
+
+    fn render_filters(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.popup != Popup::Filters {
+            return None;
+        }
+        let at = anchor_point(&self.anchors, "library-filter", true)?;
+        let t = tokens(cx);
+        let owns = self.search.library_box().owns;
+        let f = self.search.filters.clone();
+        let authors = self
+            .counts(cx)
+            .map(|c| c.authors.clone())
+            .unwrap_or_default();
+        let weak = cx.weak_entity();
+        let set = |change: fn(&mut Filters, Option<String>)| {
+            let weak = weak.clone();
+            pick(move |v, _, cx| {
+                let value = (!v.is_empty()).then(|| v.to_string());
+                let _ = weak.update(cx, |this, cx| {
+                    this.update(cx, |s| change(&mut s.filters, value))
+                });
+            })
+        };
+        let menus = self.menus.clone();
+        let dropdown = |id: &'static str,
+                        value: &Option<String>,
+                        all: &str,
+                        choices: Vec<Choice>,
+                        on,
+                        cx: &App| {
+            select(
+                id,
+                value.as_deref().unwrap_or(""),
+                [Choice::new("", all)].into_iter().chain(choices).collect(),
+                false,
+                &menus,
+                on,
+                cx,
+            )
+            .w_full()
+        };
+        let type_field = (!matches!(owns, Owns::Type(_))).then(|| {
+            let choices = DocType::ALL
+                .iter()
+                .map(|d| Choice::new(d.as_str(), type_label(*d)))
+                .collect();
+            field(
+                "Type",
+                dropdown(
+                    "library-filter-type",
+                    &f.doc_type,
+                    "All types",
+                    choices,
+                    set(|f, v| f.doc_type = v),
+                    cx,
+                ),
+                t,
+            )
+        });
+        let status_field = (!matches!(owns, Owns::Status(_))).then(|| {
+            let choices = DocStatus::ALL
+                .iter()
+                .map(|s| Choice::new(s.as_str(), status_label(*s)))
+                .collect();
+            field(
+                "Status",
+                dropdown(
+                    "library-filter-status",
+                    &f.status,
+                    "All statuses",
+                    choices,
+                    set(|f, v| f.status = v),
+                    cx,
+                ),
+                t,
+            )
+        });
+        let scopes = DocScope::ALL
+            .iter()
+            .map(|s| {
+                let label = match s {
+                    DocScope::User => "User",
+                    DocScope::Shared => "Shared",
+                    DocScope::Global => "Global",
+                };
+                Choice::new(s.as_str(), label)
+            })
+            .collect();
+        let author_choices = authors
+            .iter()
+            .map(|a| Choice::new(a.name.clone(), a.name.clone()))
+            .collect();
+        let clear_enabled = f.active();
+        let body = panel("library-filters", t)
+            .w(zpx(256.0))
+            .max_h(zpx(384.0))
+            .overflow_y_scroll()
+            .p(zpx(12.0))
+            .flex()
+            .flex_col()
+            .gap(zpx(10.0))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.menus.read(cx).open.is_none() {
+                    this.close(cx);
+                }
+            }))
+            .children(type_field)
+            .children(status_field)
+            .child(field(
+                "Scope",
+                dropdown(
+                    "library-filter-scope",
+                    &f.scope,
+                    "All scopes",
+                    scopes,
+                    set(|f, v| f.scope = v),
+                    cx,
+                ),
+                t,
+            ))
+            .child(field(
+                "Author",
+                dropdown(
+                    "library-filter-author",
+                    &f.author,
+                    "All authors",
+                    author_choices,
+                    set(|f, v| f.author = v),
+                    cx,
+                ),
+                t,
+            ))
+            .child(field(
+                "Tag",
+                tracked(
+                    "library-filter-tag",
+                    div()
+                        .relative()
+                        .h(zpx(32.0))
+                        .flex()
+                        .items_center()
+                        .px(zpx(2.0))
+                        .rounded(zpx(3.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel_2)
+                        .child(
+                            Input::new(&self.tag_input)
+                                .appearance(false)
+                                .bordered(false)
+                                .small()
+                                .typed(Type::Body),
+                        ),
+                ),
+                t,
+            ))
+            .child(tracked(
+                "library-filters-clear",
+                hyprlayer_ui::button::sm(hyprlayer_ui::button::button(
+                    "library-filters-clear",
+                    "Clear filters",
+                    hyprlayer_ui::button::Variant::Ghost,
+                    cx,
+                ))
+                .w_full()
+                .when(!clear_enabled, |el| el.opacity(0.5).cursor_default())
+                .when(clear_enabled, |el| {
+                    el.on_click(cx.listener(|this, _, window, cx| {
+                        this.tag_input
+                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        this.update(cx, |s| s.filters = Filters::default());
+                    }))
+                }),
+            ));
+        Some(floating(
+            at,
+            gpui::Anchor::TopRight,
+            tracked("library-filters", body),
+        ))
+    }
+
+    fn render_sort(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.popup != Popup::Sort {
+            return None;
+        }
+        let at = anchor_point(&self.anchors, "library-sort", true)?;
+        let t = tokens(cx);
+        let current = self.search.sort;
+        let items: Vec<AnyElement> = Sort::ALL
+            .iter()
+            .map(|&(sort, label)| {
+                let id = format!("library-sort:{}", sort.key());
+                let on = sort == current;
+                tracked(
+                    id.clone(),
+                    menu_item(id, t)
+                        .text_color(if on { t.ink } else { t.ink_dim })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update(cx, |s| s.sort = sort);
+                            this.close(cx);
+                        }))
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .when(on, |el| {
+                            el.child(div().ml_auto().child(icon(Key::Check, Size::Sm)))
+                        }),
+                )
+                .into_any_element()
+            })
+            .collect();
+        let body = panel("library-sort-menu", t)
+            .min_w(zpx(160.0))
+            .p(zpx(4.0))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
+            .children(items);
+        Some(floating(
+            at,
+            gpui::Anchor::TopRight,
+            tracked("library-sort-menu", body),
+        ))
+    }
+
+    pub(super) fn render_row_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.clone()?;
+        let t = tokens(cx);
+        let label = if menu.unread {
+            "Mark as read"
+        } else {
+            "Mark as unread"
+        };
+        let body = panel("library-menu", t)
+            .min_w(zpx(176.0))
+            .p(zpx(4.0))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
+            .child(tracked(
+                "library-menu:read",
+                menu_item("library-menu:read", t)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_read(cx)))
+                    .child(label),
+            ));
+        Some(floating(
+            menu.at,
+            gpui::Anchor::TopLeft,
+            tracked("library-menu", body),
+        ))
+    }
+}
+
+fn floating(
+    at: gpui::Point<gpui::Pixels>,
+    corner: gpui::Anchor,
+    body: impl IntoElement,
+) -> AnyElement {
+    deferred(
+        anchored()
+            .anchor(corner)
+            .position(at)
+            .snap_to_window_with_margin(gpui::px(8.0))
+            .child(body),
+    )
+    .with_priority(1)
+    .into_any_element()
+}

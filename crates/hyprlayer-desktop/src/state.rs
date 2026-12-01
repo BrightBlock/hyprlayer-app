@@ -57,6 +57,7 @@ pub struct HostState {
     /// Tauri's `docsCollapsed`: that sidebar's Documents card.
     pub docs_collapsed: bool,
     pub tabs: BTreeMap<String, WsTabs>,
+    pub library: crate::features::library::model::Memory,
 }
 
 #[derive(Default, Serialize, Deserialize)]

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, Keystroke, TestAppContext, VisualTestContext, Window,
+    AppContext as _, Context, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, Window,
     WindowHandle,
 };
 use gpui_component::Root;
@@ -223,6 +224,50 @@ impl Shell {
             .is_ok();
         self.cx.run_until_parked();
         clicked
+    }
+
+    /// A right press at the element's centre, which opens its context menu.
+    pub fn right_click(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let (position, modifiers) = (bounds.center(), Modifiers::default());
+        let window = self.window.into();
+        let moved = self.cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers,
+                }),
+                cx,
+            );
+        });
+        self.cx.run_until_parked();
+        let pressed = self.cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Right,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Right,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
+        self.cx.run_until_parked();
+        moved.is_ok() && pressed.is_ok()
     }
 
     /// Selects everything in the focused field and deletes it.

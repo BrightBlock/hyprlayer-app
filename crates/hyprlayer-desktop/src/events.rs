@@ -10,6 +10,8 @@ pub enum Topic {
     ActiveSessions,
     LeadQueue,
     Docs,
+    /// The Library's lists and counts, which a read toggle changes too.
+    DocLists,
     Goals,
     /// Detected binaries, and the probes and CLI state that follow them.
     Binaries,
@@ -33,7 +35,8 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         | E::DocStateChanged {
             change: DocStateChange::Agent,
             ..
-        } => &[Topic::Docs],
+        } => &[Topic::Docs, Topic::DocLists],
+        E::DocStateChanged { .. } => &[Topic::DocLists],
         E::GoalChanged { .. } => &[Topic::Goals],
         _ => &[],
     }
