@@ -146,6 +146,19 @@ pub struct Home {
     pub panels: Option<Panels>,
 }
 
+/// `FirstRunBlank`: Home while there are no projects.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstRun {
+    /// The eyebrow, `Hyprlayer <version>`.
+    pub version: String,
+    /// `project.open` and `nav.settings`, as the hint shows them; `None` when unbound.
+    pub open_chord: Option<String>,
+    pub settings_chord: Option<String>,
+    /// Thoughts aren't configured, so "Finish setup" shows.
+    pub finish_setup: bool,
+}
+
 pub struct Inputs<'a> {
     pub now: f64,
     /// `None` until the bootstrap is read.
@@ -559,6 +572,11 @@ fn age_token(minutes: u64) -> String {
     } else {
         format!("{}y", days / 365)
     }
+}
+
+/// `formatCompactAge`.
+pub fn compact_age(at: f64, now: f64) -> String {
+    age_token(((now - at) / 60_000.0).floor().max(0.0) as u64)
 }
 
 /// `formatRelativeTime`.
