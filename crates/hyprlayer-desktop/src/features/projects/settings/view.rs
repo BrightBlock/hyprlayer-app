@@ -7,6 +7,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
 };
 use gpui_component::input::{Input, InputState};
+use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::projects::{BackendHealthCheck, HealthStatus, ProjectInspection};
 use hyprlayer_core::ScriptKind;
 use hyprlayer_ui::fonts;
@@ -706,10 +707,12 @@ impl ProjectSettings {
 
 impl Render for ProjectSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A field that goes away leaves focus on its dropped handle; Escape must still reach the dialog.
-        if !window
-            .focused(cx)
-            .is_some_and(|f| f == self.focus || self.owns(&f, cx))
+        // A field that goes away leaves focus on its dropped handle, so Escape would reach nothing.
+        // Once closing, focus is back where it was before the dialog, and stays there.
+        if window.has_active_dialog(cx)
+            && !window
+                .focused(cx)
+                .is_some_and(|f| f == self.focus || self.owns(&f, cx))
         {
             self.focus.focus(window, cx);
         }

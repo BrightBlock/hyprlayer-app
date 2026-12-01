@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use gpui::Focusable as _;
 use hyprlayer_core::branch_prefix::BranchPrefix;
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_desktop::io::Io;
@@ -16,6 +17,7 @@ use hyprlayer_server::client::RpcClient;
 const SETTLE: Duration = Duration::from_secs(30);
 const SETUP: &str = "pwd > \"$HOME/e2e-setup-ran\"";
 const ARCHIVE: &str = "pwd > \"$HOME/e2e-archive-ran\"";
+const RUN_LINES: [&str; 4] = ["npm ci", "npm test", "npm run lint", "npm run build"];
 
 fn ps(d: &Value) -> &Value {
     &d["shell"]["projectSettings"]
@@ -284,6 +286,33 @@ fn gpui_project_settings() {
         json!({ "setup": stored.setup, "status": ps(&d)["scripts"]["status"] }),
     );
 
+    j.step("Enter in a script types a newline, and each line past three adds a row");
+    let height = |shell: &mut Shell| {
+        shell
+            .bounds_of("psettings-script:run")
+            .map_or(0.0, |b| f32::from(b.size.height))
+    };
+    let before = height(&mut shell);
+    shell.click("psettings-script:run");
+    for (n, line) in RUN_LINES.iter().enumerate() {
+        if n > 0 {
+            shell.key("enter");
+        }
+        shell.type_text(line);
+    }
+    let run = RUN_LINES.join("\n");
+    let (saved, d) = shell.wait(SETTLE, |d| {
+        ps(d)["scripts"]["saved"]["run"] == json!(run)
+            && ps(d)["scripts"]["status"] == json!("saved")
+    });
+    let grown = height(&mut shell) - before;
+    let stored = scripts(&io, &client, &project);
+    j.guard(
+        "the four lines save as typed, the dialog stays open, and the editor is one row taller",
+        saved && !ps(&d).is_null() && stored.run == run && grown == 22.0,
+        json!({ "run": stored.run, "grown": grown }),
+    );
+
     j.step("a script typed then closed at once is flushed on close");
     fill(&mut shell, "psettings-script:archive", ARCHIVE);
     let typed = ps(&shell.dump())["scripts"]["draft"]["archive"] == json!(ARCHIVE);
@@ -397,6 +426,27 @@ fn gpui_project_settings() {
         json!({ "stored": stored, "patterns": patterns }),
     );
     close(&mut shell);
+
+    j.step("closing hands focus back to the field it took it from");
+    shell.click(&format!("projects:{project}"));
+    let (dock, _) = shell.wait(SETTLE, |d| d["shell"]["lead"]["ask"].is_string());
+    shell.nav(|n, window, cx| {
+        if let Some((_, a)) = &n.lead_ask {
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
+    open(&mut shell, &project);
+    let (shown, _) = shell.wait(SETTLE, |d| ready(d, "detail") && ready(d, "scripts"));
+    let closed = close(&mut shell);
+    shell.type_text("after close");
+    let (landed, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["ask"] == json!("after close")
+    });
+    j.guard(
+        "text typed after Escape lands in the Lead's ask field",
+        dock && shown && closed && landed,
+        json!({ "ask": d["shell"]["lead"]["ask"] }),
+    );
 
     j.step("a plain folder hides the git-only sections");
     open(&mut shell, &notes.display().to_string());

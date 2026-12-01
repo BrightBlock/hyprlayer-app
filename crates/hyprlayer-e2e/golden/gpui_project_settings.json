@@ -147,6 +147,19 @@
       ]
     },
     {
+      "step": "Enter in a script types a newline, and each line past three adds a row",
+      "guards": [
+        {
+          "guard": "the four lines save as typed, the dialog stays open, and the editor is one row taller",
+          "ok": true,
+          "evidence": {
+            "run": "npm ci\nnpm test\nnpm run lint\nnpm run build",
+            "grown": 22.0
+          }
+        }
+      ]
+    },
+    {
       "step": "a script typed then closed at once is flushed on close",
       "guards": [
         {
@@ -207,6 +220,18 @@
             "patterns": [
               "certs/"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "closing hands focus back to the field it took it from",
+      "guards": [
+        {
+          "guard": "text typed after Escape lands in the Lead's ask field",
+          "ok": true,
+          "evidence": {
+            "ask": "after close"
           }
         }
       ]
