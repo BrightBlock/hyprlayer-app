@@ -30,7 +30,7 @@ use super::sign_in::{self, Settles, SignIn};
 use super::{
     binary, binary_card, counted_title, disclosure, docs, error_note, install_badge, installed,
     intro, is_free_model, item_row, link, loading, on, on_pick, patch, primary, providers, query,
-    query_dump, refresh_settings, Op,
+    query_dump, refresh_settings, reveal_binary, Op,
 };
 use crate::query::Query;
 
@@ -51,6 +51,8 @@ pub struct OpenCodeTab {
     /// `opencode_catalog(true)` in flight.
     refreshing: bool,
     advanced: Option<bool>,
+    /// The last "Open in Finder" failure, for the state dump.
+    reveal_failed: Option<String>,
     binary: Entity<BinaryCard>,
     picker: Option<WeakEntity<Picker>>,
     provider_picker: Option<WeakEntity<ProviderPicker>>,
@@ -89,6 +91,7 @@ impl OpenCodeTab {
             redetect: Op::default(),
             refreshing: false,
             advanced: None,
+            reveal_failed: None,
             binary: cx.new(|cx| BinaryCard::new(ctx, BinaryKind::OpenCode, window, cx)),
             picker: None,
             provider_picker: None,
@@ -602,13 +605,19 @@ impl OpenCodeTab {
                 cx,
             ))
             .when(open, |el| {
-                // G11h: "Open in Finder" reveals the binary.
                 el.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(zpx(12.0))
                         .child(install_badge(status.as_ref(), cx))
+                        .children(reveal_binary(
+                            format!("{ID}:advanced:reveal"),
+                            status.as_ref(),
+                            &this,
+                            |t: &mut Self| &mut t.reveal_failed,
+                            cx,
+                        ))
                         .child(docs(format!("{ID}:advanced:docs"), DOCS_URL, cx))
                         .child(div().flex_1())
                         .child(link(
@@ -684,6 +693,7 @@ impl OpenCodeTab {
             "redetect": self.redetect.dump(),
             "refreshingCatalog": self.refreshing,
             "advanced": self.advanced.unwrap_or(!installed),
+            "revealFailed": self.reveal_failed,
             "binary": self.binary.read(cx).dump(cx),
             "picker": self.picker.as_ref().and_then(|p| p.upgrade()).map(|p| p.read(cx).dump(cx)),
             "providerPicker": self.provider_picker.as_ref().and_then(|p| p.upgrade()).map(|p| p.read(cx).dump(cx)),
