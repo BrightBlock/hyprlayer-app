@@ -572,6 +572,7 @@ pub fn open(
         sized(dialog, Size::Lg, window)
             .centered()
             .close_button(false)
+            .bg(t.panel)
             .pt(zpx(12.0))
             .pb(zpx(12.0))
             .title(tracked(
