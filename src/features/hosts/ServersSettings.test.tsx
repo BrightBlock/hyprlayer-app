@@ -31,8 +31,8 @@ vi.mock("./serverInstall", async (importOriginal) => ({
 const reconnect = vi.hoisted(() => ({ retryConnection: vi.fn() }));
 vi.mock("./reconnect", () => reconnect);
 
-const NEXUS: Host = { destination: "nexus", label: "Nexus" };
-const LAPTOP: Host = { destination: "jt@laptop.local", label: "Laptop" };
+const BUILDBOX: Host = { destination: "buildbox", label: "Buildbox" };
+const LAPTOP: Host = { destination: "dev@laptop.local", label: "Laptop" };
 
 const saveAsync = vi.fn();
 const testAsync = vi.fn();
@@ -55,8 +55,8 @@ function status(
 }
 
 function setup({
-  file = { hosts: [NEXUS, LAPTOP], active: "nexus", localProfile: null },
-  connection = status("connected", NEXUS),
+  file = { hosts: [BUILDBOX, LAPTOP], active: "buildbox", localProfile: null },
+  connection = status("connected", BUILDBOX),
   probes = {},
   workstreams = [],
 }: {
@@ -128,7 +128,7 @@ describe("ServersSettings", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     });
 
-    expect(saveAsync).toHaveBeenCalledWith({ hosts: [NEXUS], active: "nexus", localProfile: null });
+    expect(saveAsync).toHaveBeenCalledWith({ hosts: [BUILDBOX], active: "buildbox", localProfile: null });
   });
 
   it("writes nothing when a removal is cancelled", () => {
@@ -143,8 +143,8 @@ describe("ServersSettings", () => {
 
   it("does not offer to remove the default server", () => {
     setup();
-    expect(within(row("Nexus")).queryByRole("button", { name: "Remove" })).toBeNull();
-    expect(within(row("Nexus")).queryByRole("button", { name: "Set default" })).toBeNull();
+    expect(within(row("Buildbox")).queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(within(row("Buildbox")).queryByRole("button", { name: "Set default" })).toBeNull();
   });
 
   it("confirms before setting a default, then writes, flushes and relaunches", async () => {
@@ -162,8 +162,8 @@ describe("ServersSettings", () => {
     });
 
     expect(saveAsync).toHaveBeenCalledWith({
-      hosts: [NEXUS, LAPTOP],
-      active: "jt@laptop.local",
+      hosts: [BUILDBOX, LAPTOP],
+      active: "dev@laptop.local",
       localProfile: null,
     });
     expect(app.flushPersistedWrites).toHaveBeenCalledTimes(1);
@@ -186,14 +186,14 @@ describe("ServersSettings", () => {
   });
 
   it("switches back to this machine by clearing the active host", async () => {
-    setup({ file: { hosts: [NEXUS], active: "nexus", localProfile: "/other/profile" } });
+    setup({ file: { hosts: [BUILDBOX], active: "buildbox", localProfile: "/other/profile" } });
 
     fireEvent.click(within(row("This machine")).getByRole("button", { name: "Set default" }));
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Switch and restart" }));
     });
 
-    expect(saveAsync).toHaveBeenCalledWith({ hosts: [NEXUS], active: null, localProfile: null });
+    expect(saveAsync).toHaveBeenCalledWith({ hosts: [BUILDBOX], active: null, localProfile: null });
     expect(app.relaunch).toHaveBeenCalledTimes(1);
   });
 
@@ -203,16 +203,16 @@ describe("ServersSettings", () => {
     expect(within(row("This machine")).queryByRole("button", { name: "Remove" })).toBeNull();
     cleanup();
 
-    setup({ file: { hosts: [NEXUS], active: null }, connection: status("connected", null) });
+    setup({ file: { hosts: [BUILDBOX], active: null }, connection: status("connected", null) });
     expect(row("This machine").textContent).toContain("DEFAULT");
     expect(within(row("This machine")).queryByRole("button", { name: "Edit" })).toBeNull();
     expect(within(row("This machine")).queryByRole("button", { name: "Remove" })).toBeNull();
   });
 
   it("marks this machine as the default when the active host is not listed", () => {
-    setup({ file: { hosts: [NEXUS], active: "gone" }, connection: status("connected", null) });
+    setup({ file: { hosts: [BUILDBOX], active: "gone" }, connection: status("connected", null) });
     expect(row("This machine").textContent).toContain("DEFAULT");
-    expect(row("Nexus").textContent).not.toContain("DEFAULT");
+    expect(row("Buildbox").textContent).not.toContain("DEFAULT");
   });
 
   it("refuses a destination ssh would read as an option", () => {
@@ -229,7 +229,7 @@ describe("ServersSettings", () => {
   it("refuses a URL, pointing at the SSH form instead", () => {
     setup();
 
-    for (const url of ["https://nexus.local", "ws://nexus:9000"]) {
+    for (const url of ["https://buildbox.local", "ws://buildbox:9000"]) {
       type(destination(), url);
       const alert = screen.getByRole("alert").textContent ?? "";
       expect(alert).toContain("not a URL");
@@ -248,7 +248,7 @@ describe("ServersSettings", () => {
 
   it("refuses a destination another server already uses", () => {
     setup();
-    type(destination(), " nexus ");
+    type(destination(), " buildbox ");
     expect(screen.getByRole("alert").textContent).toMatch(/already uses/);
     expect(addServer().disabled).toBe(true);
   });
@@ -256,15 +256,15 @@ describe("ServersSettings", () => {
   it("adds an unlabelled server under its destination, then tests it once", async () => {
     setup();
 
-    type(destination(), " ssh://jt@box:2222 ");
+    type(destination(), " ssh://dev@box:2222 ");
     await act(async () => {
       fireEvent.click(addServer());
     });
 
-    const box = { destination: "ssh://jt@box:2222", label: "ssh://jt@box:2222" };
+    const box = { destination: "ssh://dev@box:2222", label: "ssh://dev@box:2222" };
     expect(saveAsync).toHaveBeenCalledWith({
-      hosts: [NEXUS, LAPTOP, box],
-      active: "nexus",
+      hosts: [BUILDBOX, LAPTOP, box],
+      active: "buildbox",
       localProfile: null,
     });
     await waitFor(() => expect(testAsync).toHaveBeenCalledTimes(1));
@@ -276,93 +276,93 @@ describe("ServersSettings", () => {
     saveAsync.mockRejectedValue(new Error("disk full"));
     setup();
 
-    type(destination(), "jt@box");
+    type(destination(), "dev@box");
     await act(async () => {
       fireEvent.click(addServer());
     });
 
     expect(testAsync).not.toHaveBeenCalled();
-    expect(destination().value).toBe("jt@box");
+    expect(destination().value).toBe("dev@box");
   });
 
   it("renders an unreachable probe as a warn row carrying its short reason", () => {
     setup({
       connection: status("connected", null),
-      file: { hosts: [NEXUS], active: null },
-      probes: { nexus: { ok: false, code: "remote_auth_failed", at: 1 } },
+      file: { hosts: [BUILDBOX], active: null },
+      probes: { buildbox: { ok: false, code: "remote_auth_failed", at: 1 } },
     });
 
-    const nexus = row("Nexus");
-    expect(nexus.className).toContain("bg-warn/5");
-    const reason = within(nexus).getByText("nexus · Auth failed");
+    const buildbox = row("Buildbox");
+    expect(buildbox.className).toContain("bg-warn/5");
+    const reason = within(buildbox).getByText("buildbox · Auth failed");
     expect(reason.className).toContain("text-warn-ink");
-    expect(within(nexus).getByRole("button", { name: "Try again" })).toBeTruthy();
-    expect(within(nexus).queryByRole("button", { name: "Set default" })).toBeNull();
+    expect(within(buildbox).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(within(buildbox).queryByRole("button", { name: "Set default" })).toBeNull();
   });
 
   it("leaves an untested server unmarked rather than unreachable", () => {
-    setup({ connection: status("connected", null), file: { hosts: [NEXUS], active: null } });
+    setup({ connection: status("connected", null), file: { hosts: [BUILDBOX], active: null } });
 
-    const nexus = row("Nexus");
-    expect(nexus.className).not.toContain("bg-warn/5");
-    expect(within(nexus).getByText("nexus")).toBeTruthy();
-    expect(within(nexus).queryByRole("button", { name: "Retry" })).toBeNull();
+    const buildbox = row("Buildbox");
+    expect(buildbox.className).not.toContain("bg-warn/5");
+    expect(within(buildbox).getByText("buildbox")).toBeTruthy();
+    expect(within(buildbox).queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("marks the connected server unreachable once its connection is lost, whatever a probe said", () => {
     setup({
-      connection: status("lost", NEXUS, {
+      connection: status("lost", BUILDBOX, {
         error: { code: "server_disconnected", message: "The server connection ended.", remedy: null },
       }),
-      probes: { nexus: { ok: true, release: "0.8.11", at: 1 } },
+      probes: { buildbox: { ok: true, release: "0.8.11", at: 1 } },
     });
 
-    expect(row("Nexus").className).toContain("bg-warn/5");
-    expect(within(row("Nexus")).getByText("nexus · Disconnected")).toBeTruthy();
+    expect(row("Buildbox").className).toContain("bg-warn/5");
+    expect(within(row("Buildbox")).getByText("buildbox · Disconnected")).toBeTruthy();
   });
 
   it("retries an unreachable server with a fresh probe", async () => {
     setup({
       connection: status("connected", null),
-      file: { hosts: [NEXUS], active: null },
-      probes: { nexus: { ok: false, code: "remote_unreachable", at: 1 } },
+      file: { hosts: [BUILDBOX], active: null },
+      probes: { buildbox: { ok: false, code: "remote_unreachable", at: 1 } },
     });
 
     await act(async () => {
-      fireEvent.click(within(row("Nexus")).getByRole("button", { name: "Retry" }));
+      fireEvent.click(within(row("Buildbox")).getByRole("button", { name: "Retry" }));
     });
 
-    expect(testAsync).toHaveBeenCalledWith(NEXUS);
+    expect(testAsync).toHaveBeenCalledWith(BUILDBOX);
   });
 
   it("offers Install only for a missing server, through the provisioning flow", async () => {
     setup({
       connection: status("connected", null),
-      file: { hosts: [NEXUS, LAPTOP], active: null },
+      file: { hosts: [BUILDBOX, LAPTOP], active: null },
       probes: {
-        nexus: { ok: false, code: "remote_cli_missing", at: 1 },
-        "jt@laptop.local": { ok: false, code: "remote_auth_failed", at: 1 },
+        buildbox: { ok: false, code: "remote_cli_missing", at: 1 },
+        "dev@laptop.local": { ok: false, code: "remote_auth_failed", at: 1 },
       },
     });
 
     expect(within(row("Laptop")).queryByRole("button", { name: "Install" })).toBeNull();
     await act(async () => {
-      fireEvent.click(within(row("Nexus")).getByRole("button", { name: "Install" }));
+      fireEvent.click(within(row("Buildbox")).getByRole("button", { name: "Install" }));
     });
 
-    expect(install.runProvision).toHaveBeenCalledWith(NEXUS, expect.any(Function));
+    expect(install.runProvision).toHaveBeenCalledWith(BUILDBOX, expect.any(Function));
     // Installing is not choosing: nothing is written and nothing restarts.
     expect(saveAsync).not.toHaveBeenCalled();
     expect(app.relaunch).not.toHaveBeenCalled();
     // The probe after the push is what says it worked.
-    await waitFor(() => expect(testAsync).toHaveBeenCalledWith(NEXUS));
+    await waitFor(() => expect(testAsync).toHaveBeenCalledWith(BUILDBOX));
   });
 
   it("sends an outdated connected server's update to the hosts dialog", () => {
-    setup({ connection: status("connected", NEXUS, { serverOutdated: true, serverRelease: "0.8.3" }) });
+    setup({ connection: status("connected", BUILDBOX, { serverOutdated: true, serverRelease: "0.8.3" }) });
 
     expect(within(row("Laptop")).queryByRole("button", { name: "Update" })).toBeNull();
-    fireEvent.click(within(row("Nexus")).getByRole("button", { name: "Update" }));
+    fireEvent.click(within(row("Buildbox")).getByRole("button", { name: "Update" }));
 
     expect(useHostsUiStore.getState().open).toBe(true);
   });
@@ -372,42 +372,42 @@ describe("ServersSettings", () => {
       workstreams: [worktree("isolated"), worktree("existing"), worktree("inplace"), worktree("folder")],
     });
 
-    expect(within(row("Nexus")).getByText("nexus · 2 worktrees")).toBeTruthy();
+    expect(within(row("Buildbox")).getByText("buildbox · 2 worktrees")).toBeTruthy();
     expect(within(row("Laptop")).queryByText(/worktree/)).toBeNull();
     expect(within(row("This machine")).queryByText(/worktree/)).toBeNull();
   });
 
   it("names the connected server's version beside its worktrees", () => {
     setup({
-      connection: status("connected", NEXUS, { serverRelease: "0.8.11" }),
+      connection: status("connected", BUILDBOX, { serverRelease: "0.8.11" }),
       workstreams: [worktree("isolated")],
     });
 
-    expect(within(row("Nexus")).getByText("nexus · v0.8.11 · 1 worktree")).toBeTruthy();
+    expect(within(row("Buildbox")).getByText("buildbox · v0.8.11 · 1 worktree")).toBeTruthy();
   });
 
   it("tests every remote server in turn, one at a time", async () => {
     const pending: Array<(probe: HostProbe) => void> = [];
     testAsync.mockImplementation(() => new Promise<HostProbe>((resolve) => pending.push(resolve)));
-    setup({ connection: status("connected", null), file: { hosts: [NEXUS, LAPTOP], active: null } });
+    setup({ connection: status("connected", null), file: { hosts: [BUILDBOX, LAPTOP], active: null } });
 
     fireEvent.click(screen.getByRole("button", { name: "Test all" }));
 
     await waitFor(() => expect(testAsync).toHaveBeenCalledTimes(1));
-    expect(testAsync).toHaveBeenLastCalledWith(NEXUS);
+    expect(testAsync).toHaveBeenLastCalledWith(BUILDBOX);
     await act(async () => pending[0]({ ok: true, serverVersion: 1, serverRelease: "0.8.11", error: null }));
     await waitFor(() => expect(testAsync).toHaveBeenCalledTimes(2));
     expect(testAsync).toHaveBeenLastCalledWith(LAPTOP);
     await act(async () => pending[1]({ ok: true, serverVersion: 1, serverRelease: "0.8.10", error: null }));
-    expect(within(row("Nexus")).getByText("nexus · v0.8.11")).toBeTruthy();
-    expect(within(row("Laptop")).getByText("jt@laptop.local · v0.8.10")).toBeTruthy();
+    expect(within(row("Buildbox")).getByText("buildbox · v0.8.11")).toBeTruthy();
+    expect(within(row("Laptop")).getByText("dev@laptop.local · v0.8.10")).toBeTruthy();
   });
 
   it("locks the default server's destination while editing it", () => {
     setup();
 
-    fireEvent.click(within(row("Nexus")).getByRole("button", { name: "Edit" }));
-    const editing = screen.getByLabelText("Destination for Nexus") as HTMLInputElement;
+    fireEvent.click(within(row("Buildbox")).getByRole("button", { name: "Edit" }));
+    const editing = screen.getByLabelText("Destination for Buildbox") as HTMLInputElement;
     expect(editing.disabled).toBe(true);
     expect(screen.queryByText(/fresh layout/)).toBeNull();
   });
@@ -420,14 +420,14 @@ describe("ServersSettings", () => {
     expect(field.disabled).toBe(false);
     expect(screen.getByText("Changing the destination starts this server with a fresh layout.")).toBeTruthy();
 
-    type(field, "jt@laptop.lan");
+    type(field, "dev@laptop.lan");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
     });
 
     expect(saveAsync).toHaveBeenCalledWith({
-      hosts: [NEXUS, { destination: "jt@laptop.lan", label: "Laptop" }],
-      active: "nexus",
+      hosts: [BUILDBOX, { destination: "dev@laptop.lan", label: "Laptop" }],
+      active: "buildbox",
       localProfile: null,
     });
   });

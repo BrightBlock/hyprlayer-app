@@ -129,7 +129,7 @@ From the repo root:
 .claude/skills/verify-native-chat/check.sh
 ```
 
-It runs TLC on nexus-dev through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
+It runs TLC on the Linux test host (`HL_LINUX_HOST`) through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
 checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise, `JAVA=` to pick a
 java), and runs TLC with `TLC_WORKERS` threads (default a quarter of the cores, at least 2)
 and a `TLC_HEAP` heap (default `6g`). One TLC run checks

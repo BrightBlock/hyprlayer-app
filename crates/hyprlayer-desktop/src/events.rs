@@ -14,6 +14,7 @@ pub enum Topic {
     /// Detected binaries, and the probes and CLI state that follow them.
     Binaries,
     PtyAgents,
+    Account,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
@@ -37,6 +38,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         } => &[Topic::Docs],
         E::GoalChanged { .. } => &[Topic::Goals],
         E::PtyAgentChanged { .. } => &[Topic::PtyAgents],
+        E::AccountChanged => &[Topic::Account],
         _ => &[],
     }
 }

@@ -112,7 +112,7 @@ impl Navigation {
         });
     }
 
-    /// The globe's web preview, which opens in the system browser (Decision 4).
+    /// The globe's web preview, which opens in the Browser card's browser (Decision 4).
     pub fn web_preview_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:3000"));
         let first = Rc::new(Cell::new(true));
@@ -128,10 +128,11 @@ impl Navigation {
                         return;
                     }
                     window.close_dialog(cx);
-                    match url.contains("://") {
-                        true => cx.open_url(&url),
-                        false => cx.open_url(&format!("http://{url}")),
-                    }
+                    let url = match url.contains("://") {
+                        true => url,
+                        false => format!("http://{url}"),
+                    };
+                    crate::effects::open_link(url, cx);
                 }
             };
             sized(dialog, Size::Md, window)

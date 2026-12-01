@@ -53,7 +53,7 @@ const CANCELLED: AppError = {
 const MISMATCH: AppError = {
   code: "protocol_version_mismatch",
   message: "The server speaks protocol 2; this app speaks 1.",
-  remedy: "Update hyprlayer-server on Nexus.",
+  remedy: "Update hyprlayer-server on Buildbox.",
 };
 
 type Driver = typeof import("./reconnect");

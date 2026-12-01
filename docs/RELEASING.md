@@ -135,7 +135,7 @@ configured in `tauri.conf.json`. No site change needed; Vercel deploys on push.
 Already set up — no new key, no new account. `release-local.sh` pushes
 `hyprlayer-desktop-bin` over SSH as the last step, authenticating with the
 **`aur-ci` key in the 1Password SSH agent**. `~/.ssh/config` points `Host *` at
-that agent, which is the same path `nexus` and GitHub already take, so AUR needs
+that agent, which is the same path GitHub already takes, so AUR needs
 no entry of its own:
 
 ```sh
@@ -254,7 +254,7 @@ rather than 79 KB). Tauri calls cross-compiling experimental and cannot
 cross-build an MSI; the release ships NSIS only. The GPUI client's shaders come from
 `fxc.exe`, which runs only on Windows, so a container build of that client uses the bytes
 committed in `vendor/gpui-pre-windows/prebuilt/`. A `gpui-pre` bump that changes the HLSL fails the build
-until `scripts/regen-shaders.sh` regenerates them on `nexus-win` (ADR-0013).
+until `scripts/regen-shaders.sh` regenerates them on the Windows test host (ADR-0013).
 
 **Linux.** `mmdebstrap --variant=extract` unpacks the sysroot without running
 anything. Debian's `makepkg` fails on these PKGBUILDs, so `run.sh` renders each
@@ -276,7 +276,7 @@ rerun reuses every built artifact. The Windows host is checked up front
   mirror.
 - **Windows** (`scripts/builders/smoke/windows.sh`) installs, launches, closes and
   uninstalls the build on a real Windows host over SSH (`HYPRLAYER_WIN_TEST_HOST`,
-  default `nexus-win`), then puts back whatever install was there. It refuses to
+  default `HL_WINDOWS_HOST`), then puts back whatever install was there. It refuses to
   start while Hyprlayer or its server runs on the host, because installing closes
   the app and uninstalling kills the server along with any agents it hosts. For
   the run it moves the host's Hyprlayer profile
@@ -288,33 +288,12 @@ rerun reuses every built artifact. The Windows host is checked up front
   quit confirmation keeps it open after WM_CLOSE, so the test stops it before
   uninstalling.
 
-**The Windows test host.** `nexus-win` is the omarchy-managed `dockurr/windows`
-guest on `nexus`: one VM and one disk (`~/.windows`), started with
-`omarchy-windows-vm launch`. Nothing in the release scripts starts or stops it.
-Launch it with `--keep-alive` before a `--smoke` run, or it stops when its RDP
-window closes.
+**The Windows test host.** Any Windows machine reachable over `ssh` as
+`HL_WINDOWS_HOST` (`scripts/hosts.env.example`). Nothing in the release scripts
+starts or stops it. If the agent offers many keys, its `ssh` config entry needs
+`IdentitiesOnly yes`, or sshd's `MaxAuthTries 6` refuses the login.
 
-The omarchy compose publishes only `8006` and `3389`, both on loopback, so the
-guest is reached at its docker-bridge address, which docker changes on every
-container recreate. `~/.ssh/nexus-win-proxy.sh` resolves it on `nexus` per
-connect and is the `nexus-win` `ProxyCommand`, so `ssh`/`scp nexus-win` work
-unchanged; `Host nexus` carries `ControlMaster auto` to amortize the extra hop.
-The `nexus-win` entry also needs `IdentitiesOnly yes`, because the 1Password
-agent offers enough keys to trip sshd's `MaxAuthTries 6`, and
-`HostKeyAlias nexus-win`.
-
-```sh
-omarchy-windows-vm launch --keep-alive   # start the guest for a smoke run
-omarchy-windows-vm stop
-
-# RDP from the Mac: tunnel first, then point Windows App at localhost:13389
-ssh -N -L 13389:127.0.0.1:3389 nexus
-
-# RDP from nexus itself
-xfreerdp3 /u:jt /p:admin /v:127.0.0.1:3389 /cert:ignore /dynamic-resolution
-```
-
-Inside the guest:
+On the host:
 
 - **OpenSSH Server**: `Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0`,
   then `Set-Service sshd -StartupType Automatic; Start-Service sshd`.
