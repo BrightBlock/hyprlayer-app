@@ -6,8 +6,8 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, deferred, div, linear_color_stop, linear_gradient, point, px, AnyElement, App,
-    AppContext as _, BoxShadow, Context, Div, DragMoveEvent, EmptyView, Entity, FocusHandle,
-    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    AppContext as _, Context, Div, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
@@ -643,21 +643,31 @@ fn kbd(chord: String, t: Tokens) -> Div {
 /// `Dot pulse`: the working tone with a ring of itself.
 fn running_dot(id: &'static str, t: Tokens) -> Div {
     let working = t.stages.research;
+    // A spread shadow keeps the dot's 3px radius and draws a rounded square; the ring is its own circle.
     tracked(
         id,
         div()
             .relative()
             .flex_none()
             .size(zpx(6.0))
-            .rounded_full()
-            .bg(working)
-            .shadow(vec![BoxShadow {
-                color: working.opacity(0.25),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(3.0),
-                inset: false,
-            }]),
+            .child(
+                div()
+                    .absolute()
+                    .top(zpx(-3.0))
+                    .left(zpx(-3.0))
+                    .size(zpx(12.0))
+                    .rounded_full()
+                    .bg(working.opacity(0.25)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded_full()
+                    .bg(working),
+            ),
     )
 }
 
