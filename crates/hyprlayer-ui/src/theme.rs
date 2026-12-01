@@ -45,6 +45,9 @@ pub struct Tokens {
     pub bad_ink: Hsla,
     pub brand: Hsla,
     pub brand_soft: Hsla,
+    pub attention: Hsla,
+    pub diff_add: Hsla,
+    pub diff_del: Hsla,
     pub stages: Stages,
 }
 
@@ -55,6 +58,11 @@ pub struct Stages {
     pub plan: Hsla,
     pub implement: Hsla,
     pub validate: Hsla,
+    pub commit: Hsla,
+    pub ship: Hsla,
+    pub revise: Hsla,
+    /// The `general` stage's tone.
+    pub working: Hsla,
 }
 
 impl Stages {
@@ -64,6 +72,10 @@ impl Stages {
             plan: c(0xfbbf24),
             implement: c(0x34d399),
             validate: c(0xa78bfa),
+            commit: c(0x2dd4bf),
+            ship: c(0x34d399),
+            revise: c(0xc084fc),
+            working: c(0x38bdf8),
         }
     }
 
@@ -73,6 +85,10 @@ impl Stages {
             plan: c(0xb45309),
             implement: c(0x047857),
             validate: c(0x6d28d9),
+            commit: c(0x0f766e),
+            ship: c(0x047857),
+            revise: c(0x7e22ce),
+            working: c(0x0284c7),
         }
     }
 }
@@ -106,6 +122,9 @@ impl Tokens {
             bad_ink: c(0xff7389),
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
+            attention: c(0xd4a056),
+            diff_add: c(0x6ccf45),
+            diff_del: c(0xff7389),
             stages: Stages::dark(),
         }
     }
@@ -134,6 +153,9 @@ impl Tokens {
             bad_ink: c(0xb80020),
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
+            attention: c(0xb45309),
+            diff_add: c(0x2c6f10),
+            diff_del: c(0xc4001f),
             stages: Stages::light(),
         }
     }
@@ -233,23 +255,30 @@ impl Named {
 impl Tokens {
     pub fn derived(p: &Palette, light: bool) -> Self {
         let bad = if light { hex3(0xef0028) } else { p.bad };
-        let [accent_hover, accent_soft, info, warn_ink, bad_ink] = if light {
-            [
-                [0, 0, 0],
-                mix(p.accent, p.panel, 0.063),
-                hex3(0x206eec),
-                hex3(0x7a5a00),
-                hex3(0xb80020),
-            ]
-        } else {
-            [
-                mix(p.accent, p.panel, 0.90),
-                mix(p.accent, p.panel, 0.15),
-                p.brand,
-                p.warn,
-                bad,
-            ]
-        };
+        let [accent_hover, accent_soft, info, warn_ink, bad_ink, attention, diff_add, diff_del] =
+            if light {
+                [
+                    [0, 0, 0],
+                    mix(p.accent, p.panel, 0.063),
+                    hex3(0x206eec),
+                    hex3(0x7a5a00),
+                    hex3(0xb80020),
+                    hex3(0xb45309),
+                    hex3(0x2c6f10),
+                    hex3(0xc4001f),
+                ]
+            } else {
+                [
+                    mix(p.accent, p.panel, 0.90),
+                    mix(p.accent, p.panel, 0.15),
+                    p.brand,
+                    p.warn,
+                    bad,
+                    hex3(0xd4a056),
+                    p.ok,
+                    bad,
+                ]
+            };
         Self {
             surface: rgb3(p.surface),
             panel: rgb3(p.panel),
@@ -273,6 +302,9 @@ impl Tokens {
             bad_ink: rgb3(bad_ink),
             brand: rgb3(p.brand),
             brand_soft: rgb3(p.brand_soft),
+            attention: rgb3(attention),
+            diff_add: rgb3(diff_add),
+            diff_del: rgb3(diff_del),
             stages: if light {
                 Stages::light()
             } else {
