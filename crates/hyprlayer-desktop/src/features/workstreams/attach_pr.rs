@@ -87,7 +87,12 @@ pub fn attach_pr_dialog(services: Services, workstream: &str, window: &mut Windo
                 .focus(window, cx);
         }
         let idle = !view.read(cx).attaching();
+        // Tauri's `Dialog`: centred, `rounded-card` on `bg-panel`, its `py-3` header 2px above the title.
         sized(dialog, Size::Md, window)
+            .centered()
+            .rounded(zpx(5.0))
+            .bg(tokens(cx).panel)
+            .pt(zpx(10.0))
             .close_button(false)
             .keyboard(idle)
             // Enter is the input's: the dialog's own Confirm would close it under a failed attach.
@@ -108,7 +113,11 @@ fn header(view: &Entity<AttachPr>, cx: &App) -> impl IntoElement {
         .items_start()
         .justify_between()
         .gap(zpx(8.0))
-        .child(title("Attach PR"))
+        // The close button's `-mt-0.5` would be clipped here, so the title moves down instead.
+        .child(tracked(
+            "attach-pr-title",
+            title("Attach PR").relative().mt(zpx(2.0)),
+        ))
         .child(tracked(
             "attach-pr-close",
             div()
@@ -117,7 +126,6 @@ fn header(view: &Entity<AttachPr>, cx: &App) -> impl IntoElement {
                 .flex_none()
                 .size(zpx(24.0))
                 .mr(zpx(-4.0))
-                .mt(zpx(-2.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -304,24 +312,35 @@ impl AttachPr {
                             cx.listener(move |this, _, window, cx| this.choose(number, window, cx)),
                         )
                 })
-                .child(
+                .child(tracked(
+                    format!("attach-pr-row-icon:{number}"),
                     div()
+                        .relative()
                         .self_start()
                         .mt(zpx(2.0))
                         .child(icon(Key::PullRequest, IconSize::Sm)),
-                )
+                ))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().text_color(t.ink).child(pr.title.clone()))
-                        .child(
+                        .child(tracked(
+                            format!("attach-pr-row-title:{number}"),
                             div()
+                                .relative()
+                                .truncate()
+                                .text_color(t.ink)
+                                .child(pr.title.clone()),
+                        ))
+                        .child(tracked(
+                            format!("attach-pr-row-subtitle:{number}"),
+                            div()
+                                .relative()
                                 .truncate()
                                 .typed(Type::Ui)
                                 .text_color(t.ink_dim)
                                 .child(subtitle),
-                        ),
+                        )),
                 ),
         )
         .into_any_element()
@@ -456,7 +475,10 @@ impl Render for AttachPr {
             Attach::Failed(e) => Some(self.error_note(&e.clone(), cx)),
             _ => None,
         };
-        div()
+        // gpui-component leaves 8px under the title; Tauri's header and body padding leave 28.
+        let body = div()
+            .relative()
+            .mt(zpx(20.0))
             .w_full()
             .flex()
             .flex_col()
@@ -475,7 +497,8 @@ impl Render for AttachPr {
                     .max_h(zpx(288.0))
                     .overflow_y_scroll()
                     .child(self.results(cx)),
-            )
+            );
+        tracked("attach-pr-body", body)
     }
 }
 
