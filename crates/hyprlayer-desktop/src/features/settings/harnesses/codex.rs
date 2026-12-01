@@ -22,13 +22,14 @@ use super::super::binaries::BinaryCard;
 use super::super::store;
 use super::super::ui::{self, Choice, Pick};
 use super::super::Ctx;
-use super::models::{codex_efforts, unique};
+use super::models::codex_efforts;
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     auth_card, binary, binary_card, call_in, counted_title, detail_rows, disclosure, docs,
     error_note, install_badge, installed, intro, item_row, link, loading, on, patch, primary,
     providers, query, query_dump, refresh_settings, reveal_binary, run_in_terminal, spinning, Op,
 };
+use crate::catalog::unique;
 use crate::query::Query;
 
 const DOCS_URL: &str = "https://developers.openai.com/codex";

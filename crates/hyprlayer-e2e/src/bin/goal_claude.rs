@@ -158,6 +158,22 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// `usage` holds "<context tokens> <window>": the turn reports that fill and window.
+    fn usage(&self) -> String {
+        let setting = self.setting("usage");
+        let mut numbers = setting
+            .split_whitespace()
+            .filter_map(|w| w.parse::<u64>().ok());
+        let (Some(tokens), Some(window)) = (numbers.next(), numbers.next()) else {
+            return String::new();
+        };
+        emit(&format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[],"usage":{{"input_tokens":{tokens},"output_tokens":1}}}},"session_id":"{}"}}"#,
+            self.sid
+        ));
+        format!(r#","modelUsage":{{"claude-e2e":{{"contextWindow":{window}}}}}"#)
+    }
+
     fn reply(&self, text: &str) {
         emit(&format!(
             r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{text}"}}]}},"session_id":"{}"}}"#,
@@ -267,7 +283,8 @@ impl Session {
             self.reply("still working");
             turns = 2;
         }
-        self.result("success", false, turns, "");
+        let usage = self.usage();
+        self.result("success", false, turns, &usage);
         if self.ctl("crash-after") {
             std::process::exit(1);
         }
