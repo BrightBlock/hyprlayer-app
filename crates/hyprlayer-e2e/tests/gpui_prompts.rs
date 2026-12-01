@@ -444,9 +444,10 @@ fn gpui_prompts() {
         .map(|r| r["key"].clone())
         .collect();
     j.guard(
-        "Commit, Ship, the custom prompt and Manage, with the built-ins off until their handler lands",
+        "Commit, Ship, the custom prompt and Manage; on a clean worktree Commit and Ship say why they're off",
         open && keys == vec![json!("builtin:commit"), json!("builtin:ship"), json!(mine), json!("manage")]
-            && rows[0]["disabled"].is_string()
+            && rows[0]["disabled"] == "Nothing to commit right now"
+            && rows[1]["disabled"] == "Nothing to ship right now"
             && rows[2]["disabled"].is_null()
             && rows[2]["chord"] == "mod+alt+j",
         json!({ "rows": rows }),

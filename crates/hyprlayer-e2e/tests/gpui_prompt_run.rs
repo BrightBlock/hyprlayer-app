@@ -329,6 +329,45 @@ fn gpui_prompt_run() {
         json!({ "dispatched": dispatched, "runs": claimed }),
     );
 
+    j.step("with a change in the worktree, the palette's Commit runs ws.commit");
+    let worktree = std::path::PathBuf::from(text(&created, "/item/worktreePath"));
+    std::fs::write(worktree.join("README.md"), "# demo\n\nMore.\n").expect("edit the readme");
+    shell.click("changes-pane:changes");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, "changes-commit"));
+    shell.chord("prompts.palette");
+    let (on, d) = shell.wait(SETTLE, |d| {
+        let rows = &d["shell"]["overlay"]["rows"];
+        rows[0]["key"] == "builtin:commit" && rows[0]["disabled"].is_null()
+    });
+    let builtins = json!([
+        d["shell"]["overlay"]["rows"][0],
+        d["shell"]["overlay"]["rows"][1]
+    ]);
+    shell.key("enter");
+    let (opened, d) = shell.wait(START, |d| {
+        d["shell"]["overlay"].is_null() && session_tabs(d).iter().any(|(t, _)| t == "Commit")
+    });
+    let tab = session_tabs(&d)
+        .into_iter()
+        .find(|(t, _)| t == "Commit")
+        .map(|(_, key)| key)
+        .unwrap_or_default();
+    j.alias(&tab, "$COMMIT_SESSION");
+    let commits: Vec<String> = poll(START, || {
+        let commits: Vec<String> = sessions_in(&io, &client, &ws)
+            .into_iter()
+            .filter(|(_, stage)| *stage == Stage::Commit)
+            .map(|(id, _)| id)
+            .collect();
+        (!commits.is_empty()).then_some(commits)
+    })
+    .unwrap_or_default();
+    j.guard(
+        "Commit is on once the change is listed, and Enter closes the palette and opens a Commit tab on the one commit-stage session the server started",
+        listed && on && opened && commits == vec![tab.clone()],
+        json!({ "builtins": builtins, "commits": commits }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

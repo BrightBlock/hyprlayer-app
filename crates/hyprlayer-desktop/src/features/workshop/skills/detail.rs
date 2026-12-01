@@ -1105,6 +1105,13 @@ impl SkillDetail {
             "tab": self.tab.key(),
             "instructions": text.last().map(|t| skill_body(t).trim().to_string()),
             "file": self.picked,
+            "code": self.code.as_ref().map(|c| {
+                let c = c.read(cx);
+                let rows = c
+                    .line_height()
+                    .map(|h| (c.content_height_f64() / f64::from(f32::from(h))).round());
+                json!({ "text": c.value().to_string(), "rows": rows, "height": self.code_height })
+            }),
             "menuOpen": self.menu_open,
             "previewing": self.previewing,
             "error": self.preview_error.as_ref().map(|e| &e.message),

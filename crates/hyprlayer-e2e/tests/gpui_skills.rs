@@ -310,6 +310,39 @@ fn gpui_skills() {
         }}),
     );
 
+    j.step("Files shows each file in the read-only code view, as tall as its text");
+    shell.click("skill-tab:files");
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        let code = &view(d)["detail"]["code"];
+        painted(d, "skill-file-text")
+            && code["text"] == DEMO
+            && code["height"].as_f64().is_some_and(|h| h > 0.)
+    });
+    let code = view(&d)["detail"]["code"].clone();
+    let fits = shell
+        .bounds_of("skill-file-text")
+        .zip(code["height"].as_f64())
+        .is_some_and(|(b, h)| (f64::from(f32::from(b.size.height)) - h).abs() < 1.);
+    shell.click("skill-file-text");
+    shell.type_text("x");
+    let typed = view(&shell.dump())["detail"]["code"]["text"].clone();
+    shell.click("skill-file:refs/notes.md");
+    let (picked, d) = shell.wait(SETTLE, |d| {
+        view(d)["detail"]["file"] == "refs/notes.md"
+            && view(d)["detail"]["code"]["text"] == "notes\n"
+    });
+    j.guard(
+        "SKILL.md shows first, every row in a box its height, typing changes nothing, and a picked file replaces it",
+        shown
+            && code["rows"].as_f64() >= Some(DEMO.lines().count() as f64)
+            && fits
+            && typed == DEMO
+            && picked,
+        json!({ "SKILL.md": code, "fits": fits, "typed": typed, "picked": view(&d)["detail"]["code"]["text"] }),
+    );
+    shell.click("skill-tab:instructions");
+    shell.wait(SETTLE, |d| view(d)["detail"]["tab"] == "instructions");
+
     j.step("in the project's scope the same skill installs into the project, as a distinct row");
     let scope_item = format!("workshop-scope:{project}");
     shell.click("workshop-scope");
