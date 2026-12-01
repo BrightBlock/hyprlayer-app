@@ -126,6 +126,19 @@ fn gpui_quit() {
         cancelled && escaped && gone && quits(&d) == 0,
         json!({ "cancel": cancelled, "escape": gone, "dialog": shown(&d) }),
     );
+    let (_, handled) = shell.chord("nav.settings");
+    let (opened, _) = shell.wait(PAINT, |d| {
+        d["shell"]["quickSettings"]["open"] == json!(true)
+    });
+    j.guard(
+        "the shell's chords work again once the dialog is gone",
+        handled && opened,
+        json!({ "handled": handled, "quickSettings": opened }),
+    );
+    shell.key("escape");
+    shell.wait(PAINT, |d| {
+        d["shell"]["quickSettings"]["open"] == json!(false)
+    });
 
     j.step("Quit records one quit and closes the dialog");
     ask(&mut shell);

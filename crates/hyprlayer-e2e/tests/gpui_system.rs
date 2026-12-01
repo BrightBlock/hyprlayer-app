@@ -287,6 +287,12 @@ fn gpui_system() {
 
     j.step("granted access clears the dismissed flag");
     shell.quit();
+    let mut stored = io.handle().block_on(settings(&mut j, &client));
+    stored.full_disk_access_notice_dismissed = true;
+    let primed = io
+        .handle()
+        .block_on(j.call(&client, Request::SetAppSettings { settings: stored }))
+        .is_ok_and(|s| s["fullDiskAccessNoticeDismissed"] == json!(true));
     let mut granted = Shell::open_as(&io, &sandbox, "granted", |c| Config {
         disk_access: DiskAccess::Fixed(FullDiskAccess::Granted),
         ..c
@@ -295,9 +301,9 @@ fn gpui_system() {
     let cleared = dismissed_reads(&io, &mut j, &client, &mut granted, false);
     let d = granted.dump();
     j.guard(
-        "an independent client reads the flag cleared, and no notice shows",
-        connected && cleared && toast(&d).is_null(),
-        json!({ "cleared": cleared, "toast": toast(&d) }),
+        "from dismissed, an independent client reads the flag cleared, and no notice shows",
+        primed && connected && cleared && toast(&d).is_null(),
+        json!({ "primed": primed, "cleared": cleared, "toast": toast(&d) }),
     );
 
     granted.quit();
