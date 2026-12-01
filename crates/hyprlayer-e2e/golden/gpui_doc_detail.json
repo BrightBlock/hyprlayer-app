@@ -290,6 +290,21 @@
           }
         },
         {
+          "guard": "Escape closes the prompt and keeps the edit, still unsaved",
+          "ok": true,
+          "evidence": {
+            "selected": "$DETAIL",
+            "dirty": true
+          }
+        },
+        {
+          "guard": "Save writes the edit, then opens the other doc",
+          "ok": true,
+          "evidence": {
+            "selected": "$LINKED"
+          }
+        },
+        {
           "guard": "Discard drops the edit and opens the other doc",
           "ok": true,
           "evidence": {
