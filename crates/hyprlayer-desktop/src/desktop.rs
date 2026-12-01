@@ -22,6 +22,7 @@ use crate::connection::{Connection, Status};
 use crate::events::Topic;
 use crate::features::hosts::{Hosts, HostsLayer};
 use crate::features::session::drafts::Drafts;
+use crate::features::session::kept::Kept;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
 use crate::features::{terminal, web};
@@ -49,6 +50,9 @@ pub struct Desktop {
     /// The drive bridge's type specimen, shown in place of the page for parity captures.
     #[cfg(any(debug_assertions, feature = "drive-bridge"))]
     pub specimen: bool,
+    /// The drive bridge's `tasks` op: the focused session's tasks panel in a stand-in aside.
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    pub tasks_aside: bool,
     _subscriptions: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
 }
@@ -86,6 +90,7 @@ impl Desktop {
         terminal::set_font_size(look_as.terminal_font_size, cx);
         let config_dir = config.paths.config.clone();
         let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
+        let kept = cx.new(|_| Kept::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
@@ -136,13 +141,20 @@ impl Desktop {
             sessions.clone(),
             workstreams.clone(),
             watch.clone(),
-            drafts,
+            drafts.clone(),
+            kept.clone(),
             navigation.downgrade(),
         );
         kinds::register(SESSION, tabs, cx);
         terminal::register(connection.clone(), io.clone(), cx);
         web::register(cx);
         let subscriptions = vec![
+            // A quit runs no destructors, so a save still waiting would be lost.
+            cx.on_app_quit(move |_, cx| {
+                drafts.read(cx).flush();
+                kept.read(cx).flush();
+                async {}
+            }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |_, _, cx| cx.notify()),
@@ -192,6 +204,8 @@ impl Desktop {
             renders: 0,
             #[cfg(any(debug_assertions, feature = "drive-bridge"))]
             specimen: false,
+            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+            tasks_aside: false,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
@@ -373,6 +387,14 @@ impl Render for Desktop {
                         .flex_col()
                         .child(crate::drive::specimen(t)),
                 )
+                .child(self.hosts_layer.clone());
+        }
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        if self.tasks_aside {
+            let model = (self.session_tab(cx)).and_then(|tab| tab.read(cx).model().cloned());
+            let page = self.navigation.clone().into_any_element();
+            return root(t)
+                .child(crate::drive::tasks_aside(page, model, cx))
                 .child(self.hosts_layer.clone());
         }
         root(t)

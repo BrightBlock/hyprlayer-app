@@ -74,8 +74,11 @@ impl Navigation {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(t.accent)
-                .child(hyprlayer_ui::brand::hyprlayer_mark(zpx(21.0)))
+                .child(hyprlayer_ui::brand::hyprlayer_mark(
+                    zpx(21.0),
+                    t.accent,
+                    false,
+                ))
         });
         let bar = div()
             .flex_1()

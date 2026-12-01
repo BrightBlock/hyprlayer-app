@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -116,15 +116,11 @@ fn ease_in(t: f32) -> f32 {
     t * t
 }
 
-fn now_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
-}
-
 /// `formatCompactAge`.
 fn compact_age(epoch_ms: f64) -> String {
-    let minutes = ((now_ms() - epoch_ms) / 60_000.0).max(0.0).floor() as u64;
+    let minutes = ((crate::format::now_ms() - epoch_ms) / 60_000.0)
+        .max(0.0)
+        .floor() as u64;
     let (hours, days) = (minutes / 60, minutes / 1440);
     match () {
         _ if minutes < 60 => format!("{minutes}m"),

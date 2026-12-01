@@ -25,6 +25,15 @@ impl TabSpec {
             adopted: false,
         }
     }
+
+    pub fn keyed(kind: &str, key: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            key: Some(key.into()),
+            title: title.into(),
+            adopted: false,
+        }
+    }
 }
 
 pub const SESSION: &str = "session";
