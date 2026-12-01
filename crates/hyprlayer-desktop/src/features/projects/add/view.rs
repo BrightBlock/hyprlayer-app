@@ -47,6 +47,11 @@ fn rich(parts: &[(&str, Type, Hsla)]) -> StyledText {
     StyledText::new(text).with_runs(runs)
 }
 
+/// `text-ui leading-prose`: 1.65, floored to whole pixels as WebKit lays the line box out.
+fn prose() -> gpui::Rems {
+    zpx((Type::Ui.spec().size * 1.65).floor())
+}
+
 fn spinner(size: IconSize, cx: &App) -> Div {
     div()
         .flex_none()
@@ -126,10 +131,11 @@ fn step_labels(step: CreateStep) -> [&'static str; 3] {
     }
 }
 
-/// `StepRow`.
+/// `StepRow`; `divide-y` draws its rule inside the row's `h-9`, under all but the last.
 fn step_row(
     step: CreateStep,
     state: Option<&(CreateStep, StepStatus, Option<String>)>,
+    last: bool,
     cx: &App,
 ) -> AnyElement {
     let t = tokens(cx);
@@ -161,6 +167,9 @@ fn step_row(
             .relative()
             .h(zpx(36.0))
             .px(zpx(12.0))
+            .when(!last, |el| {
+                el.border_b_1().border_color(t.edge.opacity(0.6))
+            })
             .flex()
             .items_center()
             .gap(zpx(10.0))
@@ -791,7 +800,7 @@ impl AddProject {
             div()
                 .mt(zpx(8.0))
                 .typed(Type::Ui)
-                .line_height(gpui::relative(1.65))
+                .line_height(prose())
                 .text_color(t.ink_dim)
                 .child(copy)
         });
@@ -1330,20 +1339,23 @@ impl AddProject {
             _ => return div(),
         };
         let with_github = form.github_target().is_some() || stalled.is_some();
-        let steps = LOCAL_STEPS
+        let steps: Vec<CreateStep> = LOCAL_STEPS
             .into_iter()
             .chain(with_github.then_some(GITHUB_STEPS).into_iter().flatten())
-            .map(|step| step_row(step, progress.iter().find(|(s, ..)| *s == step), cx));
+            .collect();
         let list = div()
             .rounded(zpx(6.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2.opacity(0.4))
-            .child(ui::divided(steps, t.edge.opacity(0.6)));
+            .children(steps.iter().enumerate().map(|(n, step)| {
+                let state = progress.iter().find(|(s, ..)| s == step);
+                step_row(*step, state, n + 1 == steps.len(), cx)
+            }));
         let copy = |text: &'static str| {
             div()
                 .typed(Type::Ui)
-                .line_height(gpui::relative(1.65))
+                .line_height(prose())
                 .text_color(t.ink_dim)
                 .child(text)
         };
