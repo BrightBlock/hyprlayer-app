@@ -79,6 +79,7 @@ pub enum Key {
     Tool,
     Validate,
     Trash,
+    Usage,
     Warning,
     Appearance,
     Decrease,
@@ -177,6 +178,7 @@ const REPEAT: &[u8] = include_bytes!("../assets/icons/repeat.svg");
 const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
 const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -245,6 +247,7 @@ impl Key {
             Self::Terminal => return Source::Data(TERMINAL),
             Self::Tool => return Source::Data(WRENCH),
             Self::Validate => return Source::Data(CIRCLE_CHECK),
+            Self::Usage => return Source::Data(CHART),
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,
