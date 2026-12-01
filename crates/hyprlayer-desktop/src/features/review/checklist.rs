@@ -210,7 +210,7 @@ fn diff(additions: u32, deletions: u32, cx: &Context<LifecycleSteps>) -> gpui::D
 
 pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> {
     let t = tokens(cx);
-    let mut out: Vec<AnyElement> = vec![div()
+    let mut out: Vec<AnyElement> = vec![tracked("review-progress", div().relative())
         .h(zpx(4.0))
         .w_full()
         .rounded(zpx(3.0))
@@ -345,7 +345,7 @@ pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> 
         .as_ref()
         .map(|b| widgets::render(b, LifecycleSteps::act, cx));
     out.push(
-        div()
+        tracked("review-footer", div().relative())
             .flex()
             .items_center()
             .gap(zpx(8.0))

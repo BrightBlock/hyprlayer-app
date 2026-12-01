@@ -16,6 +16,7 @@ use hyprlayer_models::{
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -404,7 +405,7 @@ impl Render for GoalCard {
                 .text_color(t.bad_ink)
                 .child(e.message.clone())
         });
-        let card = div()
+        let card = tracked("goal-card", div().relative())
             .mt(zpx(20.0))
             .p(zpx(14.0))
             .rounded(zpx(5.0))
@@ -412,7 +413,7 @@ impl Render for GoalCard {
             .border_color(t.line_strong)
             .bg(t.panel)
             .child(
-                div()
+                tracked("goal-card-title", div().relative())
                     .flex()
                     .items_center()
                     .gap(zpx(8.0))
@@ -426,14 +427,14 @@ impl Render for GoalCard {
                     ),
             )
             .child(
-                div()
+                tracked("goal-card-condition", div().relative())
                     .mt(zpx(6.0))
                     .typed(Type::Body)
                     .text_color(t.ink)
                     .child(goal.condition.clone()),
             )
             .child(
-                div()
+                tracked("goal-card-body", div().relative())
                     .mt(zpx(4.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
@@ -442,7 +443,7 @@ impl Render for GoalCard {
         let card = match buttons.is_empty() {
             true => card,
             false => card.child(
-                div()
+                tracked("goal-card-actions", div().relative())
                     .mt(zpx(10.0))
                     .flex()
                     .flex_wrap()

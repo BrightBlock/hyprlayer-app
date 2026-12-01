@@ -19,6 +19,7 @@ use hyprlayer_models::{Goal, GoalStatus, Session, Stage as SessionStage};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -676,9 +677,11 @@ impl LifecycleSteps {
         let body = model.body.map(|blocks| {
             let children: Vec<AnyElement> = blocks
                 .iter()
-                .flat_map(|block| self.render_block(block, cx))
+                .enumerate()
+                .flat_map(|(n, block)| self.render_block(block, n, cx))
                 .collect();
-            div()
+            let body = div()
+                .relative()
                 .flex()
                 .flex_col()
                 .gap(zpx(10.0))
@@ -686,8 +689,8 @@ impl LifecycleSteps {
                 .border_color(t.edge)
                 .px(zpx(18.0))
                 .py(zpx(16.0))
-                .children(children)
-                .into_any_element()
+                .children(children);
+            track::tracked("lifecycle-body", body).into_any_element()
         });
         error.into_iter().chain(body).collect()
     }
@@ -696,34 +699,41 @@ impl LifecycleSteps {
         widgets::render(b, Self::act, cx).into_any_element()
     }
 
-    fn render_block(&self, block: &Block, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_block(&self, block: &Block, n: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = tokens(cx);
         match block {
-            Block::Choose(c) => vec![div()
-                .flex()
-                .flex_col()
-                .gap(zpx(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(zpx(8.0))
-                        .child(self.button(&c.agent, cx))
-                        .child(self.button(&c.inline, cx))
-                        .child(div().flex_1())
-                        .child(self.button(&c.skip, cx)),
-                )
-                .child(div().flex().child(self.button(&c.until, cx)))
-                .into_any_element()],
+            Block::Choose(c) => vec![track::tracked(
+                "lifecycle-choose",
+                div().relative().flex().flex_col().gap(zpx(8.0)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .child(self.button(&c.agent, cx))
+                    .child(self.button(&c.inline, cx))
+                    .child(div().flex_1())
+                    .child(self.button(&c.skip, cx)),
+            )
+            .child(div().flex().child(self.button(&c.until, cx)))
+            .into_any_element()],
             Block::Open(open) => {
                 let open = open.as_ref().map(|b| self.button(b, cx));
-                vec![div().flex().justify_end().children(open).into_any_element()]
+                vec![
+                    track::tracked("lifecycle-open", div().relative().flex().justify_end())
+                        .children(open)
+                        .into_any_element(),
+                ]
             }
             Block::Summary(s) => self.render_summary(s, cx),
-            Block::Line(row) | Block::Result(row) => vec![self.render_result(row, cx)],
+            Block::Line(row) => vec![self.render_result(row, "lifecycle-line".into(), cx)],
+            Block::Result(row) => {
+                vec![self.render_result(row, format!("lifecycle-result:{n}"), cx)]
+            }
             Block::Review(body) => checklist::render(body, cx),
-            Block::Note(text) => vec![div()
+            Block::Note(text) => vec![track::tracked("lifecycle-text", div().relative())
                 .typed(Type::Meta)
                 .text_color(t.ink_dim)
                 .child(text.clone())
@@ -732,14 +742,14 @@ impl LifecycleSteps {
     }
 
     /// `ResultRow`: a fixed height, so rows with and without a button line up.
-    fn render_result(&self, row: &ResultRow, cx: &mut Context<Self>) -> AnyElement {
+    fn render_result(&self, row: &ResultRow, id: String, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let action = row.action.as_ref().map(|b| {
             widgets::render(b, Self::act, cx)
                 .min_w(zpx(72.0))
                 .into_any_element()
         });
-        div()
+        track::tracked(id, div().relative())
             .h(zpx(24.0))
             .flex()
             .items_center()
@@ -766,7 +776,7 @@ impl LifecycleSteps {
             .into_any_element()
     }
 
-    fn render_row(&self, row: &ReportRow, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, row: &ReportRow, id: String, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let mark = match row.mark {
             Mark::Pass => icon(Key::Check, Size::Xs)
@@ -785,7 +795,8 @@ impl LifecycleSteps {
                 .into_any_element(),
         };
         let fix = row.fix.as_ref().map(|b| self.button(b, cx));
-        div()
+        let text = format!("{id}:text");
+        track::tracked(id, div().relative())
             .flex()
             .gap(zpx(6.0))
             .typed(Type::Ui)
@@ -800,7 +811,7 @@ impl LifecycleSteps {
                     .child(mark),
             )
             .child(
-                div()
+                track::tracked(text, div().relative())
                     .min_w_0()
                     .flex_1()
                     .line_clamp(2)
@@ -811,13 +822,24 @@ impl LifecycleSteps {
             .into_any_element()
     }
 
-    fn render_section(&self, label: String, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+    fn render_section(
+        &self,
+        key: &str,
+        label: String,
+        rows: Vec<AnyElement>,
+        cx: &App,
+    ) -> AnyElement {
         let t = tokens(cx);
         div()
             .flex()
             .flex_col()
             .gap(zpx(4.0))
-            .child(div().typed(Type::Label).text_color(t.ink_dim).child(label))
+            .child(
+                track::tracked(format!("lifecycle-label:{key}"), div().relative())
+                    .typed(Type::Label)
+                    .text_color(t.ink_dim)
+                    .child(label),
+            )
             .child(div().flex().flex_col().gap(zpx(4.0)).children(rows))
             .into_any_element()
     }
@@ -832,7 +854,7 @@ impl LifecycleSteps {
         let mut out = Vec::new();
         if let Some(gate) = &s.gate {
             out.push(
-                div()
+                track::tracked("lifecycle-gate", div().relative())
                     .typed(Type::Meta)
                     .text_color(t.ink_dim)
                     .child(gate.clone())
@@ -843,10 +865,11 @@ impl LifecycleSteps {
             let rows: Vec<AnyElement> = s
                 .checks
                 .iter()
-                .map(|(r, _)| self.render_row(r, cx))
+                .enumerate()
+                .map(|(i, (r, _))| self.render_row(r, format!("lifecycle-row:check:{i}"), cx))
                 .collect();
             let more = s.more.clone().map(|more| {
-                div()
+                track::tracked("lifecycle-more", div().relative())
                     .pl(zpx(18.0))
                     .typed(Type::Meta)
                     .text_color(t.ink_dim)
@@ -863,21 +886,29 @@ impl LifecycleSteps {
             );
         }
         let sections = [
-            ("Issues", s.issues.clone()),
-            ("Notes", s.notes.iter().map(dot).collect()),
-            ("Manual checks", s.manual.iter().map(dot).collect()),
+            ("issue", "Issues", s.issues.clone()),
+            ("note", "Notes", s.notes.iter().map(dot).collect()),
+            (
+                "manual",
+                "Manual checks",
+                s.manual.iter().map(dot).collect(),
+            ),
         ];
-        for (label, rows) in sections {
+        for (key, label, rows) in sections {
             if rows.is_empty() {
                 continue;
             }
             let label = format!("{label} · {}", rows.len());
-            let rows = rows.iter().map(|r| self.render_row(r, cx)).collect();
-            out.push(self.render_section(label, rows, cx));
+            let rows = rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| self.render_row(r, format!("lifecycle-row:{key}:{i}"), cx))
+                .collect();
+            out.push(self.render_section(key, label, rows, cx));
         }
         let actions: Vec<AnyElement> = s.actions.iter().map(|b| self.button(b, cx)).collect();
         out.push(
-            div()
+            track::tracked("lifecycle-actions", div().relative())
                 .flex()
                 .flex_wrap()
                 .items_center()
