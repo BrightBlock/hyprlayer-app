@@ -42,6 +42,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
+use hyprlayer_e2e::desktop::panes;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{
@@ -1365,6 +1366,24 @@ fn gpui_session() {
         }),
     );
     compare(&mut j, "ready.built", &built);
+
+    j.step("the card's Ship waits on the PR lookup, and its Review changes opens the review tab");
+    let (gated, dump) = run.wait(SETTLE, |d| {
+        painted(d, "ready-ship") && !d["shell"]["changes"]["ship"].is_null()
+    });
+    let ship = dump["shell"]["changes"]["ship"].clone();
+    let pressed = run.press("ready-review");
+    let (reviewing, dump) = run.wait(SETTLE, |d| {
+        panes(d)
+            .iter()
+            .any(|(_, titles, active)| active.is_some() && titles.iter().any(|t| t == "Review"))
+            && painted(d, "review-submit")
+    });
+    j.guard(
+        "Ship shows held while gh can't answer, and the review opens on its tab",
+        gated && ship["ready"] == false && pressed && reviewing,
+        json!({ "ship": ship, "tabs": panes(&dump).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>() }),
+    );
 
     // mid_turn_messages
     restage(&claude, claude_stubs::MID_TURN);

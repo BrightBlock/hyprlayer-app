@@ -1028,6 +1028,9 @@ impl Render for Navigation {
             .on_action(
                 cx.listener(|this, _: &WsCommit, _, cx| crate::features::changes::commit(this, cx)),
             )
+            .on_action(cx.listener(|this, _: &WsShip, window, cx| {
+                crate::features::changes::ship(this, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleChangesSidebar, _, cx| {
                 crate::features::changes::toggle(this, cx)
             }))

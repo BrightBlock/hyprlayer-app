@@ -1,4 +1,4 @@
-//! `commitWorkstream`: a live commit session gets the commit prompt again, else one starts.
+//! `commitWorkstream` and the launch it shares with `shipWorkstream`.
 
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ pub fn live_session(nav: &Navigation, workstream: &str, cx: &gpui::App) -> Optio
 }
 
 /// `actionAgentDefaults`, without the model catalog's availability checks.
-fn launch_opts(settings: &AppSettings) -> StreamStartOpts {
+pub(super) fn launch_opts(settings: &AppSettings) -> StreamStartOpts {
     let p = &settings.providers;
     let first = |models: &[String]| models.first().cloned();
     let (harness, model, effort) = match p.default_harness.as_deref() {
@@ -116,32 +116,43 @@ pub struct Started {
     pub launched: oneshot::Receiver<Result<(), WireError>>,
 }
 
-/// The session the commit runs in. A new one launches on the io thread; the server composes its
-/// first turn from the stage, so it starts with no input.
+/// The session the commit runs in: `reuse` gets the commit prompt again, else one launches.
 pub async fn start(
     client: Arc<RpcClient>,
     workstream: String,
     reuse: Option<String>,
 ) -> Result<Started, WireError> {
+    let Some(session) = reuse else {
+        return launch(client, workstream, Stage::Commit).await;
+    };
     let settings = client.get_bootstrap().await?.settings;
+    let text = commit_text(&client, &workstream, &settings).await?;
+    client
+        .send_user_message(session.clone(), text, vec![], None, None, None)
+        .await?;
     let (tx, launched) = oneshot::channel();
-    if let Some(session) = reuse {
-        let text = commit_text(&client, &workstream, &settings).await?;
-        client
-            .send_user_message(session.clone(), text, vec![], None, None, None)
-            .await?;
-        let _ = tx.send(Ok(()));
-        return Ok(Started { session, launched });
-    }
+    let _ = tx.send(Ok(()));
+    Ok(Started { session, launched })
+}
+
+/// A Commit or Ship session on the io thread, with no input: the server composes its first turn
+/// from the stage.
+pub async fn launch(
+    client: Arc<RpcClient>,
+    workstream: String,
+    stage: Stage,
+) -> Result<Started, WireError> {
+    let settings = client.get_bootstrap().await?.settings;
     let (session, _prompt, _stream, events) = client
         .start_stage_session_stream(
             workstream,
-            Stage::Commit,
+            stage,
             String::new(),
             vec![],
             launch_opts(&settings),
         )
         .await?;
+    let (tx, launched) = oneshot::channel();
     let id = session.id.clone();
     // The server fails a start whose connection closes before its launch call, not its stream.
     tokio::spawn(async move {

@@ -1,8 +1,9 @@
 //! The workstream page's changes sidebar (`GitPanel`, `ChangesPanel`, `CommitsPanel`): a git
-//! header with Commit, then Changes, Commits and Files. Stage, unstage and discard run only on a
+//! header with Commit and Ship, then Changes, Commits and Files. Stage, unstage and discard run only on a
 //! click, and discard asks first. A folder workstream shows only Files.
 
 mod commit;
+pub mod ship;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,13 +17,16 @@ use gpui::{
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::gitops::{CommitEntry, DirEntry, GitFileEntry, WorktreeGitStatus};
 use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_core::pr::PrLookup;
+use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{FileChangeKind, WorkstreamDoc, WorktreeMode};
+use hyprlayer_models::{FileChangeKind, Session, Stage, WorkstreamDoc, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::button::{button, with_icon, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::rows::{row, Tier};
@@ -38,6 +42,7 @@ use crate::features::files::diff::{At, DiffKey};
 use crate::features::files::{basename, renamed_label, rpc, short_sha, FILE};
 use crate::features::library::DOC;
 use crate::features::session::tools::doc_title;
+use crate::features::session::transcript::harness_label;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
 use crate::tabs::tree::TabSpec;
@@ -146,6 +151,9 @@ pub struct ChangesPanel {
     discarding: bool,
     discard_error: Option<UiError>,
     sessions: Read<(), Vec<ActiveSession>>,
+    pr: Option<Read<String, PrLookup>>,
+    /// Read when the ship check opens, as `useReview` is.
+    review: Option<Read<String, ReviewView>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -197,6 +205,30 @@ pub fn toggle(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     nav.state.changes_hidden = !nav.state.changes_hidden;
     nav.save();
     cx.notify();
+}
+
+/// The shown workstream's panel.
+fn shown(nav: &Navigation, cx: &App) -> Option<Entity<ChangesPanel>> {
+    let ws = nav.route.item()?;
+    nav.changes.clone().filter(|p| p.read(cx).workstream == ws)
+}
+
+/// `ws.ship` from the shell.
+pub fn ship(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigation>) {
+    if let Some(panel) = shown(nav, cx) {
+        panel.update(cx, |p, cx| p.ship_check(window, cx));
+    }
+}
+
+/// The ready card's and the review header's Ship: `workstream`'s gate and its check.
+pub fn ship_for(workstream: &str, cx: &App) -> Option<(Entity<ChangesPanel>, ship::Gate)> {
+    let nav = cx.try_global::<Services>()?.nav.upgrade()?;
+    let panel = nav.read(cx).changes.clone()?;
+    let gate = panel
+        .read(cx)
+        .ship_gate(cx)
+        .filter(|_| panel.read(cx).workstream == workstream)?;
+    Some((panel, gate))
 }
 
 /// `ws.commit` from the shell.
@@ -310,7 +342,21 @@ impl ChangesPanel {
             cx.subscribe(&services.connection, Self::on_notice),
             cx.observe(&sessions, |_, q, cx| release_commits(&q, cx)),
             cx.observe_global::<Commits>(|_, cx| cx.notify()),
+            cx.observe_global::<ship::Shipping>(|_, cx| cx.notify()),
         ];
+        let pr = (!folder).then(|| {
+            let lookup =
+                fetch(
+                    |c: Arc<RpcClient>, ws: String| async move { c.workstream_pr_status(ws).await },
+                );
+            read(
+                &services,
+                workstream.clone(),
+                lookup,
+                &mut subscriptions,
+                cx,
+            )
+        });
         let (status, docs) =
             if folder {
                 (None, None)
@@ -353,6 +399,8 @@ impl ChangesPanel {
             discarding: false,
             discard_error: None,
             sessions,
+            pr,
+            review: None,
             _subscriptions: subscriptions,
         };
         this.watch(cx);
@@ -407,6 +455,18 @@ impl ChangesPanel {
                     lists.update(cx, |q, cx| q.invalidate(cx));
                 }
             }
+            RuntimeEvent::PrStatusChanged { workstream_id, .. }
+                if *workstream_id == self.workstream =>
+            {
+                if let Some(q) = &self.pr {
+                    q.update(cx, |q, cx| q.invalidate(cx));
+                }
+            }
+            RuntimeEvent::ReviewChanged { workstream_id } if *workstream_id == self.workstream => {
+                if let Some(q) = &self.review {
+                    q.update(cx, |q, cx| q.invalidate(cx));
+                }
+            }
             RuntimeEvent::ThoughtsIndexUpdated { .. } | RuntimeEvent::DocStateChanged { .. } => {
                 if let Some(docs) = &self.docs {
                     docs.update(cx, |q, cx| q.invalidate(cx));
@@ -443,6 +503,125 @@ impl ChangesPanel {
     fn changed(&self, cx: &App) -> usize {
         self.git_status(cx)
             .map_or(0, |s| s.staged.len() + s.unstaged.len())
+    }
+
+    fn active<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Session> {
+        let ws = self.workstream.clone();
+        self.sessions
+            .read(cx)
+            .current(cx)
+            .into_iter()
+            .flatten()
+            .filter(move |a| a.workstream.id == ws)
+            .map(|a| &a.session)
+    }
+
+    fn implement<'a>(&self, cx: &'a App) -> Option<&'a Session> {
+        ship::newest(self.active(cx), Stage::Implement)
+    }
+
+    /// Ship for this git workstream; `None` for a folder or before the lists load.
+    pub fn ship_gate(&self, cx: &App) -> Option<ship::Gate> {
+        let view = self.view(cx).filter(|_| !self.folder)?;
+        let busy = ship::shipping(&self.workstream, cx)
+            || ship::newest(self.active(cx), Stage::Ship)
+                .is_some_and(|s| s.working && !is_terminal(s.state));
+        Some(ship::gate(
+            &view,
+            self.changed(cx),
+            self.pr.as_ref().and_then(|q| q.read(cx).last()),
+            self.implement(cx),
+            busy,
+        ))
+    }
+
+    /// `actionAgentDefaults(settings).harness`, as the Ship check names it.
+    fn ship_harness(&self, cx: &App) -> &'static str {
+        let settings = self
+            .services
+            .nav
+            .upgrade()
+            .and_then(|n| n.read(cx).settings_store.read(cx).view());
+        harness_label(settings.and_then(|s| commit::launch_opts(&s).harness))
+    }
+
+    /// `doShip`: the Ship check, when Ship is ready.
+    pub fn ship_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ship_gate(cx).is_some_and(|g| g.ready && !g.shipping) {
+            return;
+        }
+        match &self.review {
+            Some(q) => q.update(cx, |q, cx| q.invalidate(cx)),
+            None => {
+                let get =
+                    fetch(|c: Arc<RpcClient>, ws: String| async move { c.get_review(ws).await });
+                let mut subscriptions = std::mem::take(&mut self._subscriptions);
+                self.review = Some(read(
+                    &self.services,
+                    self.workstream.clone(),
+                    get,
+                    &mut subscriptions,
+                    cx,
+                ));
+                self._subscriptions = subscriptions;
+            }
+        }
+        ship::open_check(cx.entity(), window, cx);
+    }
+
+    /// `shipWorkstream`: a working Ship session is only focused; an idle one is ended for a fresh one.
+    fn ship_now(&mut self, cx: &mut Context<Self>) {
+        let ws = self.workstream.clone();
+        if ship::shipping(&ws, cx) {
+            return;
+        }
+        let Some(client) = self.services.connection.read(cx).client() else {
+            self.toast(&UiError::disconnected(), cx);
+            return;
+        };
+        let nav = self.services.nav.clone();
+        let live = ship::newest(self.active(cx), Stage::Ship)
+            .filter(|s| !is_terminal(s.state))
+            .map(|s| match s.working {
+                true => ship::Live::Busy(s.id.clone()),
+                false => ship::Live::Idle(s.id.clone()),
+            });
+        let idle = match live {
+            Some(ship::Live::Busy(session)) => {
+                let _ = nav.update(cx, |n, cx| n.select_agent_tab(&ws, &session, "Ship", cx));
+                return;
+            }
+            Some(ship::Live::Idle(session)) => Some(session),
+            None => None,
+        };
+        ship::set_shipping(&ws, true, cx);
+        let sessions = self.sessions.clone();
+        let started = self
+            .services
+            .io
+            .spawn(ship::start(client, ws.clone(), idle));
+        cx.spawn(async move |_, cx| {
+            let started = started
+                .await
+                .unwrap_or_else(|_| Err(WireError::disconnected()));
+            let launched = match started {
+                Ok(started) => {
+                    let _ = nav.update(cx, |n, cx| {
+                        n.select_agent_tab(&ws, &started.session, "Ship", cx)
+                    });
+                    started.launched.await.unwrap_or(Ok(()))
+                }
+                Err(e) => Err(e),
+            };
+            cx.update(|cx| {
+                if let Err(e) = launched {
+                    let _ = nav.update(cx, |n, cx| n.fail(&e.into(), cx));
+                }
+                ship::set_shipping(&ws, false, cx);
+                sessions.update(cx, |q, cx| q.invalidate(cx));
+            });
+        })
+        .detach();
     }
 
     fn open_tab(&self, spec: TabSpec, cx: &mut Context<Self>) {
@@ -751,6 +930,12 @@ impl ChangesPanel {
                 Committing::Rereading(_) => "rereading",
             }),
             "discarding": self.discarding,
+            "ship": self.ship_gate(cx).map(|g| json!({
+                "livePr": g.live_pr,
+                "ready": g.ready,
+                "blocked": g.blocked,
+                "shipping": g.shipping,
+            })),
         })
     }
 }
@@ -807,6 +992,28 @@ impl ChangesPanel {
             )
             .child(div().text_color(t.ink_dim).child("→"))
             .child(div().text_color(t.ink).child(base.clone()));
+        let ship = self
+            .ship_gate(cx)
+            .filter(|g| g.ready || g.blocked.is_some());
+        let ship = ship.map(|gate| {
+            let off = !gate.ready || gate.shipping;
+            tracked(
+                "changes-ship",
+                with_icon(
+                    "changes-ship",
+                    Key::PullRequest,
+                    "Ship",
+                    Variant::Primary,
+                    cx,
+                )
+                .flex_1()
+                .h(zpx(36.0))
+                .when(off, |b| b.opacity(0.6))
+                .when(!off, |b| {
+                    b.on_click(cx.listener(|this, _, window, cx| this.ship_check(window, cx)))
+                }),
+            )
+        });
         let commit = (changed > 0).then(|| {
             let busy = committing(&self.workstream, cx).is_some();
             tracked(
@@ -817,7 +1024,7 @@ impl ChangesPanel {
                     Variant::Subtle,
                     cx,
                 )
-                .w_full()
+                .flex_1()
                 .h(zpx(36.0))
                 .when(busy, |b| b.opacity(0.6))
                 .when(!busy, |b| {
@@ -878,7 +1085,9 @@ impl ChangesPanel {
                                     .child("HEAD is detached (rebase or bisect in progress)"),
                             )
                         })
-                        .children(commit),
+                        .when(commit.is_some() || ship.is_some(), |el| {
+                            el.child(div().flex().gap(zpx(8.0)).children(commit).children(ship))
+                        }),
                 )
                 .into_any_element(),
         )

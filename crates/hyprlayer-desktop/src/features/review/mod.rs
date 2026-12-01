@@ -7,12 +7,14 @@ mod slots;
 mod submit;
 mod view;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyView, App, AppContext as _, Context, Entity, EntityId, Subscription, Window};
+use gpui::{
+    AnyView, App, AppContext as _, Context, Entity, EntityId, Global, Subscription, Window,
+};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
@@ -81,8 +83,26 @@ pub fn open(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     cx.notify();
 }
 
-/// The ready card's `Review changes`: opens or focuses `workstream`'s review from inside a tab.
-pub fn request_open(workstream: &Workstream, cx: &mut App) {
+/// Where another surface sends the review: `openReview`'s file and line, and
+/// `requestSubmitPopover`.
+#[derive(Clone, Debug, Default)]
+pub struct Goto {
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub submit: bool,
+}
+
+/// Each workstream's `Goto` until its review tab takes it.
+#[derive(Default)]
+struct Gotos(HashMap<String, Goto>);
+
+impl Global for Gotos {}
+
+/// Opens or focuses `workstream`'s review from inside a tab or dialog, then goes to `goto`.
+pub fn request_open_at(workstream: &Workstream, goto: Goto, cx: &mut App) {
+    cx.default_global::<Gotos>()
+        .0
+        .insert(workstream.id.clone(), goto);
     let place = TabPlace {
         workstream: workstream.id.clone(),
         project: workstream.project_path.clone(),
@@ -146,6 +166,9 @@ pub struct ReviewTab {
     submit: Option<Submit>,
     marking_all: bool,
     mode: DiffMode,
+    goto: Option<Goto>,
+    /// A `Goto`'s line, scrolled to once its file's diff is built.
+    line: Option<u32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -204,6 +227,10 @@ impl ReviewTab {
             cx.observe(&review, |this, _, cx| this.follow(cx)),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.observe(&pr, |_, _, cx| cx.notify()),
+            cx.observe_global::<Gotos>(|this, cx| {
+                this.goto = this.take_goto(cx).or(this.goto.take());
+                cx.notify();
+            }),
             cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -232,7 +259,51 @@ impl ReviewTab {
             submit: None,
             marking_all: false,
             mode: DiffMode::default(),
+            goto: None,
+            line: None,
             _subscriptions: subscriptions,
+        }
+        .with_goto(cx)
+    }
+
+    fn with_goto(mut self, cx: &mut App) -> Self {
+        self.goto = self.take_goto(cx);
+        self
+    }
+
+    /// Reads before it writes: a write would wake this observer again.
+    fn take_goto(&self, cx: &mut App) -> Option<Goto> {
+        let ours = cx
+            .try_global::<Gotos>()
+            .is_some_and(|g| g.0.contains_key(&self.ws));
+        ours.then(|| cx.default_global::<Gotos>().0.remove(&self.ws))
+            .flatten()
+    }
+
+    /// Applies a `Goto` once the review is read.
+    fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.data(cx).is_none() {
+            return;
+        }
+        let Some(goto) = self.goto.take() else {
+            return;
+        };
+        if let Some(file) = goto.file {
+            self.line = goto.line;
+            self.select(&file, cx);
+            self.scroll_to_line(cx);
+        }
+        if goto.submit && self.submit.is_none() {
+            self.open_submit(window, cx);
+        }
+    }
+
+    fn scroll_to_line(&mut self, cx: &mut Context<Self>) {
+        let Some(diff) = self.pane.as_ref().and_then(|p| p.diff.clone()) else {
+            return;
+        };
+        if let Some(line) = self.line.take() {
+            diff.update(cx, |d, cx| d.scroll_to(Side::Modified, line, cx));
         }
     }
 
@@ -460,6 +531,7 @@ impl ReviewTab {
                 pane.diff = Some(diff);
             }
         }
+        self.scroll_to_line(cx);
         self.place(cx);
     }
 

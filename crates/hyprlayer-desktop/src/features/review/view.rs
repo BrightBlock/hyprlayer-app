@@ -14,6 +14,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::FileChangeKind;
+use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
@@ -24,6 +25,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::model::{self, basename, dirname, Chip};
 use super::slots::{act, badge, item, Tone};
 use super::ReviewTab;
+use crate::features::changes::{self, ship};
 use crate::state::DiffMode;
 
 /// `CHANGE_GLYPH`.
@@ -66,7 +68,10 @@ fn centered(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
 }
 
 impl Render for ReviewTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.goto.is_some() && self.data(cx).is_some() {
+            cx.defer_in(window, |tab, window, cx| tab.arrive(window, cx));
+        }
         let weak = cx.weak_entity();
         let cx: &App = cx;
         let t = tokens(cx);
@@ -259,7 +264,14 @@ impl ReviewTab {
                     .children(chip)
                     .child(div().flex_1())
                     .children(progress)
-                    .child(submit),
+                    .child(submit)
+                    .children(
+                        changes::ship_for(&self.ws, cx)
+                            .filter(|(_, gate)| !gate.live_pr)
+                            .and_then(|_| {
+                                ship::ship_button("review-ship", &self.ws, Variant::Primary, cx)
+                            }),
+                    ),
             )
             .child(sub)
             .into_any_element()

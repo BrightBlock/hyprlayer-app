@@ -30,7 +30,7 @@ use super::rows::{self, Ask, Body, Built, Permission, Plan, Row, Status, Tool, U
 use super::store::{self, QueuedMessage};
 use super::sync::SyncPhase;
 use super::tools::{base_name, Naming};
-use crate::features::review;
+use crate::features::{changes, review};
 use crate::keymap;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
@@ -1263,8 +1263,7 @@ impl Transcript {
     }
 }
 
-/// `ReviewCard`: the diff and notes the review holds, and `Review changes`. Ship and its ship
-/// check aren't in this client yet.
+/// `ReviewCard`: the diff and notes the review holds, `Review changes` and Ship.
 fn ready_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let stat = |label: &'static str, value: String| {
@@ -1350,21 +1349,33 @@ fn ready_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
                     )),
             )
             .child(
-                div().flex().items_center().gap(zpx(8.)).child(tracked(
-                    "ready-review",
-                    button("ready-review", "Review changes", Variant::Primary, cx)
-                        .children(keymap::shown_chord("ws.review", cx).map(|chord| {
-                            div()
-                                .typed(Type::Meta)
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .opacity(0.7)
-                                .child(chord)
-                        }))
-                        .on_click({
-                            let workstream = workstream.clone();
-                            move |_, _, cx| review::request_open(&workstream, cx)
-                        }),
-                )),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.))
+                    .child(tracked(
+                        "ready-review",
+                        button("ready-review", "Review changes", Variant::Primary, cx)
+                            .children(keymap::shown_chord("ws.review", cx).map(|chord| {
+                                div()
+                                    .typed(Type::Meta)
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .opacity(0.7)
+                                    .child(chord)
+                            }))
+                            .on_click({
+                                let workstream = workstream.clone();
+                                move |_, _, cx| {
+                                    review::request_open_at(&workstream, Default::default(), cx)
+                                }
+                            }),
+                    ))
+                    .children(changes::ship::ship_button(
+                        "ready-ship",
+                        &workstream.id,
+                        Variant::Subtle,
+                        cx,
+                    )),
             ),
     )
     .into_any_element()

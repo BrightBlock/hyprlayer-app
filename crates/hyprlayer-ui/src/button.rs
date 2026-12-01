@@ -7,6 +7,7 @@ use gpui::{
     Stateful, Styled,
 };
 
+use crate::icon::{icon, Key, Size};
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
 
@@ -24,6 +25,23 @@ pub fn button(
     variant: Variant,
     cx: &App,
 ) -> Stateful<Div> {
+    frame(id, variant, cx).child(label.into())
+}
+
+/// `button` with a leading icon, as `<Button><Icon size="sm" />label</Button>`.
+pub fn with_icon(
+    id: impl Into<ElementId>,
+    key: Key,
+    label: impl Into<SharedString>,
+    variant: Variant,
+    cx: &App,
+) -> Stateful<Div> {
+    frame(id, variant, cx)
+        .child(icon(key, Size::Sm))
+        .child(label.into())
+}
+
+fn frame(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
     let base = div()
         .id(id)
@@ -38,8 +56,7 @@ pub fn button(
         .rounded(zpx(3.0))
         .typed(Type::Ui)
         .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .child(label.into());
+        .cursor_pointer();
     match variant {
         Variant::Subtle => base
             .border_1()
