@@ -1,18 +1,23 @@
 //! The GPUI Home page against the real server: the greeting, the status line, the stat pills from
-//! linked docs, Latest activity with a merged PR's archive, its View all and row clicks, and an
-//! idle Home drawing no frames but its slow clock's. Needs `--features gpui`.
+//! linked docs, Latest activity with a merged PR's archive, its View all and row clicks, an agent
+//! waiting on a permission going live and ending in review, and an idle Home drawing no frames
+//! but its slow clock's. Needs `--features gpui`.
 // Gated here rather than by a `[[test]]` stanza: a Cargo.toml edit sends `scripts/e2e.sh` to the full tier.
-#![cfg(feature = "gpui")]
+// windows: the agent is a `#!/bin/sh` stub.
+#![cfg(all(feature = "gpui", unix))]
 
 use std::time::Duration;
 
 use hyprlayer_core::index::indexer::ThoughtQuery;
+use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::claude_stubs;
 use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::plans::shared_thoughts;
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(5);
@@ -45,6 +50,37 @@ fn ticks(dump: &Value) -> u64 {
     dump["shell"]["dashboard"]["ticks"].as_u64().unwrap_or(0)
 }
 
+/// Waits until the page stops drawing (a read a click set off can still land), up to 20 s.
+fn settle(shell: &mut Shell) {
+    let mut last = renders(&shell.dump());
+    for _ in 0..10 {
+        let (_, d) = shell.wait(QUIET, |_| false);
+        if renders(&d) == last {
+            return;
+        }
+        last = renders(&d);
+    }
+}
+
+/// Frames drawn and slow-clock ticks over `within`, which advances GPUI's clock too.
+fn frames(shell: &mut Shell, within: Duration) -> (u64, u64) {
+    let before = shell.dump();
+    let (_, after) = shell.wait(within, |_| false);
+    (
+        renders(&after) - renders(&before),
+        ticks(&after) - ticks(&before),
+    )
+}
+
+fn session_tab(dump: &Value, session: &str) -> bool {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .any(|t| t["kind"] == "session" && t["key"] == session)
+}
+
 fn recent_ids(dump: &Value) -> Vec<String> {
     home(dump)["panels"]["recent"]
         .as_array()
@@ -71,6 +107,7 @@ fn gpui_dashboard() {
     let gh_state = sandbox.root.join("gh-state");
     std::fs::create_dir_all(&gh_state).expect("create the gh state dir");
     sandbox.stage_tool("gh", &fake_gh::script(&gh_state));
+    sandbox.stage_tool("claude", claude_stubs::PARALLEL_ASKS);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     sandbox.git(&repo, &["remote", "add", "github", fake_gh::GITHUB_REMOTE]);
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -211,7 +248,7 @@ fn gpui_dashboard() {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|r| json!({ "id": r["id"], "project": r["project"], "archived": r["archived"], "tone": r["tone"] }))
+        .map(|r| json!({ "title": r["title"], "project": r["project"], "archived": r["archived"], "tone": r["tone"] }))
         .collect();
     j.guard(
         "Latest activity lists the merged archive, then the workstreams newest first",
@@ -235,11 +272,14 @@ fn gpui_dashboard() {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|p| json!({ "id": p["id"], "label": p["label"], "pulse": p["pulse"] }))
+        .map(|p| json!({ "label": p["label"], "pulse": p["pulse"], "border": p["border"] }))
         .collect();
     j.guard(
         "the quiet workstreams pin to the graph, newest first",
-        pins.iter().map(|p| p["id"].clone()).collect::<Vec<_>>() == [json!(beta), json!(alpha)]
+        h["pins"]
+            .as_array()
+            .map(|p| p.iter().map(|p| p["id"].clone()).collect::<Vec<_>>())
+            == Some(vec![json!(beta), json!(alpha)])
             && [&beta, &alpha]
                 .iter()
                 .all(|id| painted(&d, &format!("dashboard:pin:{id}"))),
@@ -247,19 +287,9 @@ fn gpui_dashboard() {
     );
 
     j.step("the idle Home draws no frames but its slow clock's");
-    let mut last = renders(&shell.dump());
-    for _ in 0..10 {
-        let (_, d) = shell.wait(QUIET, |_| false);
-        if renders(&d) == last {
-            break;
-        }
-        last = renders(&d);
-    }
-    let before = shell.dump();
-    // Advances GPUI's clock too, so the 30 s tick may land inside.
-    let (_, after) = shell.wait(IDLE, |_| false);
-    let drawn = renders(&after) - renders(&before);
-    let ticked = ticks(&after) - ticks(&before);
+    settle(&mut shell);
+    // The 30 s tick may land inside.
+    let (drawn, ticked) = frames(&mut shell, IDLE);
     j.guard(
         "every frame drawn is a tick's",
         drawn == ticked,
@@ -302,6 +332,122 @@ fn gpui_dashboard() {
     shell.chord("nav.back");
     let (back, _) = shell.wait(SETTLE, |d| page(d) == "home" && painted(d, &row));
     j.guard("nav.back returns Home", back, json!({}));
+
+    j.step("an agent waiting on a permission goes live, from the server's registry");
+    let session = io.handle().block_on(async {
+        let (session, _, stream, events) = client
+            .start_stage_session_stream(
+                beta.clone(),
+                Stage::General,
+                "PARALLEL_ASKS".into(),
+                Vec::new(),
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..StreamStartOpts::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        let _ = client.cancel_stream(stream).await;
+        drop(events);
+        session.id
+    });
+    j.alias(&session, "$SESSION");
+    let card_id = format!("dashboard:live:{beta}");
+    let (waiting, d) = shell.wait(SETTLE, |d| {
+        home(d)["status"]["text"] == json!("1 agent waiting on you") && painted(d, &card_id)
+    });
+    let h = home(&d).clone();
+    let card = &h["panels"]["live"][0];
+    // The registry knows no ask, so the card shows the branch until a tab opens the session.
+    let branch_line = card["detail"].clone();
+    j.guard(
+        "the status, its card and its pin pulse in the attention tone",
+        waiting
+            && h["status"]["tone"] == json!("attention")
+            && h["status"]["pulse"] == json!(true)
+            && card["id"] == json!(beta)
+            && card["sessionId"] == json!(session)
+            && card["pulse"] == json!(true)
+            && h["pins"][0]["label"] == json!("Beta · needs you")
+            && painted(&d, &format!("dashboard:pin:{beta}")),
+        json!({
+            "status": h["status"],
+            "card": { "activity": card["activity"], "badge": card["badge"], "tone": card["tone"] },
+            "pin": { "label": h["pins"][0]["label"], "border": h["pins"][0]["border"] },
+        }),
+    );
+    let (drawn, ticked) = frames(&mut shell, QUIET);
+    j.guard(
+        "the pulsing dots draw frames of their own",
+        drawn > ticked,
+        json!({ "drawsUnticked": drawn > ticked }),
+    );
+
+    j.step("its card opens the workstream on the agent's tab, whose transcript then speaks for it");
+    shell.click(&card_id);
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && session_tab(d, &session)
+    });
+    j.guard(
+        "the workstream shows with the session's tab",
+        opened && d["shell"]["route"]["workstream"] == json!(beta),
+        json!({ "route": d["shell"]["route"] }),
+    );
+    shell.chord("nav.back");
+    let (line, d) = shell.wait(SETTLE, |d| {
+        let card = &home(d)["panels"]["live"][0];
+        page(d) == "home" && card["activity"] == "needs-you" && card["detail"] != branch_line
+    });
+    j.guard(
+        "the card names the ask it waits on",
+        line,
+        json!({ "detail": home(&d)["panels"]["live"][0]["detail"] }),
+    );
+
+    j.step("answered, its turn ends and the card waits for review");
+    io.handle().block_on(async {
+        for request_id in ["req-a", "req-b"] {
+            j.call(
+                &client,
+                Request::RespondPermission {
+                    session_id: session.clone(),
+                    request_id: request_id.into(),
+                    allow: true,
+                    message: None,
+                },
+            )
+            .await
+            .expect("respond_permission");
+        }
+    });
+    let (review, d) = shell.wait(SETTLE, |d| {
+        home(d)["status"]["text"] == json!("1 in review")
+    });
+    let card = &home(&d)["panels"]["live"][0];
+    j.guard(
+        "the status and card read review, and nothing pulses",
+        review
+            && home(&d)["status"]["pulse"] == json!(false)
+            && card["pulse"] == json!(false)
+            && card["detail"] == json!({ "text": "demo · turn finished, ready for review" }),
+        json!({ "status": home(&d)["status"], "card": { "activity": card["activity"], "badge": card["badge"], "detail": card["detail"] } }),
+    );
+    settle(&mut shell);
+    let (drawn, ticked) = frames(&mut shell, IDLE);
+    j.guard(
+        "with no pulse left, every frame drawn is a tick's",
+        drawn == ticked,
+        json!({ "untickedFrames": drawn.saturating_sub(ticked) }),
+    );
 
     shell.quit();
     drop(server);
