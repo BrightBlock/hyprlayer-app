@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use gpui::{
-    bounce, div, ease_in_out, svg, Animation, AnimationExt as _, Hsla, IntoElement,
-    ParentElement as _, Rems, Styled as _,
+    div, svg, Easing, Hsla, IntoElement, ParentElement as _, Rems, Styled as _,
+    TimedTransformation, Transformation,
 };
 use gpui_component::Icon;
 
@@ -61,38 +61,33 @@ const LAYERS: [(&[u8], f32); 3] = [
     ),
 ];
 
-/// `hl-layer-pulse`: 1.5s, each layer 0.16s behind the one below it.
+/// `hl-layer-pulse`: 1.5s. The webview staggers the layers 0.16s; the window's timed transforms
+/// share one clock, so these pulse together.
 const PULSE: Duration = Duration::from_millis(1500);
-const STAGGER: f32 = 0.16 / 1.5;
 
 /// `HyprlayerMark`. Animated, each layer pulses between half and all of its resting opacity.
 pub fn hyprlayer_mark(size: Rems, color: Hsla, animated: bool) -> impl IntoElement {
-    let layers = move |phase: Option<f32>| {
-        div()
-            .relative()
-            .flex_shrink_0()
-            .size(size)
-            .children(LAYERS.iter().enumerate().map(|(i, &(data, base))| {
-                let alpha = phase.map_or(base, |p| {
-                    let swell = bounce(ease_in_out)((p - i as f32 * STAGGER).rem_euclid(1.));
-                    base * (0.5 + 0.5 * swell)
-                });
-                svg()
-                    .data(data)
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .text_color(color.opacity(alpha))
-            }))
-    };
-    match animated {
-        false => layers(None).into_any_element(),
-        true => layers(Some(0.))
-            .with_animation(
-                "hyprlayer-mark",
-                Animation::new(PULSE).repeat(),
-                move |_, p| layers(Some(p)),
-            )
-            .into_any_element(),
-    }
+    div()
+        .relative()
+        .flex_shrink_0()
+        .size(size)
+        .children(LAYERS.iter().map(move |&(data, base)| {
+            let layer = svg()
+                .data(data)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .text_color(color.opacity(base));
+            // The window pulses it, so a working mark never re-renders its view.
+            match animated {
+                false => layer,
+                true => layer.with_timed_transformation(
+                    TimedTransformation::new(PULSE)
+                        .from(Transformation::default().with_alpha(0.5))
+                        .to(Transformation::default())
+                        .alternate()
+                        .with_easing(Easing::EaseInOut),
+                ),
+            }
+        }))
 }

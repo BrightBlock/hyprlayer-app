@@ -65,6 +65,14 @@
           }
         },
         {
+          "guard": "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
+          "ok": true,
+          "evidence": {
+            "settling": 2,
+            "redraws": 0
+          }
+        },
+        {
           "guard": "the Explore subagent shows running after its launch ack, and stops once its task ends",
           "ok": true,
           "evidence": {

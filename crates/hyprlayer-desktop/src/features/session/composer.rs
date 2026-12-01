@@ -1215,7 +1215,7 @@ impl Composer {
                                     cx.notify();
                                 });
                             })
-                            .child(div().text_color(t.ink_dim).child(spinner(Size::Xs)))
+                            .child(spinner(Size::Xs, t.ink_dim))
                             .child(
                                 div()
                                     .flex_1()
