@@ -74,6 +74,14 @@ impl Shell {
         Self::launch(io, sandbox, sandbox.root.join("proxy"), proxy, None)
     }
 
+    /// `reopen`, but the quit runs the app's quit handlers as the platform's terminate does;
+    /// the test platform's own `quit` skips them.
+    pub fn relaunch(self, io: &Io, sandbox: &Sandbox) -> Self {
+        let Self { cx, proxy, .. } = self;
+        cx.quit();
+        Self::launch(io, sandbox, sandbox.root.join("proxy"), proxy, None)
+    }
+
     fn launch(
         io: &Io,
         sandbox: &Sandbox,

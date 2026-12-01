@@ -121,6 +121,8 @@
               "composer:send",
               "diff:i21",
               "file:i21",
+              "history:bar:0",
+              "history:bar:1",
               "pane:1",
               "projects",
               "projects-add",

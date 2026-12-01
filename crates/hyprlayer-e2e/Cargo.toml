@@ -116,6 +116,10 @@ name = "gpui_worktree"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_session_followups"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_transcript"
 required-features = ["gpui"]
 

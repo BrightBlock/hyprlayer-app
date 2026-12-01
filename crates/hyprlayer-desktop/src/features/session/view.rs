@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 use super::composer::{Composer, ComposerEvent};
 use super::drafts::Drafts;
+use super::history;
 use super::model::SessionModel;
 use super::ready::Ready;
 use super::rows::Plan;
@@ -199,12 +200,15 @@ impl Render for SessionView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let chat = div()
+            .relative()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .child(self.transcript.clone())
-            .child(self.composer.clone());
+            .child(self.composer.clone())
+            // `PromptHistoryStack`, over the chat's top right corner.
+            .children(history::stack(&self.composer, cx));
         let pane = self.preview.as_ref().map(|p| {
             let body = match &p.shown {
                 Shown::Loading => div()
