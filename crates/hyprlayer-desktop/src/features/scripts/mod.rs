@@ -361,6 +361,7 @@ impl Navigation {
                         "scripts-aside",
                         div()
                             .flex_none()
+                            .w(zpx(crate::features::changes::WIDTH))
                             .h_full()
                             .flex()
                             .flex_col()

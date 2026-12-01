@@ -1351,10 +1351,9 @@ printf '\033[?2004l'; stty sane
         json!({ "width": column[0], "header": header[1], "folded": folded_size[1], "maximized": max_size[1] }),
     );
 
-    changes_hidden(&mut cx, true);
-
     j.step("at the bottom its edge resizes it between 140 and 760, and the size persists");
     let moved = click(&mut cx, any, "scripts-dock:position");
+    changes_hidden(&mut cx, true);
     chord(&mut cx, any, "terminal.toggleFullscreen");
     let (bottom, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         scripts(d)["position"] == json!("bottom") && scripts(d)["maximized"] == json!(false)
