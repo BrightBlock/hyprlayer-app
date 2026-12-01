@@ -1,5 +1,6 @@
 //! `NoWorktreeBlank` on `BlankState` and `BlankArt`: the board of a project with no workstream.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, linear_color_stop, linear_gradient, relative, svg, AnyElement, App, Context, Div,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, SharedString,
@@ -150,7 +151,18 @@ fn kbd(chord: String, t: Tokens) -> Div {
             .typed(Type::Meta)
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink_dim)
-            .child(chord),
+            // `ChordHint`'s 0.14em tracking on macOS; GPUI has no letter spacing, so each glyph keeps its own.
+            .map(|el| {
+                if MAC {
+                    el.children(chord.chars().map(|c| {
+                        div()
+                            .mr(zpx(Type::Meta.spec().size * 0.14))
+                            .child(c.to_string())
+                    }))
+                } else {
+                    el.child(chord)
+                }
+            }),
     )
 }
 
@@ -236,72 +248,71 @@ impl Navigation {
                 .on_click(cx.listener(|this, _, window, cx| this.open_archive(window, cx)))
         });
         let [first, second] = blank.title();
-        tracked(
-            "board-blank",
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .bg(t.surface)
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .items_center()
-                        .overflow_hidden()
-                        .child(art(t))
-                        .child(
-                            div()
-                                .relative()
-                                .mx_auto()
-                                .max_w(zpx(680.0))
-                                .px(zpx(40.0))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .text_center()
-                                .child(tracked(
-                                    "board-blank-title",
-                                    div()
-                                        .relative()
-                                        .mb(zpx(18.0))
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .typed(Type::Display)
-                                        .text_color(t.ink)
-                                        .child(first)
-                                        .child(second),
-                                ))
-                                .child(tracked(
-                                    "board-blank-lede",
-                                    div()
-                                        .relative()
-                                        .mb(zpx(30.0))
-                                        .max_w(zpx(520.0))
-                                        .typed(Type::BodyLg)
-                                        .text_color(t.ink_dim)
-                                        .child(blank.lede()),
-                                ))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(zpx(10.0))
-                                        .child(new)
-                                        .children(restore),
-                                )
-                                .children(hint),
-                        ),
-                )
-                .children(self.render_lead_dock(project, window, cx)),
-        )
-        .into_any_element()
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(t.surface)
+            .child(tracked(
+                "board-blank",
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(art(t))
+                    .child(
+                        div()
+                            .relative()
+                            .mx_auto()
+                            .max_w(zpx(680.0))
+                            .px(zpx(40.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .text_center()
+                            .child(tracked(
+                                "board-blank-title",
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .mb(zpx(18.0))
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .typed(Type::Display)
+                                    .text_color(t.ink)
+                                    .child(first)
+                                    .child(second),
+                            ))
+                            .child(tracked(
+                                "board-blank-lede",
+                                div()
+                                    .relative()
+                                    .mb(zpx(30.0))
+                                    .max_w(zpx(520.0))
+                                    .typed(Type::BodyLg)
+                                    .text_color(t.ink_dim)
+                                    .child(blank.lede()),
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(zpx(10.0))
+                                    .child(new)
+                                    .children(restore),
+                            )
+                            .children(hint),
+                    ),
+            ))
+            .children(self.render_lead_dock(project, window, cx))
+            .into_any_element()
     }
 
     pub(super) fn blank_dump(&self, project: &str, cx: &App) -> Value {
