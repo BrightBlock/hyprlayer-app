@@ -292,6 +292,14 @@ fn gpui_terminal() {
     j.guard("the desktop attaches", connected, json!({}));
     // Narrow enough that the link step's URL wraps.
     cx.simulate_window_resize(any, size(px(1400.0), px(900.0)));
+    // The terminal takes the page's width, as before the changes sidebar shared it.
+    cx.update(|cx| {
+        let nav = desktop.read(cx).navigation.clone();
+        nav.update(cx, |n, cx| {
+            n.state.changes_hidden = true;
+            cx.notify();
+        });
+    });
 
     j.step("a tab attaches to the PTY running claude's /effort capture");
     let attach = Kind::Attach {
@@ -404,7 +412,17 @@ fn gpui_terminal() {
     }
     cx.run_until_parked();
     let url = format!("https://example.com/{}", "a".repeat(150));
-    let opened = cx.opened_url();
+    // Links go through the effects seam, whose recorder holds them in a test.
+    let opened = cx
+        .read(hyprlayer_desktop::effects::dump)
+        .as_array()
+        .and_then(|e| {
+            e.iter()
+                .rev()
+                .find(|e| e["op"] == json!("openUrl"))
+                .cloned()
+        })
+        .and_then(|e| e["url"].as_str().map(str::to_string));
     j.guard(
         "the whole URL opens, both rows of it",
         printed && wrapped && opened.as_deref() == Some(url.as_str()),

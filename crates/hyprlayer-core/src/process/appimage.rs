@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn leaves_a_user_owned_pythonhome_alone() {
-        let out = overrides(&[("PYTHONHOME", "/home/jt/.venv")]);
+        let out = overrides(&[("PYTHONHOME", "/home/dev/.venv")]);
         assert!(!out.contains_key("PYTHONHOME"));
     }
 
@@ -166,11 +166,11 @@ mod tests {
     fn strips_appdir_entries_from_path_but_keeps_the_rest() {
         let out = overrides(&[(
             "PATH",
-            "/tmp/.mount_HyprlaAbc12/usr/bin/:/tmp/.mount_HyprlaAbc12/bin/:/usr/bin:/home/jt/.local/bin",
+            "/tmp/.mount_HyprlaAbc12/usr/bin/:/tmp/.mount_HyprlaAbc12/bin/:/usr/bin:/home/dev/.local/bin",
         )]);
         assert_eq!(
             out.get("PATH"),
-            Some(&Some("/usr/bin:/home/jt/.local/bin".to_string()))
+            Some(&Some("/usr/bin:/home/dev/.local/bin".to_string()))
         );
     }
 
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn leaves_an_untouched_search_path_alone() {
-        let out = overrides(&[("PATH", "/usr/bin:/home/jt/.local/bin")]);
+        let out = overrides(&[("PATH", "/usr/bin:/home/dev/.local/bin")]);
         assert!(!out.contains_key("PATH"));
     }
 
@@ -212,7 +212,7 @@ mod tests {
         let out = overrides(&[
             ("GDK_BACKEND", "x11"),
             ("APPDIR", APPDIR),
-            ("APPIMAGE", "/home/jt/.local/bin/Hyprlayer"),
+            ("APPIMAGE", "/home/dev/.local/bin/Hyprlayer"),
         ]);
         assert_eq!(out.get("GDK_BACKEND"), Some(&None));
         assert_eq!(out.get("APPDIR"), Some(&None));

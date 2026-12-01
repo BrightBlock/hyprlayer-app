@@ -1,0 +1,300 @@
+{
+  "scenario": "gpui_review",
+  "steps": [
+    {
+      "step": "open the workstream, then its review with ws.review",
+      "guards": [
+        {
+          "guard": "the sidebar opens the workstream",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the chord opens the review tab, which lists get_review's files in folder order",
+          "ok": true,
+          "evidence": {
+            "listed": [
+              "README.md",
+              "src/calc.rs"
+            ],
+            "server": [
+              "README.md",
+              "src/calc.rs"
+            ]
+          }
+        },
+        {
+          "guard": "every listed file's row is painted, and the first file is selected",
+          "ok": true,
+          "evidence": {
+            "selected": "README.md"
+          }
+        },
+        {
+          "guard": "the chord again focuses the same tab",
+          "ok": true,
+          "evidence": {
+            "review_tabs": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "select a file: its diff paints what an independent diff of the server's sides gives",
+      "guards": [
+        {
+          "guard": "unified: every row is painted and equals the independent diff's",
+          "ok": true,
+          "evidence": {
+            "rows": 14,
+            "expected": 14,
+            "equal": true
+          }
+        },
+        {
+          "guard": "the empty line after the final newline paints, with no gutter \"+\" the server couldn't anchor",
+          "ok": true,
+          "evidence": {
+            "server_lines": 7
+          }
+        },
+        {
+          "guard": "side by side: every row is painted and equals the independent diff's, and the choice is the shell's",
+          "ok": true,
+          "evidence": {
+            "rows": 12,
+            "expected": 12,
+            "equal": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the gutter opens a composer under its line; the chord sends it as a thread",
+      "guards": [
+        {
+          "guard": "each composer opened, sent on the chord and closed, and the server holds both threads",
+          "ok": true,
+          "evidence": {
+            "comments": 2
+          }
+        },
+        {
+          "guard": "each thread carries its path, side, line and that line's text",
+          "ok": true,
+          "evidence": {
+            "added_anchor": "    items.iter().sum()",
+            "removed_anchor": "    for item in items {"
+          }
+        },
+        {
+          "guard": "both threads paint under their own lines",
+          "ok": true,
+          "evidence": {
+            "blocks": [
+              {
+                "row": 1,
+                "side": "modified",
+                "line": 2
+              },
+              {
+                "row": 2,
+                "side": "original",
+                "line": 3
+              }
+            ],
+            "unsent": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "reply to one thread and resolve the other",
+      "guards": [
+        {
+          "guard": "the reply joins thread A on the server, under its root's line",
+          "ok": true,
+          "evidence": {
+            "replies": 1
+          }
+        },
+        {
+          "guard": "resolving thread B resolves its root and folds it to a Show row",
+          "ok": true,
+          "evidence": {
+            "folded": true
+          }
+        },
+        {
+          "guard": "Show unfolds it again",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a file the list calls binary shows its threads above, and under their lines once text",
+      "guards": [
+        {
+          "guard": "with src/calc.rs binary, thread A sits above the pane, where it paints, and no slot holds it",
+          "ok": true,
+          "evidence": {
+            "slots": []
+          }
+        },
+        {
+          "guard": "as text again, thread A paints under its line in the diff",
+          "ok": true,
+          "evidence": {
+            "blocks": [
+              {
+                "row": 1,
+                "side": "modified",
+                "line": 2
+              },
+              {
+                "row": 2,
+                "side": "original",
+                "line": 3
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a send that fails keeps the composer's text",
+      "guards": [
+        {
+          "guard": "with the link cut, the send fails and the composer stays open with its text and the error",
+          "ok": true,
+          "evidence": {
+            "error": "server_disconnected",
+            "text": "Rename the label too."
+          }
+        },
+        {
+          "guard": "once the link is back, Add to review sends it exactly once",
+          "ok": true,
+          "evidence": {
+            "copies": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "edit a pending comment, then delete it behind a confirm",
+      "guards": [
+        {
+          "guard": "Edit opens on the comment's text, and the chord saves the new body",
+          "ok": true,
+          "evidence": {
+            "body": "Rename the label to sum."
+          }
+        },
+        {
+          "guard": "Delete asks first, keeps the comment until confirmed, then removes it",
+          "ok": true,
+          "evidence": {
+            "comments": 3
+          }
+        }
+      ]
+    },
+    {
+      "step": "a composer whose send is in flight survives Escape, Cancel, another + and a file switch",
+      "guards": [
+        {
+          "guard": "Escape, Cancel and another \"+\" leave the sending composer and its text, a file switch keeps it while dropping the idle one, and it closes once its one comment lands",
+          "ok": true,
+          "evidence": {
+            "escaped": true,
+            "cancelled": true,
+            "beside": true,
+            "kept": true,
+            "copies": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "mark viewed, then next",
+      "guards": [
+        {
+          "guard": "\"Mark viewed, next\" marks the file viewed on the server and moves to the next unviewed one",
+          "ok": true,
+          "evidence": {
+            "viewed": [
+              "src/calc.rs"
+            ],
+            "selected": "README.md"
+          }
+        }
+      ]
+    },
+    {
+      "step": "submit a comment round",
+      "guards": [
+        {
+          "guard": "with comments unsent and no agent busy, the popover defaults to request changes",
+          "ok": true,
+          "evidence": {
+            "default": "request_changes"
+          }
+        },
+        {
+          "guard": "while the round sends, Escape, Cancel and Submit review leave the popover open",
+          "ok": true,
+          "evidence": {
+            "stayed": true
+          }
+        },
+        {
+          "guard": "Comment saves the pending comments on round 1 and closes the popover",
+          "ok": true,
+          "evidence": {
+            "rounds": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "submit a change request: the implement agent receives it once and the round is delivered",
+      "guards": [
+        {
+          "guard": "submit_review takes round 2 as a change request and returns the message to deliver",
+          "ok": true,
+          "evidence": {
+            "round": 2,
+            "comments": 4
+          }
+        },
+        {
+          "guard": "with a live implement session (unix) it takes the message once, the round is marked delivered and its tab opens; with none that can start (windows) the header offers Resend",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "an ended implement session is resumed for the next change request, not replaced",
+      "guards": [
+        {
+          "guard": "with a stub agent (unix) killed, a change request (the default verdict) reaches that same session once, resumed, and starts no general session",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "Resend relaunches the general session whose launch failed, rather than starting another",
+      "guards": [
+        {
+          "guard": "with no harness to launch (unix), the round's own general session fails and Resend, once the harness is back, delivers into it: one general session, which took the text once",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    }
+  ]
+}
