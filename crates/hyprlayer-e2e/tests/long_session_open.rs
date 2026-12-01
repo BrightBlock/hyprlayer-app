@@ -448,9 +448,9 @@ async fn long_session_open() {
         "the log closes each ask by its id, and the tail read says nothing still waits",
         logged
             == [
-                json!({ "kind": "permissionResolved", "requestId": "req-gone", "allow": false, "withdrawn": true }),
-                json!({ "kind": "permissionResolved", "requestId": "req-gone", "allow": true, "withdrawn": false }),
-                json!({ "kind": "permissionResolved", "requestId": "req-ask", "allow": true, "withdrawn": false }),
+                json!({ "kind": "permissionResolved", "requestId": "req-gone", "allow": false, "withdrawn": true, "by": null }),
+                json!({ "kind": "permissionResolved", "requestId": "req-gone", "allow": true, "withdrawn": false, "by": null }),
+                json!({ "kind": "permissionResolved", "requestId": "req-ask", "allow": true, "withdrawn": false, "by": null }),
             ]
             && logged.get(2..) == Some(tail_rows.as_slice())
             && waiting == Some(json!([])),

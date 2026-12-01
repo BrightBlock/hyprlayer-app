@@ -528,7 +528,8 @@ impl Navigation {
             .child(header)
             .child({
                 let panes = self.render_panes(id, window, cx);
-                self.with_scripts_dock(id, panes, window, cx)
+                let aside = crate::features::changes::aside(self, id, window, cx);
+                self.with_scripts_dock(id, panes, aside, window, cx)
             })
             .into_any_element()
     }
