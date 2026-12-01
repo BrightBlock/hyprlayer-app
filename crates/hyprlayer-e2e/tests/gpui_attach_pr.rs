@@ -274,12 +274,17 @@ fn gpui_attach_pr() {
     let (previewed, _) = until(&mut shell, |s| s.rows() == ["7"]);
     std::fs::write(gh_state.join("FAIL"), "").expect("make gh fail");
     shell.key("enter");
-    let (failed, seen) = until(&mut shell, |s| s.has("attach-pr-error"));
+    let (failed, _) = until(&mut shell, |s| s.has("attach-pr-error"));
+    // A closing dialog still paints for its exit animation, so read again after it would have ended.
+    let (closed, seen) = settle(&mut shell, Duration::from_secs(1), |s| {
+        !s.has("attach-pr-input")
+    });
     j.guard(
         "the error shows, the dialog and its row stay, and PR 9 stays attached",
         open && shown
             && previewed
             && failed
+            && !closed
             && seen.has("attach-pr-input")
             && seen.rows() == ["7"]
             && seen.pr(&ws) == Some(Some(9)),

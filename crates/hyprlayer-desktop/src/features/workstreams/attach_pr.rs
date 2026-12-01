@@ -90,6 +90,8 @@ pub fn attach_pr_dialog(services: Services, workstream: &str, window: &mut Windo
         sized(dialog, Size::Md, window)
             .close_button(false)
             .keyboard(idle)
+            // Enter is the input's: the dialog's own Confirm would close it under a failed attach.
+            .on_ok(|_, _, _| false)
             .overlay_closable(idle)
             .title(header(&view, cx))
             .child(view.clone())
