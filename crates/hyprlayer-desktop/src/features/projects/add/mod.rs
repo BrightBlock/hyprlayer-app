@@ -568,6 +568,57 @@ fn query<T: Send + 'static>(
     cx.new(|cx| Query::new((), topics, read, connection, io, cx))
 }
 
+/// The wizard's reads, kept on `Navigation` across opens as react-query's cache keeps them.
+#[derive(Clone)]
+pub struct Reads {
+    owners: Entity<Query<(), GithubOwnersOutcome>>,
+    username: Entity<Query<(), String>>,
+    profiles: Entity<Query<(), Vec<ThoughtsProfile>>>,
+    recents: Option<Entity<Query<(), Vec<GithubRepo>>>>,
+}
+
+impl Reads {
+    fn new(connection: &Entity<Connection>, io: &Io, cx: &mut App) -> Self {
+        Self {
+            owners: query(
+                connection,
+                io,
+                &[],
+                fetch(|c: Arc<RpcClient>, ()| async move { c.list_github_owners().await }),
+                cx,
+            ),
+            username: query(
+                connection,
+                io,
+                &[],
+                fetch(|c: Arc<RpcClient>, ()| async move { c.default_username().await }),
+                cx,
+            ),
+            profiles: query(
+                connection,
+                io,
+                &[Topic::Bootstrap],
+                fetch(|c: Arc<RpcClient>, ()| async move { c.list_thoughts_profiles().await }),
+                cx,
+            ),
+            recents: None,
+        }
+    }
+
+    /// The hooks' `staleTime`s: owners 10 min, username never, profiles 30 s.
+    fn refresh(&self, cx: &mut App) {
+        self.owners
+            .update(cx, |q, cx| q.refresh(Duration::from_secs(600), cx));
+        self.username
+            .update(cx, |q, cx| q.refresh(Duration::MAX, cx));
+        self.profiles
+            .update(cx, |q, cx| q.refresh(Duration::from_secs(30), cx));
+    }
+}
+
+/// `useRecentRepos`' `staleTime`.
+const RECENTS_STALE: Duration = Duration::from_secs(300);
+
 fn on(
     this: &WeakEntity<AddProject>,
     f: impl Fn(&mut AddProject, &mut Window, &mut Context<AddProject>) + 'static,
@@ -609,6 +660,7 @@ impl AddProject {
     fn new(
         nav: &Navigation,
         weak: WeakEntity<Navigation>,
+        reads: Reads,
         mode: Mode,
         url: Option<String>,
         window: &mut Window,
@@ -616,27 +668,12 @@ impl AddProject {
     ) -> Self {
         let (connection, io) = (nav.connection.clone(), nav.io.clone());
         let bootstrap = nav.settings_store.read(cx).bootstrap.clone();
-        let owners = query(
-            &connection,
-            &io,
-            &[],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.list_github_owners().await }),
-            cx,
-        );
-        let username = query(
-            &connection,
-            &io,
-            &[],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.default_username().await }),
-            cx,
-        );
-        let profiles = query(
-            &connection,
-            &io,
-            &[Topic::Bootstrap],
-            fetch(|c: Arc<RpcClient>, ()| async move { c.list_thoughts_profiles().await }),
-            cx,
-        );
+        let Reads {
+            owners,
+            username,
+            profiles,
+            recents,
+        } = reads;
         let inputs = Inputs::new(window, cx);
         if let Some(url) = url {
             inputs.url.update(cx, |i, cx| i.set_value(url, window, cx));
@@ -680,13 +717,18 @@ impl AddProject {
                 }
             }),
         ]);
+        subs.extend(
+            recents
+                .iter()
+                .map(|r| cx.observe(r, |_, _, cx| cx.notify())),
+        );
         let mut this = Self {
             nav: weak,
             connection,
             io,
             bootstrap,
             owners,
-            recents: None,
+            recents,
             profiles,
             username,
             menus: cx.new(|_| Menus::default()),
@@ -853,11 +895,16 @@ impl AddProject {
 
     /// `useRecentRepos` reads only once Clone is shown.
     fn follow_recents(&mut self, cx: &mut Context<Self>) {
-        if self.mode != Mode::Clone || self.recents.is_some() {
+        if self.mode != Mode::Clone {
             return;
         }
-        let f = fetch(|c: Arc<RpcClient>, ()| async move { c.list_recent_repos().await });
-        let recents = query(&self.connection, &self.io, &[], f, cx);
+        if let Some(recents) = &self.recents {
+            recents.update(cx, |q, cx| q.refresh(RECENTS_STALE, cx));
+            return;
+        }
+        let Ok(recents) = self.nav.update(cx, |nav, cx| nav.add_recents(cx)) else {
+            return;
+        };
         self._subs
             .push(cx.observe(&recents, |_, _, cx| cx.notify()));
         self.recents = Some(recents);
@@ -1340,6 +1387,22 @@ impl AddProject {
 }
 
 impl Navigation {
+    fn add_reads(&mut self, cx: &mut App) -> &mut Reads {
+        let (connection, io) = (&self.connection, &self.io);
+        self.add_reads
+            .get_or_insert_with(|| Reads::new(connection, io, cx))
+    }
+
+    fn add_recents(&mut self, cx: &mut App) -> Entity<Query<(), Vec<GithubRepo>>> {
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let recents = self.add_reads(cx).recents.get_or_insert_with(|| {
+            let f = fetch(|c: Arc<RpcClient>, ()| async move { c.list_recent_repos().await });
+            query(&connection, &io, &[], f, cx)
+        });
+        recents.update(cx, |q, cx| q.refresh(RECENTS_STALE, cx));
+        recents.clone()
+    }
+
     /// `AddProjectDialog` on `mode`; `url` fills Clone's Repository URL, as `initialUrl` does.
     pub fn add_project(
         &mut self,
@@ -1357,7 +1420,12 @@ impl Navigation {
             return;
         }
         let weak = cx.weak_entity();
-        let wizard = cx.new(|cx| AddProject::new(self, weak, mode, url, window, cx));
+        if mode == Mode::Clone {
+            self.add_recents(cx);
+        }
+        let reads = self.add_reads(cx).clone();
+        reads.refresh(cx);
+        let wizard = cx.new(|cx| AddProject::new(self, weak, reads, mode, url, window, cx));
         self.add_dialog = Some(wizard.downgrade());
         let first = Rc::new(Cell::new(true));
         window.open_dialog(cx, move |dialog, window, cx| {

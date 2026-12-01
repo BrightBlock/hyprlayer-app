@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Subscription};
 use hyprlayer_client::client::RpcClient;
@@ -48,6 +49,7 @@ pub struct Query<K, T> {
     io: Io,
     /// With the connection generation it was read on.
     value: Option<(u64, T)>,
+    read_at: Option<Instant>,
     error: Option<UiError>,
     read: Read,
     fetches: u64,
@@ -80,6 +82,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             connection,
             io,
             value: None,
+            read_at: None,
             error: None,
             read: Read::Stale,
             fetches: 0,
@@ -125,6 +128,14 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         self.start(cx);
     }
 
+    /// react-query's refetch on mount: a settled read older than `stale`, or one that failed.
+    pub fn refresh(&mut self, stale: Duration, cx: &mut Context<Self>) {
+        let old = self.read_at.is_none_or(|at| at.elapsed() > stale);
+        if self.read == Read::Fresh && (old || self.error.is_some()) {
+            self.invalidate(cx);
+        }
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         if self.read != Read::Stale {
             return;
@@ -145,6 +156,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
                 match result {
                     Ok(Ok(value)) => {
                         this.value = Some((generation, value));
+                        this.read_at = Some(Instant::now());
                         this.error = None;
                     }
                     Ok(Err(error)) => this.error = Some(error),
