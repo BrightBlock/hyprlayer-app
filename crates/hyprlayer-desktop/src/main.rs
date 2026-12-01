@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use hyprlayer_client::hosts::Target;
-use hyprlayer_desktop::config::{Config, Editors, Launch, USAGE};
+use hyprlayer_desktop::config::{Config, DiskAccess, Editors, Launch, USAGE};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::single_instance::{self, Instance};
 use hyprlayer_desktop::{logging, shell};
@@ -33,6 +33,7 @@ fn main() {
         });
     config.omarchy = hyprlayer_desktop::omarchy::current_dir();
     config.editors = Editors::for_launch();
+    config.disk_access = DiskAccess::for_launch();
     log::info!(
         "hyprlayer-native starting: pid {}, {}, {} build, {}/{}, protocol {}, server: {}, data {}, logs {}",
         std::process::id(),

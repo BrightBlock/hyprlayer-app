@@ -8,6 +8,7 @@ use hyprlayer_client::editors::EditorTarget;
 use hyprlayer_client::hosts::{self, Target};
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::{Ssh, SshSetup};
+use hyprlayer_core::system::{self, FullDiskAccess};
 use hyprlayer_server::APP_IDENTIFIER;
 
 /// The Tauri dev app's identifier: both dev clients share one profile until G14 (ADR-0013).
@@ -106,6 +107,40 @@ impl Editors {
     }
 }
 
+/// Where Full Disk Access's status comes from (`full_disk_access_status`).
+#[derive(Clone, Copy, Debug)]
+pub enum DiskAccess {
+    /// This machine's, probed at launch; `Unknown` off macOS.
+    Detect,
+    Fixed(FullDiskAccess),
+}
+
+impl DiskAccess {
+    /// A drive build takes `HYPRLAYER_FULL_DISK_ACCESS=granted|denied|unknown` instead.
+    pub fn for_launch() -> Self {
+        let fixed = cfg!(any(debug_assertions, feature = "drive-bridge"))
+            .then(|| std::env::var("HYPRLAYER_FULL_DISK_ACCESS").ok())
+            .flatten();
+        let Some(fixed) = fixed else {
+            return Self::Detect;
+        };
+        serde_json::from_value(serde_json::Value::String(fixed.clone()))
+            .map(Self::Fixed)
+            .unwrap_or_else(|e| {
+                log::warn!("HYPRLAYER_FULL_DISK_ACCESS {fixed}: {e}; detecting instead");
+                Self::Detect
+            })
+    }
+
+    /// Reads a protected file, so call it off the foreground.
+    pub fn status(self) -> FullDiskAccess {
+        match self {
+            Self::Detect => system::full_disk_access(dirs::home_dir().as_deref()),
+            Self::Fixed(status) => status,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub identifier: String,
@@ -120,6 +155,8 @@ pub struct Config {
     pub loopback_ports: Vec<u16>,
     /// `main` sets it, so a test never probes the machine's apps.
     pub editors: Editors,
+    /// `main` sets it, so a test never reads the machine's privacy database.
+    pub disk_access: DiskAccess,
 }
 
 impl Config {
@@ -142,6 +179,7 @@ impl Config {
             omarchy: None,
             loopback_ports: hyprlayer_client::account::LOOPBACK_PORTS.to_vec(),
             editors: Editors::Fixed(Vec::new()),
+            disk_access: DiskAccess::Fixed(FullDiskAccess::Unknown),
             identifier,
             paths,
         })
