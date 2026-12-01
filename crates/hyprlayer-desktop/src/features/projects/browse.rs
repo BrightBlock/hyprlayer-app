@@ -573,6 +573,7 @@ pub fn open(
             .centered()
             .close_button(false)
             .bg(t.panel)
+            .rounded(zpx(5.0))
             .pt(zpx(12.0))
             .pb(zpx(12.0))
             .title(tracked(
