@@ -71,6 +71,10 @@ name = "gpui_workstreams"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_workstream_dialogs"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_archive"
 required-features = ["gpui"]
 
@@ -112,6 +116,18 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_project_surfaces"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_add_project"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_project_remove"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_project_settings"
 required-features = ["gpui"]
 
 [[test]]
