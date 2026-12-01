@@ -526,7 +526,7 @@ fn commit_step(
     shell.click("changes-pane:changes");
     shell.wait(SETTLE, |d| painted(d, "changes-commit"));
     // Held replies keep the start in flight while the press and the switches below land.
-    shell.proxy.stalled.store(true, Relaxed);
+    shell.link().stalled.store(true, Relaxed);
     let (_, handled) = shell.chord("ws.commit");
     let at_press = changes(&shell.dump())["committing"].clone();
     let (_, early) = shell.chord("ws.commit");
@@ -535,7 +535,7 @@ fn commit_step(
     shell.click(&format!("workstreams:{ws}"));
     let (back, d) = shell.wait(SETTLE, |d| changes(d)["workstream"] == json!(ws));
     let rebuilt = changes(&d)["committing"].clone();
-    shell.proxy.stalled.store(false, Relaxed);
+    shell.link().stalled.store(false, Relaxed);
     let (opened, d) = shell.wait(SETTLE, |d| {
         active(d).0 == "session" && active(d).1 == "Commit"
     });

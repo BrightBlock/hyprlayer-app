@@ -41,8 +41,8 @@ pub struct Shell {
     pub cx: TestAppContext,
     pub window: WindowHandle<Root>,
     pub desktop: Entity<Desktop>,
-    /// The desktop's link to the server, which a scenario can cut.
-    pub proxy: Proxy,
+    /// The desktop's link to the sandbox's server; `None` when `open_as` pointed it elsewhere.
+    proxy: Option<Proxy>,
 }
 
 pub fn mac() -> bool {
@@ -64,7 +64,7 @@ impl Shell {
     ) -> Self {
         let proxy_dir = sandbox.root.join(proxy_name);
         let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
-        Self::launch(io, sandbox, proxy_dir, proxy, omarchy)
+        Self::launch(io, sandbox, proxy_dir, Some(proxy), omarchy)
     }
 
     /// Quits and starts the desktop again on the same profile, as a relaunch does.
@@ -78,7 +78,7 @@ impl Shell {
         io: &Io,
         sandbox: &Sandbox,
         proxy_dir: PathBuf,
-        proxy: Proxy,
+        proxy: Option<Proxy>,
         omarchy: Option<PathBuf>,
     ) -> Self {
         let dir = sandbox.root.join("desktop");
@@ -122,12 +122,12 @@ impl Shell {
             )
             .expect("prepare the desktop's profile"),
         );
-        // Started whatever the target, so every shell has a link a scenario can cut.
-        let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+        let proxy = (config.target == Target::LocalProfile(proxy_dir.clone()))
+            .then(|| Proxy::start(io.handle(), &proxy_dir, sandbox.socket()));
         Self::start(io, config, proxy)
     }
 
-    fn start(io: &Io, config: Config, proxy: Proxy) -> Self {
+    fn start(io: &Io, config: Config, proxy: Option<Proxy>) -> Self {
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);
@@ -145,6 +145,13 @@ impl Shell {
             desktop,
             proxy,
         }
+    }
+
+    /// The link a scenario stalls or cuts.
+    pub fn link(&self) -> &Proxy {
+        self.proxy
+            .as_ref()
+            .expect("a shell on the sandbox's server has a proxy")
     }
 
     pub fn dump(&mut self) -> Value {

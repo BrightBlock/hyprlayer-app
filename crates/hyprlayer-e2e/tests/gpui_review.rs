@@ -397,7 +397,7 @@ fn gpui_review() {
     shell.click(&format!("diff-add:m:{line}"));
     let (open, _) = shell.wait(SETTLE, |d| composer(&review(d), &key).is_some());
     shell.type_text("Rename the label too.");
-    shell.proxy.cut(true);
+    shell.link().cut(true);
     let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
     shell.key(send_chord());
     let (failed, dump) = shell.wait(SETTLE, |d| {
@@ -411,7 +411,7 @@ fn gpui_review() {
         open && lost && failed && kept["text"] == json!("Rename the label too."),
         json!({ "error": kept["error"], "text": kept["text"] }),
     );
-    shell.proxy.cut(false);
+    shell.link().cut(false);
     let (back, _) = shell.wait(Duration::from_secs(60), |d| {
         d["connection"]["state"] == "connected" && review(d)["loaded"] == json!(true)
     });
@@ -476,7 +476,7 @@ fn gpui_review() {
     let (open, _) = shell.wait(SETTLE, |d| composer(&review(d), held).is_some());
     shell.type_text("Name the total.");
     // Held replies keep the send in flight while the presses below land.
-    shell.proxy.stalled.store(true, Relaxed);
+    shell.link().stalled.store(true, Relaxed);
     shell.key(send_chord());
     let sending = |d: &Value| {
         composer(&review(d), held)
@@ -493,7 +493,7 @@ fn gpui_review() {
     shell.click(&format!("review-file:{README}"));
     let (switched, dump) = shell.wait(SETTLE, |d| review(d)["pane"]["path"] == json!(README));
     let kept = sending(&dump) && composer(&review(&dump), "line:m:5").is_none();
-    shell.proxy.stalled.store(false, Relaxed);
+    shell.link().stalled.store(false, Relaxed);
     let (landed, _) = shell.wait(SETTLE, |d| composer(&review(d), held).is_none());
     let copies = comment_by(&read(&io, &client, &ws), "Name the total.").len();
     j.guard(
@@ -537,7 +537,7 @@ fn gpui_review() {
     let (popover, dump) = shell.wait(SETTLE, |d| painted(d, "review-submit-popover"));
     let default = review(&dump)["submit"]["verdict"].clone();
     shell.click("review-verdict:comment");
-    shell.proxy.stalled.store(true, Relaxed);
+    shell.link().stalled.store(true, Relaxed);
     let sent = shell.click("review-submit-send");
     let (sending, _) = shell.wait(SETTLE, |d| review(d)["submit"]["sending"] == json!(true));
     shell.click("review-summary");
@@ -547,7 +547,7 @@ fn gpui_review() {
     let dump = shell.dump();
     let stayed = painted(&dump, "review-submit-popover")
         && review(&dump)["submit"]["sending"] == json!(true);
-    shell.proxy.stalled.store(false, Relaxed);
+    shell.link().stalled.store(false, Relaxed);
     let (closed, _) = shell.wait(SETTLE, |d| review(d)["submit"].is_null());
     let after = read(&io, &client, &ws);
     let round = after.rounds.last();
