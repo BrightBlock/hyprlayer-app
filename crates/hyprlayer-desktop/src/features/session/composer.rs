@@ -880,10 +880,65 @@ impl Composer {
             self.deliver(text, None, steer, window, cx);
             return;
         };
-        let body = complete::effective_body(&prompt, &project).to_string();
         if complete::pending_arg(&prompt, &typed, &project).is_some() {
             return;
         }
+        self.run_prompt(
+            prompt,
+            typed,
+            window,
+            cx,
+            move |this, resolved, window, cx| this.deliver_prompt(resolved, steer, window, cx),
+        );
+    }
+
+    /// `pickPrompt`'s `runCustomPrompt`: a chip whose `/command` isn't its own sends its prompt
+    /// straight to the session, leaving the draft as it was.
+    pub fn run_pinned(
+        &mut self,
+        prompt: CustomPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(arg) = complete::pending_arg(&prompt, "", self.project()) {
+            self.error = Some(format!(
+                "{} takes an argument ({arg}), which this composer can't ask for yet.",
+                prompt.name
+            ));
+            cx.notify();
+            return;
+        }
+        self.run_prompt(
+            prompt,
+            String::new(),
+            window,
+            cx,
+            |this, resolved, window, cx| {
+                if resolved.text.trim().is_empty() {
+                    return;
+                }
+                this.error = None;
+                match this.session.clone() {
+                    Some(model) => model.update(cx, |m, cx| {
+                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx)
+                    }),
+                    None => this.start(resolved.text, Some(resolved.title), window, cx),
+                }
+            },
+        );
+    }
+
+    /// `resolveCustomPrompt`, reading the workstream's context only when the body names it.
+    fn run_prompt(
+        &mut self,
+        prompt: CustomPrompt,
+        typed: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, complete::Resolved, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let project = self.project().to_string();
+        let body = complete::effective_body(&prompt, &project).to_string();
         if complete::prompt_inputs(&body).len() > 1 {
             self.error = Some(format!(
                 "{} takes more than one argument, which this composer can't ask for yet.",
@@ -894,7 +949,7 @@ impl Composer {
         }
         if !complete::has_vars(&body) {
             let resolved = complete::resolve(&prompt, &typed, &project, None);
-            self.deliver_prompt(resolved, steer, window, cx);
+            done(self, resolved, window, cx);
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -911,7 +966,7 @@ impl Composer {
             let _ = this.update_in(cx, |this, window, cx| match context {
                 Ok(ctx) => {
                     let resolved = complete::resolve(&prompt, &typed, &project, Some(&ctx));
-                    this.deliver_prompt(resolved, steer, window, cx);
+                    done(this, resolved, window, cx);
                 }
                 Err(e) => {
                     this.error = Some(e.message);
@@ -1873,6 +1928,7 @@ impl Render for Composer {
                 .when_some(above, |el, n| el.child(n))
                 .children(crate::features::session_extras::above_composer(
                     &self.prompts,
+                    &self.offered(),
                     self.project(),
                     &text,
                     Self::set_text,

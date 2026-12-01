@@ -1,5 +1,5 @@
 //! `PromptChips.tsx`: the pinned prompts above the composer; a click fills in the prompt's
-//! `/command` for an argument and Enter.
+//! `/command`, or runs the prompt when that command isn't its own.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::BorrowAppContext as _;
@@ -49,6 +49,7 @@ fn prefill(draft: &str, slug: &str) -> String {
 /// `PromptChips`, above the composer box.
 pub fn chips(
     prompts: &[CustomPrompt],
+    offered: &[(String, &CustomPrompt)],
     project: &str,
     draft: &str,
     fill: Fill,
@@ -67,6 +68,10 @@ pub fn chips(
     let composer = cx.weak_entity();
     let chips = shown.into_iter().enumerate().map(|(i, p)| {
         let slug = complete::prompt_slug(&p.name);
+        let own = offered
+            .iter()
+            .any(|(s, q)| *s == slug && std::ptr::eq(*q, p));
+        let run = (!own).then(|| p.clone());
         let text = prefill(draft, &slug);
         let caret = slug.len() + 2;
         let composer = composer.clone();
@@ -98,9 +103,12 @@ pub fn chips(
                         .bg(t.accent.opacity(0.1))
                 })
                 .on_click(move |_, window, cx| {
-                    let _ = composer.update(cx, |c, cx| {
-                        fill(c, &text, caret, window, cx);
-                        c.focus(window, cx);
+                    let _ = composer.update(cx, |c, cx| match &run {
+                        Some(prompt) => c.run_pinned(prompt.clone(), window, cx),
+                        None => {
+                            fill(c, &text, caret, window, cx);
+                            c.focus(window, cx);
+                        }
                     });
                 })
                 .child(

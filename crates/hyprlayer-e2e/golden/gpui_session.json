@@ -1541,9 +1541,23 @@
           "ok": true,
           "evidence": {
             "chips": [
+              "Review diff",
               "Review diff"
             ],
             "filled": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a pinned prompt whose command another prompt holds runs its own body, and the draft stays",
+      "guards": [
+        {
+          "guard": "the chip sends its prompt to the session, as pickPrompt's runCustomPrompt does, and leaves the draft",
+          "ok": true,
+          "evidence": {
+            "sent": "E2E_CHIP_DIRECT run the checks",
+            "draft": "E2E_DRAFT_KEPT"
           }
         }
       ]

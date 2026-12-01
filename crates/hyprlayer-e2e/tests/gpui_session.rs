@@ -1881,6 +1881,15 @@ fn gpui_session() {
             chord: None,
             pinned: true,
         });
+        // Its slug is the first prompt's, so `/review-diff` would run that one instead.
+        s.prompts.custom.push(CustomPrompt {
+            id: "e2e-review-again".into(),
+            name: "Review diff".into(),
+            body: "E2E_CHIP_DIRECT run the checks".into(),
+            overrides: Default::default(),
+            chord: None,
+            pinned: true,
+        });
     }));
     let (ws, worktree) = run.workstream(&mut j, &project, "Extras");
     let s8 = run.start(&mut j, &ws, Stage::General, "E2E_EXTRAS_FIRST", None);
@@ -1905,6 +1914,34 @@ fn gpui_session() {
     } else {
         "ctrl-a"
     };
+    run.key(all);
+    run.key("backspace");
+
+    j.step(
+        "a pinned prompt whose command another prompt holds runs its own body, and the draft stays",
+    );
+    let drafted = run.type_text("E2E_DRAFT_KEPT");
+    let pressed = run.press("prompt-chip:1");
+    let ran = run.settle(&s8, |s| {
+        at_rest(s)
+            && s["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("E2E_CHIP_DIRECT"))
+                })
+            })
+    });
+    let sent = user_texts(&ran.live);
+    let draft = ran.dump["session"]["composer"]["text"].clone();
+    j.guard(
+        "the chip sends its prompt to the session, as pickPrompt's runCustomPrompt does, and leaves the draft",
+        drafted
+            && pressed
+            && sent.last().map(String::as_str) == Some("E2E_CHIP_DIRECT run the checks")
+            && draft == "E2E_DRAFT_KEPT",
+        json!({ "sent": sent.last(), "draft": draft }),
+    );
     run.key(all);
     run.key("backspace");
 
