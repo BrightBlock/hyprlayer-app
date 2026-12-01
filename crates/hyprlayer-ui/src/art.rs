@@ -1,5 +1,4 @@
-//! The blank-state art, the Hyprlayer mark, the tour's caret and `icon`'s own glyphs, served
-//! beside the bundled icons.
+//! The blank-state art, the Hyprlayer mark and the tour's caret, served beside the bundled icons.
 
 use std::borrow::Cow;
 
