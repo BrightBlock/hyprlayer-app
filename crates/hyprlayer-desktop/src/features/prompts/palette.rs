@@ -1,6 +1,8 @@
 //! `PromptPalette.tsx`: `prompts.palette`'s overlay. Search, arrows and enter pick a row; the
 //! shell runs it, so a run outlives the palette.
 
+use std::sync::Arc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
@@ -11,6 +13,8 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Sizable as _;
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::gitops::WorktreeGitStatus;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -26,7 +30,8 @@ use super::model::{
 };
 use super::parts::kbd;
 use super::{chord, PromptContext};
-use crate::keymap::{WsCommit, WsShip};
+use crate::features::changes::{self, ship};
+use crate::query::{fetch, Query};
 use crate::services::Services;
 
 /// What the palette asks of the shell.
@@ -55,8 +60,18 @@ struct Row {
     name: String,
     desc: String,
     chord: Option<String>,
-    disabled: Option<&'static str>,
+    disabled: Option<SharedString>,
 }
+
+/// `useWorkstreamGitActions`' reasons Commit and Ship are off.
+#[derive(Clone, Debug)]
+struct Gates {
+    commit: Option<SharedString>,
+    ship: Option<SharedString>,
+}
+
+const NO_COMMIT: &str = "Nothing to commit right now";
+const NO_SHIP: &str = "Nothing to ship right now";
 
 const MANAGE: &str = "prompts-palette:manage";
 
@@ -65,8 +80,10 @@ pub struct PromptPalette {
     pub context: PromptContext,
     input: Entity<InputState>,
     index: usize,
-    /// Whether `ws.commit`/`ws.ship` have a handler here, read at the last render.
-    ready: [bool; 2],
+    /// The palette's own read: the changes panel keeps its count private.
+    status: Option<Entity<Query<String, WorktreeGitStatus>>>,
+    /// Read at the last render: the Ship gate reads `Navigation`, which a dump may be updating.
+    gates: Gates,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -98,6 +115,19 @@ impl PromptPalette {
             },
         );
         let settings = cx.observe(&services.settings, |_, _, cx| cx.notify());
+        let status = context
+            .workstream
+            .as_ref()
+            .filter(|w| w.item.worktree_mode != WorktreeMode::Folder)
+            .map(|w| {
+                let read = fetch(|c: Arc<RpcClient>, ws: String| async move {
+                    c.worktree_git_status(ws).await
+                });
+                services.query(w.item.id.clone(), &[], read, cx)
+            });
+        let read = status
+            .as_ref()
+            .map(|status| cx.observe(status, |_, _, cx| cx.notify()));
         // A route change drops the palette without `close_overlay`; its field must not keep focus
         // on nothing, or the shell's chords stop reaching it.
         let release = cx.on_release_in(window, |this, window, cx| {
@@ -110,8 +140,12 @@ impl PromptPalette {
             context,
             input,
             index: 0,
-            ready: [false; 2],
-            _subscriptions: vec![typed, settings, release],
+            status,
+            gates: Gates {
+                commit: Some(NO_COMMIT.into()),
+                ship: Some(NO_SHIP.into()),
+            },
+            _subscriptions: [typed, settings, release].into_iter().chain(read).collect(),
         }
     }
 
@@ -125,7 +159,31 @@ impl PromptPalette {
 
     fn rows(&self, cx: &App) -> Vec<Row> {
         let settings = self.services.settings.read(cx).view().unwrap_or_default();
-        rows(&settings, &self.context, &self.query(cx), self.ready)
+        rows(&settings, &self.context, &self.query(cx), &self.gates)
+    }
+
+    fn read_gates(&self, cx: &App) -> Gates {
+        let ws = self
+            .context
+            .workstream
+            .as_ref()
+            .map_or("", |w| w.item.id.as_str());
+        let changed = self
+            .status
+            .as_ref()
+            .and_then(|q| q.read(cx).last())
+            .map_or(0, |s| s.staged.len() + s.unstaged.len());
+        let ship = changes::ship_for(ws, cx).map(|(_, gate)| gate);
+        Gates {
+            commit: (changed == 0 || ship::shipping(ws, cx)).then(|| NO_COMMIT.into()),
+            ship: match ship {
+                Some(gate) => gate
+                    .blocked
+                    .map(SharedString::from)
+                    .or_else(|| (!gate.ready || gate.shipping).then(|| NO_SHIP.into())),
+                None => Some(NO_SHIP.into()),
+            },
+        }
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -178,7 +236,7 @@ impl PromptPalette {
                 "key": r.key,
                 "name": r.name,
                 "chord": r.chord,
-                "disabled": r.disabled,
+                "disabled": r.disabled.as_deref(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -197,7 +255,7 @@ impl PromptPalette {
             Pick::Manage => (Key::Edit, t.ink_dim),
         };
         let picked = row.clone();
-        let reason = row.disabled;
+        let reason = row.disabled.clone();
         tracked(
             id.clone(),
             hyprlayer_ui::rows::row(
@@ -213,7 +271,7 @@ impl PromptPalette {
             .when(active, |el| el.bg(t.edge.opacity(0.6)))
             .when(reason.is_some(), |el| el.opacity(0.5))
             .when_some(reason, |el, reason| {
-                el.tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                el.tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
             })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered && this.index != i {
@@ -261,14 +319,11 @@ impl PromptPalette {
 }
 
 /// The rows for `query` (lowercased): built-ins, the custom prompts, then Manage.
-fn rows(
-    settings: &AppSettings,
-    context: &PromptContext,
-    query: &str,
-    ready: [bool; 2],
-) -> Vec<Row> {
+fn rows(settings: &AppSettings, context: &PromptContext, query: &str, gates: &Gates) -> Vec<Row> {
     let ws = context.workstream.as_ref();
-    let no_ws = ws.is_none().then_some("Open a workstream to run prompts");
+    let no_ws = ws
+        .is_none()
+        .then(|| SharedString::from("Open a workstream to run prompts"));
     let project = ws.map(|w| w.item.project_path.as_str());
     let hit = |name: &str, body: &str| {
         query.is_empty()
@@ -277,40 +332,35 @@ fn rows(
     };
     let overrides = &settings.keybindings.overrides;
     let folder = ws.is_some_and(|w| w.item.worktree_mode == WorktreeMode::Folder);
-    let builtins = BUILTIN_PROMPTS
-        .iter()
-        .zip(ready)
-        .filter(|_| !folder)
-        .filter_map(|(b, ready)| {
-            let body = effective_builtin_body(settings, b.id);
-            hit(b.name, body).then(|| {
-                let gate = match (ready, b.id) {
-                    (true, _) => None,
-                    (false, BuiltinId::Commit) => Some("Commit isn't available yet"),
-                    (false, BuiltinId::Ship) => Some("Ship isn't available yet"),
-                };
-                Row {
-                    key: format!("builtin:{}", b.id.key()),
-                    pick: Pick::Builtin(b.id),
-                    name: b.name.into(),
-                    desc: first_line(body).into(),
-                    chord: chord::effective(overrides, b.command_id, mac()),
-                    disabled: no_ws.or(gate),
-                }
-            })
-        });
+    let builtins = BUILTIN_PROMPTS.iter().filter(|_| !folder).filter_map(|b| {
+        let body = effective_builtin_body(settings, b.id);
+        hit(b.name, body).then(|| {
+            let gate = match b.id {
+                BuiltinId::Commit => &gates.commit,
+                BuiltinId::Ship => &gates.ship,
+            };
+            Row {
+                key: format!("builtin:{}", b.id.key()),
+                pick: Pick::Builtin(b.id),
+                name: b.name.into(),
+                desc: first_line(body).into(),
+                chord: chord::effective(overrides, b.command_id, mac()),
+                disabled: no_ws.clone().or_else(|| gate.clone()),
+            }
+        })
+    });
     let custom = settings.prompts.custom.iter().filter_map(|p| {
         let name = if p.name.is_empty() { "Prompt" } else { &p.name };
         let body = effective_custom_body(p, project);
         hit(name, body).then(|| {
-            let empty = (!is_runnable(p, project)).then_some("This prompt has no text yet");
+            let empty = (!is_runnable(p, project)).then(|| "This prompt has no text yet".into());
             Row {
                 key: format!("custom:{}", p.id),
                 pick: Pick::Custom(p.id.clone()),
                 name: name.into(),
                 desc: first_line(body).into(),
                 chord: p.chord.clone(),
-                disabled: no_ws.or(empty),
+                disabled: no_ws.clone().or(empty),
             }
         })
     });
@@ -328,10 +378,7 @@ fn rows(
 impl Render for PromptPalette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        self.ready = [
-            window.is_action_available(&WsCommit, cx),
-            window.is_action_available(&WsShip, cx),
-        ];
+        self.gates = self.read_gates(cx);
         let rows = self.rows(cx);
         let active = self.index.min(rows.len().saturating_sub(1));
         let raw = self.input.read(cx).value();
