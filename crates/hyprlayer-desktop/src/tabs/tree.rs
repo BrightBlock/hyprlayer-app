@@ -383,6 +383,23 @@ impl WsTabs {
         self.append(spec)
     }
 
+    /// `closePaneState`: the pane goes with its tabs, which the caller then ends. Nothing is kept
+    /// to reopen, and the last pane stays.
+    pub fn close_pane(&mut self, pane: u32) -> Option<Vec<Tab>> {
+        if self.layout.leaves().len() < 2 {
+            return None;
+        }
+        let heir = self.layout.remove(pane)?;
+        let (closed, rest): (Vec<Tab>, Vec<Tab>) =
+            self.tabs.drain(..).partition(|t| t.pane == pane);
+        self.tabs = rest;
+        self.active.remove(&pane);
+        if self.focused == pane {
+            self.focused = heir;
+        }
+        Some(closed)
+    }
+
     /// `pane.close` (keep tabs): the pane's tabs go after its heir's; the heir's active tab stays.
     pub fn merge_pane(&mut self, pane: u32) -> bool {
         let Some(heir) = self.layout.remove(pane) else {

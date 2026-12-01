@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::settings::Engine;
 use hyprlayer_models::{PtyAgent, PtyAgentState, SessionState, Stage};
 use hyprlayer_ui::icon::{dot, icon, Key, Size};
@@ -403,6 +404,18 @@ impl Navigation {
                 .child(icon(Key::Globe, Size::Md)),
         );
         let split = self.split_menu(workstream, pane, cx);
+        let close_pane = (tabs.layout.leaves().len() > 1).then(|| {
+            let id = format!("tab-close-pane:{pane}");
+            tracked(
+                id.clone(),
+                strip_button(id, t)
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Close pane and end its agents").build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.close_pane(pane, cx)))
+                    .child(icon(Key::Close, Size::Sm)),
+            )
+        });
         tracked(
             format!("pane:{pane}"),
             div()
@@ -460,7 +473,8 @@ impl Navigation {
                                 .flex()
                                 .items_center()
                                 .gap(zpx(4.0))
-                                .child(split),
+                                .child(split)
+                                .children(close_pane),
                         ),
                 )
                 .child(div().flex_1().min_h_0().children(body)),

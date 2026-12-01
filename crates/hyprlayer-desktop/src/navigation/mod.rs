@@ -931,6 +931,18 @@ impl Navigation {
         }
     }
 
+    /// `closePane`: the pane goes, and each of its tabs ends its session unless it detaches, as
+    /// `endOrDetach` does. No confirm, as Tauri asks for none.
+    pub(crate) fn close_pane(&mut self, pane: u32, cx: &mut Context<Self>) {
+        self.with_tabs(cx, |t, closed| match t.close_pane(pane) {
+            Some(tabs) => {
+                closed.extend(tabs);
+                true
+            }
+            None => false,
+        });
+    }
+
     pub fn archive_tab(&mut self, id: u32, cx: &mut Context<Self>) {
         self.with_tabs(cx, |t, closed| {
             let Some(tab) = t.tabs.iter().find(|tab| tab.id == id) else {
