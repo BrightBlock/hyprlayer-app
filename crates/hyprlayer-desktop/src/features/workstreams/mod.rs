@@ -25,6 +25,7 @@ use crate::features::projects::git_chip_typed;
 use crate::navigation::{Navigation, Route};
 
 pub mod create;
+pub mod rename;
 
 const STAGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -102,45 +103,6 @@ impl Navigation {
                     |w, cx| w.close_dialog(cx),
                     "preview-open",
                     "Open",
-                    Variant::Primary,
-                    submit,
-                    cx,
-                ))
-        });
-    }
-
-    pub fn rename_dialog(
-        &mut self,
-        id: &str,
-        title: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(title.to_string()));
-        let (nav, id) = (cx.entity(), id.to_string());
-        let first = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
-                input.read(cx).focus_handle(cx).focus(window, cx);
-            }
-            let submit = {
-                let (nav, input, id) = (nav.clone(), input.clone(), id.clone());
-                move |window: &mut Window, cx: &mut gpui::App| {
-                    let title = input.read(cx).value().trim().to_string();
-                    if title.is_empty() {
-                        return;
-                    }
-                    window.close_dialog(cx);
-                    nav.update(cx, |n, cx| n.rename_workstream(&id, &title, window, cx));
-                }
-            };
-            sized(dialog, Size::Md, window)
-                .title(hyprlayer_ui::dialog::title("Rename workstream"))
-                .child(field(&input))
-                .footer(footer(
-                    |w, cx| w.close_dialog(cx),
-                    "rename-submit",
-                    "Rename",
                     Variant::Primary,
                     submit,
                     cx,
