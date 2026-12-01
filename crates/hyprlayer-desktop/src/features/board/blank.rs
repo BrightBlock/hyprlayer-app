@@ -135,19 +135,23 @@ fn cta(id: &'static str, label: &'static str, lead: Option<Key>) -> Stateful<Div
 
 /// `Kbd`'s chip.
 fn kbd(chord: String, t: Tokens) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .px(zpx(6.0))
-        .py(zpx(2.0))
-        .rounded(zpx(3.0))
-        .border_1()
-        .border_color(t.edge)
-        .bg(t.panel.opacity(0.7))
-        .typed(Type::Meta)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(t.ink_dim)
-        .child(chord)
+    tracked(
+        "board-blank-kbd",
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .px(zpx(6.0))
+            .py(zpx(2.0))
+            .rounded(zpx(3.0))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel.opacity(0.7))
+            .typed(Type::Meta)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.ink_dim)
+            .child(chord),
+    )
 }
 
 impl Navigation {
@@ -200,15 +204,19 @@ impl Navigation {
                 (None, Some(a)) => a,
                 (None, None) => String::new(),
             };
-            div()
-                .mt(zpx(26.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .typed(Type::Ui)
-                .text_color(t.ink_dim)
-                .children(chord.clone().map(|c| kbd(c, t)))
-                .child(SharedString::from(tail))
+            tracked(
+                "board-blank-hint",
+                div()
+                    .relative()
+                    .mt(zpx(26.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .children(chord.clone().map(|c| kbd(c, t)))
+                    .child(SharedString::from(tail)),
+            )
         });
         let lead = (!blank.folder).then_some(Key::Branch);
         let new = cta("board-blank-new", blank.action(), lead)
@@ -256,8 +264,10 @@ impl Navigation {
                                 .flex_col()
                                 .items_center()
                                 .text_center()
-                                .child(
+                                .child(tracked(
+                                    "board-blank-title",
                                     div()
+                                        .relative()
                                         .mb(zpx(18.0))
                                         .flex()
                                         .flex_col()
@@ -266,15 +276,17 @@ impl Navigation {
                                         .text_color(t.ink)
                                         .child(first)
                                         .child(second),
-                                )
-                                .child(
+                                ))
+                                .child(tracked(
+                                    "board-blank-lede",
                                     div()
+                                        .relative()
                                         .mb(zpx(30.0))
                                         .max_w(zpx(520.0))
                                         .typed(Type::BodyLg)
                                         .text_color(t.ink_dim)
                                         .child(blank.lede()),
-                                )
+                                ))
                                 .child(
                                     div()
                                         .flex()

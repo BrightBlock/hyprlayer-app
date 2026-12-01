@@ -159,8 +159,10 @@ impl RemoveProject {
                 .on_click(move |_, _, cx| {
                     let _ = this.update(cx, |r, cx| r.toggle(cx));
                 })
-                .child(
+                .child(tracked(
+                    "remove-project-checkbox",
                     div()
+                        .relative()
                         .flex_none()
                         .mt(zpx(2.0))
                         .size(zpx(16.0))
@@ -179,7 +181,7 @@ impl RemoveProject {
                                 el.border_color(t.edge_2).bg(t.surface)
                             }
                         }),
-                )
+                ))
                 .child(
                     div()
                         .min_w_0()
@@ -319,13 +321,15 @@ impl Render for RemoveProject {
                 .flex()
                 .flex_col()
                 .gap(zpx(12.0))
-                .child(
+                .child(tracked(
+                    "remove-project-lede",
                     div()
+                        .relative()
                         .typed(Type::Body)
                         .line_height(zpx((Type::Body.spec().size * 1.65).floor()))
                         .text_color(t.ink_dim)
                         .child(lede),
-                )
+                ))
                 .child(option)
                 .children(error)
                 .child(self.render_footer(cx)),
@@ -367,7 +371,10 @@ impl Navigation {
                 .keyboard(!pending)
                 .overlay_closable(!pending)
                 .pt(zpx(12.0))
-                .title(title("Remove project?"))
+                .title(tracked(
+                    "remove-project-title",
+                    title("Remove project?").relative(),
+                ))
                 .child(dialog.clone())
         });
     }

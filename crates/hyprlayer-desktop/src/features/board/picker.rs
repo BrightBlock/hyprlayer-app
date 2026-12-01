@@ -91,7 +91,8 @@ impl Navigation {
                 ),
             )
             .with_priority(1);
-            let panel = deferred(
+            let panel = deferred(tracked(
+                "project-picker-menu",
                 div()
                     .id("project-picker-menu")
                     .absolute()
@@ -112,7 +113,7 @@ impl Navigation {
                     .flex_col()
                     .whitespace_nowrap()
                     .children(rows.collect::<Vec<_>>()),
-            )
+            ))
             .with_priority(2);
             [backdrop.into_any_element(), panel.into_any_element()]
         });
