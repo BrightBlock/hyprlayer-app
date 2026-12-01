@@ -19,7 +19,7 @@ const SETTLE: Duration = Duration::from_secs(30);
 const DOCS: [(&str, &str, &str); 6] = [
     (
         "plans/alpha-plan.md",
-        "title: Alpha plan\ntype: plan\nstatus: draft\nticket: POR-1\nauthor: jt",
+        "title: Alpha plan\ntype: plan\nstatus: draft\nticket: POR-1\nauthor: demo",
         "demo",
     ),
     (
@@ -216,7 +216,7 @@ fn gpui_library() {
         let (demo_shared, other_shared) = (shared(&demo_path), shared(&other_path));
         write(
             &demo_path,
-            "title: Demo seed\ntype: note\nstatus: draft\nauthor: jt",
+            "title: Demo seed\ntype: note\nstatus: draft\nauthor: demo",
         );
         write(
             &other_path,
