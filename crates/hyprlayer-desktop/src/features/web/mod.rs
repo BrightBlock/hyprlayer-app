@@ -160,24 +160,24 @@ impl Render for WebPreview {
         let t = tokens(cx);
         let tab = self.place.tab;
         let focused = self.input.focus_handle(cx).is_focused(window);
+        // `TextInput` with `py-1 text-ui`.
+        let input = Input::new(&self.input)
+            .focus_bordered(false)
+            .typed(Type::Ui)
+            .h_auto()
+            .rounded(zpx(3.0))
+            .border_color(if focused {
+                t.ink_dim.opacity(0.7)
+            } else {
+                t.edge
+            })
+            .bg(t.panel_2)
+            .px(zpx(10.0))
+            .py(zpx(4.0))
+            .text_color(t.ink);
         let field = tracked(
             format!("web-url:{tab}"),
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .rounded(zpx(3.0))
-                .border_1()
-                .border_color(if focused {
-                    t.ink_dim.opacity(0.7)
-                } else {
-                    t.edge
-                })
-                .bg(t.panel_2)
-                .px(zpx(10.0))
-                .py(zpx(4.0))
-                .text_color(t.ink)
-                .child(Input::new(&self.input).appearance(false).typed(Type::Ui)),
+            div().relative().flex_1().min_w_0().child(input),
         );
         // `EmptyState`; the frame Tauri shows here is the system browser's.
         let (state, title, body) = match self.url {
