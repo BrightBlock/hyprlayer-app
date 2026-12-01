@@ -388,10 +388,10 @@ fn gpui_quick_settings() {
             .flatten()
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
-        let xs = String::from_utf8_lossy(&svg_data(Key::Close, Size::Xs)).into_owned();
-        let md = String::from_utf8_lossy(&svg_data(Key::Close, Size::Md)).into_owned();
-        let vxs = String::from_utf8_lossy(&svg_data(Key::Projects, Size::Xs)).into_owned();
-        let vmd = String::from_utf8_lossy(&svg_data(Key::Projects, Size::Md)).into_owned();
+        let xs = String::from_utf8_lossy(svg_data(Key::Close, Size::Xs)).into_owned();
+        let md = String::from_utf8_lossy(svg_data(Key::Close, Size::Md)).into_owned();
+        let vxs = String::from_utf8_lossy(svg_data(Key::Projects, Size::Xs)).into_owned();
+        let vmd = String::from_utf8_lossy(svg_data(Key::Projects, Size::Md)).into_owned();
         let t = tokens(cx);
         (
             asset.contains("stroke-width=\"1.5\"") && !asset.contains("stroke-width=\"2\""),
