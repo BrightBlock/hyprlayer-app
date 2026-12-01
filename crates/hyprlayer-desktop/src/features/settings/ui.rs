@@ -607,7 +607,7 @@ fn placement(trigger: Option<Bounds<Pixels>>, window: &Window) -> Placement {
     }
 }
 
-/// `DropdownSelect`: opens downward at its trigger's width, sharing its border (`feedback_subtle_blended_ui`).
+/// `DropdownSelect`: opens below its trigger, or above when there is no room, at least its width, sharing its border (`feedback_subtle_blended_ui`).
 /// The trigger is `id`, each option `id:value`; callers set its width, as Tauri's call sites do.
 pub fn select(
     id: impl Into<SharedString>,
