@@ -23,6 +23,7 @@ use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use serde_json::{json, Value};
+use tokio::sync::broadcast;
 
 use crate::appearance::{self, Appearance};
 use crate::connection::{Connection, Notice, Status};
@@ -317,20 +318,21 @@ impl Navigation {
         crate::features::library::register(cx);
         crate::features::review::register(cx);
         let mut clicks = crate::notify::clicks();
-        cx.spawn(async move |this, cx| {
-            while let Ok(workstream_id) = clicks.recv().await {
-                if this
-                    .update(cx, |this, cx| {
-                        this.open_workstream(&workstream_id, cx);
-                        cx.activate(true);
-                        if let Some(win) = cx.active_window() {
-                            let _ = win.update(cx, |_, window, _| window.activate_window());
-                        }
-                    })
-                    .is_err()
-                {
-                    return;
+        cx.spawn(async move |this, cx| loop {
+            let workstream_id = match clicks.recv().await {
+                Ok(id) => id,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            let opened = this.update(cx, |this, cx| {
+                this.open_workstream(&workstream_id, cx);
+                cx.activate(true);
+                if let Some(win) = cx.active_window() {
+                    let _ = win.update(cx, |_, window, _| window.activate_window());
                 }
+            });
+            if opened.is_err() {
+                return;
             }
         })
         .detach();
