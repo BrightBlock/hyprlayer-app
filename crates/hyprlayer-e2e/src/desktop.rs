@@ -115,24 +115,41 @@ impl Shell {
         name: &str,
         setup: impl FnOnce(Config) -> Config,
     ) -> Self {
+        let config = setup(Self::config_as(sandbox, name));
         let proxy_dir = sandbox.root.join(format!("proxy-{name}"));
+        let proxy = (config.target == Target::LocalProfile(proxy_dir.clone()))
+            .then(|| Proxy::start(io.handle(), &proxy_dir, sandbox.socket()));
+        Self::start(io, config, proxy)
+    }
+
+    /// Quits and relaunches `open_as`'s desktop on the same profile, through the proxy it bound.
+    pub fn reopen_as(
+        self,
+        io: &Io,
+        sandbox: &Sandbox,
+        name: &str,
+        setup: impl FnOnce(Config) -> Config,
+    ) -> Self {
+        let Self { cx, proxy, .. } = self;
+        cx.update(|cx| cx.quit());
+        Self::start(io, setup(Self::config_as(sandbox, name)), proxy)
+    }
+
+    fn config_as(sandbox: &Sandbox, name: &str) -> Config {
         let dir = sandbox.root.join(name);
         let paths = AppPaths {
             config: dir.join("config"),
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let config = setup(
-            Config::new(
-                "ai.brightblock.hyprlayer.e2e".into(),
-                paths,
-                Some(Target::LocalProfile(proxy_dir.clone())),
-            )
-            .expect("prepare the desktop's profile"),
-        );
-        let proxy = (config.target == Target::LocalProfile(proxy_dir.clone()))
-            .then(|| Proxy::start(io.handle(), &proxy_dir, sandbox.socket()));
-        Self::start(io, config, proxy)
+        Config::new(
+            "ai.brightblock.hyprlayer.e2e".into(),
+            paths,
+            Some(Target::LocalProfile(
+                sandbox.root.join(format!("proxy-{name}")),
+            )),
+        )
+        .expect("prepare the desktop's profile")
     }
 
     fn start(io: &Io, config: Config, proxy: Option<Proxy>) -> Self {
@@ -344,6 +361,29 @@ impl Shell {
         });
         self.cx.run_until_parked();
         read
+    }
+
+    /// The window's close button, as the platform asks the app; whether the window closed.
+    pub fn close_window(&mut self) -> bool {
+        let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
+        let closed = vcx.simulate_close();
+        self.cx.run_until_parked();
+        closed
+    }
+
+    /// An action by its registered name, as a menu item sends it; whether that name exists.
+    pub fn action(&mut self, name: &str) -> bool {
+        let Ok(action) = self.cx.update(|cx| cx.build_action(name, None)) else {
+            return false;
+        };
+        let sent = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_action(action, cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        sent
     }
 
     pub fn set_visible(&mut self, visible: bool) {

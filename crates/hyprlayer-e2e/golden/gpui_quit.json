@@ -1,0 +1,223 @@
+{
+  "scenario": "gpui_quit",
+  "steps": [
+    {
+      "step": "with confirm-quit on, the quit chord asks first",
+      "guards": [
+        {
+          "guard": "the dialog opens with its copy, unticked, and nothing quits",
+          "ok": true,
+          "evidence": {
+            "confirmQuit": true,
+            "handled": true,
+            "dialog": {
+              "open": true,
+              "painted": true,
+              "dontAskAgain": false,
+              "busy": false,
+              "error": false,
+              "quits": 0
+            },
+            "title": "Quit Hyprlayer?",
+            "body": "Agents, terminals, and scripts keep running on the server. Notifications pause until you reopen Hyprlayer."
+          }
+        }
+      ]
+    },
+    {
+      "step": "Cancel and Escape keep the app",
+      "guards": [
+        {
+          "guard": "each closes the dialog and records no quit",
+          "ok": true,
+          "evidence": {
+            "cancel": true,
+            "escape": true,
+            "dialog": {
+              "open": false,
+              "painted": false,
+              "dontAskAgain": false,
+              "busy": false,
+              "error": false,
+              "quits": 0
+            }
+          }
+        },
+        {
+          "guard": "the shell's chords work again once the dialog is gone",
+          "ok": true,
+          "evidence": {
+            "handled": true,
+            "quickSettings": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Quit records one quit and closes the dialog",
+      "guards": [
+        {
+          "guard": "one quit, and confirm-quit stays on",
+          "ok": true,
+          "evidence": {
+            "dialog": {
+              "open": false,
+              "painted": false,
+              "dontAskAgain": false,
+              "busy": false,
+              "error": false,
+              "quits": 1
+            },
+            "confirmQuit": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Enter presses Quit, which holds focus when the dialog opens",
+      "guards": [
+        {
+          "guard": "Enter records the second quit",
+          "ok": true,
+          "evidence": {
+            "handled": true,
+            "dialog": {
+              "open": false,
+              "painted": false,
+              "dontAskAgain": false,
+              "busy": false,
+              "error": false,
+              "quits": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a second quit request starts the dialog over",
+      "guards": [
+        {
+          "guard": "the box is ticked, then unticked by the next request, and nothing quits",
+          "ok": true,
+          "evidence": {
+            "ticked": true,
+            "reset": true,
+            "dialog": {
+              "open": true,
+              "painted": true,
+              "dontAskAgain": false,
+              "busy": false,
+              "error": false,
+              "quits": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed save shows its error and does not quit",
+      "guards": [
+        {
+          "guard": "the error shows in the open dialog, no quit is recorded and confirm-quit stays on",
+          "ok": true,
+          "evidence": {
+            "dialog": {
+              "open": true,
+              "painted": true,
+              "dontAskAgain": true,
+              "busy": false,
+              "error": true,
+              "quits": 2
+            },
+            "confirmQuit": true
+          }
+        },
+        {
+          "guard": "Dismiss clears the error and leaves the dialog open, still ticked",
+          "ok": true,
+          "evidence": {
+            "open": true,
+            "painted": true,
+            "dontAskAgain": true,
+            "busy": false,
+            "error": false,
+            "quits": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "Don't ask again saves confirm-quit off, then quits",
+      "guards": [
+        {
+          "guard": "the third quit lands after an independent client reads confirm-quit off",
+          "ok": true,
+          "evidence": {
+            "dialog": {
+              "open": false,
+              "painted": false,
+              "dontAskAgain": true,
+              "busy": false,
+              "error": false,
+              "quits": 3
+            },
+            "confirmQuitOff": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "with confirm-quit off, the chord and the close button quit at once",
+      "guards": [
+        {
+          "guard": "each records a quit with no dialog, and the window stays for the recorder",
+          "ok": true,
+          "evidence": {
+            "handled": true,
+            "windowStayed": true,
+            "dialog": {
+              "open": false,
+              "painted": false,
+              "dontAskAgain": true,
+              "busy": false,
+              "error": false,
+              "quits": 5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "with confirm-quit on, the close button asks first",
+      "guards": [
+        {
+          "guard": "the dialog opens and nothing quits",
+          "ok": true,
+          "evidence": {
+            "windowStayed": true,
+            "dialog": {
+              "open": true,
+              "painted": true,
+              "dontAskAgain": false,
+              "busy": false,
+              "error": false,
+              "quits": 5
+            }
+          }
+        },
+        {
+          "guard": "its Quit records the quit",
+          "ok": true,
+          "evidence": {
+            "open": false,
+            "painted": false,
+            "dontAskAgain": false,
+            "busy": false,
+            "error": false,
+            "quits": 6
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -85,6 +85,7 @@ impl Desktop {
         }
         let omarchy = status.and_then(|s| s.theme);
         let look = appearance::look(look_as.theme, os, omarchy.as_ref());
+        look_as.apply_fonts();
         theme::install(look.mode, look.tokens, cx);
         set_text_scale(look_as.text_size.scale());
         terminal::set_font_size(look_as.terminal_font_size, cx);
@@ -189,6 +190,11 @@ impl Desktop {
                 }
             })
         });
+        // Every close, the platform's button or a window manager's, asks as a quit does.
+        window.on_window_should_close(cx, |_, cx| {
+            crate::features::system::request_quit(cx);
+            false
+        });
         connection.update(cx, |c, cx| c.connect(cx));
         Self {
             connection,
@@ -218,6 +224,8 @@ impl Desktop {
     /// The only applier: the window's tokens, the text size and the server's terminal colours.
     fn restyle(&mut self, cx: &mut Context<Self>) {
         let look = self.look(cx);
+        let appearance = &self.navigation.read(cx).appearance;
+        appearance.apply_fonts();
         theme::install(look.mode, look.tokens, cx);
         let appearance = &self.navigation.read(cx).appearance;
         set_text_scale(appearance.text_size.scale());
@@ -327,6 +335,7 @@ impl Desktop {
             "watches": self.watch.read(cx).sends(),
             "painted": painted,
             "renders": self.renders,
+            "effects": crate::effects::dump(cx),
             "shell": self.navigation.read(cx).dump(cx),
             "hosts": {
                 "model": self.hosts.read(cx).dump(cx),
@@ -376,7 +385,10 @@ impl Render for Desktop {
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
         if self.specimen {
             return root(t)
-                .child(TitleBar::new().on_close_window(|_, _, cx| cx.quit()))
+                .child(
+                    TitleBar::new()
+                        .on_close_window(|_, _, cx| crate::features::system::request_quit(cx)),
+                )
                 .child(
                     div()
                         .flex_1()

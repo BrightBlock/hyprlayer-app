@@ -232,7 +232,7 @@ impl OllamaTab {
             )
             .child(
                 ui::copy(
-                    format!("Default {DEFAULT_OLLAMA_ENDPOINT}. Point at any reachable host (e.g. http://nexus:11434)."),
+                    format!("Default {DEFAULT_OLLAMA_ENDPOINT}. Point at any reachable host (e.g. http://buildbox:11434)."),
                     cx,
                 )
                 .mt(zpx(4.0)),

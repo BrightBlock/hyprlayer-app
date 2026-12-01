@@ -419,7 +419,7 @@ pub fn rich(token: Type, base: Hsla, strong: Hsla, parts: &[(&str, bool)]) -> Di
 pub fn field(input: &Entity<InputState>, mono: bool, invalid: bool, cx: &App) -> Input {
     let t = tokens(cx);
     Input::new(input)
-        .when(mono, |field| field.font_family(fonts::MONO))
+        .when(mono, |field| field.font_family(fonts::mono().family))
         .when(invalid, |field| {
             field.border_color(t.bad.opacity(0.6)).focus_ring(false)
         })

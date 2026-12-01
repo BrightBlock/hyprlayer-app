@@ -4,10 +4,10 @@
 # group line. Never start a glob with `*`: it would catch files the server embeds.
 
 # groups
-"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups"]
-"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups"]
-"@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams"]
-"@workstream_page" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups"]
+"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_open_in", "gpui_quit", "gpui_system", "gpui_system_settings"]
+"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_open_in", "gpui_quit", "gpui_system", "gpui_system_settings"]
+"@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams", "gpui_open_in"]
+"@workstream_page" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_open_in"]
 "@editors" = ["gpui_docs", "gpui_review", "gpui_worktree"]
 "@goal_stub" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap", "gpui_transcript", "gpui_session_followups"]
 
@@ -34,6 +34,7 @@
 "crates/hyprlayer-desktop/src/endpoint.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/notify.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/single_instance.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/effects.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/mod.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/projects/*" = ["@window"]
 "crates/hyprlayer-desktop/src/features/statusbar/*" = ["@window"]
@@ -53,7 +54,7 @@
 "crates/hyprlayer-desktop/src/features/session/sync.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/format.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/main.rs" = []
-"crates/hyprlayer-desktop/src/logging.rs" = []
+"crates/hyprlayer-desktop/src/logging.rs" = ["gpui_system"]
 # hyprlayer-desktop: per feature
 "crates/hyprlayer-desktop/src/features/board/*" = ["@project_page"]
 "crates/hyprlayer-desktop/src/features/lead/*" = ["@project_page"]
@@ -64,11 +65,17 @@
 "crates/hyprlayer-desktop/src/features/goals/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan"]
 "crates/hyprlayer-desktop/src/features/archive/*" = ["gpui_archive"]
 "crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams"]
-"crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_settings"]
+"crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_quick_settings", "gpui_settings", "gpui_system", "gpui_system_settings"]
 "crates/hyprlayer-desktop/src/features/changes/*" = ["@workstream_page"]
 "crates/hyprlayer-desktop/src/features/files/*" = ["@editors"]
 "crates/hyprlayer-desktop/src/features/library/*" = ["@editors"]
 "crates/hyprlayer-desktop/src/features/review/*" = ["@editors", "gpui_session"]
+"crates/hyprlayer-desktop/src/features/quick_settings/*" = ["gpui_quick_settings", "gpui_settings"]
+"crates/hyprlayer-desktop/src/features/account/*" = ["gpui_account"]
+"crates/hyprlayer-desktop/src/features/open_in/*" = ["gpui_open_in", "gpui_system_settings"]
+# Every window builds the hosts layer; its own scenarios drive it.
+"crates/hyprlayer-desktop/src/features/hosts/*" = ["@window", "gpui_hosts", "remote_gpui_hosts"]
+"crates/hyprlayer-desktop/src/features/system/*" = ["gpui_quit", "gpui_system"]
 # hyprlayer-ui
 "crates/hyprlayer-ui/Cargo.toml" = ["@gpui"]
 "crates/hyprlayer-ui/assets/*" = ["@gpui"]
@@ -91,16 +98,17 @@
 "crates/hyprlayer-client/src/session/*" = ["@window"]
 "crates/hyprlayer-client/src/attachments.rs" = ["@workstream_page"]
 "crates/hyprlayer-client/src/terminal/*" = ["gpui_agent_tab", "gpui_terminal", "shared_terminal_screen"]
-"crates/hyprlayer-client/src/account.rs" = []
+"crates/hyprlayer-client/src/account.rs" = ["gpui_account"]
 "crates/hyprlayer-client/src/diagnostics.rs" = []
-"crates/hyprlayer-client/src/editors.rs" = []
+"crates/hyprlayer-client/src/editors.rs" = ["gpui_open_in", "gpui_system_settings"]
 "crates/hyprlayer-client/src/bin/*" = []
 "crates/hyprlayer-client/tests/*" = []
 # hyprlayer-e2e harness. lib, sandbox, server, journey, cli_assets and flows reach nearly every scenario, so
 # they stay unmapped (full). e2e.sh reads Cargo.toml itself: a changed [[test]] block runs that scenario.
-"crates/hyprlayer-e2e/src/desktop.rs" = ["@window"]
+"crates/hyprlayer-e2e/src/desktop.rs" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-e2e/fixtures/transcript-showcase.jsonl" = ["gpui_transcript"]
 "crates/hyprlayer-e2e/src/agent_stub.rs" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "gpui_session", "gpui_terminal", "lead_stage_spawn", "library_mail", "pty_action_prompt", "pty_ask_cancelled", "pty_child_mode", "pty_hook_signals", "pty_restart_resume", "pty_status_bar", "shared_terminal_screen"]
+"crates/hyprlayer-e2e/src/cloud.rs" = ["account_sign_in", "gpui_account"]
 "crates/hyprlayer-e2e/src/claude_stubs.rs" = ["auth_required", "gpui_session", "mid_turn_messages", "parallel_permission_asks", "plan_mode", "session_lifecycle"]
 "crates/hyprlayer-e2e/src/containers.rs" = ["remote_host", "remote_provider_auth", "remote_slow_start", "server_memory"]
 "crates/hyprlayer-e2e/src/fake_gh.rs" = ["archive_retention", "doc_status_lifecycle", "pr_branch_drift"]

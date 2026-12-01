@@ -264,5 +264,423 @@
       360,
       525
     ]
+  },
+  {
+    "file": "HyprlayerGeist-Regular.ttf",
+    "family": "Hyprlayer Geist",
+    "weight": 400,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 1.800",
+    "advance": {
+      "H": 713,
+      "m": 877,
+      "o": 573,
+      "0": 663
+    },
+    "o_box": [
+      485,
+      554
+    ]
+  },
+  {
+    "file": "HyprlayerGeist-Medium.ttf",
+    "family": "Hyprlayer Geist",
+    "weight": 500,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 1.800",
+    "advance": {
+      "H": 716,
+      "m": 885,
+      "o": 588,
+      "0": 673
+    },
+    "o_box": [
+      504,
+      556
+    ]
+  },
+  {
+    "file": "HyprlayerGeist-SemiBold.ttf",
+    "family": "Hyprlayer Geist",
+    "weight": 600,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 1.800",
+    "advance": {
+      "H": 719,
+      "m": 892,
+      "o": 603,
+      "0": 683
+    },
+    "o_box": [
+      525,
+      558
+    ]
+  },
+  {
+    "file": "HyprlayerGeist-Bold.ttf",
+    "family": "Hyprlayer Geist",
+    "weight": 700,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 1.800",
+    "advance": {
+      "H": 721,
+      "m": 900,
+      "o": 618,
+      "0": 693
+    },
+    "o_box": [
+      544,
+      560
+    ]
+  },
+  {
+    "file": "HyprlayerGeistM20-Bold.ttf",
+    "family": "Hyprlayer Geist -20",
+    "weight": 700,
+    "italic": false,
+    "tracking": -20,
+    "upm": 1000,
+    "version": "Version 1.800",
+    "advance": {
+      "H": 701,
+      "m": 880,
+      "o": 598,
+      "0": 673
+    },
+    "o_box": [
+      544,
+      560
+    ]
+  },
+  {
+    "file": "HyprlayerGeistM10-Bold.ttf",
+    "family": "Hyprlayer Geist -10",
+    "weight": 700,
+    "italic": false,
+    "tracking": -10,
+    "upm": 1000,
+    "version": "Version 1.800",
+    "advance": {
+      "H": 711,
+      "m": 890,
+      "o": 608,
+      "0": 683
+    },
+    "o_box": [
+      544,
+      560
+    ]
+  },
+  {
+    "file": "HyprlayerIBMPlexSans-Regular.ttf",
+    "family": "Hyprlayer IBM Plex Sans",
+    "weight": 400,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 3.201",
+    "advance": {
+      "H": 707,
+      "m": 873,
+      "o": 560,
+      "0": 600
+    },
+    "o_box": [
+      466,
+      540
+    ]
+  },
+  {
+    "file": "HyprlayerIBMPlexSans-Medium.ttf",
+    "family": "Hyprlayer IBM Plex Sans",
+    "weight": 500,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 3.201",
+    "advance": {
+      "H": 714,
+      "m": 882,
+      "o": 562,
+      "0": 600
+    },
+    "o_box": [
+      477,
+      544
+    ]
+  },
+  {
+    "file": "HyprlayerIBMPlexSans-SemiBold.ttf",
+    "family": "Hyprlayer IBM Plex Sans",
+    "weight": 600,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 3.201",
+    "advance": {
+      "H": 719,
+      "m": 888,
+      "o": 563,
+      "0": 600
+    },
+    "o_box": [
+      485,
+      546
+    ]
+  },
+  {
+    "file": "HyprlayerIBMPlexSans-Bold.ttf",
+    "family": "Hyprlayer IBM Plex Sans",
+    "weight": 700,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 3.201",
+    "advance": {
+      "H": 724,
+      "m": 894,
+      "o": 564,
+      "0": 600
+    },
+    "o_box": [
+      492,
+      549
+    ]
+  },
+  {
+    "file": "HyprlayerIBMPlexSansM20-Bold.ttf",
+    "family": "Hyprlayer IBM Plex Sans -20",
+    "weight": 700,
+    "italic": false,
+    "tracking": -20,
+    "upm": 1000,
+    "version": "Version 3.201",
+    "advance": {
+      "H": 704,
+      "m": 874,
+      "o": 544,
+      "0": 580
+    },
+    "o_box": [
+      492,
+      549
+    ]
+  },
+  {
+    "file": "HyprlayerIBMPlexSansM10-Bold.ttf",
+    "family": "Hyprlayer IBM Plex Sans -10",
+    "weight": 700,
+    "italic": false,
+    "tracking": -10,
+    "upm": 1000,
+    "version": "Version 3.201",
+    "advance": {
+      "H": 714,
+      "m": 884,
+      "o": 554,
+      "0": 590
+    },
+    "o_box": [
+      492,
+      549
+    ]
+  },
+  {
+    "file": "HyprlayerGeistMono-Regular.ttf",
+    "family": "Hyprlayer Geist Mono",
+    "weight": 400,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 1.701",
+    "advance": {
+      "H": 600,
+      "m": 600,
+      "o": 600,
+      "0": 600
+    },
+    "o_box": [
+      484,
+      554
+    ]
+  },
+  {
+    "file": "HyprlayerGeistMono-Medium.ttf",
+    "family": "Hyprlayer Geist Mono",
+    "weight": 500,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 1.701",
+    "advance": {
+      "H": 600,
+      "m": 600,
+      "o": 600,
+      "0": 600
+    },
+    "o_box": [
+      492,
+      556
+    ]
+  },
+  {
+    "file": "HyprlayerGeistMono-SemiBold.ttf",
+    "family": "Hyprlayer Geist Mono",
+    "weight": 600,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 1.701",
+    "advance": {
+      "H": 600,
+      "m": 600,
+      "o": 600,
+      "0": 600
+    },
+    "o_box": [
+      500,
+      558
+    ]
+  },
+  {
+    "file": "HyprlayerGeistMonoP70-SemiBold.ttf",
+    "family": "Hyprlayer Geist Mono +70",
+    "weight": 600,
+    "italic": false,
+    "tracking": 70,
+    "upm": 1000,
+    "version": "Version 1.701",
+    "advance": {
+      "H": 670,
+      "m": 670,
+      "o": 670,
+      "0": 670
+    },
+    "o_box": [
+      500,
+      558
+    ]
+  },
+  {
+    "file": "HyprlayerGeistMonoP20-SemiBold.ttf",
+    "family": "Hyprlayer Geist Mono +20",
+    "weight": 600,
+    "italic": false,
+    "tracking": 20,
+    "upm": 1000,
+    "version": "Version 1.701",
+    "advance": {
+      "H": 620,
+      "m": 620,
+      "o": 620,
+      "0": 620
+    },
+    "o_box": [
+      500,
+      558
+    ]
+  },
+  {
+    "file": "HyprlayerFiraCode-Regular.ttf",
+    "family": "Hyprlayer Fira Code",
+    "weight": 400,
+    "italic": false,
+    "tracking": 0,
+    "upm": 2000,
+    "version": "Version 5.002",
+    "advance": {
+      "H": 1200,
+      "m": 1200,
+      "o": 1200,
+      "0": 1200
+    },
+    "o_box": [
+      906,
+      1098
+    ]
+  },
+  {
+    "file": "HyprlayerFiraCode-Medium.ttf",
+    "family": "Hyprlayer Fira Code",
+    "weight": 500,
+    "italic": false,
+    "tracking": 0,
+    "upm": 2000,
+    "version": "Version 5.002",
+    "advance": {
+      "H": 1200,
+      "m": 1200,
+      "o": 1200,
+      "0": 1200
+    },
+    "o_box": [
+      954,
+      1111
+    ]
+  },
+  {
+    "file": "HyprlayerFiraCode-SemiBold.ttf",
+    "family": "Hyprlayer Fira Code",
+    "weight": 600,
+    "italic": false,
+    "tracking": 0,
+    "upm": 2000,
+    "version": "Version 5.002",
+    "advance": {
+      "H": 1200,
+      "m": 1200,
+      "o": 1200,
+      "0": 1200
+    },
+    "o_box": [
+      988,
+      1119
+    ]
+  },
+  {
+    "file": "HyprlayerFiraCodeP70-SemiBold.ttf",
+    "family": "Hyprlayer Fira Code +70",
+    "weight": 600,
+    "italic": false,
+    "tracking": 70,
+    "upm": 2000,
+    "version": "Version 5.002",
+    "advance": {
+      "H": 1340,
+      "m": 1340,
+      "o": 1340,
+      "0": 1340
+    },
+    "o_box": [
+      988,
+      1119
+    ]
+  },
+  {
+    "file": "HyprlayerFiraCodeP20-SemiBold.ttf",
+    "family": "Hyprlayer Fira Code +20",
+    "weight": 600,
+    "italic": false,
+    "tracking": 20,
+    "upm": 2000,
+    "version": "Version 5.002",
+    "advance": {
+      "H": 1240,
+      "m": 1240,
+      "o": 1240,
+      "0": 1240
+    },
+    "o_box": [
+      988,
+      1119
+    ]
   }
 ]

@@ -1,12 +1,14 @@
 //! The machine-wide look (`hyprlayer:theme` and `hyprlayer:appearance` in the webview): eight theme
-//! modes, zoom at 1.2^level, text size and the terminal font size.
+//! modes, zoom at 1.2^level, text size, the Interface and Code fonts and the terminal font size.
 
 use gpui::Pixels;
 use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
 use hyprlayer_models::TerminalTheme;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::BASE_REM;
 use hyprlayer_ui::theme::{Mode, Named, Tokens};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{omarchy, terminal_theme};
 
@@ -96,6 +98,65 @@ impl TextSize {
     }
 }
 
+/// `SANS_FONTS`' ids, in `fonts::SANS_FAMILIES`' order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SansFont {
+    #[default]
+    Inter,
+    Geist,
+    IbmPlexSans,
+}
+
+impl SansFont {
+    pub const ALL: [Self; 3] = [Self::Inter, Self::Geist, Self::IbmPlexSans];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Inter => "inter",
+            Self::Geist => "geist",
+            Self::IbmPlexSans => "ibm-plex-sans",
+        }
+    }
+
+    pub fn face(self) -> fonts::Sans {
+        fonts::SANS_FAMILIES[self as usize]
+    }
+}
+
+/// `MONO_FONTS`' ids, in `fonts::MONO_FAMILIES`' order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MonoFont {
+    #[default]
+    JetbrainsMono,
+    GeistMono,
+    FiraCode,
+}
+
+impl MonoFont {
+    pub const ALL: [Self; 3] = [Self::JetbrainsMono, Self::GeistMono, Self::FiraCode];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::JetbrainsMono => "jetbrains-mono",
+            Self::GeistMono => "geist-mono",
+            Self::FiraCode => "fira-code",
+        }
+    }
+
+    pub fn face(self) -> fonts::Mono {
+        fonts::MONO_FAMILIES[self as usize]
+    }
+}
+
+/// `merge`'s per-field fallback: an unknown font id keeps the default, not the whole file.
+fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
 /// VS Code's levels without the negative ones, which break alignment.
 pub const ZOOM_LEVELS: u8 = 8;
 pub const TERMINAL_FONT_MIN: u8 = 8;
@@ -110,6 +171,10 @@ pub struct Appearance {
     pub explicit: bool,
     pub zoom: u8,
     pub text_size: TextSize,
+    #[serde(deserialize_with = "or_default")]
+    pub sans_font: SansFont,
+    #[serde(deserialize_with = "or_default")]
+    pub mono_font: MonoFont,
     pub terminal_font_size: u8,
 }
 
@@ -120,6 +185,8 @@ impl Default for Appearance {
             explicit: false,
             zoom: 0,
             text_size: TextSize::Default,
+            sans_font: SansFont::Inter,
+            mono_font: MonoFont::JetbrainsMono,
             terminal_font_size: TERMINAL_FONT_DEFAULT,
         }
     }
@@ -139,6 +206,11 @@ impl Appearance {
 
     pub fn zoom_factor(&self) -> f32 {
         1.2f32.powi(i32::from(self.zoom.min(ZOOM_LEVELS)))
+    }
+
+    /// `applyStyle`'s `--font-sans` and `--font-mono`: every type token and code face after it.
+    pub fn apply_fonts(&self) {
+        fonts::pick(self.sans_font as usize, self.mono_font as usize);
     }
 
     pub fn rem_size(&self) -> Pixels {
