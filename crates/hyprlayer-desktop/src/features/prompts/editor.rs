@@ -152,7 +152,7 @@ impl PromptLibrary {
             let go = go.clone();
             sized(dialog, DialogSize::Md, window)
                 .close_button(false)
-                .title(title.clone())
+                .title(hyprlayer_ui::dialog::title(title.clone()))
                 .footer(
                     div()
                         .w_full()

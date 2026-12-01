@@ -565,6 +565,8 @@ impl PromptLibrary {
             sized(dialog, DialogSize::Lg, window)
                 .title(
                     div()
+                        .typed(Type::Body)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .flex()
                         .items_center()
                         .gap(zpx(10.0))
@@ -923,6 +925,8 @@ impl PromptLibrary {
             sized(dialog, DialogSize::Xl, window)
                 .title(
                     div()
+                        .typed(Type::Body)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .flex()
                         .items_center()
                         .gap(zpx(10.0))

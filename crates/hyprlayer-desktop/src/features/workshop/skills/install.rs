@@ -911,7 +911,7 @@ pub fn open_add_dialog(add: Entity<AddSkill>, window: &mut Window, cx: &mut App)
         let busy = add.read(cx).busy(cx);
         sized(dialog, Size::Lg, window)
             .close_button(false)
-            .title("Add skill")
+            .title(hyprlayer_ui::dialog::title("Add skill"))
             .overlay_closable(!busy)
             .keyboard(!busy)
             .child(add.clone())
@@ -955,7 +955,7 @@ pub fn open_review_dialog(
         });
         sized(dialog, Size::Lg, window)
             .close_button(false)
-            .title(title)
+            .title(hyprlayer_ui::dialog::title(title))
             .overlay_closable(!busy)
             .keyboard(!busy)
             .on_close(closed)
@@ -1002,7 +1002,7 @@ pub fn open_pick_dialog(
         };
         sized(dialog, Size::Lg, window)
             .close_button(false)
-            .title("Add skill")
+            .title(hyprlayer_ui::dialog::title("Add skill"))
             .overlay_closable(!busy)
             .keyboard(!busy)
             .on_close(closed)

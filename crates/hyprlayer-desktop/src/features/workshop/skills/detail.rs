@@ -1142,7 +1142,7 @@ fn open_remove_dialog(detail: Entity<SkillDetail>, window: &mut Window, cx: &mut
         };
         sized(dialog, Size::Md, window)
             .close_button(false)
-            .title(format!("Remove {name}?"))
+            .title(hyprlayer_ui::dialog::title(format!("Remove {name}?")))
             .overlay_closable(!busy)
             .keyboard(!busy)
             .on_close(closed)

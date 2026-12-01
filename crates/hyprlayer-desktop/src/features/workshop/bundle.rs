@@ -453,7 +453,7 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
         match outcome {
             Outcome::Report { report, from, to } => sized(dialog, Size::Lg, window)
                 .close_button(false)
-                .title("Agents updated")
+                .title(hyprlayer_ui::dialog::title("Agents updated"))
                 .on_close(closed)
                 .child(tracked(
                     "bundle-report",
@@ -492,7 +492,7 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
                 };
                 sized(dialog, Size::Lg, window)
                     .close_button(false)
-                    .title("Agent update failed")
+                    .title(hyprlayer_ui::dialog::title("Agent update failed"))
                     .on_close(closed)
                     .child(tracked(
                         "bundle-failure",

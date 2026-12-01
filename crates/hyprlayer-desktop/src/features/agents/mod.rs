@@ -1353,7 +1353,7 @@ impl AgentLibrary {
             };
             sized(dialog, Size::Md, window)
                 .close_button(false)
-                .title("New folder")
+                .title(hyprlayer_ui::dialog::title("New folder"))
                 .child(tracked(
                     "agent-folder-name",
                     div().relative().child(text_input(&input, cx)),
@@ -1387,7 +1387,7 @@ impl AgentLibrary {
             };
             sized(dialog, Size::Md, window)
                 .close_button(false)
-                .title("Move to folder")
+                .title(hyprlayer_ui::dialog::title("Move to folder"))
                 .child(combo.clone())
                 .footer(dialog_footer(
                     Btn::new("agent-move-submit", "Move")
@@ -1411,7 +1411,7 @@ impl AgentLibrary {
                 }
             };
             sized(dialog, Size::Md, window).close_button(false)
-                .title("Delete agent")
+                .title(hyprlayer_ui::dialog::title("Delete agent"))
                 .child(
                     div()
                         .flex()

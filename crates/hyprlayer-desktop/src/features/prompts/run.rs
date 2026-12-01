@@ -255,6 +255,8 @@ impl Navigation {
                 .close_button(false)
                 .title(
                     div()
+                        .typed(Type::Body)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .flex()
                         .min_w_0()
                         .items_center()

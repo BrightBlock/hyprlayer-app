@@ -1510,7 +1510,7 @@ fn open_restore_dialog(library: Entity<SkillLibrary>, window: &mut Window, cx: &
         };
         sized(dialog, Size::Lg, window)
             .close_button(false)
-            .title("Restore skills")
+            .title(hyprlayer_ui::dialog::title("Restore skills"))
             .on_close(closed)
             .child(tracked(
                 "skills-restore-dialog",
