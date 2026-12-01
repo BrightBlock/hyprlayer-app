@@ -785,6 +785,16 @@ pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
         .text_size(Type::Body.size())
 }
 
+/// `TextInput className="text-meta"` on its own: py-1.5 and a border around one Meta line.
+pub fn meta_input(state: &Entity<InputState>, cx: &App) -> Input {
+    let meta = Type::Meta.spec();
+    // `Input::h` sizes only a multi-line input; the box's height is `Styled`'s.
+    <Input as gpui::Styled>::h(
+        input(state, cx).typed(Type::Meta),
+        zpx(meta.size * meta.line_height + 14.0),
+    )
+}
+
 /// A tracked wrapper so the bridge can focus a `Field` by id.
 pub fn field(id: impl Into<SharedString>, field: &Entity<Field>, width: f32) -> Div {
     tracked(id, div().relative().w(zpx(width)).child(field.clone()))

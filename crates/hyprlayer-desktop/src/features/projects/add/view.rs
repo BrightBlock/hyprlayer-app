@@ -217,9 +217,12 @@ fn input(
     tracked(
         id,
         div().relative().w_full().child(
-            ui::input(state, cx)
-                .when(meta, |i| i.typed(Type::Meta))
-                .disabled(disabled),
+            if meta {
+                ui::meta_input(state, cx)
+            } else {
+                ui::input(state, cx)
+            }
+            .disabled(disabled),
         ),
     )
 }
