@@ -69,14 +69,17 @@ tlc_remote() {
     args="$args$(tlc_quote "$arg")"
   done
   # A relative path on the remote resolves against its $HOME.
-  $tlc_ssh "$host" "cd && TLC_HOST=local TLC_LOOP_ONLY=1 TLC_WORKERS=${TLC_WORKERS:-16} TLC_HEAP=${TLC_HEAP:-24g} \
-    OUT=\$HOME/$run/out $env sh $run/$skill/check.sh $args" || true
+  # Its own process group, recorded, so tlc_clean can stop the TLC runs if this side is interrupted.
+  $tlc_ssh "$host" "cd && exec setsid --wait sh -c 'echo \$\$ > $run/pgid && exec \"\$@\"' sh env TLC_HOST=local TLC_LOOP_ONLY=1 \
+    TLC_WORKERS=${TLC_WORKERS:-16} TLC_HEAP=${TLC_HEAP:-24g} OUT=\$HOME/$run/out $env sh $run/$skill/check.sh $args" &
+  # sh runs a trap only once its foreground child exits; a background ssh lets a TERM stop this run at once.
+  wait $! || true
   rsync -a --exclude states/ -e "$tlc_ssh" "$host:$run/out/" "$out/"
 }
 
 tlc_clean() {
   case $name in
     *[!A-Za-z0-9._-]*) ;;
-    verify-*.??????) $tlc_ssh "$host" "rm -rf -- \"\${HOME:?}/tlc/$name\"" ;;
+    verify-*.??????) $tlc_ssh "$host" "d=\${HOME:?}/tlc/$name; [ ! -s \$d/pgid ] || kill -- -\$(cat \$d/pgid) 2>/dev/null; rm -rf -- \"\$d\"" ;;
   esac
 }

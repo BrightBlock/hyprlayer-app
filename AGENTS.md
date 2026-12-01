@@ -14,13 +14,15 @@
 Run all of these before pushing. There is no CI (releases are built locally), so
 unformatted code or a drifted `bindings.ts` stays in the tree until someone trips on
 it. The release gate, `scripts/release.sh`, runs the Rust tests as one `cargo nextest
-run --run-ignored all`, which adds the container tier and the desktop's ssh sign-in;
-it needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
+run --run-ignored all`, which adds the container tier and the desktop's ssh sign-in. On macOS that Rust half,
+`scripts/gate-tests.sh`, runs on nexus-dev and brings `bindings.ts` back; `GATE_HOST=local` runs it here, which
+needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
 
 **Lean testing** (the Mac and nexus are shared). Implementers run `scripts/e2e.sh affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
-change outside that map runs the full tier. Validators run `scripts/e2e.sh full` once, and use nexus only at
-validation. `scripts/e2e.sh list` prints the choice without running it. Both reuse a server built once per main
+change outside that map runs the full tier. Validators run `scripts/e2e.sh full` once: on macOS it runs everything but the gpui half on
+nexus-dev (Linux's gpui leg included), with that half here at the same time, fetches the reports into
+`target/e2e/nexus-dev/` and compares them with the goldens (`E2E_HOST=local` runs it all here). `scripts/e2e.sh list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 A new scenario, or one that starts covering a new area, adds its lines to `affected.toml`.
 
@@ -28,6 +30,8 @@ A new scenario, or one that starts covering a new area, adds its lines to `affec
 nexus-dev (x86_64, Tailscale) for the shell; the verify skill's `container.sh` and `verify.sh` do it themselves.
 A `-v` bind mount names a path on nexus-dev, so `scripts/nexus-dev.sh sync` copies the tree there first.
 `scripts/nexus-dev.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
+`scripts/smoke.sh codex|opencode [test filter]` runs core's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
+here). nexus-dev's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
 
 TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on nexus-dev
 (`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides).
