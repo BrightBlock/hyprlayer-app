@@ -336,7 +336,9 @@ impl Render for DocsPanel {
             }),
             cx,
         )
-        .w(zpx(144.0));
+        // `w-36` without `shrink-0`: it gives the input width down to its own content.
+        .w(zpx(144.0))
+        .flex_shrink(1.);
         let target = self.target.clone().map(|title| {
             tracked(
                 "ws-docs-target",
@@ -362,9 +364,8 @@ impl Render for DocsPanel {
             .and_then(|(_, d)| d.read(cx).error().cloned())
             .map(|e| error_note(e.message, e.remedy, cx));
         let attached = self.attached(cx);
-        let list =
-            self.shown.clone().map(|result| {
-                match result.items.is_empty() {
+        let list = self.shown.clone().map(|result| {
+            match result.items.is_empty() {
             true => tracked(
                 "ws-docs-empty",
                 div()
@@ -412,7 +413,7 @@ impl Render for DocsPanel {
                 .into_any_element()
             }
         }
-            });
+        });
         let loading = self.loading(cx).then(|| {
             div()
                 .flex()
@@ -436,11 +437,11 @@ impl Render for DocsPanel {
                             "ws-docs-search",
                             div()
                                 .relative()
-                                .flex_1()
+                                .w_full()
                                 .min_w_0()
                                 .child(input(&self.search, cx)),
                         ))
-                        .child(div().flex_none().w(zpx(144.0)).child(filter)),
+                        .child(filter),
                 )
                 .children(target)
                 .children(error)
