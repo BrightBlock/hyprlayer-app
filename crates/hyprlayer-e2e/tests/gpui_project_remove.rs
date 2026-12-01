@@ -338,6 +338,15 @@ fn gpui_project_remove() {
         json!({ "route": d["shell"]["route"], "files_kept": beta.join("README.md").is_file() }),
     );
 
+    j.step("Back to the removed project shows project_not_found, not a board");
+    shell.chord("nav.back");
+    let (shown, d) = shell.wait(SETTLE, |d| painted(d, "page-error"));
+    j.guard(
+        "the route returns to beta, the not-found note paints, and New session does not",
+        shown && on_board(&d, &b) && !painted(&d, "board-blank-new"),
+        json!({ "page": page(&d), "error": painted(&d, "page-error") }),
+    );
+
     j.step("Remove & delete takes the directory too, and another project's page stays");
     shell.click(&rows[0]);
     shell.wait(SETTLE, |d| on_board(d, &a));

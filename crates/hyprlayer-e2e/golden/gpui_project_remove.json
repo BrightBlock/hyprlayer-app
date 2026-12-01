@@ -220,6 +220,19 @@
       ]
     },
     {
+      "step": "Back to the removed project shows project_not_found, not a board",
+      "guards": [
+        {
+          "guard": "the route returns to beta, the not-found note paints, and New session does not",
+          "ok": true,
+          "evidence": {
+            "page": "board",
+            "error": true
+          }
+        }
+      ]
+    },
+    {
       "step": "Remove & delete takes the directory too, and another project's page stays",
       "guards": [
         {
