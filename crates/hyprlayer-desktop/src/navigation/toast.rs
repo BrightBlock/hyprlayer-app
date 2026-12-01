@@ -209,13 +209,14 @@ impl Navigation {
         );
         let action = toast.action.clone().map(|a| {
             let run = a.run.clone();
-            div().mt(zpx(10.0)).child(
+            div().mt(zpx(10.0)).flex().child(
                 Button::new("toast:action", a.label, Variant::Primary)
                     .small(true)
                     .render(Some(Box::new(move |_, window, cx| run(window, cx))), cx),
             )
         });
         let card = div()
+            .relative()
             .flex()
             .items_start()
             .gap(zpx(12.0))
@@ -228,8 +229,10 @@ impl Navigation {
             .border_color(t.edge)
             .bg(t.panel)
             .shadow(pop_shadow(gpui_component::Theme::global(cx).is_dark()))
-            .child(
+            .child(tracked(
+                "toast:icon",
                 div()
+                    .relative()
                     .flex_none()
                     .size(zpx(24.0))
                     .flex()
@@ -239,7 +242,7 @@ impl Navigation {
                     .bg(fill)
                     .text_color(t.surface)
                     .child(icon(glyph, Size::Xs)),
-            )
+            ))
             .child(
                 div()
                     .min_w_0()
@@ -278,7 +281,7 @@ impl Navigation {
                     .flex()
                     .flex_row_reverse()
                     .items_start()
-                    .child(card)
+                    .child(tracked("toast:card", card))
                     .child(pill),
             )
             .into_any_element(),
