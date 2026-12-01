@@ -354,7 +354,7 @@ impl AddProject {
         disabled: bool,
         cx: &App,
     ) -> Div {
-        path::field(id, input, title, disabled, &self.connection, cx)
+        path::field(id, input, title, disabled, &self.connection, &self.io, cx)
     }
 
     fn render_tabs(&self, pending: bool, cx: &mut Context<Self>) -> Div {

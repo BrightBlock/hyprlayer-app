@@ -2,9 +2,12 @@
 //! typing: clone, open from disk (repository, plain folder, git set up), create with GitHub, and
 //! the failures that keep the dialog open. GitHub is `fake_gh`. Needs `--features gpui`.
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
+use hyprlayer_desktop::features::projects::browse;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, OWNER};
@@ -419,6 +422,48 @@ fn gpui_add_project() {
         done && has_branch(&sandbox, &renamed, "main")
             && !fake_gh::remote(&gh, OWNER, "borealis").exists(),
         json!({ "route": d["shell"]["route"], "pushed": has_branch(&sandbox, &renamed, "main") }),
+    );
+
+    j.step("the server picker lists the server's folders, filters, descends and hands one back");
+    // Browse opens it only for a remote host, which this sandbox is not, so it is opened directly.
+    let chosen = Rc::new(RefCell::new(None::<String>));
+    let start = format!("{}/", path(&sandbox.home.join("code")));
+    let start_text = start.clone();
+    let picked = chosen.clone();
+    shell.nav(move |n, window, cx| {
+        let pick: browse::Pick = Rc::new(move |p, _, _| *picked.borrow_mut() = Some(p));
+        browse::open(
+            "Choose where to clone",
+            Some(start),
+            n.connection.clone(),
+            n.io.clone(),
+            pick,
+            window,
+            cx,
+        )
+    });
+    let (listed, _) = shell.wait(SETTLE, |d| {
+        painted(d, "browse:demo") && painted(d, "browse:upstream")
+    });
+    fill(&mut shell, "browse-path", &format!("{}de", start_text));
+    let (filtered, _) = shell.wait(SETTLE, |d| {
+        painted(d, "browse:demo") && !painted(d, "browse:upstream")
+    });
+    shell.click("browse:demo");
+    let (descended, _) = shell.wait(SETTLE, |d| {
+        !painted(d, "browse:demo") && painted(d, "browse-choose")
+    });
+    shell.click("browse-choose");
+    let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "browse-choose"));
+    let got = chosen.borrow().clone();
+    j.guard(
+        "both repositories list, \"de\" leaves demo, a click opens it, and Choose returns it",
+        listed
+            && filtered
+            && descended
+            && closed
+            && got.as_deref().is_some_and(|p| p.ends_with("/code/demo")),
+        json!({ "chosen": got }),
     );
 
     j.step("Cancel discards the draft");

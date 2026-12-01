@@ -279,6 +279,18 @@
       ]
     },
     {
+      "step": "the server picker lists the server's folders, filters, descends and hands one back",
+      "guards": [
+        {
+          "guard": "both repositories list, \"de\" leaves demo, a click opens it, and Choose returns it",
+          "ok": true,
+          "evidence": {
+            "chosen": "$SANDBOX/home/code/demo"
+          }
+        }
+      ]
+    },
+    {
       "step": "Cancel discards the draft",
       "guards": [
         {

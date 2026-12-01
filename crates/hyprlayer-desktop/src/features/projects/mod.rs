@@ -20,6 +20,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use crate::navigation::{Navigation, Route};
 
 pub mod add;
+pub mod browse;
 pub mod path;
 
 const RAIL_W: f32 = 48.0;
