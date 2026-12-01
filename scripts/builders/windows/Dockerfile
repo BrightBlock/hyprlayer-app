@@ -30,7 +30,8 @@ RUN file="cargo-xwin-v$CARGO_XWIN_VERSION.$(uname -m)-unknown-linux-musl.tar.gz"
  && curl -fsSL "$base/$file.sha256" | sha256sum -c - \
  && tar -xzf "$file" -C /usr/local/cargo/bin \
  && rm "$file" \
- && rustup target add x86_64-pc-windows-msvc
+ && rustup target add x86_64-pc-windows-msvc \
+ && rustup component add clippy
 
 # Baked into the image so a release neither downloads the SDK nor silently
 # picks up a newer one. ghostty-vt's build.rs hands the same SDK to Zig.
