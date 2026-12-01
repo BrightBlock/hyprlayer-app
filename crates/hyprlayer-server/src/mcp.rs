@@ -13,8 +13,8 @@ use hyprlayer_core::settings::GoalSettings;
 use hyprlayer_core::{ScriptKind, Stage, WorktreeMode};
 use hyprlayer_models::{
     AgentCaller, AgentControlLevel, AgentWhoami, GoalLimits, GoalSource, GoalSpec, MessageDelivery,
-    PtyAgent, RevealTarget, ReviewSide, SessionEvent, SpawnPtyAgentRequest, SpawnSessionRequest,
-    SpawnedAgent, WaitUntil, WakeCondition,
+    PromptAnswer, PtyAgent, RevealTarget, ReviewSide, SessionEvent, SpawnPtyAgentRequest,
+    SpawnSessionRequest, SpawnedAgent, WaitUntil, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde_json::{json, Value};
@@ -149,7 +149,7 @@ fn with_props(mut base: Value, extra: Value) -> Value {
     base
 }
 
-const TOOLS: [Tool; 38] = [
+const TOOLS: [Tool; 40] = [
     Tool {
         name: READ_TOOLS[0],
         description: "Who this agent is to hyprlayer: its session or terminal, workstream, project and control level.",
@@ -265,6 +265,29 @@ const TOOLS: [Tool; 38] = [
         },
     },
     Tool {
+        name: READ_TOOLS[13],
+        description: "What an agent this agent spawned is asking: a session's pending permission asks (tool, input, requestId) and questions, or a PTY agent's prompt as its screen shows it (text, numbered options, promptId). Read it before answer_prompt or answer_question.",
+        read_only: true,
+        schema: agent_arg,
+    },
+    Tool {
+        name: "answer_prompt",
+        description: "Answers a permission prompt of an agent this agent spawned, as read_prompt showed it; the person can still answer first, and then this is refused as already answered. A session takes request_id and allow (message says why on a deny); a PTY agent takes prompt_id and the option's number. Read the command first and never approve a destructive one unchecked. You can deny anything, but approve only what your own permission mode would run unasked: nothing in plan or default, file edits in acceptEdits, any tool in auto or bypassPermissions. \"Don't ask again\" options and ExitPlanMode stay the user's. Questions go to answer_question.",
+        read_only: false,
+        schema: || {
+            with_props(
+                agent_arg(),
+                json!({
+                    "request_id": { "type": "string", "description": "A session's ask, from read_prompt." },
+                    "allow": { "type": "boolean", "description": "A session's decision." },
+                    "message": { "type": "string", "description": "Why, on a session deny." },
+                    "prompt_id": { "type": "string", "description": "A PTY agent's prompt, from read_prompt." },
+                    "option": { "type": "integer", "minimum": 1, "description": "A PTY agent's option number." },
+                }),
+            )
+        },
+    },
+    Tool {
         name: "spawn_agent",
         description: "Starts a background agent in this project on the user's default engine: a PTY agent when the user runs app actions in a CLI, else a composer session. Leave harness unset unless the user names one. The result names a sessionId or a terminalId; wait on a terminalId with wake_when. It runs no higher than this agent's own permission mode.",
         read_only: false,
@@ -346,7 +369,7 @@ const TOOLS: [Tool; 38] = [
     },
     Tool {
         name: "answer_question",
-        description: "Answers a question a session this agent spawned is asking, by question text.",
+        description: "Answers a question a session this agent spawned is asking (read_prompt shows it), keyed by question text. Refused when the request is not a pending question.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["session_id", "request_id", "answers"], "properties": {
@@ -769,6 +792,34 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
                 .collect();
             let skip = turns.len().saturating_sub(limit);
             Ok(Value::Array(turns.into_iter().skip(skip).collect()))
+        }
+        "read_prompt" => match target(args)? {
+            Target::Session(id) => {
+                Ok(json!({ "prompts": client.read_session_prompts(id.into()).await? }))
+            }
+            Target::Terminal(id) => encode(client.read_pty_prompt(id.into()).await?),
+        },
+        "answer_prompt" => {
+            let answer = match target(args)? {
+                Target::Session(id) => PromptAnswer::Permission {
+                    session_id: id.into(),
+                    request_id: required(args, "request_id")?.into(),
+                    allow: args
+                        .get("allow")
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| bad_args("`allow` is true or false"))?,
+                    message: arg(args, "message").map(str::to_string),
+                },
+                Target::Terminal(id) => PromptAnswer::Screen {
+                    terminal_id: id.into(),
+                    prompt_id: required(args, "prompt_id")?.into(),
+                    option: positive(args, "option")
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| bad_args("`option` is a positive option number"))?,
+                },
+            };
+            client.answer_prompt(answer).await?;
+            Ok(json!("answered"))
         }
         "read_terminal" => {
             let lines = positive(args, "lines").map_or(DEFAULT_LINES, |n| n as u32);

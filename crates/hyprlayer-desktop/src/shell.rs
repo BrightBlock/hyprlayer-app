@@ -89,12 +89,15 @@ fn unsmooth_fonts() {
     }
 }
 
-pub fn run(config: Config, io: Io, instance: Guard) {
+pub fn run(config: Config, io: Io, instance: Guard, relaunch_args: Vec<String>) {
     let focus_requests = instance.serve(&io);
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             init(cx);
+            cx.set_global(crate::relaunch::Relaunch {
+                args: relaunch_args.clone(),
+            });
             bind(config.paths.log.clone(), cx);
             let (window, desktop) = match open(config.clone(), io.clone(), cx) {
                 Ok(opened) => opened,

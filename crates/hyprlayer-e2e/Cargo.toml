@@ -27,7 +27,7 @@ hyprlayer-ui = { path = "../hyprlayer-ui", optional = true }
 
 [features]
 # The GPUI tier. Off by default so the server's release gate never builds GPUI.
-gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_apple", "dep:gpui_platform", "dep:hyprlayer-client", "dep:hyprlayer-desktop", "dep:hyprlayer-ui"]
+gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_apple", "dep:gpui_platform", "dep:hyprlayer-client", "dep:hyprlayer-desktop", "hyprlayer-desktop/test-support", "dep:hyprlayer-ui"]
 
 [dev-dependencies]
 ghostty-vt.workspace = true
@@ -37,6 +37,15 @@ vt100 = "0.16"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[[bin]]
+name = "e2e-askpass"
+path = "src/bin/e2e_askpass.rs"
+required-features = ["gpui"]
+
+[[bin]]
+name = "fake-ssh"
+path = "src/bin/fake_ssh.rs"
 
 # gpui_fonts measures with the Mac text system directly: the Mac platform only builds on the main thread.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -92,4 +101,12 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_agent_tab"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_hosts"
+required-features = ["gpui"]
+
+[[test]]
+name = "remote_gpui_hosts"
 required-features = ["gpui"]

@@ -315,19 +315,21 @@ fn gpui_workstreams() {
         json!({ "first": d["shell"]["overlay"]["hits"][0] }),
     );
 
-    j.step("the server popover shows the versions and closes on Escape");
+    j.step("the server popover lists the servers and closes on Escape");
+    // An attached server on this machine goes by its profile's generated name.
+    let local = hyprlayer_client::hosts::server_name(&sandbox.root.join("proxy"));
+    j.alias(&local, "$LOCAL_SERVER");
     shell.click("status");
     let d = shell.dump();
-    let open = d["shell"]["status"]["popover"] == json!(true) && painted(&d, "status-popover");
+    let open = d["shell"]["status"]["popover"] == json!(true)
+        && painted(&d, "status-popover")
+        && painted(&d, "server-menu:local");
     shell.key("escape");
     let d = shell.dump();
-    // A local profile's server is named, as `syncLabel` names it.
-    let server = d["target"].as_str().unwrap_or_default().to_string();
-    j.alias(&server, "$SERVER");
     j.guard(
-        "the bar reads connected to the named server, and Escape closes its popover",
+        "the bar names the server it is connected to, and Escape closes its popover",
         open && d["shell"]["status"]
-            == json!({ "label": format!("connected · {server}"), "tone": "ok", "popover": false }),
+            == json!({ "label": format!("connected · {local}"), "tone": "ok", "popover": false }),
         json!({ "status": d["shell"]["status"] }),
     );
 

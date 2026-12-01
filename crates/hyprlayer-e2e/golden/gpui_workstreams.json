@@ -447,14 +447,14 @@
       ]
     },
     {
-      "step": "the server popover shows the versions and closes on Escape",
+      "step": "the server popover lists the servers and closes on Escape",
       "guards": [
         {
-          "guard": "the bar reads connected to the named server, and Escape closes its popover",
+          "guard": "the bar names the server it is connected to, and Escape closes its popover",
           "ok": true,
           "evidence": {
             "status": {
-              "label": "connected · $SERVER",
+              "label": "connected · $LOCAL_SERVER",
               "tone": "ok",
               "popover": false
             }

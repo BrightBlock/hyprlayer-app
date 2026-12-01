@@ -22,7 +22,15 @@ pub struct Guard {
 pub fn acquire(data: &Path) -> std::io::Result<Instance> {
     let lock = std::fs::File::create(data.join("native-instance.lock"))?;
     let endpoint = endpoint::path(data, "native");
-    match lock.try_lock() {
+    let deadline = crate::relaunch::lock_deadline();
+    let mut taken = lock.try_lock();
+    while matches!(taken, Err(std::fs::TryLockError::WouldBlock))
+        && deadline.is_some_and(|d| std::time::Instant::now() < d)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        taken = lock.try_lock();
+    }
+    match taken {
         Ok(()) => Ok(Instance::First(Guard { lock, endpoint })),
         Err(std::fs::TryLockError::WouldBlock) => {
             if !endpoint::send(&endpoint, b"focus\n") {

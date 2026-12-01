@@ -844,6 +844,133 @@ pub(super) async fn accept_folder_trust(screen: &Screen, pty: &PtySession) -> Re
     Ok(false)
 }
 
+static OPTION_ROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(❯)?\s*(\d+)\.\s+(\S.*?)\s*$").expect("a valid option pattern")
+});
+
+/// A numbered prompt over claude's input box, as a person sees it.
+#[derive(Debug, PartialEq)]
+pub(super) struct NumberedPrompt {
+    pub text: String,
+    pub options: Vec<(u32, String)>,
+    pub highlighted: Option<u32>,
+}
+
+impl NumberedPrompt {
+    /// Names the prompt across repaints and highlight moves, never across a different prompt.
+    pub fn id(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (&self.text, &self.options).hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+}
+
+struct OptionRow {
+    number: u32,
+    label: String,
+    highlighted: bool,
+}
+
+fn option_row(row: &str) -> Option<OptionRow> {
+    let caps = OPTION_ROW.captures(row)?;
+    Some(OptionRow {
+        number: caps[2].parse().ok()?,
+        label: caps[3].to_string(),
+        highlighted: caps.get(1).is_some(),
+    })
+}
+
+/// The newest `1.`-led run of options over a cancel footer, and the text above it up to a rule.
+pub(super) fn numbered_prompt(rows: &[String]) -> Option<NumberedPrompt> {
+    if !covered(rows) || input_line(rows).is_some() {
+        return None;
+    }
+    let start = rows
+        .iter()
+        .rposition(|r| option_row(r).is_some_and(|o| o.number == 1))?;
+    // A label too long for the row wraps onto the indented rows under it.
+    let (options, highlighted) = rows[start..]
+        .iter()
+        .map(|r| r.trim())
+        .take_while(|r| !r.is_empty())
+        .fold(
+            (Vec::<(u32, String)>::new(), None),
+            |(mut options, lit), row| match (option_row(row), options.last_mut()) {
+                (Some(o), _) => {
+                    let lit = lit.or(o.highlighted.then_some(o.number));
+                    options.push((o.number, o.label));
+                    (options, lit)
+                }
+                (None, Some((_, label))) => {
+                    label.push(' ');
+                    label.push_str(row);
+                    (options, lit)
+                }
+                (None, None) => (options, lit),
+            },
+        );
+    let top = rows[..start]
+        .iter()
+        .rposition(|r| is_rule(r))
+        .map_or(0, |at| at + 1);
+    let lines: Vec<&str> = rows[top..start].iter().map(|r| r.trim()).collect();
+    let first = lines.iter().position(|l| !l.is_empty())?;
+    let last = lines.iter().rposition(|l| !l.is_empty())?;
+    Some(NumberedPrompt {
+        text: lines[first..=last].join("\n"),
+        options,
+        highlighted,
+    })
+}
+
+/// Moves the highlight of the prompt `prompt_id` names to `option` and presses Enter, checking the
+/// screen before every key; returns once the prompt is gone.
+pub(super) async fn choose(
+    screen: &Screen,
+    pty: &PtySession,
+    prompt_id: &str,
+    option: u32,
+) -> Result<()> {
+    let current = || {
+        screen
+            .rows()
+            .and_then(|rows| numbered_prompt(&rows))
+            .filter(|p| p.id() == prompt_id)
+    };
+    for _ in 0..MAX_PRESSES * 2 {
+        let shown = current().ok_or_else(answered_elsewhere)?;
+        let Some(at) = shown.highlighted else {
+            return Err(failed("the prompt shows no highlighted option"));
+        };
+        if at == option {
+            pty.write_input(ENTER)?;
+            let deadline = Instant::now() + SCREEN_WAIT;
+            while current().is_some() && Instant::now() < deadline {
+                tokio::time::sleep(POLL).await;
+            }
+            return match current() {
+                None => Ok(()),
+                Some(_) => Err(failed("the prompt was still showing after Enter")),
+            };
+        }
+        pty.write_input(if at < option { DOWN } else { UP })?;
+        let deadline = Instant::now() + SCREEN_WAIT;
+        while current().is_some_and(|p| p.highlighted == Some(at)) && Instant::now() < deadline {
+            tokio::time::sleep(POLL).await;
+        }
+    }
+    Err(failed(format!(
+        "the highlight never reached option {option}"
+    )))
+}
+
+fn answered_elsewhere() -> CoreError {
+    CoreError::PromptAnswered {
+        detail: "the prompt you read is no longer showing: it was answered or withdrawn".into(),
+    }
+}
+
 pub(super) fn covered(rows: &[String]) -> bool {
     rows.iter().any(|r| r.contains("Enter to confirm"))
         || rfind_wrapped(rows, "Esc to cancel").is_some()

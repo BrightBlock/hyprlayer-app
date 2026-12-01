@@ -13,10 +13,10 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc, watch, Mutex};
 
-use crate::agent::{declined_message, AgentDriver, KillFlag, UsageSoFar};
+use crate::agent::{declined_message, AgentDriver, AskReply, AskTaken, KillFlag, UsageSoFar};
 use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
-use crate::models::session::QuestionAnswers;
+use crate::models::session::{ClientRef, QuestionAnswers};
 use crate::opencode::runtime::OpenCodeServer;
 use crate::opencode::translate::{
     failure_text, form_answer, form_ask, form_fields, permission_ask, OcEvent, Outcome, Translator,
@@ -370,7 +370,7 @@ impl Core {
         let mut asks: Vec<String> = self.asks.keys().cloned().collect();
         asks.sort();
         for id in asks {
-            self.take_ask(&id, false);
+            self.take_ask(&id, false, None);
         }
         let undelivered: Vec<(String, bool)> = self
             .turn
@@ -428,10 +428,29 @@ impl Core {
         self.emit(ask);
     }
 
-    fn take_ask(&mut self, id: &str, allow: bool) -> Option<Ask> {
+    fn take_ask(&mut self, id: &str, allow: bool, by: Option<ClientRef>) -> Option<Ask> {
         let ask = self.asks.remove(id)?;
-        self.emit(closing(id, &ask, allow));
+        self.emit(closing(id, &ask, allow, by));
         Some(ask)
+    }
+
+    fn reply_permission(&mut self, owner: String, id: &str, allow: bool) {
+        let decision = if allow { "once" } else { "reject" };
+        self.post(Post::PermissionReply {
+            owner,
+            id: id.to_string(),
+            decision,
+        });
+    }
+
+    fn reply_form(&mut self, owner: String, id: &str, fields: &[Value], answers: &QuestionAnswers) {
+        let id = id.to_string();
+        if answers.is_empty() {
+            self.post(Post::FormCancel { owner, id });
+        } else {
+            let answer = form_answer(fields, answers);
+            self.post(Post::FormReply { owner, id, answer });
+        }
     }
 
     /// An ended run drops its asks with no reply event.
@@ -444,7 +463,7 @@ impl Core {
             .collect();
         gone.sort();
         for id in gone {
-            self.take_ask(&id, false);
+            self.take_ask(&id, false, None);
         }
     }
 
@@ -477,7 +496,7 @@ impl Core {
                 return;
             }
             "permission.replied" => {
-                self.take_ask(ev.str("requestID"), ev.str("reply") != "reject");
+                self.take_ask(ev.str("requestID"), ev.str("reply") != "reject", None);
                 return;
             }
             "form.created" => {
@@ -488,7 +507,7 @@ impl Core {
                 return;
             }
             "form.replied" | "form.cancelled" => {
-                self.take_ask(ev.str("id"), true);
+                self.take_ask(ev.str("id"), true, None);
                 return;
             }
             _ => {}
@@ -588,7 +607,7 @@ impl Core {
                 .cloned()
                 .collect();
             for id in gone {
-                self.take_ask(&id, false);
+                self.take_ask(&id, false, None);
             }
             for (id, owner, ask) in listed {
                 match ask {
@@ -621,15 +640,17 @@ struct ReadBack {
 }
 
 /// The row that closes an ask; a form's carries no decision.
-fn closing(id: &str, ask: &Ask, allow: bool) -> SessionEvent {
+fn closing(id: &str, ask: &Ask, allow: bool, by: Option<ClientRef>) -> SessionEvent {
     match ask.kind {
         AskKind::Permission => SessionEvent::PermissionResolved {
             request_id: id.to_string(),
             allow,
             withdrawn: false,
+            by,
         },
         AskKind::Form(_) => SessionEvent::QuestionAnswered {
             request_id: id.to_string(),
+            by,
         },
     }
 }
@@ -1216,22 +1237,17 @@ impl AgentDriver for OpenCodeDriver {
         _message: Option<&str>,
     ) -> CoreResult<()> {
         let mut core = lock(&self.core);
-        let owner = match core.take_ask(request_id, allow) {
+        let owner = match core.take_ask(request_id, allow, None) {
             Some(ask) => ask.owner,
             None => core.root.clone(),
         };
-        let decision = if allow { "once" } else { "reject" };
-        core.post(Post::PermissionReply {
-            owner,
-            id: request_id.to_string(),
-            decision,
-        });
+        core.reply_permission(owner, request_id, allow);
         Ok(())
     }
 
     fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> CoreResult<()> {
         let mut core = lock(&self.core);
-        let (owner, fields) = match core.take_ask(request_id, true) {
+        let (owner, fields) = match core.take_ask(request_id, true, None) {
             Some(Ask {
                 owner,
                 kind: AskKind::Form(fields),
@@ -1239,14 +1255,33 @@ impl AgentDriver for OpenCodeDriver {
             Some(Ask { owner, .. }) => (owner, Vec::new()),
             None => (core.root.clone(), Vec::new()),
         };
-        let id = request_id.to_string();
-        if answers.is_empty() {
-            core.post(Post::FormCancel { owner, id });
-        } else {
-            let answer = form_answer(&fields, &answers);
-            core.post(Post::FormReply { owner, id, answer });
-        }
+        core.reply_form(owner, request_id, &fields, &answers);
         Ok(())
+    }
+
+    fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> CoreResult<AskTaken> {
+        let mut core = lock(&self.core);
+        let form = match core.asks.get(request_id).map(|ask| &ask.kind) {
+            None => return Ok(AskTaken::NotPending),
+            Some(kind) => matches!(kind, AskKind::Form(_)),
+        };
+        if form != reply.answers_question() {
+            return Ok(AskTaken::OtherKind);
+        }
+        let allow = match &reply {
+            AskReply::Permission { allow, .. } => *allow,
+            AskReply::Answers(_) => true,
+        };
+        let Some(Ask { owner, kind }) = core.take_ask(request_id, allow, Some(by)) else {
+            return Ok(AskTaken::NotPending);
+        };
+        match (reply, kind) {
+            (AskReply::Answers(answers), AskKind::Form(fields)) => {
+                core.reply_form(owner, request_id, &fields, &answers)
+            }
+            _ => core.reply_permission(owner, request_id, allow),
+        }
+        Ok(AskTaken::Answered)
     }
 
     fn pending_requests(&self) -> Option<Vec<String>> {
@@ -1404,7 +1439,10 @@ mod tests {
                 } => {
                     format!("resolved:{request_id}:{allow}")
                 }
-                SessionEvent::QuestionAnswered { request_id } => format!("answered:{request_id}"),
+                SessionEvent::QuestionAnswered {
+                    request_id,
+                    by: None,
+                } => format!("answered:{request_id}"),
                 other => format!("{other:?}"),
             })
             .collect()

@@ -8,6 +8,7 @@ use gpui::{Context, EventEmitter, Task};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::client_identity::ClientIdentity;
 use hyprlayer_client::hosts::Target;
+use hyprlayer_client::ssh::Ssh;
 use hyprlayer_client::supervisor::{self, Outcome};
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_models::TerminalTheme;
@@ -29,8 +30,22 @@ const RECONNECT_DELAYS: [Duration; 4] = [
 ];
 const RECONNECT_STEADY: Duration = Duration::from_secs(30);
 
-/// Failures only the user can clear; retrying every 30 s would not help (`reconnect.ts`).
-const HALTS_RETRIES: [&str; 2] = ["protocol_version_mismatch", "remote_sign_in_cancelled"];
+/// Why paced retries stopped: only the user can clear these (`reconnect.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Halt {
+    Protocol,
+    SignIn,
+}
+
+impl Halt {
+    fn for_code(code: &str) -> Option<Self> {
+        match code {
+            "protocol_version_mismatch" => Some(Self::Protocol),
+            "remote_sign_in_cancelled" => Some(Self::SignIn),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -87,6 +102,11 @@ pub struct Connection {
     /// Bumped per attempt; messages from an older attempt's client are dropped.
     generation: u64,
     attempting: bool,
+    halted: Option<Halt>,
+    /// The launch connect never asks; a sign-in it needed gets one asking attempt after.
+    signed_in_after_launch: bool,
+    /// A user's retry pressed while another attempt ran.
+    retry_queued: bool,
     pacer: Option<JoinHandle<()>>,
     terminal: TerminalTheme,
     transcript_sync: bool,
@@ -113,6 +133,9 @@ impl Connection {
             client: None,
             generation: 0,
             attempting: false,
+            halted: None,
+            signed_in_after_launch: false,
+            retry_queued: false,
             pacer: None,
             terminal,
             transcript_sync: false,
@@ -156,6 +179,19 @@ impl Connection {
         self.attempting
     }
 
+    pub fn halted(&self) -> Option<Halt> {
+        self.halted
+    }
+
+    /// The handle that may ask the user, for runs a button started.
+    pub fn ssh(&self) -> &Ssh {
+        &self.config.ssh
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub fn transcript_sync(&self) -> bool {
         self.transcript_sync
     }
@@ -170,7 +206,30 @@ impl Connection {
         self.gaps
     }
 
+    /// A launch, paced or focus attempt. Only one after a drop may ask; a halt holds them all.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
+        if self.halted.is_some() {
+            return;
+        }
+        let ask = matches!(self.status, Status::Lost { .. });
+        self.attempt(ask, cx);
+    }
+
+    /// The user pressed something that disproves the failure shown (Sign in, a passing test, an
+    /// install): one attempt that may ask, clearing any halt.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        if self.client.is_some() {
+            return;
+        }
+        if self.attempting {
+            self.retry_queued = true;
+            return;
+        }
+        self.halted = None;
+        self.attempt(true, cx);
+    }
+
+    fn attempt(&mut self, ask: bool, cx: &mut Context<Self>) {
         if self.attempting || self.client.is_some() {
             return;
         }
@@ -185,14 +244,14 @@ impl Connection {
         );
         self.io.handle().spawn(async move {
             let paths = &config.paths;
-            let outcome = supervisor::connect(
-                &config.target,
-                &paths.config,
-                &paths.data,
-                &paths.log,
-                &config.ssh,
-            )
-            .await;
+            let ssh = if ask {
+                config.ssh.clone()
+            } else {
+                config.ssh.batch()
+            };
+            let outcome =
+                supervisor::connect(&config.target, &paths.config, &paths.data, &paths.log, &ssh)
+                    .await;
             let failed = match outcome {
                 Outcome::Connected { client, outdated } => {
                     match attach(&client, &config, terminal).await {
@@ -265,6 +324,8 @@ impl Connection {
             } if generation == self.generation => {
                 log::info!("attached to {}", self.config.target.name());
                 self.attempting = false;
+                self.retry_queued = false;
+                self.halted = None;
                 self.stop_pacer();
                 self.client = Some(client);
                 self.transcript_sync = transcript_sync;
@@ -279,16 +340,33 @@ impl Connection {
                 error,
             } if generation == self.generation => {
                 self.attempting = false;
-                let halts = HALTS_RETRIES.contains(&error.code.as_str());
+                let halt = Halt::for_code(&error.code);
+                let launch_sign_in = error.code == "remote_sign_in_required"
+                    && matches!(self.status, Status::Connecting)
+                    && !self.signed_in_after_launch;
                 self.status = match &self.status {
                     Status::Lost { .. } => Status::Lost { error: Some(error) },
                     _ => Status::Blocked { title, error },
                 };
-                if halts {
-                    log::error!("stopped retrying: only the user can clear this failure");
-                    self.stop_pacer();
-                } else if self.pacer.is_none() {
-                    self.start_pacer();
+                match halt {
+                    Some(halt) => {
+                        log::error!(
+                            "stopped retrying ({halt:?}): only the user can clear this failure"
+                        );
+                        self.halted = Some(halt);
+                        self.stop_pacer();
+                    }
+                    None if self.pacer.is_none() => self.start_pacer(),
+                    None => {}
+                }
+                match (std::mem::take(&mut self.retry_queued), launch_sign_in) {
+                    (true, _) => self.retry(cx),
+                    // The launch could not ask for anything; now the window can (`signInAfterLaunch`).
+                    (false, true) => {
+                        self.signed_in_after_launch = true;
+                        self.attempt(true, cx);
+                    }
+                    (false, false) => {}
                 }
                 cx.notify();
             }
@@ -303,6 +381,7 @@ impl Connection {
             Msg::Ended(generation) if self.is_live(generation) => {
                 log::warn!("the server connection is lost; reconnecting");
                 self.client = None;
+                self.halted = None;
                 self.status = Status::Lost { error: None };
                 self.start_pacer();
                 cx.emit(Notice::Lost);
