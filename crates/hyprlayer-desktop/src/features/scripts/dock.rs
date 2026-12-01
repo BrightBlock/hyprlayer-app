@@ -323,6 +323,10 @@ impl DockView {
         if !self.can_run(kind, cx) {
             return;
         }
+        // Closes the replaced view's stream; a script PTY isn't the view's to kill.
+        if let Some(old) = self.run.take() {
+            old.view.update(cx, |v, cx| v.close(cx));
+        }
         self.run = Some(self.script_view(kind, None, window, cx));
         self.focus_next = true;
         cx.notify();
