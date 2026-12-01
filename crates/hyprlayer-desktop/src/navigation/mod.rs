@@ -1143,6 +1143,11 @@ impl Render for Navigation {
             .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, _, cx| {
                 crate::features::files::toggle_preview(this, cx)
             }))
+            .when(self.route == Route::Library, |el| {
+                el.on_action(
+                    cx.listener(|this, _: &DocNew, window, cx| this.on_doc_new(window, cx)),
+                )
+            })
             .when(self.route.project_path().is_some(), |el| {
                 el.on_action(
                     cx.listener(|this, _: &NavProjectDocs, _, cx| this.open_project_docs(cx)),

@@ -1,7 +1,8 @@
 //! `doc_round_trip`'s and `doc_concurrency`'s editor steps through the GPUI doc tab: a plan opened
-//! from the changes sidebar, typed into and saved with the chord, an outside write met as a
-//! conflict that keeps the buffer, Reload, an outside edit adopted while clean, a dirty buffer
-//! kept across its tab closing, and the side-by-side preview. Needs `--features gpui`.
+//! from the changes sidebar in its preview, edited, typed into and saved with the chord, an
+//! outside write met as a conflict that keeps the buffer, Reload, an outside edit adopted while
+//! clean, a dirty buffer kept across its tab closing, and Done back to the preview while the
+//! buffer waits for the next Edit. Needs `--features gpui`.
 
 use std::path::Path;
 use std::time::Duration;
@@ -43,6 +44,10 @@ fn doc_view(dump: &Value) -> Value {
         (kind, view) if kind == "doc" => view,
         _ => Value::Null,
     }
+}
+
+fn mode(dump: &Value) -> Value {
+    doc_view(dump)["mode"].clone()
 }
 
 fn shown_text(dump: &Value) -> String {
@@ -88,7 +93,7 @@ fn distinct_mtime() {
 
 /// Focuses the editor at the end of its text and types `typed` there.
 fn type_at_end(shell: &mut Shell, typed: &str) {
-    shell.click("editor-text");
+    shell.click("doc-tab-editor");
     shell.key(end_chord());
     shell.type_text(typed);
 }
@@ -181,6 +186,18 @@ fn gpui_docs() {
             && title == Some(json!("GPUI editor plan")),
         json!({ "title": title, "status": doc_view(&d)["status"] }),
     );
+    shell.click("doc-tab-edit");
+    let (editing, d) = shell.wait(SETTLE, |d| {
+        mode(d) == json!("edit") && doc_view(d)["loaded"] == json!(true)
+    });
+    j.guard(
+        "it opens in the preview, and Edit puts the same body in the editor, clean",
+        opened
+            && editing
+            && shown_text(&d) == body(&on_disk)
+            && doc_view(&d)["dirty"] == json!(false),
+        json!({ "status": doc_view(&d)["status"] }),
+    );
 
     j.step("typing and the save chord write the body, leaving the frontmatter's bytes alone");
     type_at_end(&mut shell, "GPUI_EDIT");
@@ -228,7 +245,7 @@ fn gpui_docs() {
     let disk = read(&abs);
     j.guard(
         "the save meets doc_conflict with its remedy and a Reload button",
-        refused && doc_view(&d)["error"]["remedy"].is_string() && painted(&d, "editor-reload"),
+        refused && doc_view(&d)["error"]["remedy"].is_string() && painted(&d, "doc-tab-reload"),
         json!({ "error": doc_view(&d)["error"]["code"] }),
     );
     j.guard(
@@ -241,13 +258,13 @@ fn gpui_docs() {
     );
 
     j.step("Reload from disk replaces the buffer with the file");
-    shell.click("editor-reload");
+    shell.click("doc-tab-reload");
     let (reloaded, d) = shell.wait(SETTLE, |d| {
         shown_text(d) == body(&disk) && doc_view(d)["dirty"] == json!(false)
     });
     j.guard(
         "the buffer reads the file's body, clean, and the error clears",
-        reloaded && doc_view(&d)["error"].is_null() && !painted(&d, "editor-reload"),
+        reloaded && doc_view(&d)["error"].is_null() && !painted(&d, "doc-tab-reload"),
         json!({ "error": doc_view(&d)["error"] }),
     );
 
@@ -267,9 +284,11 @@ fn gpui_docs() {
     let (_, closed) = shell.chord("tab.close");
     let (gone, _) = shell.wait(SETTLE, |d| active(d).0 != "doc");
     shell.click(&card);
-    let (back, d) = shell.wait(SETTLE, |d| doc_view(d)["loaded"] == json!(true));
+    let (back, d) = shell.wait(SETTLE, |d| {
+        mode(d) == json!("edit") && doc_view(d)["loaded"] == json!(true)
+    });
     j.guard(
-        "reopening the doc restores the unsaved edit over the same base",
+        "reopening the doc goes straight to the editor, restoring the unsaved edit over the same base",
         closed
             && gone
             && back
@@ -278,22 +297,25 @@ fn gpui_docs() {
         json!({ "status": doc_view(&d)["status"] }),
     );
 
-    j.step("view.toggleMarkdownPreview renders the body beside the editor, then hides it");
-    let (_, shown) = shell.chord("view.toggleMarkdownPreview");
-    let d = shell.dump();
-    let side_by_side = doc_view(&d)["preview"] == json!(true)
-        && painted(&d, "editor-preview")
-        && painted(&d, "editor-text");
-    let (_, hidden) = shell.chord("view.toggleMarkdownPreview");
-    let d2 = shell.dump();
+    j.step("Done returns to the rendered preview, and the next Edit brings the unsaved edit back");
+    shell.click("doc-tab-done");
+    let (previewed, d) = shell.wait(SETTLE, |d| {
+        mode(d) == json!("preview") && shown_text(d) == body(&edited)
+    });
     j.guard(
-        "the chord opens the preview next to the editor and closes it again",
-        shown
-            && side_by_side
-            && hidden
-            && doc_view(&d2)["preview"] == json!(false)
-            && !painted(&d2, "editor-preview"),
-        json!({ "open": side_by_side, "closed": doc_view(&d2)["preview"] }),
+        "the preview shows the file, not the unsaved buffer",
+        previewed && painted(&d, "doc-tab-body") && !painted(&d, "doc-tab-editor"),
+        json!({ "dirty": doc_view(&d)["dirty"] }),
+    );
+    shell.click("doc-tab-edit");
+    let (kept, d) = shell.wait(SETTLE, |d| {
+        mode(d) == json!("edit") && doc_view(d)["loaded"] == json!(true)
+    });
+    j.guard(
+        "Edit restores the buffer, still unsaved",
+        kept && shown_text(&d) == format!("{}GPUI_KEPT", body(&edited))
+            && doc_view(&d)["dirty"] == json!(true),
+        json!({ "status": doc_view(&d)["status"] }),
     );
 
     shell.quit();

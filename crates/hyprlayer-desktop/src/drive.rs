@@ -24,7 +24,6 @@ use tokio::sync::oneshot;
 use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
-use crate::features::files::editor::TextEditor;
 use crate::features::session::model::SessionModel;
 use crate::features::session::tasks;
 use crate::features::terminal::{self, Kind};
@@ -328,7 +327,7 @@ fn answer(
             let editor = nav
                 .read(cx)
                 .active_view()
-                .and_then(|v| v.downcast::<TextEditor>().ok());
+                .and_then(|v| crate::features::library::text_editor(&v, cx));
             match editor {
                 Some(editor) => {
                     let typed = window

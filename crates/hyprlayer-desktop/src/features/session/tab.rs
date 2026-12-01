@@ -275,17 +275,25 @@ impl SessionTab {
     }
 
     fn follow(&mut self, composer: &Entity<Composer>, window: &mut Window, cx: &mut Context<Self>) {
-        self._composer = Some(
-            cx.subscribe_in(composer, window, |this, _, event, window, cx| match event {
+        self._composer = Some(cx.subscribe_in(
+            composer,
+            window,
+            |this, composer, event, window, cx| match event {
                 ComposerEvent::Started(row) => this.started(row, window, cx),
                 ComposerEvent::Goal(start) => {
                     let spec = GoalRequest::Start(start.clone()).tab();
                     kinds::request(&this.place, Change::Open(spec), cx);
                 }
                 ComposerEvent::Clear => this.clear(window, cx),
+                ComposerEvent::Library => crate::features::workstreams::docs::open(
+                    composer.clone(),
+                    &this.place,
+                    window,
+                    cx,
+                ),
                 ComposerEvent::Sent => {}
-            }),
-        );
+            },
+        ));
     }
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.

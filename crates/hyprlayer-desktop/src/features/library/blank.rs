@@ -77,10 +77,10 @@ impl LibraryPage {
                     .into_any_element()
                 })
             });
-            // TODO(G11a): New thought opens CreateDocDialog, which has no owner yet.
             [tracked(
                 "library-blank-new",
                 cta("library-blank-new", true, t)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_doc(window, cx)))
                     .child(icon(Key::File, Size::Sm))
                     .child("New thought"),
             )

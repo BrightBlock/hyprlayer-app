@@ -295,7 +295,7 @@ impl LibraryPage {
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.accent_hover))
-                // TODO(G11a): CreateDocDialog (`doc.new`) has no owner yet.
+                .on_click(cx.listener(|this, _, window, cx| this.new_doc(window, cx)))
                 .child(icon(Key::Edit, Size::Xs))
                 .child("New thought"),
         );

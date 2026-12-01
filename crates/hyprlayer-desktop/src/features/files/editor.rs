@@ -108,6 +108,12 @@ pub fn stash(view: &AnyView, cx: &mut App) {
     }
 }
 
+/// A closed tab left a dirty buffer for the file `id` names.
+pub fn stashed(id: &str, cx: &App) -> bool {
+    cx.try_global::<Stash>()
+        .is_some_and(|s| s.0.contains_key(id))
+}
+
 pub fn dump(view: &AnyView, cx: &App) -> Value {
     view.clone()
         .downcast::<TextEditor>()

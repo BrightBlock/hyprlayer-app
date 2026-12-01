@@ -1,6 +1,8 @@
 //! The workstream page and its dialogs: create (`CreateWorkstreamDialog`), rename and archive.
 //! Each dialog is a thin form over a `Navigation` method the E2E tier calls directly.
 
+pub mod docs;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
