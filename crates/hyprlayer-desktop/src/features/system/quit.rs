@@ -145,6 +145,10 @@ impl System {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.quit.open {
+            // Hands the keys back to the shell, which takes focus when nothing holds it.
+            if self.focus.is_focused(window) {
+                window.blur(cx);
+            }
             return div().into_any_element();
         }
         if std::mem::take(&mut self.quit.focus_pending) {
@@ -178,8 +182,10 @@ impl System {
             .hover(move |s| s.text_color(t.ink))
             .tooltip(|window, cx| Tooltip::new(tooltip()).build(window, cx))
             .on_click(tick)
-            .child(
+            .child(tracked(
+                "quit:dont-ask:box",
                 div()
+                    .relative()
                     .flex_none()
                     .size(zpx(12.0))
                     .flex()
@@ -195,7 +201,7 @@ impl System {
                     })
                     .when(!ticked, |el| el.border_color(t.ink_4).bg(t.panel_2))
                     .when(busy, |el| el.opacity(0.5)),
-            )
+            ))
             .child("Don't ask again");
         let error = self.quit.error.clone().map(|e| {
             let this = this.clone();
@@ -227,7 +233,6 @@ impl System {
                 "quit:confirm",
                 "Quit",
                 busy,
-                self.focus.is_focused(window),
                 move |cx| this.update(cx, |s, cx| s.confirm_quit(cx)),
                 cx,
             )
@@ -269,7 +274,7 @@ impl System {
                     dismiss.update(cx, |s, cx| s.close_quit(cx))
                 })),
                 closable: false,
-                body: body.into_any_element(),
+                body: tracked("quit:content", body.relative()).into_any_element(),
                 footer: None,
             },
             window,
@@ -296,12 +301,11 @@ impl System {
     }
 }
 
-/// `Button variant="danger"` at md, with `busy`'s spinner and the focus-visible fill.
+/// `Button variant="danger"` at md, with `busy`'s spinner. Autofocus shows no focus-visible fill.
 fn danger_button(
     id: &'static str,
     label: &'static str,
     busy: bool,
-    focused: bool,
     on: impl Fn(&mut App) + 'static,
     cx: &App,
 ) -> Stateful<gpui::Div> {
@@ -323,7 +327,6 @@ fn danger_button(
             .typed(Type::Body)
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.bad_ink)
-            .when(focused, |el| el.bg(t.bad.opacity(0.1)))
             .when(busy, |el| {
                 el.opacity(0.5)
                     .child(Spinner::new().small().color(t.ink_dim))
