@@ -89,8 +89,6 @@
 "crates/hyprlayer-client/src/bin/*" = []
 "crates/hyprlayer-client/tests/*" = []
 # hyprlayer-e2e harness (lib, sandbox, server, journey, cli_assets, flows, Cargo.toml stay unmapped: full)
-# This map itself: the scenarios its lines name run through the paths they match.
-"crates/hyprlayer-e2e/affected.toml" = []
 "crates/hyprlayer-e2e/src/desktop.rs" = ["@window"]
 "crates/hyprlayer-e2e/src/agent_stub.rs" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "gpui_session", "gpui_terminal", "lead_stage_spawn", "library_mail", "pty_action_prompt", "pty_ask_cancelled", "pty_child_mode", "pty_hook_signals", "pty_restart_resume", "pty_status_bar", "shared_terminal_screen"]
 "crates/hyprlayer-e2e/src/claude_stubs.rs" = ["auth_required", "gpui_dashboard", "gpui_session", "mid_turn_messages", "parallel_permission_asks", "plan_mode", "session_lifecycle"]
