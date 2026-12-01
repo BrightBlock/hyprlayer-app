@@ -375,8 +375,8 @@ impl Navigation {
         });
     }
 
-    /// A live-list read can land between the Lead's launch and its registration, and no later
-    /// event re-reads it, so a session the list misses is re-read for a while.
+    /// The live list missed a running Lead in 2 of 9 E2E runs, likely a read landing before its
+    /// registration with no later event to re-read it, so a missed session is re-read for a while.
     fn relist(&mut self, session: &str, listed: bool, cx: &mut Context<Self>) {
         match &mut self.lead.relist {
             Some((id, task)) if id == session => {
