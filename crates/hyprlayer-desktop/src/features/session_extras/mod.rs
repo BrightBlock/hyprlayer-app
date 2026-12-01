@@ -5,11 +5,12 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui::{App, AppContext as _, Entity, EntityId, Global, WeakEntity};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, Global, WeakEntity};
 use serde_json::{json, Value};
 
 use crate::connection::Connection;
 use crate::desktop::Desktop;
+use crate::features::session::model::SessionModel;
 use crate::io::Io;
 use crate::navigation::Navigation;
 
@@ -53,6 +54,13 @@ pub fn register(connection: Entity<Connection>, io: Io, nav: WeakEntity<Navigati
         pty,
         chips: Vec::new(),
     });
+    // A bar per open session from its first change, shown or not, as the webview's store entry.
+    cx.observe_new(|_: &mut SessionModel, _, cx: &mut Context<SessionModel>| {
+        let model = cx.entity();
+        cx.spawn(async move |_, cx| cx.update(|cx| activity::bar(&model, cx)))
+            .detach();
+    })
+    .detach();
 }
 
 fn extras(cx: &App) -> Option<&Extras> {
