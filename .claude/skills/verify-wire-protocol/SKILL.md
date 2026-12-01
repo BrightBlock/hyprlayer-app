@@ -42,7 +42,8 @@ From the repo root:
 
 It needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
 checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise), and runs TLC once
-per rule with `WORKERS` threads (default 4; this machine is shared). It prints
+per rule with `TLC_WORKERS` threads (default a quarter of the cores, at least 2)
+and a `TLC_HEAP` heap (default `6g`). It prints
 `PASS`/`FAIL` per rule, compares the list with `expected.txt`, and exits
 non-zero when they differ. TLC's deadlock check is on: each model's `Done`
 action marks its real end states, so any other state with no step out shows as
