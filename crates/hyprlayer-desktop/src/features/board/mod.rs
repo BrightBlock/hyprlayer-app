@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
@@ -13,6 +13,7 @@ use hyprlayer_models::workstream::PrState;
 use hyprlayer_models::{SessionState, Stage, WorkstreamStatus};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -230,7 +231,13 @@ impl Navigation {
         }
     }
 
-    fn card(&self, w: &WorkstreamView, column: Column, cx: &mut Context<Self>) -> AnyElement {
+    fn card(
+        &self,
+        w: &WorkstreamView,
+        column: Column,
+        title_weight: FontWeight,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = tokens(cx);
         let id = w.item.id.clone();
         let key = format!("card:{id}");
@@ -251,14 +258,14 @@ impl Navigation {
             div()
                 .id(SharedString::from(key))
                 .relative()
-                .p(px(10.0))
-                .rounded(px(5.0))
+                .p(zpx(10.0))
+                .rounded(zpx(5.0))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(zpx(4.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.panel_2))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
@@ -266,14 +273,15 @@ impl Navigation {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(div().size(px(6.0)).rounded_full().bg(column.dot(t)))
+                        .gap(zpx(6.0))
+                        .child(div().size(zpx(6.0)).rounded_full().bg(column.dot(t)))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .typed(Type::Ui)
+                                .typed(Type::Body)
+                                .font_weight(title_weight)
                                 .text_color(t.ink)
                                 .child(w.item.title.clone()),
                         ),
@@ -281,7 +289,7 @@ impl Navigation {
                 .child(
                     div()
                         .flex()
-                        .gap(px(6.0))
+                        .gap(zpx(6.0))
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
                         .child(div().min_w_0().truncate().child(w.item.branch.clone()))
@@ -313,13 +321,18 @@ impl Navigation {
                     div()
                         .id(id)
                         .relative()
-                        .h(px(24.0))
-                        .px(px(8.0))
+                        .h(zpx(24.0))
+                        .px(zpx(8.0))
                         .flex()
                         .items_center()
-                        .rounded(px(3.0))
+                        .rounded(zpx(3.0))
                         .cursor_pointer()
                         .typed(Type::Ui)
+                        .font_weight(if on {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
                         .text_color(if on { t.ink } else { t.ink_dim })
                         .when(on, |el| el.bg(t.panel_2))
                         .on_click(cx.listener(move |nav, _, _, cx| {
@@ -332,19 +345,19 @@ impl Navigation {
             };
         let active = self.project_workstreams(project, cx).len();
         let header = div()
-            .h(px(48.0))
-            .px(px(16.0))
+            .h(zpx(48.0))
+            .px(zpx(16.0))
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .border_b_1()
             .border_color(t.edge)
             .child(tracked(
                 "board-title",
                 div()
                     .relative()
-                    .typed(Type::Title)
+                    .typed(Type::H2)
                     .text_color(t.ink)
                     .child(name),
             ))
@@ -353,9 +366,9 @@ impl Navigation {
             .child(
                 div()
                     .flex()
-                    .gap(px(2.0))
-                    .p(px(2.0))
-                    .rounded(px(5.0))
+                    .gap(zpx(2.0))
+                    .p(zpx(2.0))
+                    .rounded(zpx(5.0))
                     .border_1()
                     .border_color(t.edge)
                     .child(segment(
@@ -375,6 +388,8 @@ impl Navigation {
             .child(tracked(
                 "board-new",
                 button("board-new", "New worktree", Variant::Primary, cx)
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::MEDIUM)
                     .on_click(cx.listener(|this, _, window, cx| this.new_workstream(window, cx))),
             ));
         let body = if active == 0 {
@@ -410,8 +425,8 @@ impl Navigation {
             .children(self.render_lead_dock(project, window, cx))
             .child(
                 div()
-                    .h(px(28.0))
-                    .px(px(16.0))
+                    .h(zpx(28.0))
+                    .px(zpx(16.0))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -438,8 +453,8 @@ impl Navigation {
             .flex_1()
             .min_h_0()
             .flex()
-            .gap(px(12.0))
-            .p(px(16.0))
+            .gap(zpx(12.0))
+            .p(zpx(16.0))
             .overflow_x_scroll();
         for column in Column::ALL {
             let cards = columns.get(&column).cloned().unwrap_or_default();
@@ -449,38 +464,41 @@ impl Navigation {
                 0
             };
             let mut col = div()
-                .w(px(240.0))
+                .w(zpx(240.0))
                 .flex_none()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .typed(Type::Label)
+                        .gap(zpx(6.0))
+                        .typed(Type::Ui)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.ink_dim)
-                        .child(div().size(px(6.0)).rounded_full().bg(column.dot(t)))
-                        .child(column.label().to_uppercase())
+                        .child(div().size(zpx(6.0)).rounded_full().bg(column.dot(t)))
+                        .child(column.label())
                         .child(
                             div()
+                                .typed(Type::Meta)
                                 .text_color(column.dot(t))
                                 .child((cards.len() + extra).to_string()),
                         ),
                 );
             for w in &cards {
-                col = col.child(self.card(w, column, cx));
+                col = col.child(self.card(w, column, FontWeight::SEMIBOLD, cx));
             }
             if column == Column::Merged {
                 for a in merged.iter().take(MERGED_VISIBLE) {
                     col = col.child(
                         div()
-                            .p(px(10.0))
-                            .rounded(px(5.0))
+                            .p(zpx(10.0))
+                            .rounded(zpx(5.0))
                             .border_1()
                             .border_color(t.edge)
-                            .typed(Type::Ui)
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.ink_dim)
                             .child(a.item.title.clone()),
                     );
@@ -507,10 +525,10 @@ impl Navigation {
             .id("triage")
             .flex_1()
             .overflow_y_scroll()
-            .p(px(16.0))
+            .p(zpx(16.0))
             .flex()
             .flex_col()
-            .gap(px(12.0));
+            .gap(zpx(12.0));
         for group in Triage::ALL {
             let members: Vec<&WorkstreamView> = list
                 .iter()
@@ -527,13 +545,14 @@ impl Navigation {
             }
             body = body.child(
                 div()
-                    .typed(Type::Label)
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink_dim)
-                    .child(group.label().to_uppercase()),
+                    .child(group.label()),
             );
             for w in members {
                 let column = column_of(w, self.needs_you(&w.item.id, cx));
-                body = body.child(self.card(w, column, cx));
+                body = body.child(self.card(w, column, FontWeight::MEDIUM, cx));
             }
         }
         body.into_any_element()
@@ -542,20 +561,20 @@ impl Navigation {
     fn render_table(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let list = self.project_workstreams(project, cx);
-        let cell = |w: f32, text: String| div().w(px(w)).flex_none().truncate().child(text);
+        let cell = |w: f32, text: String| div().w(zpx(w)).flex_none().truncate().child(text);
         let mut body = div()
             .id("table")
             .flex_1()
             .overflow_y_scroll()
-            .p(px(16.0))
+            .p(zpx(16.0))
             .flex()
             .flex_col();
         body = body.child(
             div()
-                .h(px(28.0))
+                .h(zpx(28.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .typed(Type::Label)
                 .text_color(t.ink_dim)
                 .child(cell(220.0, "WORKSTREAM".into()))
@@ -576,21 +595,28 @@ impl Navigation {
                     hyprlayer_ui::rows::Tier::Standard,
                     cx,
                 )
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .typed(Type::Ui)
                 .on_click(cx.listener(move |this, _, _, cx| this.open_card(&id, cx)))
-                .child(cell(220.0, w.item.title.clone()))
-                .child(cell(180.0, w.item.branch.clone()))
+                .child(
+                    cell(220.0, w.item.title.clone())
+                        .typed(Type::Body)
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(cell(180.0, w.item.branch.clone()).typed(Type::Meta))
                 .child(cell(110.0, column.label().into()))
                 .child(cell(90.0, w.item.stage.as_str().into()))
-                .child(cell(90.0, git_chip(&w).unwrap_or_default()))
-                .child(cell(
-                    60.0,
-                    w.item
-                        .pr_number
-                        .map(|n| format!("#{n}"))
-                        .unwrap_or_default(),
-                )),
+                .child(cell(90.0, git_chip(&w).unwrap_or_default()).typed(Type::Meta))
+                .child(
+                    cell(
+                        60.0,
+                        w.item
+                            .pr_number
+                            .map(|n| format!("#{n}"))
+                            .unwrap_or_default(),
+                    )
+                    .typed(Type::Meta),
+                ),
             ));
         }
         body.into_any_element()

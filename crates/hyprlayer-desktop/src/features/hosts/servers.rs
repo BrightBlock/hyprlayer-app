@@ -4,14 +4,15 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::Sizable as _;
 use hyprlayer_client::hosts::{Host, HostsFile};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -235,11 +236,11 @@ impl ServersPage {
         let toggle = div()
             .id("servers-info")
             .relative()
-            .size(px(24.0))
+            .size(zpx(24.0))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(3.0))
+            .rounded(zpx(3.0))
             .text_color(t.ink_dim)
             .cursor_pointer()
             .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
@@ -254,14 +255,14 @@ impl ServersPage {
                 "servers-info-popover",
                 div()
                     .absolute()
-                    .top(px(28.0))
+                    .top(zpx(28.0))
                     .right_0()
-                    .w(px(320.0))
-                    .p(px(12.0))
+                    .w(zpx(320.0))
+                    .p(zpx(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .rounded(px(5.0))
+                    .gap(zpx(8.0))
+                    .rounded(zpx(5.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel)
@@ -433,7 +434,7 @@ impl ServersPage {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .children(buttons);
         tracked(
             id("row"),
@@ -441,18 +442,18 @@ impl ServersPage {
                 .relative()
                 .border_t_1()
                 .border_color(t.edge_2)
-                .px(px(16.0))
-                .py(px(12.0))
+                .px(zpx(16.0))
+                .py(zpx(12.0))
                 .when(unreachable, |el| el.bg(t.warn.opacity(0.05)))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .child(summary(row, check.as_ref(), worktrees, testing, cx))
                         .child(actions),
                 )
-                .children(failure_remedy.map(|r| remedy(&r, cx).mt(px(8.0)).pl(px(22.0)))),
+                .children(failure_remedy.map(|r| remedy(&r, cx).mt(zpx(8.0)).pl(zpx(22.0)))),
         )
         .into_any_element()
     }
@@ -483,16 +484,16 @@ impl ServersPage {
                 .relative()
                 .border_t_1()
                 .border_color(t.edge_2)
-                .px(px(16.0))
-                .py(px(12.0))
+                .px(zpx(16.0))
+                .py(zpx(12.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(tracked(
                             "server-edit-destination",
                             div().relative().flex_1().min_w_0().child(
@@ -505,7 +506,7 @@ impl ServersPage {
                             "server-edit-label",
                             div()
                                 .relative()
-                                .w(px(170.0))
+                                .w(zpx(170.0))
                                 .flex_none()
                                 .child(Input::new(&fields.label).small()),
                         ))
@@ -535,6 +536,12 @@ impl ServersPage {
                 }),
         )
         .into_any_element()
+    }
+}
+
+impl crate::features::settings::Tab for ServersPage {
+    fn dump(&self, cx: &App) -> Value {
+        ServersPage::dump(self, cx)
     }
 }
 
@@ -579,25 +586,25 @@ impl Render for ServersPage {
                     .flex()
                     .items_start()
                     .justify_between()
-                    .gap(px(16.0))
-                    .px(px(16.0))
-                    .pt(px(16.0))
+                    .gap(zpx(16.0))
+                    .px(zpx(16.0))
+                    .pt(zpx(16.0))
                     .child(text(Type::Title, t.ink, "Add a Hyprlayer server"))
                     .child(self.render_info(cx)),
             )
             .child(
                 div()
-                    .px(px(16.0))
-                    .pb(px(16.0))
-                    .pt(px(12.0))
+                    .px(zpx(16.0))
+                    .pb(zpx(16.0))
+                    .pt(zpx(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(zpx(10.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .child(tracked(
                                 "servers-add-destination",
                                 div().relative().flex_1().min_w_0().child(field(
@@ -611,7 +618,7 @@ impl Render for ServersPage {
                                 "servers-add-label",
                                 div()
                                     .relative()
-                                    .w(px(170.0))
+                                    .w(zpx(170.0))
                                     .flex_none()
                                     .child(Input::new(&self.add.label)),
                             ))
@@ -650,9 +657,9 @@ impl Render for ServersPage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
-                    .px(px(16.0))
-                    .py(px(12.0))
+                    .gap(zpx(12.0))
+                    .px(zpx(16.0))
+                    .py(zpx(12.0))
                     .child(label("Your servers", cx))
                     .child(
                         Button::new("servers-test-all", "Test all", Variant::Ghost)
@@ -676,7 +683,7 @@ impl Render for ServersPage {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(14.0))
+                .gap(zpx(14.0))
                 .children(save_error.map(|e| error_note("servers-save-error", &e, cx)))
                 .child(add_card)
                 .child(list_card),
@@ -768,10 +775,10 @@ pub fn summary(
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(12.0))
+        .gap(zpx(12.0))
         .child(
             div()
-                .size(px(10.0))
+                .size(zpx(10.0))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -795,7 +802,7 @@ pub fn summary(
                         .flex()
                         .min_w_0()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(
                             div()
                                 .truncate()
@@ -807,8 +814,8 @@ pub fn summary(
                             el.child(
                                 div()
                                     .flex_none()
-                                    .px(px(6.0))
-                                    .rounded(px(3.0))
+                                    .px(zpx(6.0))
+                                    .rounded(zpx(3.0))
                                     .bg(t.accent_soft)
                                     .typed(Type::Tag)
                                     .font_weight(FontWeight::SEMIBOLD)

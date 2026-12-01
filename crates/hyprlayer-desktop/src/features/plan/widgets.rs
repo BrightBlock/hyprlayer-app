@@ -3,10 +3,11 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -27,11 +28,11 @@ pub fn segment(
         div()
             .id(id)
             .relative()
-            .h(px(24.0))
-            .px(px(8.0))
+            .h(zpx(24.0))
+            .px(zpx(8.0))
             .flex()
             .items_center()
-            .rounded(px(3.0))
+            .rounded(zpx(3.0))
             .cursor_pointer()
             .typed(Type::Ui)
             .text_color(if on { t.ink } else { t.ink_dim })
@@ -45,9 +46,9 @@ pub fn segmented(segments: impl IntoIterator<Item = Stateful<Div>>, cx: &App) ->
     div()
         .flex()
         .flex_none()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(px(5.0))
+        .gap(zpx(2.0))
+        .p(zpx(2.0))
+        .rounded(zpx(5.0))
         .border_1()
         .border_color(tokens(cx).edge)
         .children(segments)
@@ -63,10 +64,10 @@ pub fn toggle(id: impl Into<SharedString>, on: bool, enabled: bool, cx: &App) ->
             .id(id)
             .relative()
             .flex_none()
-            .w(px(28.0))
-            .h(px(16.0))
-            .p(px(2.0))
-            .rounded(px(8.0))
+            .w(zpx(28.0))
+            .h(zpx(16.0))
+            .p(zpx(2.0))
+            .rounded(zpx(8.0))
             .flex()
             .items_center()
             .border_1()
@@ -76,8 +77,8 @@ pub fn toggle(id: impl Into<SharedString>, on: bool, enabled: bool, cx: &App) ->
             .when(enabled, |el| el.cursor_pointer())
             .child(
                 div()
-                    .size(px(10.0))
-                    .rounded(px(5.0))
+                    .size(zpx(10.0))
+                    .rounded(zpx(5.0))
                     .bg(if on { t.panel } else { t.ink_4 }),
             ),
     )
@@ -86,13 +87,13 @@ pub fn toggle(id: impl Into<SharedString>, on: bool, enabled: bool, cx: &App) ->
 pub fn task_box(done: bool, cx: &App) -> Div {
     let t = tokens(cx);
     div()
-        .mt(px(1.0))
-        .size(px(16.0))
+        .mt(zpx(1.0))
+        .size(zpx(16.0))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(zpx(4.0))
         .when(done, |el| {
             el.bg(t.ok)
                 .text_color(t.accent_ink)
@@ -104,12 +105,13 @@ pub fn task_box(done: bool, cx: &App) -> Div {
 pub fn chip(label: impl Into<SharedString>, bg: Hsla, ink: Hsla) -> Div {
     div()
         .flex_none()
-        .px(px(9.0))
-        .py(px(3.0))
-        .rounded(px(3.0))
+        .px(zpx(9.0))
+        .py(zpx(3.0))
+        .rounded(zpx(3.0))
         .bg(bg)
         .text_color(ink)
         .typed(Type::UiSm)
+        .font_weight(FontWeight::SEMIBOLD)
         .child(label.into())
 }
 
@@ -129,17 +131,17 @@ pub fn error_note(
         id,
         div()
             .relative()
-            .mx(px(18.0))
-            .my(px(8.0))
-            .px(px(10.0))
-            .py(px(8.0))
+            .mx(zpx(18.0))
+            .my(zpx(8.0))
+            .px(zpx(10.0))
+            .py(zpx(8.0))
             .flex()
             .items_start()
-            .gap(px(8.0))
-            .rounded(px(5.0))
+            .gap(zpx(8.0))
+            .rounded(zpx(5.0))
             .border_1()
             .border_color(t.bad.opacity(0.4))
-            .typed(Type::Ui)
+            .typed(Type::Body)
             .text_color(t.bad_ink)
             .child(icon(Key::Warning, Size::Xs))
             .child(div().flex_1().min_w_0().child(text))

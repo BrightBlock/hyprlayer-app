@@ -4,7 +4,7 @@
 //!
 //! The caller is `goal_stub`'s claude stand-in driven through `hyprlayer-server mcp`; its PTY
 //! child is `agent_stub`'s PTY claude.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use hyprlayer_e2e::agent_stub::{
     type_line, McpDriver, PTY_CLAUDE,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
@@ -27,7 +27,7 @@ const PAST_SETTLE: Duration = Duration::from_secs(4);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pty_ask_cancelled() {
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("pty_ask_cancelled", &sandbox);

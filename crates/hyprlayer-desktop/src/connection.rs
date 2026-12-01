@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui::{Context, EventEmitter, Task};
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::client_identity::ClientIdentity;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::ssh::Ssh;
 use hyprlayer_client::supervisor::{self, Outcome};
@@ -157,8 +158,21 @@ impl Connection {
         self.client.as_ref().map(|_| self.generation)
     }
 
+    pub fn terminal_theme(&self) -> TerminalTheme {
+        self.terminal
+    }
+
     pub fn target(&self) -> &Target {
         &self.config.target
+    }
+
+    /// The id this client announces, which the server puts on its turns.
+    pub fn identity(&self) -> &ClientIdentity {
+        &self.config.identity
+    }
+
+    pub fn identifier(&self) -> &str {
+        &self.config.identifier
     }
 
     pub fn attempting(&self) -> bool {

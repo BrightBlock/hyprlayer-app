@@ -2,11 +2,12 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use hyprlayer_client::hosts::HostsFile;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -33,10 +34,10 @@ pub fn render(
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.0))
-            .rounded(px(3.0))
-            .px(px(12.0))
-            .py(px(8.0))
+            .gap(zpx(10.0))
+            .rounded(zpx(3.0))
+            .px(zpx(12.0))
+            .py(zpx(8.0))
             .typed(Type::Ui)
             .text_color(t.ink_2)
             .cursor_pointer()
@@ -57,10 +58,10 @@ pub fn render(
             .w_full()
             .flex()
             .items_center()
-            .gap(px(12.0))
-            .rounded(px(3.0))
-            .px(px(12.0))
-            .py(px(8.0))
+            .gap(zpx(12.0))
+            .rounded(zpx(3.0))
+            .px(zpx(12.0))
+            .py(zpx(8.0))
             .child(summary(
                 row,
                 check,
@@ -112,16 +113,16 @@ pub fn render(
             .flex_col()
             .child(
                 div()
-                    .px(px(12.0))
-                    .pb(px(6.0))
-                    .pt(px(4.0))
+                    .px(zpx(12.0))
+                    .pb(zpx(6.0))
+                    .pt(zpx(4.0))
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
                     .child("SERVERS"),
             )
             .children(items)
             .children(update)
-            .child(div().mx(px(4.0)).my(px(4.0)).h(px(1.0)).bg(t.edge_2))
+            .child(div().mx(zpx(4.0)).my(zpx(4.0)).h(zpx(1.0)).bg(t.edge_2))
             .child(tracked(
                 "server-menu-manage",
                 bar_row("server-menu-manage")

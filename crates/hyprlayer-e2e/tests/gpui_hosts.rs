@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use hyprlayer_client::hosts::{self, Host, HostsFile};
 use hyprlayer_client::ssh::Ssh;
+use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{page, painted, unreachable_ssh, Shell};
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
@@ -15,7 +16,7 @@ use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 const SETTLE: Duration = Duration::from_secs(30);
 
 fn servers(d: &Value) -> &Value {
-    &d["shell"]["servers"]
+    &d["shell"]["settings"]["page"]
 }
 
 fn row<'a>(d: &'a Value, key: &str) -> Option<&'a Value> {
@@ -48,8 +49,9 @@ fn gpui_hosts() {
     );
     let _server = io.handle().block_on(Server::start(&sandbox));
     let config_dir = sandbox.root.join("desktop").join("config");
-    let mut shell = Shell::open_as(&io, &sandbox, "desktop", |config| {
-        config.ssh = Ssh::new(unreachable_ssh(&sandbox, env!("CARGO_BIN_EXE_fake-ssh")));
+    let mut shell = Shell::open_as(&io, &sandbox, "desktop", |config| Config {
+        ssh: Ssh::new(unreachable_ssh(&sandbox, env!("CARGO_BIN_EXE_fake-ssh"))),
+        ..config
     });
 
     j.step("open the Servers page");
@@ -239,9 +241,10 @@ fn gpui_hosts() {
         local_profile: None,
     };
     hosts::save(&blocked_config, &seeded).expect("seed hosts.json");
-    let mut blocked = Shell::open_as(&io, &sandbox, "unreachable", |config| {
-        config.ssh = Ssh::new(unreachable_ssh(&sandbox, env!("CARGO_BIN_EXE_fake-ssh")));
-        config.target = hosts::target(&config.paths.config);
+    let mut blocked = Shell::open_as(&io, &sandbox, "unreachable", |config| Config {
+        ssh: Ssh::new(unreachable_ssh(&sandbox, env!("CARGO_BIN_EXE_fake-ssh"))),
+        target: hosts::target(&config.paths.config),
+        ..config
     });
     let (stopped, d) = blocked.wait(SETTLE, |d| d["connection"]["state"] == json!("blocked"));
     j.guard(

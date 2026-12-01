@@ -44,16 +44,6 @@ fn proxy(io: &Io, profile: &Path, upstream: PathBuf) {
     });
 }
 
-pub struct Shell {
-    pub cx: TestAppContext,
-    pub window: WindowHandle<Root>,
-    pub desktop: Entity<Desktop>,
-}
-
-pub fn mac() -> bool {
-    cfg!(target_os = "macos")
-}
-
 /// An ssh for the desktop that reaches nothing and asks nothing of the user's `~/.ssh`;
 /// `program` is the test's `CARGO_BIN_EXE_fake-ssh`.
 pub fn unreachable_ssh(sandbox: &Sandbox, program: &str) -> SshSetup {
@@ -66,9 +56,57 @@ pub fn unreachable_ssh(sandbox: &Sandbox, program: &str) -> SshSetup {
     }
 }
 
+pub struct Shell {
+    pub cx: TestAppContext,
+    pub window: WindowHandle<Root>,
+    pub desktop: Entity<Desktop>,
+}
+
+pub fn mac() -> bool {
+    cfg!(target_os = "macos")
+}
+
 impl Shell {
     pub fn open(io: &Io, sandbox: &Sandbox) -> Self {
-        Self::open_as(io, sandbox, "desktop", |_| {})
+        Self::open_with(io, sandbox, "proxy", None)
+    }
+
+    /// Another launch on the same desktop dirs takes a fresh `proxy` name; `omarchy` is the
+    /// Omarchy state dir it follows.
+    pub fn open_with(
+        io: &Io,
+        sandbox: &Sandbox,
+        proxy_name: &str,
+        omarchy: Option<PathBuf>,
+    ) -> Self {
+        proxy(io, &sandbox.root.join(proxy_name), sandbox.socket());
+        Self::launch(io, sandbox, proxy_name, omarchy)
+    }
+
+    /// Quits and starts the desktop again on the same profile, as a relaunch does.
+    pub fn reopen(self, io: &Io, sandbox: &Sandbox) -> Self {
+        self.quit();
+        Self::launch(io, sandbox, "proxy", None)
+    }
+
+    fn launch(io: &Io, sandbox: &Sandbox, proxy_name: &str, omarchy: Option<PathBuf>) -> Self {
+        let proxy_dir = sandbox.root.join(proxy_name);
+        let dir = sandbox.root.join("desktop");
+        let paths = AppPaths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+            log: dir.join("logs"),
+        };
+        let config = Config {
+            omarchy,
+            ..Config::new(
+                "ai.brightblock.hyprlayer.e2e".into(),
+                paths,
+                Some(Target::LocalProfile(proxy_dir)),
+            )
+            .expect("prepare the desktop's profile")
+        };
+        Self::start(io, config)
     }
 
     /// A desktop on the profile `<root>/<name>`, attached to the sandbox's server unless `setup`
@@ -77,7 +115,7 @@ impl Shell {
         io: &Io,
         sandbox: &Sandbox,
         name: &str,
-        setup: impl FnOnce(&mut Config),
+        setup: impl FnOnce(Config) -> Config,
     ) -> Self {
         let proxy_dir = sandbox.root.join(format!("proxy-{name}"));
         let dir = sandbox.root.join(name);
@@ -86,16 +124,21 @@ impl Shell {
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let mut config = Config::new(
-            "ai.brightblock.hyprlayer.e2e".into(),
-            paths,
-            Some(Target::LocalProfile(proxy_dir.clone())),
-        )
-        .expect("prepare the desktop's profile");
-        setup(&mut config);
+        let config = setup(
+            Config::new(
+                "ai.brightblock.hyprlayer.e2e".into(),
+                paths,
+                Some(Target::LocalProfile(proxy_dir.clone())),
+            )
+            .expect("prepare the desktop's profile"),
+        );
         if config.target == Target::LocalProfile(proxy_dir.clone()) {
             proxy(io, &proxy_dir, sandbox.socket());
         }
+        Self::start(io, config)
+    }
+
+    fn start(io: &Io, config: Config) -> Self {
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);
@@ -140,15 +183,7 @@ impl Shell {
 
     /// A keystroke in GPUI's syntax; whether a binding handled it.
     pub fn key(&mut self, keystroke: &str) -> bool {
-        let key = Keystroke::parse_with_os(
-            keystroke,
-            if mac() {
-                gpui::OperatingSystem::Mac
-            } else {
-                gpui::OperatingSystem::Linux
-            },
-        )
-        .expect("a keystroke");
+        let key = parse(keystroke);
         let handled = self
             .cx
             .update_window(self.window.into(), |_, window, cx| {
@@ -161,14 +196,21 @@ impl Shell {
 
     /// A `commands.ts` command's default chord on this platform.
     pub fn chord(&mut self, id: &str) -> (String, bool) {
-        let cmd = keymap::command(id).expect("a command id");
-        let chord = keymap::chords(cmd, mac())
-            .first()
-            .copied()
-            .expect("a default chord");
-        let keystroke = keymap::keystroke(chord, mac());
+        let keystroke = default_chord(id);
         let handled = self.key(&keystroke);
         (keystroke, handled)
+    }
+
+    /// A taller window paints a long page whole, so every row is clickable without scrolling.
+    pub fn resize(&mut self, width: f32, height: f32) {
+        let vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
+        vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        self.cx.run_until_parked();
+    }
+
+    pub fn bounds_of(&mut self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.cx.run_until_parked();
+        self.cx.read(|cx| Tracker::find(cx, id))
     }
 
     pub fn click(&mut self, id: &str) -> bool {
@@ -231,6 +273,46 @@ impl Shell {
             .expect("the window is open");
         self.cx.run_until_parked();
         out
+    }
+
+    pub fn bounds(&mut self) -> gpui::Bounds<gpui::Pixels> {
+        self.cx
+            .update_window(self.window.into(), |_, window, _| window.bounds())
+            .expect("the window is open")
+    }
+
+    /// One drive bridge op, answered as the bridge answers it.
+    pub fn ask(&mut self, request: Value) -> Value {
+        let (window, desktop) = (self.window.into(), self.desktop.clone());
+        self.cx
+            .update(|cx| drive::ask(&request, window, &desktop, cx))
+    }
+
+    /// A chord and a bridge op in one update, since test mode draws dirty windows only when the
+    /// outermost update returns; the dump just before the op, and its answer.
+    pub fn ask_after_chord(&mut self, id: &str, request: Value) -> (Value, Value) {
+        let key = parse(&default_chord(id));
+        let (window, desktop): (gpui::AnyWindowHandle, _) =
+            (self.window.into(), self.desktop.clone());
+        let read = self.cx.update(|cx| {
+            window
+                .update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))
+                .expect("the window is open");
+            let before = desktop.read(cx).dump(cx);
+            (before, drive::ask(&request, window, &desktop, cx))
+        });
+        self.cx.run_until_parked();
+        read
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        let visibility = if visible {
+            gpui::WindowVisibility::Visible
+        } else {
+            gpui::WindowVisibility::Hidden
+        };
+        self.cx
+            .simulate_window_visibility_change(self.window.into(), visibility);
     }
 
     pub fn quit(self) {
@@ -307,4 +389,23 @@ pub fn active_title(dump: &Value) -> Option<String> {
         .find(|t| t["id"].as_u64() == Some(active))?["title"]
         .as_str()
         .map(str::to_string)
+}
+
+fn parse(keystroke: &str) -> Keystroke {
+    let os = if mac() {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    Keystroke::parse_with_os(keystroke, os).expect("a keystroke")
+}
+
+/// A `commands.ts` command's default chord on this platform, as a GPUI keystroke.
+fn default_chord(id: &str) -> String {
+    let cmd = keymap::command(id).expect("a command id");
+    let chord = keymap::chords(cmd, mac())
+        .first()
+        .copied()
+        .expect("a default chord");
+    keymap::keystroke(chord, mac())
 }

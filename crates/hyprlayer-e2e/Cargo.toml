@@ -20,13 +20,14 @@ tempfile = "3"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"], optional = true }
 gpui-component = { version = "=0.11.0", optional = true }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", optional = true }
 hyprlayer-client = { path = "../hyprlayer-client", optional = true }
 hyprlayer-desktop = { path = "../hyprlayer-desktop", optional = true }
 hyprlayer-ui = { path = "../hyprlayer-ui", optional = true }
 
 [features]
 # The GPUI tier. Off by default so the server's release gate never builds GPUI.
-gpui = ["dep:gpui", "dep:gpui-component", "dep:hyprlayer-client", "dep:hyprlayer-desktop", "dep:hyprlayer-ui"]
+gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_apple", "dep:gpui_platform", "dep:hyprlayer-client", "dep:hyprlayer-desktop", "dep:hyprlayer-ui"]
 
 [dev-dependencies]
 ghostty-vt.workspace = true
@@ -34,7 +35,7 @@ hyprlayer-client = { path = "../hyprlayer-client" }
 reqwest = { version = "0.12", default-features = false }
 vt100 = "0.16"
 
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [[bin]]
@@ -46,8 +47,20 @@ required-features = ["gpui"]
 name = "fake-ssh"
 path = "src/bin/fake_ssh.rs"
 
+# gpui_fonts measures with the Mac text system directly: the Mac platform only builds on the main thread.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"], optional = true }
+
 [[test]]
 name = "gpui_skeleton"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_fonts"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_session"
 required-features = ["gpui"]
 
 [[test]]
@@ -67,11 +80,27 @@ name = "gpui_lead_ask"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_settings"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_terminal"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_plan"
 required-features = ["gpui"]
 
 [[test]]
 name = "gpui_goal_start"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_idle"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_agent_tab"
 required-features = ["gpui"]
 
 [[test]]

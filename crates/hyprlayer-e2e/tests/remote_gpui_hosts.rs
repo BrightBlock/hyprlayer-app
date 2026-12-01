@@ -77,19 +77,22 @@ struct Fixture {
 
 impl Fixture {
     /// One desktop's ssh: its own askpass socket and control dir, the shared wrapper.
-    fn setup(&self, name: &str, config: &mut Config) {
+    fn setup(&self, name: &str, config: Config) -> Config {
         let control = self.short.join(format!("cm-{name}"));
         std::fs::create_dir_all(&control).expect("create the control dir");
-        config.ssh = Ssh::new(SshSetup {
-            program: self.program.clone(),
-            askpass: Some(PathBuf::from(env!("CARGO_BIN_EXE_e2e-askpass"))),
-            socket_dir: self.short.join(format!("ask-{name}")),
-            control_dir: Some(control),
-            prompt_timeout: Duration::from_secs(95),
-        });
         let staged = provision::cache_path(&config.paths.data, TRIPLE);
         std::fs::create_dir_all(staged.parent().expect("a cache dir")).expect("create the cache");
         std::fs::copy(&self.binary, staged).expect("stage the x86_64 server");
+        Config {
+            ssh: Ssh::new(SshSetup {
+                program: self.program.clone(),
+                askpass: Some(PathBuf::from(env!("CARGO_BIN_EXE_e2e-askpass"))),
+                socket_dir: self.short.join(format!("ask-{name}")),
+                control_dir: Some(control),
+                prompt_timeout: Duration::from_secs(95),
+            }),
+            ..config
+        }
     }
 }
 
@@ -106,7 +109,7 @@ fn check(d: &Value) -> &Value {
 }
 
 fn row(d: &Value) -> Option<&Value> {
-    d["shell"]["servers"]["rows"]
+    d["shell"]["settings"]["page"]["rows"]
         .as_array()?
         .iter()
         .find(|r| r["key"] == json!("e2e-pw"))
@@ -275,9 +278,9 @@ fn remote_gpui_hosts() {
          chmod 755 \"$r/{OLD_DIR}/hyprlayer-server\"",
         v = hyprlayer_server::VERSION
     ));
-    let mut b = Shell::open_as(&io, &sandbox, "desktop-b", |c| {
-        fixture.setup("b", c);
-        c.target = Target::Remote(host());
+    let mut b = Shell::open_as(&io, &sandbox, "desktop-b", |c| Config {
+        target: Target::Remote(host()),
+        ..fixture.setup("b", c)
     });
     let (blocked, d) = wait_answering(&mut b, Some(PASSWORD), SETTLE, |d| {
         model(d)["link"]["code"] == json!("remote_server_outdated")
@@ -320,9 +323,9 @@ fn remote_gpui_hosts() {
     b.quit();
 
     j.step("a cancelled launch sign-in stops the retries until Sign in");
-    let mut c = Shell::open_as(&io, &sandbox, "desktop-c", |c| {
-        fixture.setup("c", c);
-        c.target = Target::Remote(host());
+    let mut c = Shell::open_as(&io, &sandbox, "desktop-c", |c| Config {
+        target: Target::Remote(host()),
+        ..fixture.setup("c", c)
     });
     let (asked, _) = c.wait(SETTLE, |d| painted(d, "ssh-prompt-secret"));
     c.key("escape");

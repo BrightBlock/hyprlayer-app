@@ -4,7 +4,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    deferred, div, px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    deferred, div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window,
 };
@@ -14,6 +14,7 @@ use hyprlayer_client::provision::HostServerState;
 use hyprlayer_client::ssh::{SshPrompt, SshPromptKind};
 use hyprlayer_ui::dialog::Size;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -140,7 +141,7 @@ impl HostsLayer {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(tracked(
                         "hosts-badge",
                         badge(badge_tone, badge_label, cx).relative(),
@@ -162,18 +163,19 @@ impl HostsLayer {
                     "hosts-message",
                     div()
                         .relative()
-                        .mt(px(8.0))
+                        .mt(zpx(8.0))
                         .typed(Type::Body)
                         .text_color(t.ink_dim)
                         .child(e.message.clone()),
                 )
             }))
             .children(
-                remedy_text.map(|r| tracked("hosts-remedy", remedy(&r, cx).relative().mt(px(4.0)))),
+                remedy_text
+                    .map(|r| tracked("hosts-remedy", remedy(&r, cx).relative().mt(zpx(4.0)))),
             )
             .children(sign_in.map(|label| {
                 let connection = self.hosts.read(cx).connection.clone();
-                div().mt(px(12.0)).child(
+                div().mt(zpx(12.0)).child(
                     Button::new("hosts-sign-in", label, Variant::Primary)
                         .busy(attempting)
                         .render(
@@ -190,7 +192,7 @@ impl HostsLayer {
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(20.0))
+            .gap(zpx(20.0))
             .child(header)
             .children(install)
             .children(update)
@@ -209,7 +211,7 @@ impl HostsLayer {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(
                     Button::new("hosts-use-local", "Use this machine", Variant::Ghost)
                         .enabled(!local_failed && !using_local)
@@ -280,7 +282,7 @@ impl HostsLayer {
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(12.0))
+            .gap(zpx(12.0))
             .children(note.map(|n| text(Type::Body, t.ink_dim, n)))
             .map(|el| match (install.done, install.running) {
                 (true, _) => el.child(tracked(
@@ -338,7 +340,7 @@ impl HostsLayer {
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(12.0))
+            .gap(zpx(12.0))
             .when(connected, |el| {
                 el.child(tracked(
                     "hosts-update-note",
@@ -483,7 +485,7 @@ impl HostsLayer {
         let footer = div()
             .flex()
             .justify_end()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .child(
                 Button::new("confirm-cancel", "Cancel", Variant::Ghost)
                     .enabled(!busy)
@@ -564,7 +566,7 @@ impl HostsLayer {
                 body: div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .children(body)
                     .children(error.map(|e| error_note("confirm-error", &e, cx)))
                     .child(footer)
@@ -609,11 +611,11 @@ impl HostsLayer {
         };
         let actions = |children: Vec<AnyElement>| {
             div()
-                .mt(px(16.0))
+                .mt(zpx(16.0))
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .children(children)
                 .into_any_element()
         };
@@ -659,7 +661,7 @@ impl HostsLayer {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .child(tracked(
                         "ssh-prompt-message",
                         text(
@@ -671,7 +673,7 @@ impl HostsLayer {
                     ))
                     .child(tracked(
                         "ssh-prompt-secret",
-                        div().relative().rounded(px(3.0)).child(field(
+                        div().relative().rounded(zpx(3.0)).child(field(
                             &secret.input,
                             false,
                             prompt.retry,
@@ -698,7 +700,7 @@ impl HostsLayer {
                     Some(fingerprint) => div()
                         .flex()
                         .flex_col()
-                        .gap(px(10.0))
+                        .gap(zpx(10.0))
                         .child(tracked(
                             "ssh-prompt-message",
                             rich(
@@ -717,9 +719,9 @@ impl HostsLayer {
                             "ssh-prompt-fingerprint",
                             div()
                                 .relative()
-                                .px(px(10.0))
-                                .py(px(8.0))
-                                .rounded(px(3.0))
+                                .px(zpx(10.0))
+                                .py(zpx(8.0))
+                                .rounded(zpx(3.0))
                                 .border_1()
                                 .border_color(t.edge)
                                 .bg(t.panel_2)
@@ -768,7 +770,7 @@ impl HostsLayer {
                     div()
                         .flex()
                         .items_start()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(spinner(cx))
                         .child(message(&prompt.message)),
                 )
@@ -784,7 +786,7 @@ impl HostsLayer {
             .flex()
             .min_w_0()
             .items_center()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .child(
                 div()
                     .text_color(t.accent)

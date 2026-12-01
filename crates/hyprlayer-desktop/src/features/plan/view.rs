@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AnyElement, AnyView, App, AppContext as _, Context, Entity,
+    div, relative, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -24,6 +24,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -474,6 +475,7 @@ impl PlanView {
             kind: SESSION.into(),
             key: Some(session),
             title: "Implement".into(),
+            adopted: false,
         };
         self.open_tab(spec, cx);
     }
@@ -624,6 +626,7 @@ impl PlanView {
             (None, _) => GoalSource::PlanPhase,
         };
         StartRequest {
+            text: None,
             source,
             plan: Some(self.path.clone()),
             phases,
@@ -815,7 +818,7 @@ impl PlanView {
         let header = div()
             .flex()
             .items_start()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .child(tracked_div(
                 &toggle_id,
                 div()
@@ -825,10 +828,10 @@ impl PlanView {
                     .min_w_0()
                     .flex()
                     .items_start()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .cursor_pointer()
                     .typed(Type::Body)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.flipped.remove(&label) {
@@ -836,7 +839,7 @@ impl PlanView {
                         }
                         cx.notify();
                     }))
-                    .child(div().mt(px(3.0)).child(icon(
+                    .child(div().mt(zpx(3.0)).child(icon(
                         if collapsed {
                             Key::ChevronRight
                         } else {
@@ -855,10 +858,10 @@ impl PlanView {
                     }),
             ))
             .children(action);
-        let mut body = div().pl(px(18.0)).flex().flex_col().gap(px(12.0));
+        let mut body = div().pl(zpx(18.0)).flex().flex_col().gap(zpx(12.0));
         if !collapsed {
             for (label, rows) in row_groups(phase) {
-                let mut group = div().flex().flex_col().gap(px(8.0));
+                let mut group = div().flex().flex_col().gap(zpx(8.0));
                 if let Some(label) = label {
                     group = group.child(div().typed(Type::Meta).text_color(t.ink_4).child(label));
                 }
@@ -876,7 +879,7 @@ impl PlanView {
                         div()
                             .flex()
                             .items_start()
-                            .gap(px(9.0))
+                            .gap(zpx(9.0))
                             .typed(Type::Body)
                             .child(task_box(done, cx))
                             .child(
@@ -896,7 +899,7 @@ impl PlanView {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .child(header)
             .child(body)
             .into_any_element()
@@ -922,7 +925,7 @@ impl PlanView {
         let mut chips = div()
             .flex()
             .flex_wrap()
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .child(chip("Plan", t.panel_2, t.ink))
             .child(if attention {
                 chip(status_text, t.warn.opacity(0.18), t.warn_ink)
@@ -930,19 +933,20 @@ impl PlanView {
                 chip(status_text, t.panel_2, t.ink_2)
             });
         if let Some(author) = &plan.author {
-            chips = chips.child(chip(author.clone(), t.panel_2, t.ink_dim));
+            chips = chips
+                .child(chip(author.clone(), t.panel_2, t.ink_dim).font_weight(FontWeight::NORMAL));
         }
         let mut col = div()
-            .px(px(18.0))
-            .py(px(20.0))
+            .px(zpx(18.0))
+            .py(zpx(20.0))
             .flex()
             .flex_col()
-            .gap(px(18.0))
+            .gap(zpx(18.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(zpx(10.0))
                     .child(
                         div()
                             .typed(Type::H3)
@@ -955,7 +959,7 @@ impl PlanView {
             return col
                 .child(
                     div()
-                        .typed(Type::Body)
+                        .typed(Type::BodyLg)
                         .text_color(t.ink_2)
                         .child(plan.body.clone()),
                 )
@@ -966,7 +970,7 @@ impl PlanView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .child(
                         div()
                             .typed(Type::Label)
@@ -975,7 +979,7 @@ impl PlanView {
                     )
                     .child(
                         div()
-                            .typed(Type::Body)
+                            .typed(Type::BodyLg)
                             .text_color(t.ink_2)
                             .child(plan.overview.clone()),
                     ),
@@ -1027,11 +1031,11 @@ impl PlanView {
             num as f32 / den as f32
         };
         let mut header = div()
-            .px(px(18.0))
-            .pt(px(16.0))
+            .px(zpx(18.0))
+            .pt(zpx(16.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .child(
                 div()
                     .typed(Type::H3)
@@ -1042,7 +1046,7 @@ impl PlanView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(chip(badge, badge_bg, t.accent_ink))
                     .children(
                         phase_line(tracked)
@@ -1051,16 +1055,16 @@ impl PlanView {
             )
             .child(
                 div()
-                    .mt(px(4.0))
-                    .h(px(5.0))
+                    .mt(zpx(4.0))
+                    .h(zpx(5.0))
                     .w_full()
-                    .rounded(px(3.0))
+                    .rounded(zpx(3.0))
                     .bg(t.panel_2)
                     .child(
                         div()
                             .h_full()
                             .w(relative(fraction))
-                            .rounded(px(3.0))
+                            .rounded(zpx(3.0))
                             .bg(t.ink),
                     ),
             );
@@ -1092,12 +1096,12 @@ impl PlanView {
             .filter(|i| tracked.phases[*i].state == PhaseState::Done)
             .collect();
         let mut phases = div()
-            .px(px(18.0))
-            .pt(px(20.0))
-            .pb(px(18.0))
+            .px(zpx(18.0))
+            .pt(zpx(20.0))
+            .pb(zpx(18.0))
             .flex()
             .flex_col()
-            .gap(px(18.0));
+            .gap(zpx(18.0));
         for i in remaining.iter().copied() {
             let phase = &tracked.phases[i];
             let action = actions.then(|| self.phase_action(phase, tracked, cx));
@@ -1108,9 +1112,9 @@ impl PlanView {
             let mut section = div()
                 .flex()
                 .flex_col()
-                .gap(px(18.0))
+                .gap(zpx(18.0))
                 .when(!remaining.is_empty(), |el| {
-                    el.border_t_1().border_color(t.edge).pt(px(16.0))
+                    el.border_t_1().border_color(t.edge).pt(zpx(16.0))
                 })
                 .child(tracked_div(
                     "plan-completed",
@@ -1119,9 +1123,10 @@ impl PlanView {
                         .relative()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(zpx(6.0))
                         .cursor_pointer()
                         .typed(Type::Ui)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.ink_4)
                         .hover(move |s| s.text_color(t.ink_2))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1137,7 +1142,12 @@ impl PlanView {
                             Size::Xs,
                         ))
                         .child("Completed")
-                        .child(format!("· {}", plural(completed.len(), "phase"))),
+                        .child(
+                            div()
+                                .font_weight(FontWeight::NORMAL)
+                                .tabular()
+                                .child(format!("· {}", plural(completed.len(), "phase"))),
+                        ),
                 ));
             if !collapsed {
                 for i in completed {
@@ -1156,7 +1166,7 @@ impl PlanView {
         if tracked.phases.is_empty() {
             phases = phases.child(
                 div()
-                    .typed(Type::Body)
+                    .typed(Type::BodyLg)
                     .text_color(t.ink_2)
                     .child(plan.body.clone()),
             );
@@ -1193,7 +1203,7 @@ impl PlanView {
         let t = tokens(cx);
         let writable = self.indexed(cx);
         let collapsed = self.manual_collapsed;
-        let mut list = div().mt(px(8.0)).flex().flex_col().gap(px(8.0));
+        let mut list = div().mt(zpx(8.0)).flex().flex_col().gap(zpx(8.0));
         if !collapsed {
             for open in &tracked.open_manual {
                 let id = format!("plan-check:{}", open.key);
@@ -1204,7 +1214,7 @@ impl PlanView {
                     .relative()
                     .flex()
                     .items_start()
-                    .gap(px(9.0))
+                    .gap(zpx(9.0))
                     .typed(Type::Body)
                     .child(task_box(false, cx))
                     .child(
@@ -1217,8 +1227,8 @@ impl PlanView {
                     .child(
                         div()
                             .flex_none()
-                            .px(px(4.0))
-                            .rounded(px(3.0))
+                            .px(zpx(4.0))
+                            .rounded(zpx(3.0))
                             .border_1()
                             .border_color(t.edge)
                             .typed(Type::Meta)
@@ -1236,10 +1246,10 @@ impl PlanView {
             }
         }
         div()
-            .mt(px(4.0))
-            .px(px(12.0))
-            .py(px(10.0))
-            .rounded(px(8.0))
+            .mt(zpx(4.0))
+            .px(zpx(12.0))
+            .py(zpx(10.0))
+            .rounded(zpx(8.0))
             .border_1()
             .border_color(t.edge)
             .child(tracked_div(
@@ -1249,7 +1259,7 @@ impl PlanView {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .cursor_pointer()
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
@@ -1287,7 +1297,9 @@ impl PlanView {
         } else {
             "Approve & build"
         };
-        let el = button("plan-approve", label, Variant::Primary, cx);
+        let el = button("plan-approve", label, Variant::Primary, cx)
+            .typed(Type::UiSm)
+            .font_weight(FontWeight::SEMIBOLD);
         let el = match blocked {
             Some(reason) => el
                 .opacity(0.5)
@@ -1309,7 +1321,7 @@ impl PlanView {
         let draft_row = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .when(!tracked.phases.is_empty(), |el| {
                 el.child(
                     div()
@@ -1322,8 +1334,8 @@ impl PlanView {
             .children(self.approve_button(approve, cx));
         let footer = div()
             .flex_none()
-            .px(px(18.0))
-            .py(px(10.0))
+            .px(zpx(18.0))
+            .py(zpx(10.0))
             .border_t_1()
             .border_color(t.edge_2);
         // Only a plan the user could approve can be built under a goal.
@@ -1339,6 +1351,9 @@ impl PlanView {
                     build == Build::Once,
                     cx,
                 )
+                .when(build == Build::Once, |el| {
+                    el.font_weight(FontWeight::SEMIBOLD)
+                })
                 .on_click(cx.listener(|this, _, _, cx| this.set_build(Build::Once, cx))),
                 segment(
                     "plan-build-mode:until",
@@ -1346,6 +1361,9 @@ impl PlanView {
                     build == Build::Until,
                     cx,
                 )
+                .when(build == Build::Until, |el| {
+                    el.font_weight(FontWeight::SEMIBOLD)
+                })
                 .on_click(cx.listener(|this, _, _, cx| this.set_build(Build::Until, cx))),
             ],
             cx,
@@ -1357,7 +1375,7 @@ impl PlanView {
         footer
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .child(div().flex().child(picker))
             .child(body)
             .into_any_element()
@@ -1398,12 +1416,12 @@ impl PlanView {
         let row = |label: &'static str, content: AnyElement| {
             div()
                 .flex()
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(
                     div()
-                        .w(px(72.0))
+                        .w(zpx(72.0))
                         .flex_none()
-                        .pt(px(3.0))
+                        .pt(zpx(3.0))
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .child(label),
@@ -1414,12 +1432,14 @@ impl PlanView {
         let scope = until.scope;
         let scope_seg =
             |id: &'static str, label: &'static str, s: Scope, cx: &mut Context<Self>| {
-                segment(id, label, scope == s, cx).on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(u) = &mut this.until {
-                        u.scope = s;
-                    }
-                    cx.notify();
-                }))
+                segment(id, label, scope == s, cx)
+                    .when(scope == s, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(u) = &mut this.until {
+                            u.scope = s;
+                        }
+                        cx.notify();
+                    }))
             };
         let pick = |prefix: &'static str, current: &str, cx: &mut Context<Self>| {
             segmented(
@@ -1449,7 +1469,7 @@ impl PlanView {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .child(segmented(
                 [
                     scope_seg("plan-scope:all", "All phases", Scope::All, cx),
@@ -1471,7 +1491,7 @@ impl PlanView {
         }
 
         let listed = spec.as_ref().map(commands).unwrap_or_default();
-        let mut met = div().flex().flex_col().gap(px(4.0)).child(
+        let mut met = div().flex().flex_col().gap(zpx(4.0)).child(
             div().typed(Type::Ui).text_color(t.ink_2).child(format!(
                 "Every in-scope automated command passes and every non-manual box is ticked{}",
                 if listed.is_empty() { "." } else { ":" }
@@ -1481,7 +1501,7 @@ impl PlanView {
             (Some((_, Some(error))), _) => {
                 met = met.child(
                     div()
-                        .typed(Type::Ui)
+                        .typed(Type::Body)
                         .text_color(t.bad_ink)
                         .child(error.message.clone()),
                 )
@@ -1505,7 +1525,7 @@ impl PlanView {
                 }
                 let start = self.sheet_request(phases.clone(), manual.clone(), Some(spec.clone()));
                 let label = format!("Review {}", plural(listed.len(), "command"));
-                met = met.child(div().mt(px(6.0)).flex().child(track::tracked(
+                met = met.child(div().mt(zpx(6.0)).flex().child(track::tracked(
                     "plan-review",
                     button("plan-review", label, Variant::Subtle, cx).on_click(
                         cx.listener(move |this, _, _, cx| this.open_sheet(start.clone(), cx)),
@@ -1514,7 +1534,7 @@ impl PlanView {
             }
         }
 
-        let mut limits = div().flex().flex_wrap().items_center().gap(px(16.0));
+        let mut limits = div().flex().flex_wrap().items_center().gap(zpx(16.0));
         if let Some((_, inputs)) = &until.inputs {
             for (limit, input, _) in inputs {
                 let label = match limit {
@@ -1528,13 +1548,16 @@ impl PlanView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(zpx(6.0))
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .child(label)
                         .child(track::tracked(
                             id,
-                            div().relative().w(px(72.0)).child(Input::new(input)),
+                            div()
+                                .relative()
+                                .w(zpx(72.0))
+                                .child(Input::new(input).typed(Type::Meta)),
                         ))
                         .when(*limit == Limit::Minutes, |el| el.child("min")),
                 );
@@ -1574,7 +1597,9 @@ impl PlanView {
             },
             Variant::Primary,
             cx,
-        );
+        )
+        .typed(Type::UiSm)
+        .font_weight(FontWeight::SEMIBOLD);
         let go = match (&spec, self.building()) {
             (Some(spec), false) => {
                 let spec = spec.clone();
@@ -1586,7 +1611,7 @@ impl PlanView {
         let mut col = div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .child(row("Scope", scope_row.into_any_element()))
             .child(row("Met when", met.into_any_element()));
         if !manual.is_empty() {
@@ -1602,7 +1627,7 @@ impl PlanView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(
                         div()
                             .flex_1()
@@ -1731,7 +1756,7 @@ fn outcome_tag(outcome: &CommandOutcome, cx: &App) -> AnyElement {
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(4.0))
+        .gap(zpx(4.0))
         .typed(Type::Meta)
         .text_color(if pass { t.ok } else { t.bad_ink })
         .child(icon(if pass { Key::Check } else { Key::Warning }, Size::Xs))
@@ -1777,16 +1802,17 @@ fn header_button(id: &str, label: impl Into<SharedString>, cx: &App) -> gpui::St
         .id(SharedString::from(id.to_string()))
         .relative()
         .flex_none()
-        .h(px(24.0))
-        .px(px(8.0))
+        .h(zpx(24.0))
+        .px(zpx(8.0))
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .rounded(px(3.0))
+        .gap(zpx(6.0))
+        .rounded(zpx(3.0))
         .border_1()
         .border_color(t.edge)
         .cursor_pointer()
         .typed(Type::UiSm)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.ink_2)
         .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
         .child(icon(Key::Goal, Size::Xs))
@@ -1804,7 +1830,11 @@ impl Render for PlanView {
                 .items_center()
                 .justify_center()
                 .bg(t.panel)
-                .typed(Type::Ui)
+                .typed(if error.is_some() {
+                    Type::Body
+                } else {
+                    Type::Ui
+                })
                 .text_color(t.ink_4)
                 .child(error.map_or("Loading the plan…".to_string(), |e| e.message))
                 .into_any_element();
@@ -1825,16 +1855,22 @@ impl Render for PlanView {
             )
         });
         let header = div()
-            .h(px(38.0))
+            .h(zpx(38.0))
             .flex_none()
-            .px(px(14.0))
+            .px(zpx(14.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .border_b_1()
             .border_color(t.edge)
             .child(div().text_color(t.ink_4).child(icon(Key::Doc, Size::Sm)))
-            .child(div().typed(Type::Ui).text_color(t.ink).child("Plan"))
+            .child(
+                div()
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child("Plan"),
+            )
             .child(div().flex_1())
             .children(goal_action);
         let error = self.error.as_ref().map(|e| {

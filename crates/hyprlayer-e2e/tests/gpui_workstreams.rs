@@ -317,7 +317,7 @@ fn gpui_workstreams() {
 
     j.step("the server popover lists the servers and closes on Escape");
     // An attached server on this machine goes by its profile's generated name.
-    let local = hyprlayer_client::hosts::server_name(&sandbox.root.join("proxy-desktop"));
+    let local = hyprlayer_client::hosts::server_name(&sandbox.root.join("proxy"));
     j.alias(&local, "$LOCAL_SERVER");
     shell.click("status");
     let d = shell.dump();

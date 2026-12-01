@@ -1,40 +1,12 @@
 //! Semantic icon keys and size tiers (ADR-0006 "Icons"); keys and glyphs follow `Icon.tsx`.
-//! gpui-component's bundled Lucide subset is embedded; a glyph outside it is vendored in
-//! `assets/icons` and served by `Assets`.
+//! Only gpui-component's bundled Lucide subset is embedded; other Lucide glyphs are vendored in
+//! `assets/icons`.
 
-use std::borrow::Cow;
-
-use gpui::{px, AssetSource, Pixels, SharedString, Styled};
+use crate::scale::zpx;
+use gpui::{Rems, Styled};
 use gpui_component::{Icon, IconName};
 
-/// Lucide glyphs the bundled subset lacks.
-const VENDORED: [(&str, &[u8]); 4] = [
-    ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
-    (
-        "icons/pen-line.svg",
-        include_bytes!("../assets/icons/pen-line.svg"),
-    ),
-    (
-        "icons/server.svg",
-        include_bytes!("../assets/icons/server.svg"),
-    ),
-    ("icons/zap.svg", include_bytes!("../assets/icons/zap.svg")),
-];
-
-pub struct Assets;
-
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        match VENDORED.iter().find(|(p, _)| *p == path) {
-            Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
-            None => gpui_kit_assets::Assets.load(path),
-        }
-    }
-
-    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        gpui_kit_assets::Assets.list(path)
-    }
-}
+pub use gpui_kit_assets::Assets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -43,37 +15,64 @@ pub enum Key {
     Archive,
     ArrowDown,
     ArrowUp,
+    Attachment,
     Branch,
+    Chat,
     Check,
     ChevronDown,
     ChevronRight,
+    Clear,
     Close,
+    Code,
     Console,
     Copy,
     Delete,
+    Device,
     Doc,
     Edit,
     Folder,
     Goal,
     Home,
+    Image,
     Info,
     Lead,
     Library,
     Loading,
     Lock,
     More,
+    Permissions,
     Pin,
     Prompt,
+    Pull,
+    Question,
+    Queued,
     Restore,
     Retry,
+    Review,
+    Rewind,
     Run,
     Search,
+    Send,
     Server,
     Settings,
-    Star,
     Sidebar,
+    Star,
     Stop,
+    Tasks,
+    Validate,
+    Trash,
     Warning,
+    Appearance,
+    Decrease,
+    External,
+    Increase,
+    Keyboard,
+    Notifications,
+    Plugin,
+    Sliders,
+    Hidden,
+    Visible,
+    Stepper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,8 +85,8 @@ pub enum Size {
 }
 
 impl Size {
-    pub fn px(self) -> Pixels {
-        px(match self {
+    pub fn px(self) -> Rems {
+        zpx(match self {
             Self::Xs => 12.0,
             Self::Sm => 14.0,
             Self::Md => 16.0,
@@ -97,62 +96,93 @@ impl Size {
     }
 }
 
-impl Key {
-    fn vendored(self) -> Option<&'static str> {
-        match self {
-            Self::Lock => Some("icons/lock.svg"),
-            Self::Prompt => Some("icons/zap.svg"),
-            Self::Edit => Some("icons/pen-line.svg"),
-            Self::Server => Some("icons/server.svg"),
-            _ => None,
-        }
-    }
+/// Lucide glyphs the embedded subset lacks.
+const TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
+const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
+const TARGET: &[u8] = include_bytes!("../assets/icons/target.svg");
+const MESSAGE_SQUARE: &[u8] = include_bytes!("../assets/icons/message-square.svg");
+const LIST_CHECKS: &[u8] = include_bytes!("../assets/icons/list-checks.svg");
+const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
+const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
+const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
+const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
+const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
 
-    fn glyph(self) -> IconName {
-        match self {
-            Self::Lock | Self::Prompt | Self::Edit | Self::Server => IconName::Info,
+impl Key {
+    fn glyph(self) -> Icon {
+        let name = match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
             Self::Archive => IconName::Inbox,
             Self::ArrowDown => IconName::ArrowDown,
             Self::ArrowUp => IconName::ArrowUp,
+            // Lucide's Paperclip isn't in the embedded subset.
+            Self::Attachment => IconName::File,
             Self::Branch => IconName::Network,
+            Self::Chat => return Icon::default().data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
             Self::ChevronRight => IconName::ChevronRight,
+            Self::Clear => return Icon::default().data(ERASER),
             Self::Close => IconName::Close,
+            Self::Code => return Icon::default().data(CODE),
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
+            Self::Device => IconName::User,
             Self::Doc => IconName::FileText,
+            Self::Edit => return Icon::default().data(PEN_LINE),
             Self::Folder => IconName::Folder,
-            // No target glyph either; a goal loops until its checks pass.
-            Self::Goal => IconName::RefreshCw,
+            Self::Goal => return Icon::default().data(TARGET),
             Self::Home => IconName::LayoutDashboard,
+            Self::Image => return Icon::default().data(IMAGE),
             Self::Info => IconName::Info,
             Self::Lead => IconName::CircleUser,
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
+            Self::Lock => return Icon::default().data(LOCK),
+            Self::Trash => return Icon::default().data(TRASH),
             Self::More => IconName::EllipsisVertical,
+            Self::Permissions => IconName::CircleAlert,
             Self::Pin => IconName::Star,
+            Self::Prompt => return Icon::default().data(ZAP),
+            Self::Pull => IconName::ArrowDown,
+            Self::Question => IconName::CircleAlert,
+            Self::Queued => IconName::Inbox,
             Self::Restore => IconName::Undo2,
             Self::Retry => IconName::RotateCw,
+            Self::Review => IconName::Eye,
+            Self::Rewind => IconName::Undo2,
             Self::Run => IconName::Play,
             Self::Search => IconName::Search,
+            Self::Send => IconName::ArrowRight,
+            Self::Server => return Icon::default().data(SERVER),
             Self::Settings => IconName::Settings,
-            Self::Star => IconName::Star,
             Self::Sidebar => IconName::PanelLeft,
+            Self::Star => IconName::Star,
             Self::Stop => IconName::Square,
+            Self::Tasks => return Icon::default().data(LIST_CHECKS),
+            Self::Validate => return Icon::default().data(CIRCLE_CHECK),
             Self::Warning => IconName::TriangleAlert,
-        }
+            Self::Appearance => IconName::Palette,
+            Self::Decrease => IconName::Minus,
+            Self::External => IconName::ExternalLink,
+            Self::Increase => IconName::Plus,
+            Self::Keyboard => IconName::CaseSensitive,
+            Self::Notifications => IconName::Bell,
+            Self::Plugin => IconName::Cpu,
+            Self::Sliders => IconName::Settings2,
+            Self::Hidden => IconName::EyeOff,
+            Self::Visible => IconName::Eye,
+            Self::Stepper => IconName::ChevronsUpDown,
+        };
+        Icon::new(name)
     }
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
-    let icon = match key.vendored() {
-        Some(path) => Icon::empty().path(path),
-        None => Icon::new(key.glyph()),
-    };
-    icon.size(size.px())
+    key.glyph().size(size.px())
 }

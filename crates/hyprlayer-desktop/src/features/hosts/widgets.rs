@@ -3,9 +3,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use gpui::{Entity, HighlightStyle, StyledText};
 use gpui_component::input::{Input, InputState};
@@ -15,6 +15,7 @@ use gpui_component::Sizable as _;
 use hyprlayer_ui::dialog::Size;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -88,14 +89,17 @@ impl Button {
             .flex()
             .flex_none()
             .items_center()
-            .rounded(px(3.0))
+            .rounded(zpx(3.0))
             .border_1()
             .font_weight(FontWeight::MEDIUM)
             .when(small, |el| {
-                el.h(px(24.0)).px(px(8.0)).gap(px(6.0)).typed(Type::Ui)
+                el.h(zpx(24.0)).px(zpx(8.0)).gap(zpx(6.0)).typed(Type::Ui)
             })
             .when(!small, |el| {
-                el.h(px(30.0)).px(px(12.0)).gap(px(8.0)).typed(Type::Body)
+                el.h(zpx(30.0))
+                    .px(zpx(12.0))
+                    .gap(zpx(8.0))
+                    .typed(Type::Body)
             })
             .when(!live, |el| el.opacity(0.5))
             .when(busy, |el| {
@@ -140,12 +144,12 @@ pub fn icon_button(
     let el = div()
         .id(ElementId::Name(id.clone()))
         .relative()
-        .size(px(24.0))
+        .size(zpx(24.0))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(3.0))
+        .rounded(zpx(3.0))
         .text_color(if danger { t.bad_ink } else { t.ink_dim })
         .child(icon(key, IconSize::Sm))
         .when(!enabled, |el| el.opacity(0.5))
@@ -179,9 +183,9 @@ pub fn badge(tone: Tone, label: impl Into<SharedString>, cx: &App) -> Div {
     };
     div()
         .flex_none()
-        .px(px(6.0))
-        .py(px(2.0))
-        .rounded(px(3.0))
+        .px(zpx(6.0))
+        .py(zpx(2.0))
+        .rounded(zpx(3.0))
         .bg(bg)
         .text_color(fg)
         .typed(Type::Ui)
@@ -199,7 +203,7 @@ pub fn work_status(label: &str, cx: &App) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(zpx(6.0))
         .child(spinner(cx))
         .child(
             div()
@@ -210,7 +214,7 @@ pub fn work_status(label: &str, cx: &App) -> Div {
 }
 
 pub fn dot(color: Hsla, size: f32) -> Div {
-    div().flex_none().size(px(size)).rounded_full().bg(color)
+    div().flex_none().size(zpx(size)).rounded_full().bg(color)
 }
 
 /// `ErrorNote`.
@@ -220,8 +224,8 @@ pub fn error_note(id: &str, error: &UiError, cx: &App) -> AnyElement {
         SharedString::from(id.to_string()),
         div()
             .relative()
-            .p(px(12.0))
-            .rounded(px(3.0))
+            .p(zpx(12.0))
+            .rounded(zpx(3.0))
             .border_1()
             .border_color(t.bad.opacity(0.3))
             .bg(t.bad.opacity(0.1))
@@ -231,7 +235,7 @@ pub fn error_note(id: &str, error: &UiError, cx: &App) -> AnyElement {
                 error
                     .remedy
                     .clone()
-                    .map(|r| div().mt(px(4.0)).text_color(t.ink_dim).child(r)),
+                    .map(|r| div().mt(zpx(4.0)).text_color(t.ink_dim).child(r)),
             ),
     )
     .into_any_element()
@@ -274,7 +278,7 @@ pub fn card(cx: &App) -> Div {
         .w_full()
         .flex()
         .flex_col()
-        .rounded(px(5.0))
+        .rounded(zpx(5.0))
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
@@ -314,9 +318,9 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
             .flex()
             .items_start()
             .justify_between()
-            .gap(px(8.0))
-            .px(px(16.0))
-            .py(px(12.0))
+            .gap(zpx(8.0))
+            .px(zpx(16.0))
+            .py(zpx(12.0))
             .when(m.seams, |el| el.border_b_1().border_color(t.edge))
             .child(
                 div()
@@ -337,7 +341,7 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .overflow_hidden()
-        .rounded(px(5.0))
+        .rounded(zpx(5.0))
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
@@ -352,14 +356,14 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
-                .p(px(16.0))
+                .p(zpx(16.0))
                 .child(m.body),
         )
         .children(m.footer.map(|f| {
             div()
                 .flex_none()
-                .px(px(16.0))
-                .py(px(12.0))
+                .px(zpx(16.0))
+                .py(zpx(12.0))
                 .when(m.seams, |el| el.border_t_1().border_color(t.edge))
                 .child(f)
         }));
@@ -374,7 +378,7 @@ pub fn modal(m: Modal, window: &Window, cx: &App) -> AnyElement {
             .occlude()
             .flex()
             .justify_center()
-            .p(px(16.0))
+            .p(zpx(16.0))
             .bg(t.surface.opacity(0.7))
             .when(m.top, |el| el.items_start().pt(top))
             .when(!m.top, |el| el.items_center())

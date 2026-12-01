@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use hyprlayer_models::{ChildWorkstream, RuntimeEvent};
+use hyprlayer_models::{ChildWorkstream, DocStateChange, RuntimeEvent};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Harness;
@@ -589,8 +589,13 @@ impl WorkstreamService<'_> {
         ensure_running(self.runtime)?;
         self.find(id).await?;
         let db = self.runtime.db.clone();
-        let (wid, doc_path, role) = (id.to_string(), doc_path.to_string(), role.to_string());
-        blocking(move || db.attach_workstream_doc(&wid, &doc_path, &role)).await?;
+        let (wid, path, role) = (id.to_string(), doc_path.to_string(), role.to_string());
+        blocking(move || db.attach_workstream_doc(&wid, &path, &role)).await?;
+        // Clients re-read a workstream's doc list on this, as they do when an agent writes a doc.
+        let _ = self.runtime.events.send(RuntimeEvent::DocStateChanged {
+            ids: vec![doc_path.to_string()],
+            change: DocStateChange::Agent,
+        });
         self.documents(WorkstreamDocumentsRequest { id: id.to_string() })
             .await
     }

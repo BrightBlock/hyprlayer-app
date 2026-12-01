@@ -1,30 +1,37 @@
-//! The root view: the navigation shell, the hosts layer above it (which blocks while the first
-//! connect fails), and the state dump the drive bridge and the E2E tier read.
+//! The root view: the navigation shell with sessions as its `session` tabs, the hosts layer above
+//! it (which blocks while the first connect fails), and the state dump the drive bridge and the
+//! E2E tier read.
 
 use gpui::{
-    div, App, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
+    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
-use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
+use hyprlayer_core::omarchy::OmarchyStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::TerminalTheme;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::theme::{self, tokens, Mode, Tokens};
+use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
 use hyprlayer_ui::track::Tracker;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{set_text_scale, Type, Typed as _};
 use serde_json::{json, Value};
 
+use crate::appearance::{self, Look};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
-use crate::features::hosts::{self, Hosts, HostsLayer};
+use crate::features::hosts::{Hosts, HostsLayer};
+use crate::features::session::drafts::Drafts;
+use crate::features::session::model::Watch;
+use crate::features::session::tab::{SessionTab, SessionTabs};
+use crate::features::terminal;
 use crate::io::Io;
-use crate::navigation::Navigation;
+use crate::navigation::{AppearanceChanged, Navigation};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
-use crate::terminal_theme;
+use crate::state::ClientState;
+use crate::tabs::kinds;
+use crate::tabs::tree::SESSION;
 
 pub struct Desktop {
     pub connection: Entity<Connection>,
@@ -34,28 +41,16 @@ pub struct Desktop {
     pub navigation: Entity<Navigation>,
     pub hosts: Entity<Hosts>,
     hosts_layer: Entity<HostsLayer>,
-    appearance: Mode,
-    /// Wins over `appearance` while set, as the Tauri app's default `system` mode lets it.
-    omarchy: Option<OmarchyTheme>,
+    pub watch: Entity<Watch>,
+    /// The OS appearance, which `system` follows.
+    os: Mode,
+    /// Every window draw renders the root, so an idle window's count stands still.
+    renders: u64,
+    /// The drive bridge's type specimen, shown in place of the page for parity captures.
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    pub specimen: bool,
     _subscriptions: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
-}
-
-fn look(appearance: Mode, omarchy: Option<&OmarchyTheme>) -> (Mode, Tokens, TerminalTheme) {
-    match omarchy {
-        Some(t) => (omarchy::mode(t), omarchy::tokens(t), omarchy::terminal(t)),
-        None => (
-            appearance,
-            Tokens::for_mode(appearance),
-            terminal_theme::for_mode(appearance),
-        ),
-    }
-}
-
-fn hex(c: Hsla) -> String {
-    let c = c.to_rgb();
-    let byte = |v: f32| (v * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
 }
 
 /// One list's rows as (tracker key, label).
@@ -74,14 +69,24 @@ fn list<T: Send + 'static>(
 
 impl Desktop {
     pub fn new(config: Config, io: Io, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let appearance = Mode::from_appearance(window.appearance());
+        let os = Mode::from_appearance(window.appearance());
         let omarchy_dir = config.omarchy.clone();
-        let omarchy = omarchy_dir
-            .as_deref()
-            .and_then(|dir| omarchy::read(dir).theme);
-        let (mode, t, terminal) = look(appearance, omarchy.as_ref());
-        theme::install(mode, t, cx);
-        let connection = cx.new(|cx| Connection::new(config, io.clone(), terminal, cx));
+        let host = config.target.profile_id();
+        let mut store = ClientState::load(&config.paths.config, &host, io.clone());
+        let mut look_as = store.appearance();
+        let status = omarchy_dir.as_deref().map(omarchy::read);
+        if let Some(status) = &status {
+            look_as.follow_omarchy(status);
+            store.save_appearance(&look_as);
+        }
+        let omarchy = status.and_then(|s| s.theme);
+        let look = appearance::look(look_as.theme, os, omarchy.as_ref());
+        theme::install(look.mode, look.tokens, cx);
+        set_text_scale(look_as.text_size.scale());
+        terminal::set_font_size(look_as.terminal_font_size, cx);
+        let config_dir = config.paths.config.clone();
+        let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
+        let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
         let projects = list(
             &[Topic::Bootstrap],
             fetch(|c, ()| async move { c.get_bootstrap().await.map(|b| b.projects) }),
@@ -111,27 +116,43 @@ impl Desktop {
         };
         crate::features::plan::register(services.clone(), cx);
         crate::features::goals::register(services, cx);
-        let hosts = hosts::new(&connection, &io, cx);
-        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), cx));
         let navigation = cx.new(|cx| {
-            let (c, p, w, s, h) = (
+            let (c, p, w, s) = (
                 connection.clone(),
                 projects.clone(),
                 workstreams.clone(),
                 sessions.clone(),
-                hosts.clone(),
             );
-            Navigation::new(c, io.clone(), p, w, s, h, cx)
+            let mut nav = Navigation::new(c, io.clone(), p, w, s, store, cx);
+            nav.omarchy = omarchy;
+            nav
         });
+        let hosts = navigation.read(cx).hosts.clone();
+        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), cx));
+        let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
+        let tabs = SessionTabs::new(
+            connection.clone(),
+            io.clone(),
+            sessions.clone(),
+            workstreams.clone(),
+            watch.clone(),
+            drafts,
+            navigation.downgrade(),
+        );
+        kinds::register(SESSION, tabs, cx);
+        terminal::register(connection.clone(), io.clone(), cx);
         let subscriptions = vec![
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |_, _, cx| cx.notify()),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.subscribe(&navigation, |this, _, _: &AppearanceChanged, cx| {
+                this.restyle(cx)
+            }),
             cx.observe_window_appearance(window, |this, window, cx| {
-                let appearance = Mode::from_appearance(window.appearance());
-                if appearance != this.appearance {
-                    this.appearance = appearance;
+                let os = Mode::from_appearance(window.appearance());
+                if os != this.os {
+                    this.os = os;
                     this.restyle(cx);
                 }
             }),
@@ -165,29 +186,44 @@ impl Desktop {
             navigation,
             hosts,
             hosts_layer,
-            appearance,
-            omarchy,
+            os,
+            watch,
+            renders: 0,
+            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+            specimen: false,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
     }
 
+    fn look(&self, cx: &App) -> Look {
+        let nav = self.navigation.read(cx);
+        appearance::look(nav.appearance.theme, self.os, nav.omarchy.as_ref())
+    }
+
+    /// The only applier: the window's tokens, the text size and the server's terminal colours.
     fn restyle(&mut self, cx: &mut Context<Self>) {
-        let (mode, t, terminal) = look(self.appearance, self.omarchy.as_ref());
-        theme::install(mode, t, cx);
+        let look = self.look(cx);
+        theme::install(look.mode, look.tokens, cx);
+        let appearance = &self.navigation.read(cx).appearance;
+        set_text_scale(appearance.text_size.scale());
+        terminal::set_font_size(appearance.terminal_font_size, cx);
         self.connection
-            .update(cx, |c, cx| c.set_terminal(terminal, cx));
+            .update(cx, |c, cx| c.set_terminal(look.terminal, cx));
         cx.notify();
     }
 
-    /// `refreshOmarchyTheme` for a user who never picked a theme, the only mode this client has.
+    /// `refreshOmarchyTheme`.
     fn follow(&mut self, status: OmarchyStatus, cx: &mut Context<Self>) {
-        self.omarchy = match (status.installed, status.theme) {
-            (false, _) => None,
-            // A palette that fails to parse, often mid-write, keeps the last one.
-            (true, None) => return,
-            (true, Some(theme)) => Some(theme),
-        };
+        self.navigation.update(cx, |n, cx| {
+            n.set_appearance(|a| a.follow_omarchy(&status), cx);
+            n.omarchy = match (status.installed, status.theme) {
+                (false, _) => None,
+                // A palette that fails to parse, often mid-write, keeps the last one.
+                (true, None) => n.omarchy.take(),
+                (true, Some(theme)) => Some(theme),
+            };
+        });
         self.restyle(cx);
     }
 
@@ -224,6 +260,12 @@ impl Desktop {
         )
     }
 
+    /// The session tab shown in the focused pane.
+    pub fn session_tab(&self, cx: &App) -> Option<Entity<SessionTab>> {
+        let nav = self.navigation.read(cx);
+        SessionTab::of(&nav.active_view()?)
+    }
+
     /// What the drive bridge's `state` op returns. A list is `null` unless it was read on the
     /// live connection, so a lost link never reports stale rows as current.
     pub fn dump(&self, cx: &App) -> Value {
@@ -248,6 +290,8 @@ impl Desktop {
             })
         };
         let painted: Vec<SharedString> = Tracker::ids(cx).into_iter().map(|(id, _)| id).collect();
+        let look_as = &self.navigation.read(cx).appearance;
+        let t = tokens(cx);
         json!({
             "target": conn.target().name(),
             "connection": connection,
@@ -265,7 +309,10 @@ impl Desktop {
                 "workstreams": self.workstreams.read(cx).fetches(),
                 "sessions": self.sessions.read(cx).fetches(),
             },
+            "session": self.session_tab(cx).map(|tab| tab.read(cx).dump(cx)),
+            "watches": self.watch.read(cx).sends(),
             "painted": painted,
+            "renders": self.renders,
             "shell": self.navigation.read(cx).dump(cx),
             "hosts": {
                 "model": self.hosts.read(cx).dump(cx),
@@ -273,18 +320,40 @@ impl Desktop {
             },
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
-                "omarchy": self.omarchy.as_ref().map(|t| &t.name),
-                "surface": hex(tokens(cx).surface),
-                "titleBar": hex(gpui_component::Theme::global(cx).colors.title_bar),
+                "omarchy": self.navigation.read(cx).omarchy.as_ref().map(|t| &t.name),
+                "choice": look_as.theme.id(),
+                "explicit": look_as.explicit,
+                "resolved": self.look(cx).resolved,
+                "surface": rgb_hex(t.surface),
+                "panel": rgb_hex(t.panel),
+                "ink": rgb_hex(t.ink),
+                "accent": rgb_hex(t.accent),
+                "titleBar": rgb_hex(gpui_component::Theme::global(cx).colors.title_bar),
+            },
+            "zoom": {
+                "level": look_as.zoom,
+                "factor": look_as.zoom_factor(),
+                "remSize": f32::from(look_as.rem_size()),
+                "textSize": look_as.text_size,
+                "terminalFontSize": look_as.terminal_font_size,
             },
         })
     }
 }
 
 impl Render for Desktop {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         Tracker::clear(cx);
+        window.set_rem_size(self.navigation.read(cx).appearance.rem_size());
         let t = tokens(cx);
+        let body = self.navigation.clone().into_any_element();
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        let body = if self.specimen {
+            crate::drive::specimen(t)
+        } else {
+            body
+        };
         div()
             .size_full()
             .relative()
@@ -301,14 +370,7 @@ impl Render for Desktop {
                         .child("Hyprlayer"),
                 ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(self.navigation.clone()),
-            )
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .child(self.hosts_layer.clone())
     }
 }

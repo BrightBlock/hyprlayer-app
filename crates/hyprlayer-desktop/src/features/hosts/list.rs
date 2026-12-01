@@ -3,11 +3,12 @@
 
 use gpui::Focusable as _;
 use gpui_component::Sizable as _;
+use hyprlayer_ui::scale::zpx;
 use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    anchored, deferred, div, px, Anchor, AnyElement, App, AppContext as _, Context, Entity,
+    anchored, deferred, div, Anchor, AnyElement, App, AppContext as _, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -43,9 +44,9 @@ impl Render for DragGhost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         div()
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
+            .px(zpx(10.0))
+            .py(zpx(4.0))
+            .rounded(zpx(6.0))
             .border_1()
             .border_color(t.accent.opacity(0.3))
             .bg(t.panel)
@@ -299,12 +300,12 @@ impl HostList {
             .relative()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .rounded(px(6.0))
+            .gap(zpx(8.0))
+            .rounded(zpx(6.0))
             .border_1()
-            .pl(px(10.0))
-            .pr(px(6.0))
-            .py(px(4.0))
+            .pl(zpx(10.0))
+            .pr(zpx(6.0))
+            .py(zpx(4.0))
             .when(is_active, |el| {
                 el.border_color(t.accent.opacity(0.3))
                     .bg(t.accent.opacity(0.1))
@@ -327,7 +328,7 @@ impl HostList {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .when(can, |el| {
                             el.cursor_pointer().on_click(move |_, _, cx| {
                                 if let Some(file) = file.clone() {
@@ -337,7 +338,7 @@ impl HostList {
                         })
                         .child(
                             div()
-                                .w(px(16.0))
+                                .w(zpx(16.0))
                                 .flex_none()
                                 .text_color(t.accent)
                                 .when(is_active, |el| el.child(icon(Key::Check, IconSize::Sm))),
@@ -359,7 +360,7 @@ impl HostList {
                                     .flex_none()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(zpx(6.0))
                                     .child(dot(t.ok, 6.0))
                                     .child(
                                         div()
@@ -373,7 +374,7 @@ impl HostList {
                                     .flex_none()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(zpx(6.0))
                                     .child(dot(t.bad, 6.0))
                                     .child(
                                         div()
@@ -393,9 +394,9 @@ impl HostList {
                             .id(id("install"))
                             .relative()
                             .flex_none()
-                            .px(px(4.0))
-                            .py(px(2.0))
-                            .rounded(px(3.0))
+                            .px(zpx(4.0))
+                            .py(zpx(2.0))
+                            .rounded(zpx(3.0))
                             .typed(Type::Ui)
                             .text_color(t.accent)
                             .when(!installing_any, |el| {
@@ -414,7 +415,7 @@ impl HostList {
                     let enabled = !destination.is_empty() && !testing && !installing_any;
                     if testing {
                         div()
-                            .size(px(24.0))
+                            .size(zpx(24.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -476,7 +477,7 @@ impl HostList {
                 let error = errors.get(&i);
                 base.child(
                     div()
-                        .w(px(144.0))
+                        .w(zpx(144.0))
                         .flex_none()
                         .child(field(&editor.label, false, false, cx).small()),
                 )
@@ -518,8 +519,8 @@ impl HostList {
                     SharedString::from(format!("host-row-error:{i}")),
                     div()
                         .relative()
-                        .mt(px(4.0))
-                        .pl(px(4.0))
+                        .mt(zpx(4.0))
+                        .pl(zpx(4.0))
                         .typed(Type::Ui)
                         .text_color(t.bad)
                         .child(e),
@@ -541,9 +542,9 @@ impl HostList {
                 div()
                     .id(id)
                     .relative()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(3.0))
+                    .px(zpx(10.0))
+                    .py(zpx(6.0))
+                    .rounded(zpx(3.0))
                     .typed(Type::Ui)
                     .cursor_pointer()
                     .text_color(if danger { t.bad_ink } else { t.ink })
@@ -557,10 +558,10 @@ impl HostList {
             )
         };
         div()
-            .mt(px(28.0))
-            .min_w(px(144.0))
-            .p(px(4.0))
-            .rounded(px(5.0))
+            .mt(zpx(28.0))
+            .min_w(zpx(144.0))
+            .p(zpx(4.0))
+            .rounded(zpx(5.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
@@ -612,8 +613,8 @@ impl Render for HostList {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
-            .pr(px(6.0))
+            .gap(zpx(12.0))
+            .pr(zpx(6.0))
             .border_1()
             .border_color(gpui::transparent_black())
             .child(label("Hosts", cx))
@@ -640,8 +641,8 @@ impl Render for HostList {
                     "hosts-adding",
                     div()
                         .relative()
-                        .p(px(6.0))
-                        .rounded(px(6.0))
+                        .p(zpx(6.0))
+                        .rounded(zpx(6.0))
                         .border_1()
                         .border_dashed()
                         .border_color(t.edge)
@@ -649,12 +650,12 @@ impl Render for HostList {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(zpx(8.0))
                                 .child(tracked(
                                     "hosts-add-label",
                                     div()
                                         .relative()
-                                        .w(px(144.0))
+                                        .w(zpx(144.0))
                                         .flex_none()
                                         .child(field(&editor.label, false, false, cx).small()),
                                 ))
@@ -699,8 +700,8 @@ impl Render for HostList {
                                 "hosts-add-error",
                                 div()
                                     .relative()
-                                    .mt(px(4.0))
-                                    .pl(px(4.0))
+                                    .mt(zpx(4.0))
+                                    .pl(zpx(4.0))
                                     .typed(Type::Ui)
                                     .text_color(t.bad)
                                     .child(e),
@@ -716,7 +717,7 @@ impl Render for HostList {
             .when(empty, |el| {
                 el.child(
                     div()
-                        .mt(px(4.0))
+                        .mt(zpx(4.0))
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .child("No hosts yet."),
@@ -725,10 +726,10 @@ impl Render for HostList {
             .when(!empty, |el| {
                 el.child(
                     div()
-                        .mt(px(6.0))
+                        .mt(zpx(6.0))
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
+                        .gap(zpx(2.0))
                         .children(rows)
                         .children(adding),
                 )
@@ -762,12 +763,12 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .rounded(px(6.0))
+                .gap(zpx(8.0))
+                .rounded(zpx(6.0))
                 .border_1()
-                .pl(px(10.0))
-                .pr(px(6.0))
-                .py(px(4.0))
+                .pl(zpx(10.0))
+                .pr(zpx(6.0))
+                .py(zpx(4.0))
                 .when(is_active, |el| {
                     el.border_color(t.accent.opacity(0.3))
                         .bg(t.accent.opacity(0.1))
@@ -790,7 +791,7 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
                 })
                 .child(
                     div()
-                        .w(px(16.0))
+                        .w(zpx(16.0))
                         .flex_none()
                         .text_color(t.accent)
                         .when(is_active, |el| el.child(icon(Key::Check, IconSize::Sm))),
@@ -809,7 +810,7 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(zpx(6.0))
                         .child(dot(if problem.is_some() { t.bad } else { t.ok }, 6.0))
                         .child(
                             div()
@@ -831,10 +832,10 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
             .child(label("On this machine", cx))
             .child(
                 div()
-                    .mt(px(6.0))
+                    .mt(zpx(6.0))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(zpx(2.0))
                     .children(rows),
             )
             .into_any_element(),

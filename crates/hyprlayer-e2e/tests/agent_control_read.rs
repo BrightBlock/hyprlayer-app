@@ -5,7 +5,7 @@
 //!
 //! The harnesses are `goal_stub`'s claude and `agent_stub`'s PTY claude; the `mcp` and `ctl` faces
 //! are the real server binary, run under each agent's env.
-#![cfg(unix)] // windows: not yet ported: its stub agents are `#!/bin/sh` scripts
+#![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
 
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ use hyprlayer_e2e::agent_stub::{
     tool_failed, tool_text, type_line, McpDriver, PTY_CLAUDE,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::GOAL_CLAUDE;
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{
     events_until, eventually, json, server_binary, text, Journey, Request, RuntimeEvent, Sandbox,
     Server, Value,
@@ -48,7 +48,7 @@ async fn agent_control_read() {
     sandbox.set_env("CLAUDECODE", "1");
     sandbox.set_env("CLAUDE_CODE_ENTRYPOINT", "cli");
     sandbox.set_env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "8000");
-    sandbox.stage_tool("claude", GOAL_CLAUDE);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let other_repo = sandbox.fixture_repo("other", &[("README.md", "# other\n")]);

@@ -4,6 +4,8 @@
 use gpui::{rgb, App, Global, Hsla, WindowAppearance};
 use gpui_component::{Theme, ThemeMode};
 
+use crate::code;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Dark,
@@ -43,6 +45,36 @@ pub struct Tokens {
     pub bad_ink: Hsla,
     pub brand: Hsla,
     pub brand_soft: Hsla,
+    pub stages: Stages,
+}
+
+/// `--color-research` and the rest: the agent modes' tones.
+#[derive(Clone, Copy, Debug)]
+pub struct Stages {
+    pub research: Hsla,
+    pub plan: Hsla,
+    pub implement: Hsla,
+    pub validate: Hsla,
+}
+
+impl Stages {
+    pub fn dark() -> Self {
+        Self {
+            research: c(0x38bdf8),
+            plan: c(0xfbbf24),
+            implement: c(0x34d399),
+            validate: c(0xa78bfa),
+        }
+    }
+
+    pub fn light() -> Self {
+        Self {
+            research: c(0x0284c7),
+            plan: c(0xb45309),
+            implement: c(0x047857),
+            validate: c(0x6d28d9),
+        }
+    }
 }
 
 fn c(hex: u32) -> Hsla {
@@ -74,6 +106,7 @@ impl Tokens {
             bad_ink: c(0xff7389),
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
+            stages: Stages::dark(),
         }
     }
 
@@ -101,6 +134,7 @@ impl Tokens {
             bad_ink: c(0xb80020),
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
+            stages: Stages::light(),
         }
     }
 
@@ -112,11 +146,155 @@ impl Tokens {
     }
 }
 
+/// The tokens a palette sets; the rest are `index.css`'s base derivations, or `html.light`'s
+/// literals for a light palette (named themes and Omarchy).
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub surface: [u8; 3],
+    pub panel: [u8; 3],
+    pub panel_2: [u8; 3],
+    pub edge: [u8; 3],
+    pub ink: [u8; 3],
+    pub ink_dim: [u8; 3],
+    pub accent: [u8; 3],
+    pub accent_ink: [u8; 3],
+    pub ok: [u8; 3],
+    pub warn: [u8; 3],
+    pub bad: [u8; 3],
+    pub brand: [u8; 3],
+    pub brand_soft: [u8; 3],
+}
+
+/// `color-mix(in srgb, a p, b)`.
+pub fn mix(a: [u8; 3], b: [u8; 3], p: f32) -> [u8; 3] {
+    let channel = |i: usize| (a[i] as f32 * p + b[i] as f32 * (1.0 - p)).round() as u8;
+    [channel(0), channel(1), channel(2)]
+}
+
+fn rgb3(c: [u8; 3]) -> Hsla {
+    rgb(u32::from_be_bytes([0, c[0], c[1], c[2]])).into()
+}
+
+const fn hex3(v: u32) -> [u8; 3] {
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+}
+
+const fn palette(v: [u32; 13]) -> Palette {
+    Palette {
+        surface: hex3(v[0]),
+        panel: hex3(v[1]),
+        panel_2: hex3(v[2]),
+        edge: hex3(v[3]),
+        ink: hex3(v[4]),
+        ink_dim: hex3(v[5]),
+        accent: hex3(v[6]),
+        accent_ink: hex3(v[7]),
+        ok: hex3(v[8]),
+        warn: hex3(v[9]),
+        bad: hex3(v[10]),
+        brand: hex3(v[11]),
+        brand_soft: hex3(v[12]),
+    }
+}
+
+/// `html.claude`, `html.cobalt`, `html.matrix` and `html.solarized` over the base palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    Claude,
+    Cobalt,
+    Matrix,
+    Solarized,
+}
+
+impl Named {
+    pub fn palette(self) -> Palette {
+        match self {
+            // Claude's edge is rgba(245, 244, 238, 0.1), flattened over its panel.
+            Self::Claude => palette([
+                0x1f1e1d, 0x262624, 0x2a2926, 0x3a3a37, 0xf5f4ee, 0xb0a89a, 0xd97757, 0x0c0c0c,
+                0x8fb579, 0xd4a056, 0xef5350, 0x5ba3a0, 0xc89a78,
+            ]),
+            Self::Cobalt => palette([
+                0x193549, 0x1f4662, 0x234a6a, 0x4a7ba8, 0xe1efff, 0xaacdee, 0x66c4ff, 0x0c0c0c,
+                0xa5ff90, 0xff628c, 0xef5350, 0xffc600, 0x9effff,
+            ]),
+            Self::Matrix => palette([
+                0x050905, 0x0d130d, 0x161e16, 0x2a322a, 0xc8cdc4, 0x8b918a, 0x3fb950, 0x0c0c0c,
+                0x7ee787, 0xd4ec78, 0xef5350, 0x56d364, 0xaff5b4,
+            ]),
+            Self::Solarized => palette([
+                0x002b36, 0x073642, 0x0a4756, 0x1c5566, 0x93a1a1, 0x839496, 0xcb4b16, 0xffffff,
+                0x2aa198, 0xd33682, 0xdc322f, 0x268bd2, 0x6c71c4,
+            ]),
+        }
+    }
+}
+
+impl Tokens {
+    pub fn derived(p: &Palette, light: bool) -> Self {
+        let bad = if light { hex3(0xef0028) } else { p.bad };
+        let [accent_hover, accent_soft, info, warn_ink, bad_ink] = if light {
+            [
+                [0, 0, 0],
+                mix(p.accent, p.panel, 0.063),
+                hex3(0x206eec),
+                hex3(0x7a5a00),
+                hex3(0xb80020),
+            ]
+        } else {
+            [
+                mix(p.accent, p.panel, 0.90),
+                mix(p.accent, p.panel, 0.15),
+                p.brand,
+                p.warn,
+                bad,
+            ]
+        };
+        Self {
+            surface: rgb3(p.surface),
+            panel: rgb3(p.panel),
+            panel_2: rgb3(p.panel_2),
+            edge: rgb3(p.edge),
+            edge_2: rgb3(mix(p.edge, p.panel, 0.68)),
+            line_strong: rgb3(p.edge),
+            ink: rgb3(p.ink),
+            ink_2: rgb3(mix(p.ink, p.ink_dim, 0.60)),
+            ink_dim: rgb3(p.ink_dim),
+            ink_4: rgb3(mix(p.ink_dim, p.panel, 0.725)),
+            accent: rgb3(p.accent),
+            accent_hover: rgb3(accent_hover),
+            accent_ink: rgb3(p.accent_ink),
+            accent_soft: rgb3(accent_soft),
+            info: rgb3(info),
+            ok: rgb3(p.ok),
+            warn: rgb3(p.warn),
+            warn_ink: rgb3(warn_ink),
+            bad: rgb3(bad),
+            bad_ink: rgb3(bad_ink),
+            brand: rgb3(p.brand),
+            brand_soft: rgb3(p.brand_soft),
+            stages: if light {
+                Stages::light()
+            } else {
+                Stages::dark()
+            },
+        }
+    }
+}
+
+/// `#rrggbb`, for state dumps.
+pub fn rgb_hex(c: Hsla) -> String {
+    let c = c.to_rgb();
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
 struct Current(Mode, Tokens);
 impl Global for Current {}
 
 /// Installs `t` under `mode` and points gpui-component's theme at the same tokens, so its chrome matches.
 pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
+    code::register_aliases();
     cx.set_global(Current(mode, t));
     Theme::change(
         match mode {
@@ -127,6 +305,8 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         cx,
     );
     Theme::update(cx, |theme| {
+        theme.font_family = crate::fonts::SANS.into();
+        theme.mono_font_family = crate::fonts::MONO.into();
         let colors = &mut theme.colors;
         colors.background = t.surface;
         colors.foreground = t.ink;
@@ -137,7 +317,9 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         colors.popover = t.panel;
         colors.popover_foreground = t.ink;
         colors.muted = t.panel_2;
-        colors.muted_foreground = t.ink_dim;
+        // Input placeholders paint in it; Tauri's are `text-ink-dim/70` (`ui.tsx:170`).
+        colors.muted_foreground = t.ink_dim.opacity(0.7);
+        theme.highlight_theme = code::highlight_theme(mode, &t);
     });
 }
 

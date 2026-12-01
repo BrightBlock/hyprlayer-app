@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::StatefulInteractiveElement as _;
 use gpui::{
     div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
@@ -17,6 +16,7 @@ use gpui::{
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{LeadQueueItem, LeadView, WorkstreamDoc};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
@@ -24,17 +24,21 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use serde_json::{json, Value};
 
+use crate::appearance::{self, Appearance};
 use crate::connection::{Connection, Notice, Status};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
-use crate::features::hosts::{Hosts, HostsEvent, ServersPage};
+use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::search::SearchPalette;
+use crate::features::settings::store::Settings;
+use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
 use crate::state::{ClientState, HostState};
 use crate::tabs::kinds::{self, Change, TabPlace};
+use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,14 +112,15 @@ pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 pub struct Navigation {
     pub connection: Entity<Connection>,
     pub hosts: Entity<Hosts>,
-    /// Settings' Servers section, made on first visit.
-    servers: Option<Entity<ServersPage>>,
     pub io: Io,
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub leads: Entity<Query<(), Vec<LeadView>>>,
+    /// For a new tab's engine; no event marks a change, so each seed re-reads it.
+    pub settings: Entity<Query<(), AppSettings>>,
+    pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     /// The shown workstream's docs, for its header's plan chips.
@@ -124,8 +129,16 @@ pub struct Navigation {
     back: Vec<Route>,
     pub state: HostState,
     store: ClientState,
+    pub appearance: Appearance,
+    /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
+    pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
+    pub settings_view: Option<Entity<SettingsPage>>,
+    /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
+    pub settings_store: Entity<Settings>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
+    /// The focused pane's shown tab, which holds keyboard focus.
+    shown: Option<(String, u32)>,
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     pub sessions_open: bool,
@@ -138,6 +151,10 @@ pub struct Navigation {
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
+
+pub struct AppearanceChanged;
+
+impl gpui::EventEmitter<AppearanceChanged> for Navigation {}
 
 impl Focusable for Navigation {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -163,15 +180,16 @@ impl Navigation {
         projects: Entity<Query<(), Vec<ProjectView>>>,
         workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
-        hosts: Entity<Hosts>,
+        store: ClientState,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (host, config_dir) = {
-            let c = connection.read(cx);
-            (c.target().profile_id(), c.config().paths.config.clone())
-        };
-        let store = ClientState::load(&config_dir, &host, io.clone());
+        let hosts = crate::features::hosts::new(&connection, &io, cx);
         let state = store.get();
+        let appearance = store.appearance();
+        let settings_store = {
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| Settings::new(connection, io, cx))
+        };
         let archived = list(
             &[Topic::Workstreams],
             fetch(|c: Arc<RpcClient>, ()| async move { c.list_archived_workstreams().await }),
@@ -182,6 +200,13 @@ impl Navigation {
         let leads = list(
             &[Topic::Workstreams, Topic::ActiveSessions],
             fetch(|c: Arc<RpcClient>, ()| async move { c.list_leads().await }),
+            &connection,
+            &io,
+            cx,
+        );
+        let settings = list(
+            &[Topic::Bootstrap],
+            fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
             &connection,
             &io,
             cx,
@@ -206,6 +231,11 @@ impl Navigation {
                     cx.notify();
                 }
             }),
+            cx.observe(&settings_store, |_, store, cx| {
+                if let Some(s) = store.read(cx).view() {
+                    rebind(&s.keybindings.overrides, cx);
+                }
+            }),
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
                 if matches!(notice, Notice::Connected) {
                     this.lost_at = None;
@@ -217,13 +247,14 @@ impl Navigation {
         Self {
             connection,
             hosts,
-            servers: None,
             io,
             projects,
             workstreams,
             sessions,
             archived,
             leads,
+            settings,
+            seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
             docs: None,
@@ -231,6 +262,10 @@ impl Navigation {
             back: Vec::new(),
             state,
             store,
+            appearance,
+            omarchy: None,
+            settings_view: None,
+            settings_store,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
@@ -240,6 +275,7 @@ impl Navigation {
             pending_stage: None,
             stage_write: None,
             focus: cx.focus_handle(),
+            shown: None,
             _tick: None,
             _subscriptions: subscriptions,
         }
@@ -283,6 +319,49 @@ impl Navigation {
 
     pub fn save(&mut self) {
         self.store.save(&self.state);
+    }
+
+    /// The one way the look changes, as `setMode` is in the webview: saved, then `Desktop` restyles.
+    pub fn set_appearance(&mut self, change: impl FnOnce(&mut Appearance), cx: &mut Context<Self>) {
+        let mut next = self.appearance.clone();
+        change(&mut next);
+        let next = next.normalized();
+        if next == self.appearance {
+            return;
+        }
+        self.appearance = next;
+        self.store.save_appearance(&self.appearance);
+        cx.emit(AppearanceChanged);
+        cx.notify();
+    }
+
+    fn settings_page(&mut self, cx: &mut Context<Self>) -> Entity<SettingsPage> {
+        let store = &self.settings_store;
+        self.settings_view
+            .get_or_insert_with(|| {
+                let (nav, store) = (cx.weak_entity(), store.clone());
+                cx.new(|cx| SettingsPage::new(nav, store, cx))
+            })
+            .clone()
+    }
+
+    /// Settings at `section`, and `harness`'s tab: what G7's sign-in card opens.
+    pub fn open_settings(
+        &mut self,
+        section: Section,
+        harness: Option<HarnessTab>,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.settings_page(cx);
+        page.update(cx, |p, cx| p.show(section, harness, cx));
+        self.go(Route::Settings, cx);
+    }
+
+    fn zoom(&mut self, step: Option<bool>, cx: &mut Context<Self>) {
+        self.set_appearance(
+            |a| a.zoom = step.map_or(0, |up| appearance::zoom_step(a.zoom, up)),
+            cx,
+        );
     }
 
     pub fn workstream(&self, id: &str, cx: &App) -> Option<WorkstreamView> {
@@ -392,6 +471,16 @@ impl Navigation {
         Some((id, self.state.tabs.get(id)?))
     }
 
+    /// `isSessionVisible`'s tab half: the workstream is shown and the tab is a pane's active one.
+    pub fn shows(&self, workstream: &str, tab: u32) -> bool {
+        self.route.item() == Some(workstream)
+            && self
+                .state
+                .tabs
+                .get(workstream)
+                .is_some_and(|t| t.active.values().any(|id| *id == tab))
+    }
+
     fn with_tabs(
         &mut self,
         cx: &mut Context<Self>,
@@ -416,6 +505,9 @@ impl Navigation {
     }
 
     fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
+        if let Some(running) = seed::running(&tab.spec) {
+            self.tabs(workstream).dismissed.push(running.to_string());
+        }
         let archived = self
             .state
             .tabs
@@ -451,9 +543,56 @@ impl Navigation {
             kind: crate::tabs::tree::SESSION.into(),
             key: Some(session.to_string()),
             title: title.to_string(),
+            adopted: false,
         });
         self.save();
         cx.notify();
+    }
+
+    /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.
+    pub fn open_tab(
+        &mut self,
+        workstream: &str,
+        spec: TabSpec,
+        cx: &mut Context<Self>,
+    ) -> Option<u32> {
+        let project = self.workstream(workstream, cx)?.item.project_path;
+        let tab = self.tabs(workstream).append(spec);
+        self.go(Route::workstream(&project, workstream), cx);
+        self.save();
+        cx.notify();
+        Some(tab)
+    }
+
+    /// The shown workstream's focused tab's view, once it has rendered.
+    pub fn active_view(&self) -> Option<AnyView> {
+        let (workstream, tabs) = self.current_tabs()?;
+        let tab = tabs.active_tab()?;
+        self.views.get(&(workstream.to_string(), tab.id)).cloned()
+    }
+
+    /// Moves keyboard focus to the focused pane's shown tab when it changes, or to the shell, since
+    /// a hidden view keeps focus otherwise.
+    pub fn follow_focus(
+        &mut self,
+        workstream: &str,
+        tab: Option<&crate::tabs::tree::Tab>,
+        view: Option<&AnyView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = tab.map(|tab| (workstream.to_string(), tab.id));
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        let took = tab.zip(view).is_some_and(|(tab, view)| {
+            kinds::get(&tab.spec.kind, cx).is_some_and(|kind| kind.focus(view, window, cx))
+        });
+        if !took {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
     }
 
     fn apply_tab_changes(&mut self, cx: &mut Context<Self>) {
@@ -461,6 +600,7 @@ impl Navigation {
         if changes.is_empty() {
             return;
         }
+        let engine = self.new_tab_engine(cx);
         for (place, change) in changes {
             let Some(tabs) = self.state.tabs.get_mut(&place.workstream) else {
                 continue;
@@ -479,11 +619,18 @@ impl Navigation {
                     tabs.open(spec);
                     None
                 }
+                Change::Unbind => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.key = None;
+                        tab.spec.adopted = false;
+                    }
+                    None
+                }
                 Change::Close => {
                     // `close` keeps the last tab, so a view closing itself leaves a fresh one.
                     if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {
                         let title = tabs.new_agent_title();
-                        tabs.append(TabSpec::agent(title));
+                        tabs.append(seed::agent(engine.as_deref(), title));
                     }
                     tabs.close(place.tab)
                 }
@@ -613,22 +760,39 @@ impl Navigation {
     }
 
     fn on_new_tab(&mut self, _: &TabNew, _: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
-            t.append(TabSpec::agent(title));
+            t.append(seed::agent(engine.as_deref(), title));
             true
         });
     }
 
-    fn on_archive_tab(&mut self, _: &TabArchive, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_archive_tab(&mut self, _: &TabArchive, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .current_tabs()
+            .and_then(|(_, t)| t.active_tab())
+            .cloned()
+        else {
+            return;
+        };
+        let working = self.active_view().is_some_and(|view| {
+            kinds::get(&tab.spec.kind, cx).is_some_and(|kind| kind.working(&view, cx))
+        });
+        if working {
+            self.stop_agent_dialog(tab.id, tab.spec.title, window, cx);
+        } else {
+            self.archive_tab(tab.id, cx);
+        }
+    }
+
+    pub fn archive_tab(&mut self, id: u32, cx: &mut Context<Self>) {
         self.with_tabs(cx, |t, closed| {
-            let Some(id) = t.active_tab().map(|tab| tab.id) else {
+            let Some(tab) = t.tabs.iter().find(|tab| tab.id == id) else {
                 return false;
             };
             // Viewer and terminal tabs close; only agent tabs are kept to reopen.
-            let agent = t
-                .active_tab()
-                .is_some_and(|tab| tab.spec.kind == crate::tabs::tree::SESSION);
+            let agent = tab.spec.kind == crate::tabs::tree::SESSION;
             let taken = if agent { t.archive(id) } else { t.close(id) };
             closed.extend(taken.clone());
             taken.is_some()
@@ -647,9 +811,10 @@ impl Navigation {
     }
 
     fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
+        let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
-            t.split(dir, TabSpec::agent(title));
+            t.split(dir, seed::agent(engine.as_deref(), title));
             true
         });
     }
@@ -763,9 +928,9 @@ impl Navigation {
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
+            "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
-            "servers": self.servers_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
@@ -779,7 +944,7 @@ impl Navigation {
         match self.route.clone() {
             Route::Home => self.render_home(cx),
             Route::Library => placeholder("Library", cx),
-            Route::Settings => self.render_servers(window, cx),
+            Route::Settings => self.settings_page(cx).into_any_element(),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
             Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),
         }
@@ -797,49 +962,9 @@ impl Navigation {
             .current(cx)
             .map(|list| list.iter().filter(|w| w.item.app_owns_worktree()).count())
     }
-
-    /// Settings' Servers section until the settings page (G11d) hosts it.
-    fn render_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let page = match &self.servers {
-            Some(page) => page.clone(),
-            None => {
-                let (hosts, workstreams) = (self.hosts.clone(), self.workstreams.clone());
-                let page = cx.new(|cx| {
-                    ServersPage::new(
-                        hosts,
-                        move |cx| Self::worktree_count(&workstreams, cx),
-                        window,
-                        cx,
-                    )
-                });
-                self.servers = Some(page.clone());
-                page
-            }
-        };
-        div()
-            .id("settings-body")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .mx_auto()
-                    .max_w(gpui::px(720.0))
-                    .px(gpui::px(32.0))
-                    .py(gpui::px(24.0))
-                    .child(page),
-            )
-            .into_any_element()
-    }
-
-    pub fn servers_dump(&self, cx: &App) -> Value {
-        self.servers
-            .as_ref()
-            .filter(|_| self.route == Route::Settings)
-            .map_or(Value::Null, |p| p.read(cx).dump(cx))
-    }
 }
 
-/// Library is G11's page.
+/// Library is G11a's page.
 fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
     let t = tokens(cx);
     div()
@@ -852,6 +977,11 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_tab_changes(cx);
+        // Leaving the tabs' page hides the focused tab, whose focus no chord would reach.
+        if self.route.item().is_none() && self.shown.take().is_some() {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
         if window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
@@ -891,6 +1021,9 @@ impl Render for Navigation {
                 this.go(to, cx)
             }))
             .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_lead_panel))
             .on_action(cx.listener(Self::on_lead_open))
@@ -950,6 +1083,17 @@ impl Render for Navigation {
                         this.tab_command(cx, |t| t.select_last())
                     }))
                     .on_action(cx.listener(Self::on_cycle_stage))
+                    .on_action(cx.listener(Self::on_terminal_open))
+                    .on_action(cx.listener(Self::on_scripts_run))
+                    .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
+                        this.on_terminal_zoom(Some(1), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomOut, _, cx| {
+                        this.on_terminal_zoom(Some(-1), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TerminalZoomReset, _, cx| {
+                        this.on_terminal_zoom(None, cx)
+                    }))
             })
             .child(
                 div()

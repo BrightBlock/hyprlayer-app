@@ -2,16 +2,18 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::navigation::Navigation;
-use crate::tabs::tree::{Dir, Layout, TabSpec};
+use crate::tabs::seed;
+use crate::tabs::tree::{Dir, Layout};
 
 impl Navigation {
     pub fn render_panes(
@@ -20,6 +22,9 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if !self.seeded(workstream, cx) {
+            return div().size_full().into_any_element();
+        }
         let layout = self.tabs(workstream).layout.clone();
         self.render_layout(workstream, &layout, window, cx)
     }
@@ -39,7 +44,7 @@ impl Navigation {
                 let b = self.render_layout(workstream, b, window, cx);
                 let side = |el: AnyElement, share: f32| {
                     div()
-                        .flex_basis(px(0.0))
+                        .flex_basis(zpx(0.0))
                         .flex_grow(share)
                         .min_w_0()
                         .min_h_0()
@@ -51,12 +56,12 @@ impl Navigation {
                     Dir::Row => split
                         .flex_row()
                         .child(side(a, *ratio))
-                        .child(div().w(px(1.0)).bg(edge))
+                        .child(div().w(zpx(1.0)).bg(edge))
                         .child(side(b, 1.0 - ratio)),
                     Dir::Col => split
                         .flex_col()
                         .child(side(a, *ratio))
-                        .child(div().h(px(1.0)).bg(edge))
+                        .child(div().h(zpx(1.0)).bg(edge))
                         .child(side(b, 1.0 - ratio)),
                 }
                 .into_any_element()
@@ -74,13 +79,15 @@ impl Navigation {
         let t = tokens(cx);
         let tabs = self.tabs(workstream).clone();
         let focused = tabs.focused == pane && tabs.layout.leaves().len() > 1;
+        let pane_focused = tabs.focused == pane || tabs.layout.leaves().len() <= 1;
         let active = tabs.active.get(&pane).copied();
-        let body = tabs
-            .tabs
-            .iter()
-            .find(|tab| Some(tab.id) == active)
-            .cloned()
-            .map(|tab| self.tab_view(workstream, &tab, window, cx));
+        let tab = tabs.tabs.iter().find(|tab| Some(tab.id) == active).cloned();
+        let body = tab
+            .as_ref()
+            .map(|tab| self.tab_view(workstream, tab, window, cx));
+        if tabs.focused == pane {
+            self.follow_focus(workstream, tab.as_ref(), body.as_ref(), window, cx);
+        }
         let strip: Vec<_> = tabs
             .in_pane(pane)
             .into_iter()
@@ -93,13 +100,18 @@ impl Navigation {
                     div()
                         .id(SharedString::from(key))
                         .relative()
-                        .h(px(30.0))
-                        .px(px(10.0))
+                        .h(zpx(30.0))
+                        .px(zpx(10.0))
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(zpx(6.0))
                         .cursor_pointer()
                         .typed(Type::Ui)
+                        .font_weight(if selected && pane_focused {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
                         .text_color(if selected { t.ink } else { t.ink_dim })
                         .when(selected, |el| {
                             el.bg(t.surface).child(
@@ -108,7 +120,7 @@ impl Navigation {
                                     .left_0()
                                     .right_0()
                                     .bottom_0()
-                                    .h(px(2.0))
+                                    .h(zpx(2.0))
                                     .bg(t.accent),
                             )
                         })
@@ -120,7 +132,7 @@ impl Navigation {
                         }))
                         .child(
                             div()
-                                .max_w(px(180.0))
+                                .max_w(zpx(180.0))
                                 .truncate()
                                 .child(tab.spec.title.clone()),
                         ),
@@ -133,8 +145,8 @@ impl Navigation {
             div()
                 .id(SharedString::from(format!("tab-new:{pane}")))
                 .relative()
-                .size(px(24.0))
-                .rounded(px(3.0))
+                .size(zpx(24.0))
+                .rounded(zpx(3.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -142,12 +154,13 @@ impl Navigation {
                 .text_color(t.ink_dim)
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    let engine = this.new_tab_engine(cx);
                     let tabs = this.tabs(&add_ws);
                     if !tabs.focus_pane(pane) {
                         return;
                     }
                     let title = tabs.new_agent_title();
-                    tabs.append(TabSpec::agent(title));
+                    tabs.append(seed::agent(engine.as_deref(), title));
                     this.save();
                     cx.notify();
                 }))
@@ -163,12 +176,12 @@ impl Navigation {
                 .min_w_0()
                 .child(
                     div()
-                        .h(px(32.0))
+                        .h(zpx(32.0))
                         .flex_none()
                         .flex()
                         .items_center()
-                        .px(px(4.0))
-                        .gap(px(2.0))
+                        .px(zpx(4.0))
+                        .gap(zpx(2.0))
                         .bg(t.panel)
                         .border_b_1()
                         .border_color(if focused {

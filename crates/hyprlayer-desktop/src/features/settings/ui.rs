@@ -1,0 +1,687 @@
+//! The settings controls (`components/ui.tsx`'s `Card`, `SettingRow`, `Switch`, `DropdownSelect`,
+//! `SegmentedControl`, `NumberField`), each tracked under its id so the drive bridge can click it.
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    deferred, div, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+pub type Pick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub type Click = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub fn pick(f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Pick {
+    Rc::new(f)
+}
+
+pub fn click(f: impl Fn(&mut Window, &mut App) + 'static) -> Click {
+    Rc::new(f)
+}
+
+/// `Card`: spacing between its parts belongs to them, as in Tauri.
+pub fn card(cx: &App) -> Div {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .flex_col()
+        .p(zpx(16.0))
+        .rounded(zpx(5.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+}
+
+pub fn card_title(title: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .typed(Type::Title)
+        .text_color(tokens(cx).ink)
+        .child(title.into())
+}
+
+/// `SettingsCard`'s header: title, its description, then the body's `pt-3`.
+pub fn card_head(title: impl Into<SharedString>, description: Option<&str>, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(zpx(4.0))
+        .pb(zpx(12.0))
+        .child(card_title(title, cx))
+        .when_some(description.map(str::to_string), |el, d| {
+            el.child(card_desc(d, cx))
+        })
+}
+
+/// `SETTINGS_CARD_DESCRIPTION`.
+pub fn card_desc(text: impl Into<SharedString>, cx: &App) -> Div {
+    copy(text, cx).line_height(gpui::relative(1.65))
+}
+
+/// Dim copy, only where it states a rule the title can't (`feedback_no_ui_subtext`).
+pub fn copy(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .typed(Type::Ui)
+        .text_color(tokens(cx).ink_dim)
+        .child(text.into())
+}
+
+/// `divide-y divide-edge/50`: a rule between the rows present, none outside them.
+pub fn rows(items: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
+    divided(items, tokens(cx).edge.opacity(0.5))
+}
+
+pub fn divided(items: impl IntoIterator<Item = AnyElement>, rule: Hsla) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .children(items.into_iter().enumerate().map(|(i, el)| {
+            div()
+                .when(i > 0, |d| d.border_t_1().border_color(rule))
+                .child(el)
+        }))
+}
+
+pub fn row(
+    title: impl Into<SharedString>,
+    detail: Option<&str>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let detail = detail.map(|d| copy(d.to_string(), cx).into_any_element());
+    row_with(title, detail, control, cx)
+}
+
+/// `SettingRow` whose detail is more than a line of copy.
+pub fn row_with(
+    title: impl Into<SharedString>,
+    detail: Option<AnyElement>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(zpx(16.0))
+        .py(zpx(14.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(zpx(2.0))
+                .child(
+                    div()
+                        .typed(Type::Body)
+                        .text_color(t.ink)
+                        .child(title.into()),
+                )
+                .children(detail),
+        )
+        .child(div().flex_none().pt(zpx(2.0)).child(control))
+}
+
+pub fn note(text: impl Into<SharedString>, bad: bool, cx: &App) -> Div {
+    let t = tokens(cx);
+    div()
+        .typed(Type::Ui)
+        .text_color(if bad { t.bad_ink } else { t.ink_dim })
+        .child(text.into())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Ok,
+    Warn,
+    Bad,
+    Dim,
+    Accent,
+}
+
+/// `Badge`: a filled tag tinted by its tone.
+pub fn badge(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
+    let t = tokens(cx);
+    let (bg, ink) = match tone {
+        Tone::Ok => (t.ok.opacity(0.15), t.ok),
+        Tone::Warn => (t.warn.opacity(0.15), t.warn_ink),
+        Tone::Bad => (t.bad.opacity(0.15), t.bad),
+        Tone::Dim => (t.edge.opacity(0.6), t.ink_dim),
+        Tone::Accent => (t.panel_2, t.ink),
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(zpx(6.0))
+        .py(zpx(2.0))
+        .rounded(zpx(3.0))
+        .when(tone == Tone::Accent, |el| {
+            el.border_1().border_color(t.edge)
+        })
+        .bg(bg)
+        .typed(Type::Ui)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(ink)
+        .child(text.into())
+}
+
+/// `Button`'s ghost variant; `disabled` drops the click.
+pub fn button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    on: Click,
+    cx: &App,
+) -> Stateful<Div> {
+    icon_label_button(id, None, label, disabled, on, cx)
+}
+
+/// `button` led by a small glyph, as `<Icon size="sm" /> Add models`.
+pub fn icon_label_button(
+    id: impl Into<SharedString>,
+    key: Option<Key>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    on: Click,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let id = id.into();
+    tracked(
+        id.clone(),
+        div()
+            .id(ElementId::Name(id))
+            .relative()
+            .h(zpx(32.0))
+            .px(zpx(12.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(zpx(8.0))
+            .rounded(zpx(3.0))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel_2)
+            .typed(Type::Body)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(t.ink)
+            .when_some(key, |el, k| el.child(icon(k, Size::Sm)))
+            .child(label.into())
+            .when(disabled, |el| el.opacity(0.5))
+            .when(!disabled, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(t.edge.opacity(0.6)))
+                    .on_click(move |_, window, cx| on(window, cx))
+            }),
+    )
+}
+
+/// `Button`'s `size="sm"`.
+pub fn small(button: Stateful<Div>) -> Stateful<Div> {
+    button
+        .h(zpx(24.0))
+        .px(zpx(8.0))
+        .gap(zpx(6.0))
+        .typed(Type::Ui)
+        .font_weight(gpui::FontWeight::MEDIUM)
+}
+
+/// `IconButton` at the inline tier (24px), as the card rows use it.
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    key: Key,
+    disabled: bool,
+    on: Click,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let id = id.into();
+    tracked(
+        id.clone(),
+        div()
+            .id(ElementId::Name(id))
+            .relative()
+            .size(zpx(24.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(3.0))
+            .text_color(t.ink_dim)
+            .child(icon(key, Size::Sm))
+            .when(disabled, |el| el.opacity(0.5))
+            .when(!disabled, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                    .on_click(move |_, window, cx| on(window, cx))
+            }),
+    )
+}
+
+pub fn switch(
+    id: impl Into<SharedString>,
+    on: bool,
+    disabled: bool,
+    flip: Click,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let id = id.into();
+    // `--color-track`: ink-dim over the panel, lighter on a light theme.
+    let off = if gpui_component::Theme::global(cx).is_dark() {
+        0.55
+    } else {
+        0.267
+    };
+    let track = if on {
+        t.accent
+    } else {
+        t.panel.blend(t.ink_dim.opacity(off))
+    };
+    tracked(
+        id.clone(),
+        div()
+            .id(ElementId::Name(id))
+            .relative()
+            .flex_none()
+            .w(zpx(34.0))
+            .h(zpx(18.0))
+            .p(zpx(3.0))
+            .flex()
+            .when(on, |el| el.justify_end())
+            .rounded_full()
+            .bg(track)
+            .when(disabled, |el| el.opacity(0.5))
+            .child(div().size(zpx(12.0)).rounded_full().bg(t.accent_ink))
+            .when(!disabled, |el| {
+                el.cursor_pointer()
+                    .on_click(move |_, window, cx| flip(window, cx))
+            }),
+    )
+}
+
+/// `SegmentedControl`'s default variant: one tracked `id:value` per option.
+pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: &App) -> Div {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .p(zpx(2.0))
+        .rounded(zpx(3.0))
+        .bg(t.panel_2)
+        .children(options.iter().map(|(v, label)| {
+            let selected = *v == value;
+            let (on, v) = (on.clone(), v.to_string());
+            let key: SharedString = format!("{id}:{v}").into();
+            tracked(
+                key.clone(),
+                div()
+                    .id(ElementId::Name(key))
+                    .relative()
+                    .px(zpx(10.0))
+                    .py(zpx(2.0))
+                    .rounded(zpx(2.0))
+                    .typed(Type::Ui)
+                    .cursor_pointer()
+                    .when(selected, |el| {
+                        el.bg(t.panel)
+                            .shadow_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.ink)
+                    })
+                    .when(!selected, |el| {
+                        el.text_color(t.ink_2).hover(move |s| s.text_color(t.ink))
+                    })
+                    .child(label.to_string())
+                    .on_click(move |_, window, cx| on(&v, window, cx)),
+            )
+        }))
+}
+
+/// `− value +  Reset`, ids `id:dec`, `id:inc`, `id:reset`.
+pub fn stepper(
+    id: &str,
+    display: impl Into<SharedString>,
+    (can_dec, can_inc, is_default): (bool, bool, bool),
+    on: Pick,
+    cx: &App,
+) -> Div {
+    let step = |which: &'static str, key: Key, enabled: bool| {
+        let on = on.clone();
+        icon_button(
+            format!("{id}:{which}"),
+            key,
+            !enabled,
+            click(move |window, cx| on(which, window, cx)),
+            cx,
+        )
+    };
+    let reset = on.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(zpx(4.0))
+        .child(step("dec", Key::Decrease, can_dec))
+        .child(
+            div()
+                .w(zpx(48.0))
+                .flex()
+                .justify_center()
+                .typed(Type::Ui)
+                .text_color(tokens(cx).ink)
+                .child(display.into()),
+        )
+        .child(step("inc", Key::Increase, can_inc))
+        .child(div().ml(zpx(8.0)).child(small(button(
+            format!("{id}:reset"),
+            "Reset",
+            is_default,
+            click(move |window, cx| reset("reset", window, cx)),
+            cx,
+        ))))
+}
+
+#[derive(Clone, Debug)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+    /// Starts a labelled group, as an `<optgroup>`.
+    pub group: Option<String>,
+    pub disabled: bool,
+}
+
+impl Choice {
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            group: None,
+            disabled: false,
+        }
+    }
+
+    pub fn group(self, group: impl Into<String>) -> Self {
+        Self {
+            group: Some(group.into()),
+            ..self
+        }
+    }
+}
+
+/// Which dropdown is open, one at a time across the page.
+#[derive(Default)]
+pub struct Menus {
+    pub open: Option<SharedString>,
+}
+
+/// `DropdownSelect`: opens downward at its trigger's width, sharing its border (`feedback_subtle_blended_ui`).
+/// The trigger is `id`, each option `id:value`; callers set its width, as Tauri's call sites do.
+pub fn select(
+    id: impl Into<SharedString>,
+    value: &str,
+    choices: Vec<Choice>,
+    disabled: bool,
+    menus: &Entity<Menus>,
+    on: Pick,
+    cx: &App,
+) -> Stateful<Div> {
+    let label = choices
+        .iter()
+        .find(|c| c.value == value)
+        .map_or_else(|| value.to_string(), |c| c.label.clone());
+    select_as(id, value, label, choices, disabled, menus, on, cx)
+}
+
+/// `select` whose trigger shows `label` rather than the chosen option's (`triggerLabel`).
+#[allow(clippy::too_many_arguments)]
+pub fn select_as(
+    id: impl Into<SharedString>,
+    value: &str,
+    label: String,
+    choices: Vec<Choice>,
+    disabled: bool,
+    menus: &Entity<Menus>,
+    on: Pick,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let id: SharedString = id.into();
+    let open = !disabled && menus.read(cx).open.as_ref() == Some(&id);
+    let toggle = {
+        let (menus, id) = (menus.clone(), id.clone());
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            menus.update(cx, |m, cx| {
+                m.open = (m.open.as_ref() != Some(&id)).then(|| id.clone());
+                cx.notify();
+            })
+        }
+    };
+    let list = open.then(|| {
+        let items: Vec<AnyElement> = choices
+            .into_iter()
+            .flat_map(|c| {
+                let header = c.group.as_ref().map(|group| {
+                    div()
+                        .px(zpx(10.0))
+                        .pt(zpx(6.0))
+                        .typed(Type::Label)
+                        .text_color(t.ink_4)
+                        .child(group.to_uppercase())
+                        .into_any_element()
+                });
+                let key: SharedString = format!("{id}:{}", c.value).into();
+                let (on, menus, v) = (on.clone(), menus.clone(), c.value.clone());
+                let selected = c.value == value;
+                let row = tracked(
+                    key.clone(),
+                    div()
+                        .id(ElementId::Name(key))
+                        .relative()
+                        .h(zpx(28.0))
+                        .px(zpx(10.0))
+                        .flex()
+                        .items_center()
+                        .typed(Type::Ui)
+                        .text_color(if c.disabled { t.ink_4 } else { t.ink })
+                        .when(selected, |el| el.bg(t.accent_soft))
+                        .when(!c.disabled, |el| {
+                            el.cursor_pointer()
+                                .hover(move |s| s.bg(t.panel_2))
+                                .on_click(move |_, window, cx| {
+                                    menus.update(cx, |m, cx| {
+                                        m.open = None;
+                                        cx.notify();
+                                    });
+                                    on(&v, window, cx);
+                                })
+                        })
+                        .child(c.label),
+                )
+                .into_any_element();
+                header.into_iter().chain([row])
+            })
+            .collect();
+        let menus = menus.clone();
+        deferred(
+            div()
+                .id(ElementId::Name(format!("{id}:list").into()))
+                .absolute()
+                .top_full()
+                .left_0()
+                .min_w_full()
+                .whitespace_nowrap()
+                .max_h(zpx(280.0))
+                .overflow_y_scroll()
+                .occlude()
+                .bg(t.panel)
+                .border_1()
+                .border_t_0()
+                .border_color(t.edge)
+                .rounded_b(zpx(3.0))
+                .on_mouse_down_out(move |_, _, cx| {
+                    menus.update(cx, |m, cx| {
+                        m.open = None;
+                        cx.notify();
+                    })
+                })
+                .children(items),
+        )
+        .with_priority(1)
+    });
+    tracked(
+        id.clone(),
+        div()
+            .id(ElementId::Name(id))
+            .relative()
+            .flex_none()
+            .h(zpx(32.0))
+            .px(zpx(10.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(zpx(8.0))
+            .border_1()
+            .border_color(t.edge)
+            .map(|el| {
+                if open {
+                    el.rounded_t(zpx(3.0))
+                } else {
+                    el.rounded(zpx(3.0))
+                }
+            })
+            .bg(t.panel_2)
+            .typed(Type::Body)
+            .text_color(t.ink)
+            .when(disabled, |el| el.opacity(0.5))
+            .child(div().truncate().child(label))
+            .child(
+                div()
+                    .text_color(t.ink_dim)
+                    .child(icon(Key::ChevronDown, Size::Xs)),
+            )
+            .when(!disabled, |el| el.cursor_pointer().on_click(toggle))
+            .children(list),
+    )
+}
+
+/// A field committed on Enter or blur when its text differs from the saved value.
+pub struct Committed(pub String);
+
+pub struct Field {
+    pub input: Entity<InputState>,
+    saved: String,
+    _events: Subscription,
+}
+
+impl EventEmitter<Committed> for Field {}
+
+impl Field {
+    pub fn new(
+        saved: &str,
+        placeholder: &str,
+        masked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder.to_string())
+                .masked(masked)
+                .default_value(saved.to_string())
+        });
+        let events = cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
+            let committed = matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                .then(|| input.read(cx).value().to_string())
+                .filter(|text| text.trim() != this.saved.trim());
+            if let Some(text) = committed {
+                cx.emit(Committed(text));
+            }
+        });
+        Self {
+            input,
+            saved: saved.to_string(),
+            _events: events,
+        }
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    /// The draft differs from the saved value.
+    pub fn dirty(&self, cx: &App) -> bool {
+        self.text(cx).trim() != self.saved.trim()
+    }
+
+    /// Follows a saved value that changed elsewhere, unless the user has a draft.
+    pub fn sync(&mut self, saved: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if saved == self.saved {
+            return;
+        }
+        let draft = self.dirty(cx);
+        self.saved = saved.to_string();
+        if !draft {
+            let saved = saved.to_string();
+            self.input
+                .update(cx, |i, cx| i.set_value(saved, window, cx));
+        }
+    }
+
+    /// After a failed commit: back to the saved value.
+    pub fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.saved.clone();
+        self.input
+            .update(cx, |i, cx| i.set_value(saved, window, cx));
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        json!({ "saved": self.saved, "text": self.text(cx) })
+    }
+}
+
+impl Render for Field {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().w_full().child(input(&self.input, cx))
+    }
+}
+
+/// `TextInput`'s box over gpui-component's `Input`.
+pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
+    let t = tokens(cx);
+    Input::new(state)
+        .rounded(zpx(3.0))
+        .bg(t.panel_2)
+        .border_color(t.edge)
+        .px(zpx(10.0))
+        .text_size(Type::Body.size())
+}
+
+/// A tracked wrapper so the bridge can focus a `Field` by id.
+pub fn field(id: impl Into<SharedString>, field: &Entity<Field>, width: f32) -> Div {
+    tracked(id, div().relative().w(zpx(width)).child(field.clone()))
+}
+
+/// `NumberField`: 96px, or 140 when `wide`, with WebKit's spinner glyph (decorative; typing commits).
+pub fn number(id: impl Into<SharedString>, field: &Entity<Field>, wide: bool, cx: &App) -> Div {
+    let width = if wide { 140.0 } else { 96.0 };
+    self::field(id, field, width).child(
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(zpx(8.0))
+            .flex()
+            .items_center()
+            .text_color(tokens(cx).ink_dim)
+            .child(icon(Key::Stepper, Size::Xs)),
+    )
+}
