@@ -294,10 +294,10 @@ impl OpenIn {
             return;
         };
         self.close(window, cx);
-        self.failed = effects::try_run(effect, cx).err().map(|e| {
-            log::error!("{what} failed: {e}");
-            format!("{what} failed: {e}")
-        });
+        self.failed = effects::try_run(effect, cx)
+            .err()
+            .map(|e| format!("{what} failed: {e}"))
+            .inspect(|failed| log::error!("{failed}"));
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
