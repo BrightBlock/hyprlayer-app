@@ -19,18 +19,18 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
-use super::super::models::{claude_models, claude_probe, ModelOption, DEFAULT_MODEL_KEY};
 use super::super::ui::{self, Committed, Field, Pick};
 use super::super::Ctx;
-use super::models::{
-    detail, effort_choices, known_model_keys, model_choices, model_option, name,
-    normalize_visible_model_keys, DEFAULT_EFFORT_KEY,
-};
+use super::models::{detail, effort_choices, model_choices, name};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     attempt, auth_card, binary_card, counted_title, detail_rows, disclosure, docs, error_note,
     item_row, link, loading, on, on_pick, patch, primary, providers, query, query_dump,
     run_in_terminal, spinning,
+};
+use crate::catalog::{
+    claude_models, claude_probe, known_model_keys, model_option, normalize_visible_model_keys,
+    ModelOption, DEFAULT_EFFORT_KEY, DEFAULT_MODEL_KEY,
 };
 use crate::effects::Effect;
 use crate::query::Query;
@@ -119,7 +119,7 @@ impl ClaudeTab {
             cx.notify();
         })
         .detach();
-        let probe = claude_probe(ctx, cx);
+        let probe = claude_probe(&ctx.connection, &ctx.io, cx);
         Self {
             ctx: ctx.clone(),
             probe,

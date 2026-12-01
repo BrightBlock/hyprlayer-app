@@ -71,6 +71,12 @@ fn answer(dir: &Path, args: &[String]) -> Reply {
         );
     }
     match (arg(0), arg(1)) {
+        ("api", repos) if repos.starts_with("user/repos") => {
+            if let Some(secs) = read(&dir.join("SLOW_REPOS")).and_then(|s| s.trim().parse().ok()) {
+                std::thread::sleep(Duration::from_secs_f64(secs));
+            }
+            ok(read(&dir.join("user_repos.json")).unwrap_or_else(|| "[]\n".into()))
+        }
         ("api", "graphql") => graphql(dir, args),
         ("pr", "merge") => {
             let number = arg(2).rsplit('/').next().unwrap_or("");

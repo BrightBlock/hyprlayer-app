@@ -79,8 +79,8 @@ impl General {
         Self {
             ctx: ctx.clone(),
             hyprlayer: cx.new(|cx| HyprlayerCard::new(ctx, cx)),
-            probe: models::claude_probe(ctx, cx),
-            catalog: models::opencode_catalog(ctx, cx),
+            probe: crate::catalog::claude_probe(&ctx.connection, &ctx.io, cx),
+            catalog: crate::catalog::opencode_catalog(&ctx.connection, &ctx.io, cx),
             browsers: Ok(browsers),
             _detect: detect,
         }
