@@ -574,10 +574,13 @@ fn gpui_terminal() {
     j.step("the program copies with OSC 52 right after a key press");
     key(&mut cx, any, "shift-end");
     key(&mut cx, any, "shift-c");
+    // Painted, as the next step hides this tab and a hidden tab doesn't repaint.
     let (copied, _) = wait(&mut cx, &desktop, SETTLE, |d| {
-        tab(d, 0)["copies"]
-            .as_array()
-            .is_some_and(|c| c.iter().any(|c| c == "copied by the program"))
+        let t = tab(d, 0);
+        agrees(t)
+            && t["copies"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|c| c == "copied by the program"))
     });
     let clipboard = cx
         .read_from_clipboard()
