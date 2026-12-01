@@ -142,6 +142,8 @@ pub struct Navigation {
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     pub sessions_open: bool,
+    /// Each pane's tab scroller and the tab it last scrolled to.
+    pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
     pub toast: Option<Toast>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -255,6 +257,7 @@ impl Navigation {
             overlay: None,
             status_open: false,
             sessions_open: false,
+            tab_scroll: HashMap::new(),
             toast: None,
             lost_at: None,
             pending_stage: None,

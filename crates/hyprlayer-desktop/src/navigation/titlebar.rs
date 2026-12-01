@@ -43,11 +43,11 @@ fn control(id: &'static str, t: Tokens) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
-/// `isAgentTab`: chat sessions and terminal agents, not shells, scripts, plans or goals.
+/// `isAgentTab`: chat sessions and terminal agents (adopted ones attach), not shells or viewers.
 fn is_agent(kind: &str, key: Option<&str>) -> bool {
     kind == SESSION
         || (kind == crate::features::terminal::TERMINAL
-            && key.is_some_and(|k| k.starts_with("agent:")))
+            && key.is_some_and(|k| k.starts_with("agent:") || k.starts_with("attach@")))
 }
 
 impl Navigation {

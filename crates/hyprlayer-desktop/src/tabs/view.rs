@@ -204,6 +204,20 @@ impl Navigation {
             self.follow_focus(workstream, tab.as_ref(), body.as_ref(), window, cx);
         }
         let closable = tabs.layout.leaves().len() > 1 || tabs.in_pane(pane).len() > 1;
+        // `ScrollableTabStrip` brings the active tab into view when it changes.
+        let scroll = {
+            let (handle, shown) = self
+                .tab_scroll
+                .entry((workstream.to_string(), pane))
+                .or_insert_with(|| (gpui::ScrollHandle::new(), None));
+            if *shown != active {
+                *shown = active;
+                if let Some(at) = tabs.in_pane(pane).iter().position(|t| Some(t.id) == active) {
+                    handle.scroll_to_item(at);
+                }
+            }
+            handle.clone()
+        };
         let first = tabs.layout.leaves().first() == Some(&pane);
         let strip: Vec<_> = tabs
             .in_pane(pane)
@@ -345,14 +359,24 @@ impl Navigation {
                         } else {
                             t.edge
                         })
+                        // `ScrollableTabStrip`: the tabs scroll, the buttons after them stay put.
                         .child(
                             div()
                                 .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(zpx(4.0))
-                                .overflow_x_hidden()
-                                .children(strip)
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("tab-strip:{pane}")))
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(zpx(4.0))
+                                        .overflow_x_scroll()
+                                        .track_scroll(&scroll)
+                                        .children(strip),
+                                )
                                 .child(new_tab)
                                 .child(preview),
                         )

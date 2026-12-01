@@ -98,11 +98,8 @@ impl Navigation {
         let w = self.route.item().and_then(|id| self.workstream(id, cx))?;
         let folder = w.item.worktree_mode == hyprlayer_models::WorktreeMode::Folder;
         (!folder && w.git.exists).then(|| {
-            let branch = w
-                .git
-                .branch
-                .clone()
-                .unwrap_or_else(|| w.item.branch.clone());
+            // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
+            let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
             div()
                 .min_w_0()
                 .flex()
