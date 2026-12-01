@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::input::Input;
 use gpui_component::Sizable as _;
+use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
@@ -315,7 +316,7 @@ impl LibraryPage {
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
-                .shadow_xs()
+                .shadow(elevation::sm(cx))
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.edge.opacity(0.5)))
                 .child(probe(&self.anchors, "scope", 1.0))
@@ -615,7 +616,7 @@ impl LibraryPage {
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
-                .shadow_lg()
+                .shadow(elevation::pop(cx))
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
                 .capture_key_down(cx.listener(Self::picker_key))

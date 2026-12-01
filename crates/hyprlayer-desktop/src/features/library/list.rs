@@ -16,9 +16,10 @@ use hyprlayer_core::docs::vocab::{DocScope, DocStatus, DocType};
 use hyprlayer_core::index::{DocMeta, QueryResult};
 use hyprlayer_ui::brand::{mark, Brand};
 use hyprlayer_ui::button::icon_button;
+use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::theme::{mode, tokens, Mode, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -120,10 +121,16 @@ fn chip(t: Tokens) -> gpui::Div {
 }
 
 /// `DocStatusPill`.
-fn status_pill(status: &str, t: Tokens) -> AnyElement {
+fn status_pill(status: &str, cx: &App) -> AnyElement {
+    let t = tokens(cx);
     let known = DocStatus::try_parse(status);
+    // `--color-tag-draft-bg`: a 12% warn mix in dark, a literal in light.
+    let draft = match mode(cx) {
+        Mode::Dark => t.warn.opacity(0.12),
+        Mode::Light => gpui::rgb(0xfff8e3).into(),
+    };
     let (bg, ink) = match known {
-        Some(DocStatus::Draft) => (t.warn.opacity(0.12), t.warn_ink),
+        Some(DocStatus::Draft) => (draft, t.warn_ink),
         Some(DocStatus::Active) => (t.ok.opacity(0.1), t.diff_add),
         Some(DocStatus::Implemented) => (t.accent_soft, t.ink_2),
         _ => (t.panel_2, t.ink_4),
@@ -179,7 +186,8 @@ fn menu_item(id: impl Into<SharedString>, t: Tokens) -> gpui::Stateful<gpui::Div
 }
 
 /// The floating panel's chrome (`Popover`, `ContextMenu`).
-fn panel(id: &'static str, t: Tokens) -> gpui::Stateful<gpui::Div> {
+fn panel(id: &'static str, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let t = tokens(cx);
     div()
         .id(id)
         .relative()
@@ -187,7 +195,7 @@ fn panel(id: &'static str, t: Tokens) -> gpui::Stateful<gpui::Div> {
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
-        .shadow_lg()
+        .shadow(elevation::pop(cx))
         .occlude()
 }
 
@@ -344,7 +352,7 @@ impl LibraryPage {
                     .child(icon(type_icon(Some(ty)), Size::Xs))
                     .child(ty.to_lowercase())
             }))
-            .children(doc.fm.status.as_deref().map(|s| status_pill(s, t)))
+            .children(doc.fm.status.as_deref().map(|s| status_pill(s, cx)))
             .children(
                 doc.fm
                     .ticket
@@ -779,7 +787,7 @@ impl LibraryPage {
             .map(|a| Choice::new(a.name.clone(), a.name.clone()))
             .collect();
         let clear_enabled = f.active();
-        let body = panel("library-filters", t)
+        let body = panel("library-filters", cx)
             .w(zpx(256.0))
             .max_h(zpx(384.0))
             .overflow_y_scroll()
@@ -895,7 +903,7 @@ impl LibraryPage {
                 .into_any_element()
             })
             .collect();
-        let body = panel("library-sort-menu", t)
+        let body = panel("library-sort-menu", cx)
             .min_w(zpx(160.0))
             .p(zpx(4.0))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
@@ -915,7 +923,7 @@ impl LibraryPage {
         } else {
             "Mark as unread"
         };
-        let body = panel("library-menu", t)
+        let body = panel("library-menu", cx)
             .min_w(zpx(176.0))
             .p(zpx(4.0))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))

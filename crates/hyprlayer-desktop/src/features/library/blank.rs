@@ -141,11 +141,11 @@ impl LibraryPage {
                         .px(zpx(40.0))
                         .flex()
                         .flex_col()
-                        .items_center()
                         .child(tracked(
                             "library-blank-title",
                             div()
                                 .relative()
+                                .w_full()
                                 .mb(zpx(18.0))
                                 .flex()
                                 .flex_col()
@@ -157,6 +157,7 @@ impl LibraryPage {
                         ))
                         .child(
                             div()
+                                .mx_auto()
                                 .mb(zpx(30.0))
                                 .max_w(zpx(520.0))
                                 .text_center()

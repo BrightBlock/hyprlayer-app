@@ -18,6 +18,11 @@ fn shadow(y: f32, blur: f32, dark: f32, light: f32, cx: &App) -> Vec<BoxShadow> 
     }]
 }
 
+/// `shadow-sm`: 0 1px 2px.
+pub fn sm(cx: &App) -> Vec<BoxShadow> {
+    shadow(1., 2., 0.45, 0.07, cx)
+}
+
 /// `shadow-card`: 0 1px 3px.
 pub fn card(cx: &App) -> Vec<BoxShadow> {
     shadow(1., 3., 0.45, 0.05, cx)
