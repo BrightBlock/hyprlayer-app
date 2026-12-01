@@ -141,6 +141,15 @@ case_ table_drift_without_bump_app_calls_old_min "git tag server-v0.10.0
   table \"\$TABLE
     NewThing: new_thing() -> Thing;\"
   echo 'fn f(c: RpcClient) { c.new_thing(); }' > src-tauri/src/commands/new.rs"
+case_ min_equals_tagged_server_new_command_server_only "min_version 0.10.0
+  git tag server-v0.10.0
+  table \"\$TABLE
+    NewThing: new_thing() -> Thing;\""
+case_ min_equals_tagged_server_new_command_app_calls "min_version 0.10.0
+  git tag server-v0.10.0
+  table \"\$TABLE
+    NewThing: new_thing() -> Thing;\"
+  echo 'fn f(c: RpcClient) { c.new_thing(); }' > src-tauri/src/commands/new.rs"
 case_ gated_call_on_a_feature_min_lacks "table \"\$TABLE
     NewThing: new_thing() -> Thing;\"
   proto new_feature
