@@ -3,6 +3,7 @@
 //! names every scope the route has, so a chord works wherever focus sits, as `runCommand` does.
 
 mod workshop;
+pub use workshop::OpenSettingsPage;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -1171,6 +1172,9 @@ impl Render for Navigation {
             }))
             .on_action(cx.listener(|this, _: &NavSettings, window, cx| {
                 this.quick_settings.update(cx, |q, cx| q.toggle(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettingsPage, _, cx| {
+                this.open_settings(Section::General, None, cx)
             }))
             .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))

@@ -100,6 +100,25 @@
       ]
     },
     {
+      "step": "Files shows each file in the read-only code view, as tall as its text",
+      "guards": [
+        {
+          "guard": "SKILL.md shows first, every row in a box its height, typing changes nothing, and a picked file replaces it",
+          "ok": true,
+          "evidence": {
+            "SKILL.md": {
+              "text": "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n",
+              "rows": 8.0,
+              "height": 120.0
+            },
+            "fits": true,
+            "typed": "---\nname: demo\ndescription: Demo skill.\nallowed-tools: Bash(git:*), Read\n---\n\nDemo body.\n",
+            "picked": "notes\n"
+          }
+        }
+      ]
+    },
+    {
       "step": "in the project's scope the same skill installs into the project, as a distinct row",
       "guards": [
         {

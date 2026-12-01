@@ -80,6 +80,19 @@ fn expected(
     })
 }
 
+/// The settings chord opens quick settings; this clicks one of its links once it has a count.
+fn quick_link(shell: &mut Shell, to: &str) -> bool {
+    let (_, handled) = shell.chord("nav.settings");
+    let id = format!("quick-settings:link:{to}");
+    let (shown, _) = shell.wait(SETTLE, |d| {
+        painted(d, &id)
+            && d["shell"]["quickSettings"]["links"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|l| l["to"] == to && l["enabled"] == true))
+    });
+    handled && shown && shell.click(&id)
+}
+
 fn same_lists(dump: &Value, want: &Value) -> bool {
     let c = counts(dump);
     c["agents"] == want["agents"] && c["system"] == want["system"] && c["skills"] == want["skills"]
@@ -399,7 +412,16 @@ fn gpui_workshop() {
     let size = shell.bounds().size;
     // The bundle card sits low on General; a tall window paints it without scrolling.
     shell.resize(1280.0, 2400.0);
-    shell.chord("nav.settings");
+    let linked = quick_link(&mut shell, "workshop");
+    let (popover, d) = shell.wait(SETTLE, |d| {
+        page(d) == "workshop" && d["shell"]["route"]["section"] == "agents"
+    });
+    j.guard(
+        "quick settings' Workshop row opens Your agents",
+        linked && popover,
+        json!({ "route": d["shell"]["route"] }),
+    );
+    quick_link(&mut shell, "all-settings");
     let (settings, d) = shell.wait(SETTLE, |d| {
         page(d) == "settings" && painted(d, "settings-nav:workshop")
     });
@@ -415,7 +437,7 @@ fn gpui_workshop() {
     );
     shell.click("workshop-section:skills");
     shell.wait(SETTLE, |d| d["shell"]["route"]["section"] == "skills");
-    shell.chord("nav.settings");
+    quick_link(&mut shell, "all-settings");
     let (card, d) = shell.wait(SETTLE, |d| {
         page(d) == "settings" && painted(d, "settings:general:bundle-manage")
     });

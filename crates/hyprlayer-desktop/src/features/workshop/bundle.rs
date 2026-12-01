@@ -28,7 +28,7 @@ use super::chrome::Btn;
 use super::skills::{call_in, relative_time, short_sha};
 use super::Scope;
 use crate::error::UiError;
-use crate::keymap::NavSettings;
+use crate::navigation::OpenSettingsPage;
 use crate::query::{fetch, Query};
 use crate::services::Services;
 
@@ -477,7 +477,7 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         window.close_dialog(cx);
                         let _ = footer.update(cx, |f, cx| f.close_outcome(cx));
-                        window.dispatch_action(Box::new(NavSettings), cx);
+                        window.dispatch_action(Box::new(OpenSettingsPage), cx);
                     }
                 };
                 let retry = {

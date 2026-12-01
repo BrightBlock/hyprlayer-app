@@ -525,6 +525,9 @@ fn gpui_skills() {
     let (closed, _) = shell.wait(SETTLE, |d| {
         view(d)["restore"].is_null() && !painted(d, "skills-restore")
     });
+    // gpui-component hands focus back on a timer once the exit ends; on the test clock it would
+    // land after the next click.
+    shell.wait(Duration::from_millis(500), |_| false);
     let states: Vec<String> = locks(&io, &client, None)
         .iter()
         .map(|l| format!("{}:{:?}", l.name, l.state))
@@ -545,6 +548,7 @@ fn gpui_skills() {
     let leaderboard = view(&d)["browse"]["rows"].clone();
     shell.click("skills-sh-search");
     shell.type_text("oth");
+    eprintln!("DEBUGSKILLS {}", view(&shell.dump())["browse"]);
     let (searched, d) = shell.wait(SETTLE, |d| {
         view(d)["browse"]["searching"] == true
             && view(d)["browse"]["rows"] == json!(["code/skill-src/other"])

@@ -1,6 +1,6 @@
 //! The shell's side of the Workshop route and the prompt palette overlay.
 
-use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{actions, App, AppContext as _, Context, Entity, Subscription, Window};
 use serde_json::Value;
 
 use super::{Navigation, Overlay, Route};
@@ -11,6 +11,9 @@ use crate::features::workshop::{Section, WorkshopPage};
 use crate::keymap::{PromptsPalette, WsCommit, WsShip};
 use crate::tabs::kinds::TabPlace;
 use crate::tabs::tree::SESSION;
+
+// `⌘,` opens quick settings, so a Workshop view's Settings link asks for the page itself.
+actions!(hyprlayer, [OpenSettingsPage]);
 
 impl Navigation {
     /// What the Settings nav's Workshop link, the bundle card's Manage and the palette open.

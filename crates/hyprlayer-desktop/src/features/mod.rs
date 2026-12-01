@@ -30,6 +30,11 @@ pub fn register(cx: &mut gpui::App) {
     use quick_settings::{register, Destination};
     use settings::Section;
     register(
+        Destination::Workshop,
+        |n, _, cx| n.open_workshop(workshop::Section::default(), None, cx),
+        cx,
+    );
+    register(
         Destination::Archived,
         |n, window, cx| n.open_archive(window, cx),
         cx,

@@ -256,6 +256,17 @@
       "step": "Settings' Workshop link and the agent bundle's Manage open the Workshop on Your agents",
       "guards": [
         {
+          "guard": "quick settings' Workshop row opens Your agents",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            }
+          }
+        },
+        {
           "guard": "the nav's Workshop link leaves Settings for Your agents, one Back away",
           "ok": true,
           "evidence": {

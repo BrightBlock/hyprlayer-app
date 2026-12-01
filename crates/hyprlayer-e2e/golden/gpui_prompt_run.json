@@ -144,6 +144,34 @@
           }
         }
       ]
+    },
+    {
+      "step": "with a change in the worktree, the palette's Commit runs ws.commit",
+      "guards": [
+        {
+          "guard": "Commit is on once the change is listed, and Enter closes the palette and opens a Commit tab on the one commit-stage session the server started",
+          "ok": true,
+          "evidence": {
+            "builtins": [
+              {
+                "key": "builtin:commit",
+                "name": "Commit",
+                "chord": "mod+shift+enter",
+                "disabled": null
+              },
+              {
+                "key": "builtin:ship",
+                "name": "Ship",
+                "chord": "mod+shift+p",
+                "disabled": null
+              }
+            ],
+            "commits": [
+              "$COMMIT_SESSION"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

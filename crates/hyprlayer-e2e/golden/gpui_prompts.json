@@ -234,7 +234,7 @@
       "step": "the palette lists every prompt in a workstream and filters by name or text",
       "guards": [
         {
-          "guard": "Commit, Ship, the custom prompt and Manage, with the built-ins off until their handler lands",
+          "guard": "Commit, Ship, the custom prompt and Manage; on a clean worktree Commit and Ship say why they're off",
           "ok": true,
           "evidence": {
             "rows": [
@@ -242,13 +242,13 @@
                 "key": "builtin:commit",
                 "name": "Commit",
                 "chord": "mod+shift+enter",
-                "disabled": "Commit isn't available yet"
+                "disabled": "Nothing to commit right now"
               },
               {
                 "key": "builtin:ship",
                 "name": "Ship",
                 "chord": "mod+shift+p",
-                "disabled": "Ship isn't available yet"
+                "disabled": "Nothing to ship right now"
               },
               {
                 "key": "custom:$PROMPT",

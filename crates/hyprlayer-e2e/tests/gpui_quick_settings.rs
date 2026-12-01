@@ -30,8 +30,8 @@ const ROWS: [&str; 9] = [
     "quick-settings:link:keyboard",
     "quick-settings:link:all-settings",
 ];
-/// Workshop (G11c), the tour and What's new (G11f) register when they land.
-const WAITING: [&str; 3] = ["workshop", "tour", "whats-new"];
+/// The tour and What's new (G11f) register when they land.
+const WAITING: [&str; 2] = ["tour", "whats-new"];
 
 fn qs(d: &Value) -> &Value {
     &d["shell"]["quickSettings"]
@@ -350,7 +350,7 @@ fn gpui_quick_settings() {
     }
     let d = shell.dump();
     j.guard(
-        "Workshop, Take the tour and What's new are disabled; clicks neither navigate nor close",
+        "Take the tour and What's new are disabled; clicks neither navigate nor close",
         disabled.iter().all(|d| *d) && d["shell"]["route"] == route && open(&d),
         json!({ "disabled": disabled, "route": d["shell"]["route"], "open": open(&d) }),
     );
