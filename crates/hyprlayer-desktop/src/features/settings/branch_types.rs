@@ -503,17 +503,17 @@ impl BranchTypes {
         }
     }
 
-    /// A field at a fixed width or the rest of the row; the dialog's is `TextInput className="py-1"`.
+    /// A field at its column's width; the dialog's is `TextInput className="py-1"`.
     fn field(
         &self,
         id: String,
         input: &Entity<InputState>,
-        width: Option<f32>,
-        mono: bool,
+        column: Column,
         invalid: bool,
         window: &Window,
         cx: &App,
     ) -> Div {
+        let (width, mono) = column.look();
         let field: Input = if self.settings() {
             ui::input(input, window, cx)
         } else {
@@ -591,8 +591,7 @@ impl BranchTypes {
                 self.field(
                     self.key(format!("{i}:label")),
                     &inputs.fields[0],
-                    Some(LABEL_W),
-                    false,
+                    Column::Label,
                     error.0.is_some(),
                     window,
                     cx,
@@ -601,8 +600,7 @@ impl BranchTypes {
                 self.field(
                     self.key(format!("{i}:prefix")),
                     &inputs.fields[1],
-                    Some(PREFIX_W),
-                    true,
+                    Column::Prefix,
                     error.1.is_some(),
                     window,
                     cx,
@@ -611,8 +609,7 @@ impl BranchTypes {
                 self.field(
                     self.key(format!("{i}:keywords")),
                     &inputs.fields[2],
-                    None,
-                    false,
+                    Column::Keywords,
                     false,
                     window,
                     cx,
@@ -752,8 +749,7 @@ impl BranchTypes {
                     .child(self.field(
                         self.key("new:label"),
                         &inputs.fields[0],
-                        Some(LABEL_W),
-                        false,
+                        Column::Label,
                         false,
                         window,
                         cx,
@@ -761,8 +757,7 @@ impl BranchTypes {
                     .child(self.field(
                         self.key("new:prefix"),
                         &inputs.fields[1],
-                        Some(PREFIX_W),
-                        true,
+                        Column::Prefix,
                         error.is_some(),
                         window,
                         cx,
@@ -770,8 +765,7 @@ impl BranchTypes {
                     .child(self.field(
                         self.key("new:keywords"),
                         &inputs.fields[2],
-                        None,
-                        false,
+                        Column::Keywords,
                         false,
                         window,
                         cx,
@@ -927,5 +921,23 @@ impl Render for BranchTypes {
                         .children(rows),
                 )
             })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Column {
+    Label,
+    Prefix,
+    Keywords,
+}
+
+impl Column {
+    /// The width it takes, or the rest of the row, and whether it's set in mono.
+    fn look(self) -> (Option<f32>, bool) {
+        match self {
+            Self::Label => (Some(LABEL_W), false),
+            Self::Prefix => (Some(PREFIX_W), true),
+            Self::Keywords => (None, false),
+        }
     }
 }
