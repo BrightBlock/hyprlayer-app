@@ -162,6 +162,7 @@ fn letter_tile(name: &str, size: f32, radius: f32, t: Tokens) -> Div {
         .next()
         .map_or_else(|| "?".to_string(), |c| c.to_uppercase().to_string());
     div()
+        .relative()
         .flex_none()
         .size(zpx(size))
         .rounded(zpx(radius))
@@ -175,27 +176,30 @@ fn letter_tile(name: &str, size: f32, radius: f32, t: Tokens) -> Div {
         .child(letter)
 }
 
-/// `RepoAvatar`: the owner's picture once it is in hand, else the letter tile.
-/// `id` tracks the picture and `<id>-letter` the tile, so a check can tell them
-/// apart. The radius goes on the `img`, which paints with its own corner radii
-/// rather than the wrapper's.
+/// `RepoAvatar`: the owner's picture once it is in hand, else the letter tile,
+/// tracked as `<kind>-avatar:<key>` and `<kind>-avatar-letter:<key>`. The radius
+/// goes on the `img`, which paints with its own corner radii, not the wrapper's.
 fn avatar(
     name: &str,
     picture: Option<Arc<Image>>,
     size: f32,
     radius: f32,
-    id: String,
+    kind: &str,
+    key: &str,
     t: Tokens,
 ) -> AnyElement {
     let Some(picture) = picture else {
-        return tracked(format!("{id}-letter"), letter_tile(name, size, radius, t))
-            .into_any_element();
+        return tracked(
+            format!("{kind}-avatar-letter:{key}"),
+            letter_tile(name, size, radius, t),
+        )
+        .into_any_element();
     };
     let owned = name.to_string();
     let fallback = move || letter_tile(&owned, size, radius, t).into_any_element();
     tracked(
-        id,
-        div().flex_none().size(zpx(size)).child(
+        format!("{kind}-avatar:{key}"),
+        div().relative().flex_none().size(zpx(size)).child(
             img(picture)
                 .size(zpx(size))
                 .rounded(zpx(radius))
@@ -448,7 +452,6 @@ impl Navigation {
             .child("PINNED");
         let rows = pinned.into_iter().filter(|_| !collapsed).map(|w| {
             let id = w.item.id.clone();
-            let avatar_id = format!("pin-avatar:{id}");
             let picture = pictures.get(&w.item.project_path).cloned().flatten();
             let project = projects
                 .iter()
@@ -489,7 +492,7 @@ impl Navigation {
                                 t.ink_dim.opacity(0.4)
                             }),
                     )
-                    .child(avatar(&project, picture, 16.0, 4.0, avatar_id, t))
+                    .child(avatar(&project, picture, 16.0, 4.0, "pin", &w.item.id, t))
                     .child(
                         div()
                             .flex_none()
@@ -633,7 +636,8 @@ impl Navigation {
                         picture,
                         22.0,
                         6.0,
-                        format!("project-avatar:{path}"),
+                        "project",
+                        &path,
                         t,
                     ))
                     .child(
