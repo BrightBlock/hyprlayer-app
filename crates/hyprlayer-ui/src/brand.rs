@@ -11,6 +11,8 @@ pub enum Brand {
     OpenAi,
     OpenCode,
     Ollama,
+    /// `HyprlayerMark`: three stacked layers, faded bottom to top.
+    Hyprlayer,
 }
 
 impl Brand {
@@ -30,6 +32,7 @@ impl Brand {
             Self::OpenAi => include_bytes!("../assets/brands/openai.svg"),
             Self::OpenCode => include_bytes!("../assets/brands/opencode.svg"),
             Self::Ollama => include_bytes!("../assets/brands/ollama.svg"),
+            Self::Hyprlayer => include_bytes!("../assets/brands/hyprlayer.svg"),
         }
     }
 }

@@ -23,6 +23,7 @@ pub enum Key {
     ChevronRight,
     Clear,
     Close,
+    CloudUpload,
     Code,
     Console,
     Copy,
@@ -31,6 +32,7 @@ pub enum Key {
     Doc,
     Edit,
     Folder,
+    Globe,
     Goal,
     Home,
     Image,
@@ -104,6 +106,8 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const CLOUD_UPLOAD: &[u8] = include_bytes!("../assets/icons/cloud-upload.svg");
+const GLOBE: &[u8] = include_bytes!("../assets/icons/globe.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -122,6 +126,7 @@ impl Key {
             Self::ChevronRight => IconName::ChevronRight,
             Self::Clear => return Icon::default().data(ERASER),
             Self::Close => IconName::Close,
+            Self::CloudUpload => return Icon::default().data(CLOUD_UPLOAD),
             Self::Code => return Icon::default().data(CODE),
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
@@ -131,6 +136,7 @@ impl Key {
             // The bundled subset has no pen; `edit` opens a check's settings.
             Self::Edit => IconName::Settings2,
             Self::Folder => IconName::Folder,
+            Self::Globe => return Icon::default().data(GLOBE),
             Self::Goal => return Icon::default().data(TARGET),
             Self::Home => IconName::LayoutDashboard,
             Self::Image => return Icon::default().data(IMAGE),

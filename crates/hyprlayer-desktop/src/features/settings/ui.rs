@@ -17,6 +17,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use crate::error::UiError;
+
 pub type Pick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub type Click = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -223,6 +225,124 @@ pub fn icon_label_button(
                     .hover(move |s| s.bg(t.edge.opacity(0.6)))
                     .on_click(move |_, window, cx| on(window, cx))
             }),
+    )
+}
+
+/// `Button variant="primary"`; `busy` leads with a spinner and drops the click, as `disabled` does.
+pub fn primary(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    busy: bool,
+    on: Click,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let id = id.into();
+    tracked(
+        id.clone(),
+        div()
+            .id(ElementId::Name(id))
+            .relative()
+            .h(zpx(32.0))
+            .px(zpx(12.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(zpx(8.0))
+            .rounded(zpx(3.0))
+            .border_1()
+            .border_color(t.accent)
+            .bg(t.accent)
+            .typed(Type::Body)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(t.accent_ink)
+            .when(busy, |el| {
+                el.child(
+                    div()
+                        .text_color(t.ink_dim)
+                        .child(icon(Key::Loading, Size::Sm)),
+                )
+            })
+            .child(label.into())
+            .map(|el| {
+                if disabled || busy {
+                    el.opacity(0.5)
+                } else {
+                    el.cursor_pointer()
+                        .hover(move |s| s.bg(t.accent_hover))
+                        .on_click(move |_, window, cx| on(window, cx))
+                }
+            }),
+    )
+}
+
+/// `Field`: a dim label over its control.
+pub fn labeled(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .mb(zpx(4.0))
+                .typed(Type::Ui)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(tokens(cx).ink_dim)
+                .child(label.into()),
+        )
+        .child(control)
+}
+
+/// `ErrorNote`: the message, its remedy, and a close button when `dismiss` is given.
+pub fn error_note(
+    id: impl Into<SharedString>,
+    error: &UiError,
+    dismiss: Option<Click>,
+    cx: &App,
+) -> Div {
+    let t = tokens(cx);
+    let id: SharedString = id.into();
+    let close = dismiss.map(|on| {
+        let key: SharedString = format!("{id}-dismiss").into();
+        tracked(
+            key.clone(),
+            div()
+                .id(ElementId::Name(key))
+                .absolute()
+                .top(zpx(6.0))
+                .right(zpx(6.0))
+                .size(zpx(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(3.0))
+                .cursor_pointer()
+                .text_color(t.bad.opacity(0.7))
+                .hover(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
+                .on_click(move |_, window, cx| on(window, cx))
+                .child(icon(Key::Close, Size::Xs)),
+        )
+    });
+    tracked(
+        id,
+        div()
+            .relative()
+            .p(zpx(12.0))
+            .rounded(zpx(3.0))
+            .border_1()
+            .border_color(t.bad.opacity(0.3))
+            .bg(t.bad.opacity(0.1))
+            .typed(Type::Body)
+            .child(
+                div()
+                    .when(close.is_some(), |el| el.pr(zpx(20.0)))
+                    .text_color(t.bad)
+                    .child(error.message.clone()),
+            )
+            .when_some(error.remedy.clone(), |el, remedy| {
+                el.child(div().mt(zpx(4.0)).text_color(t.ink_dim).child(remedy))
+            })
+            .children(close),
     )
 }
 
