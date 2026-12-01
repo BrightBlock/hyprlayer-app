@@ -109,7 +109,7 @@ async fn context_resets() {
                 }
             )
         }),
-        json!({ "events": shape(&turn) }),
+        json!({ "events": startup_order(shape(&turn)) }),
     );
 
     j.step("a manual /compact");
@@ -214,7 +214,7 @@ async fn context_resets() {
         )
         .await
         .expect("get_session_log");
-    let order = stored_order(&log);
+    let order = startup_order(stored_order(&log));
     j.guard(
         "the post-compaction fill and the summary follow the boundary",
         order
@@ -244,6 +244,14 @@ async fn drain_turn(events: &mut EventStream<SessionEvent>) -> Vec<SessionEvent>
     })
     .await;
     seen
+}
+
+fn startup_order(mut kinds: Vec<String>) -> Vec<String> {
+    // The harness can emit its startup init before the first prompt is recorded.
+    if matches!(kinds.get(..2), Some([init, user]) if init == "init" && user == "userMessage") {
+        kinds.swap(0, 1);
+    }
+    kinds
 }
 
 /// Kinds in arrival order, each fill tagged with its size; partial text is noise.
