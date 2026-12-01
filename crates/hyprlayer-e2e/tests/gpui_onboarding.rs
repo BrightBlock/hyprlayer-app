@@ -112,8 +112,13 @@ fn gpui_onboarding() {
 
     j.step("the agents step reads the shared install");
     shell.click("setup-next");
+    // Status and counts are separate reads; `loading` covers only the status.
     let (agents, d) = shell.wait(AGENTS, |d| {
-        step(d) == 3 && setup(d)["state"]["loading"] == json!(false)
+        step(d) == 3
+            && setup(d)["state"]["loading"] == json!(false)
+            && setup(d)["state"]["platforms"]
+                .as_array()
+                .is_some_and(|p| p.iter().all(|p| p["counts"].is_array()))
     });
     let platforms = setup(&d)["state"]["platforms"].clone();
     j.guard(
