@@ -733,6 +733,8 @@ while :; do
     u) wide_url ;;
     L) lines ;;
     C) copy ;;
+    G) printf '\033]52;c;%s\a' "$(printf 'copied with no press' | base64)"
+       printf '\033[%s;1H\033[2K UNPROMPTED COPY SENT' $((rows - 11)); paint ;;
     K) keys ;;
     k) rekey ;;
     W) full=1; redraw ;;
