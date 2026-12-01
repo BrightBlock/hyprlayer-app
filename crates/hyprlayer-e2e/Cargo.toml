@@ -85,6 +85,14 @@ name = "gpui_open_in"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_quit"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_system"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_project_surfaces"
 required-features = ["gpui"]
 

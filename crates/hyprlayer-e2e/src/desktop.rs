@@ -305,6 +305,29 @@ impl Shell {
         read
     }
 
+    /// The window's close button, as the platform asks the app; whether the window closed.
+    pub fn close_window(&mut self) -> bool {
+        let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
+        let closed = vcx.simulate_close();
+        self.cx.run_until_parked();
+        closed
+    }
+
+    /// An action by its registered name, as a menu item sends it; whether that name exists.
+    pub fn action(&mut self, name: &str) -> bool {
+        let Ok(action) = self.cx.update(|cx| cx.build_action(name, None)) else {
+            return false;
+        };
+        let sent = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_action(action, cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        sent
+    }
+
     pub fn set_visible(&mut self, visible: bool) {
         let visibility = if visible {
             gpui::WindowVisibility::Visible
