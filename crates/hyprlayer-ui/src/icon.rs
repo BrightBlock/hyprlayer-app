@@ -59,6 +59,7 @@ pub enum Key {
     Tasks,
     Validate,
     Trash,
+    Usage,
     Warning,
     Appearance,
     Decrease,
@@ -104,6 +105,7 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -159,6 +161,7 @@ impl Key {
             Self::Stop => IconName::Square,
             Self::Tasks => return Icon::default().data(LIST_CHECKS),
             Self::Validate => return Icon::default().data(CIRCLE_CHECK),
+            Self::Usage => return Icon::default().data(CHART),
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,

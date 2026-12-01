@@ -140,6 +140,8 @@ pub struct Navigation {
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     pub sessions_open: bool,
+    /// The status bar's session controls.
+    pub controls: crate::features::statusbar::ControlsState,
     pub toast: Option<Toast>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -253,6 +255,7 @@ impl Navigation {
             overlay: None,
             status_open: false,
             sessions_open: false,
+            controls: Default::default(),
             toast: None,
             lost_at: None,
             pending_stage: None,
@@ -913,6 +916,7 @@ impl Navigation {
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
+            "controls": self.controls_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()

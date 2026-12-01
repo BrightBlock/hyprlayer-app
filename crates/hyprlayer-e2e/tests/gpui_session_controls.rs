@@ -182,10 +182,7 @@ fn gpui_session_controls() {
     });
     j.guard(
         "the row asks for Accept edits, the pill shows it, and claude was not relaunched",
-        picked
-            && requested.is_some()
-            && shows
-            && launches(&sandbox, &sid).len() == launched,
+        picked && requested.is_some() && shows && launches(&sandbox, &sid).len() == launched,
         json!({ "picked": picked, "requested": requested, "shows": shows }),
     );
 
@@ -211,7 +208,11 @@ fn gpui_session_controls() {
     });
     j.guard(
         "one relaunch, with the picked model, the effort and the mode, and the tab follows it",
-        picked && reattached && relaunch.as_deref().is_some_and(|l| arg(l, "--model") == Some("sonnet")),
+        picked
+            && reattached
+            && relaunch
+                .as_deref()
+                .is_some_and(|l| arg(l, "--model") == Some("sonnet")),
         json!({
             "picked": picked,
             "launch": relaunch.as_deref().map(launched_with),
@@ -234,13 +235,7 @@ fn gpui_session_controls() {
     let not_yet = launches(&sandbox, &sid).len() == launched;
     let confirmed = shell.click("status:confirm");
     let relaunch = poll(START, || launches(&sandbox, &sid).get(launched).cloned());
-    let _ = std::fs::remove_file(
-        sandbox
-            .root
-            .join("goal-control")
-            .join(&sid)
-            .join("hold"),
-    );
+    let _ = std::fs::remove_file(sandbox.root.join("goal-control").join(&sid).join("hold"));
     let (settled, d) = shell.wait(SETTLE, |d| {
         d["session"]["link"] == "attached"
             && d["session"]["streaming"] == false
@@ -292,7 +287,13 @@ fn gpui_session_controls() {
             && first.as_deref().is_some_and(|l| {
                 arg(l, "--model") == Some("haiku") && arg(l, "--permission-mode") == Some("plan")
             }),
-        json!({ "fresh": fresh, "picked": picked, "launch": first.as_deref().map(launched_with) }),
+        json!({
+            "added": added,
+            "fresh": fresh,
+            "picked": picked,
+            "keyed": keyed,
+            "launch": first.as_deref().map(launched_with),
+        }),
     );
 
     j.step("Harnesses in the model menu opens Settings on Harnesses");

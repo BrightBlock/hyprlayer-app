@@ -19,6 +19,11 @@ use serde_json::{json, Value};
 use crate::connection::Status;
 use crate::navigation::Navigation;
 
+mod cluster;
+pub mod controls;
+
+pub use cluster::ControlsState;
+
 const SESSION_ROW: &str = "session-row";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +174,7 @@ impl Navigation {
             .text_color(t.ink_dim)
             .children(repo)
             .child(div().flex_1())
+            .children(self.render_session_controls(cx))
             .child(
                 div()
                     .h_full()

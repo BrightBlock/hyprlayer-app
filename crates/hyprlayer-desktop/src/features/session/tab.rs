@@ -31,6 +31,7 @@ use super::store::{self, Unsent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
+use crate::features::statusbar::controls::Picks;
 use crate::features::workstreams::footer;
 use crate::io::Io;
 use crate::keymap::{SessionClear, SessionStop, When};
@@ -240,6 +241,8 @@ pub struct SessionTab {
     /// A tab with no session yet: its composer, whose first send starts one and which the
     /// session's view then keeps.
     pending: Option<Entity<Composer>>,
+    /// The status bar's picks for this tab.
+    pub picks: Picks,
     _composer: Option<Subscription>,
     _sessions: Subscription,
     _model: Vec<Subscription>,
@@ -268,6 +271,7 @@ impl SessionTab {
             model: None,
             view: None,
             pending: None,
+            picks: Picks::default(),
             _composer: None,
             _sessions: sessions,
             _model: vec![workstreams],
@@ -282,6 +286,10 @@ impl SessionTab {
 
     pub fn model(&self) -> Option<&Entity<SessionModel>> {
         self.model.as_ref()
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.place.spec.key.as_deref()
     }
 
     /// The session's composer, or an unstarted tab's.
