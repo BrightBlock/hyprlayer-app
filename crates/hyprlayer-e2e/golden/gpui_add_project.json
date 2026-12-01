@@ -206,6 +206,13 @@
           }
         },
         {
+          "guard": "Escape closes the open template list and keeps the wizard",
+          "ok": true,
+          "evidence": {
+            "name": "aurora"
+          }
+        },
+        {
           "guard": "the name targets the stub's account, and the .gitignore list offers and takes Rust",
           "ok": true,
           "evidence": {
