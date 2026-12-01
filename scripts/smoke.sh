@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The codex and OpenCode driver smokes: real CLIs and real model calls, run on nexus-dev from macOS.
+# The codex and OpenCode driver smokes: real CLIs and real model calls, run on the Linux test host from macOS.
 # usage: scripts/smoke.sh codex|opencode [test filter…]   SMOKE_HOST=local runs them here.
 set -euo pipefail
 
@@ -14,11 +14,11 @@ if [[ $(uname -s) != Darwin || ${SMOKE_HOST:-} == local ]]; then
   cd "$root" && eval "$cmd"
   exit
 fi
-# nexus-dev's codex login is a free ChatGPT plan, which refuses the account's first listed model;
+# The test host's codex login is a free ChatGPT plan, which refuses the account's first listed model;
 # OpenCode's opencode/*-free models need no key. mise's shims put both on PATH.
 : "${HYPRLAYER_CODEX_MODEL:=gpt-5.6-luna}"
 env=
 for v in HYPRLAYER_CODEX_MODEL HYPRLAYER_OPENCODE_FREE_MODEL; do
   [[ -z ${!v:-} ]] || env+=" $v=$(printf '%q' "${!v}")"
 done
-"$root/scripts/nexus-dev.sh" run "export PATH=\$HOME/.local/share/mise/shims:\$PATH$env && $cmd"
+"$root/scripts/remote-host.sh" run "export PATH=\$HOME/.local/share/mise/shims:\$PATH$env && $cmd"

@@ -509,10 +509,10 @@ describe("AddProjectDialog clone location default", () => {
     // A Linux root while this client runs on macOS: the point is that the
     // answer comes from the machine the clone lands on.
     q.useConnectionStatus.mockReturnValue({
-      data: { host: { destination: "nexus", label: "Nexus" } },
+      data: { host: { destination: "buildbox", label: "Buildbox" } },
     });
-    setupCloneReporting("/home/jt/hyprlayer/repos");
-    await vi.waitFor(() => expect(values()).toContain("/home/jt/hyprlayer/repos"));
+    setupCloneReporting("/home/dev/hyprlayer/repos");
+    await vi.waitFor(() => expect(values()).toContain("/home/dev/hyprlayer/repos"));
   });
 
   it("offers nothing rather than a guess when the server reports no root", async () => {

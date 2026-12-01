@@ -57,8 +57,8 @@ vi.mock("../../lib/queries", () => ({
   }),
 }));
 
-const saveDialog = vi.fn(async () => "/Users/jt/Desktop/share" as string | null);
-const openDialog = vi.fn(async () => "/Users/jt/Desktop/share.hlprompts" as string | null);
+const saveDialog = vi.fn(async () => "/Users/dev/Desktop/share" as string | null);
+const openDialog = vi.fn(async () => "/Users/dev/Desktop/share.hlprompts" as string | null);
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   save: (...args: unknown[]) => saveDialog(...(args as [])),
@@ -247,7 +247,7 @@ describe("PromptLibrary", () => {
     });
     ipc.writePromptExport.mockResolvedValue({
       status: "ok",
-      data: "/Users/jt/Desktop/share.hlprompts",
+      data: "/Users/dev/Desktop/share.hlprompts",
     });
     render(<Harness settings={EMPTY} />);
 
@@ -266,7 +266,7 @@ describe("PromptLibrary", () => {
     // The server builds the bytes and never sees a path; the client writes them.
     expect(ipc.exportPrompts.mock.calls[0][0]).not.toHaveProperty("path");
     expect(ipc.writePromptExport).toHaveBeenCalledWith(
-      "/Users/jt/Desktop/share",
+      "/Users/dev/Desktop/share",
       PROMPTS_JSON,
     );
   });
@@ -297,7 +297,7 @@ describe("PromptLibrary", () => {
     fireEvent.click(screen.getByRole("button", { name: "Import prompts" }));
 
     await vi.waitFor(() => expect(ipc.previewPromptImport).toHaveBeenCalled());
-    expect(ipc.readPromptImport).toHaveBeenCalledWith("/Users/jt/Desktop/share.hlprompts");
+    expect(ipc.readPromptImport).toHaveBeenCalledWith("/Users/dev/Desktop/share.hlprompts");
     // The path stops at the client boundary: the server is handed the contents.
     expect(ipc.previewPromptImport.mock.calls[0][0]).toBe(PROMPTS_JSON);
   });
