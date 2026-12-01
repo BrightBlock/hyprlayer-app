@@ -1,5 +1,5 @@
-//! Vendor logos (`BrandMark.tsx`): Lucide has none, so the same paths ship as SVG data. And
-//! Hyprlayer's own mark (`Logo.tsx`).
+//! Vendor logos (`BrandMark.tsx`) and Hyprlayer's own mark (`Logo.tsx`): Lucide has none, so the
+//! same paths ship as SVG data.
 
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ pub enum Brand {
     OpenAi,
     OpenCode,
     Ollama,
+    GitHub,
 }
 
 impl Brand {
@@ -36,6 +37,7 @@ impl Brand {
             Self::OpenAi => include_bytes!("../assets/brands/openai.svg"),
             Self::OpenCode => include_bytes!("../assets/brands/opencode.svg"),
             Self::Ollama => include_bytes!("../assets/brands/ollama.svg"),
+            Self::GitHub => include_bytes!("../assets/brands/github.svg"),
         }
     }
 }

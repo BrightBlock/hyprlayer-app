@@ -22,7 +22,7 @@ const STATS: HostStats = {
 
 const REMOTE: ConnectionStatus = {
   state: "connected",
-  host: { destination: "jt@nexus-dev", label: "nexus-dev" },
+  host: { destination: "dev@buildbox-dev", label: "buildbox-dev" },
   serverVersion: 3,
   serverRelease: null,
   serverOutdated: false,
@@ -45,9 +45,9 @@ describe("ServerHostStats", () => {
   it("names a remote host, its destination and core count, then the counts and the host meters", () => {
     mock(STATS);
     render(<ServerHostStats connection={REMOTE} />);
-    const section = screen.getByRole("region", { name: "Server stats for nexus-dev" });
+    const section = screen.getByRole("region", { name: "Server stats for buildbox-dev" });
     expect(within(section).getByText("remote")).toBeTruthy();
-    expect(within(section).getByText("jt@nexus-dev")).toBeTruthy();
+    expect(within(section).getByText("dev@buildbox-dev")).toBeTruthy();
     expect(within(section).getByText("32 cores")).toBeTruthy();
     expect(within(section).getByText("Agents running").nextElementSibling?.textContent).toBe("4");
     expect(within(section).getByText("Workstreams").nextElementSibling?.textContent).toBe("9");

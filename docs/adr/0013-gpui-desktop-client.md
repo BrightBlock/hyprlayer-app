@@ -96,7 +96,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `type {text, target?}` | text typed into the open session's composer, which it focuses; with `target: "editor"`, into the focused pane's doc or file tab at its cursor |
 | `paste` | the composer's paste with the clipboard's contents: an image or a copied file attaches, text is typed |
 | `clipboard {image?, text?}` | puts an image file or text on the clipboard, overwriting it, and answers what it holds |
-| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
+| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`, the recorded `effects`), the window's `bounds` and whether it is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `capture {path, render: true}` | the last frame's scene drawn offscreen at device scale, with no native chrome; works with the screen locked; needs `--features render-capture` |
 | `notify {title, body}` | one notification through the client's notifier |
@@ -108,14 +108,23 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `clipboard {text?}` | writes the text if given, answers the clipboard's |
 | `fonts` | each type token's family, weight, size, `H` advance in font units, and whether the running text system fell back |
 | `specimen {on?}` | shows every type token in place of the page, for a parity capture beside Tauri; answers the rows |
+| `fail {effect, on?}` | the recorder answers that effect (`copy`, `openPath`, `reveal`, `notify`…) as failed until turned off |
 | `tasks {on?}` | the focused session's tasks panel in a stand-in right aside, until the shell has one |
-| `quit` | quits after answering |
+| `quit` | quits after answering, whatever confirm-quit says |
 
 A terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` puts the grid's painted text
 (`painted`, recorded at the paint call) beside the `FrameScreen` it painted from (`screen`), with
 `size`, `fit`, `cell` (its pixel size), `fontSize`, `owner`, `selection`, `viewportTop`, `history`,
 `frames` and `resumes`. The terminal's own tracked ids are `terminal-grid` and `terminal-take-size`;
 its tab is the shell's `tab:<pane>:<id>`.
+
+Outside effects (clipboard, open a path or URL, reveal, sound, notification, quit) go through
+`effects::run`. A drive build launched with `HYPRLAYER_EFFECTS=record`, and every E2E shell,
+records them in `state.effects` instead of performing them, so a live check never writes the
+user's clipboard or opens their browser; `effects` is `null` when they are performed.
+`effects::fail_opens` makes the recorder answer each open as failed, for a scenario's failure
+path. The Open in menu's apps come from `Config::editors`: `main` detects them, every E2E shell
+starts with none, and a drive build takes `HYPRLAYER_EDITORS=<json file>` in place of detection.
 
 Tracked ids are cleared at the top of each root render and recorded in prepaint, clipped to the
 content mask, so `ids` lists what the last frame painted. On Wayland a synthetic in-app key has
@@ -175,7 +184,7 @@ differs from `prebuilt/`, so stale bytes never ship. A Windows host still runs `
 
 The PR that bumps the pins replaces the vendored copy and reapplies
 `vendor/patches/gpui-pre-windows/build.rs.patch`. If the guard then fails,
-`scripts/regen-shaders.sh` regenerates `prebuilt/` on `nexus-win` in seconds; if upstream changed
+`scripts/regen-shaders.sh` regenerates `prebuilt/` on the Windows test host in seconds; if upstream changed
 the module list or the fxc flags, `scripts/regen-shaders.ps1` changes with it. A debug
 cross-build compiles the HLSL at run time from the build machine's path, so a Windows live check
 runs a release exe.
@@ -195,6 +204,9 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   loads a variable face at its default weight only. `scripts/gpui-fonts.py` builds static TTFs
   from the same upstream files into `hyprlayer-ui/assets/fonts`, and `fonts::register` embeds them
   on every OS under `Hyprlayer …` family names, so an installed face of the same name can't win.
+- Settings → Appearance's Interface and Code fonts pick among the embedded families (Tauri's
+  seven, Geist, IBM Plex Sans, Geist Mono and Fira Code included). The pick is process-wide
+  (`fonts::pick`), as text size is, and every type token, code face and the terminal follow it.
 - GPUI has no letter spacing, so each tracked token has its own face with the tracking in its
   advances. GPUI rounds line boxes where WebKit truncates them, so `typed()` sets the truncated
   pixel height outside Windows. `gpui_fonts` checks every token's face.
@@ -208,8 +220,9 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   one. The client polls `theme.name` and `theme/colors.toml` every 2 s on the io thread, as the
   Tauri shell does, and re-sends the terminal theme and `COLORFGBG` on a change. Only Linux
   honours `XDG_STATE_HOME`; macOS and Windows read `omarchy/current` under the config dir.
-- The theme, zoom, text size and terminal font size are machine-wide: `appearance` sits beside
-  `hosts` in `native-client-state.json`, as the webview keeps them out of its per-host keys.
+- The theme, zoom, text size, fonts and terminal font size are machine-wide: `appearance` sits
+  beside `hosts` in `native-client-state.json`, as the webview keeps them out of its per-host
+  keys. So does the Browser card's `browser` (`hyprlayer:browser`).
 - Zoom is `Window::set_rem_size` at 16px × 1.2^level, levels 0–8. GPUI's `px` doesn't follow the
   rem, so the crates size with `hyprlayer_ui::scale::zpx`, a rem length. After merging a branch
   that adds `px(..)` lengths, run `node scripts/zoomable-px.mjs`; a site that needs real

@@ -188,7 +188,7 @@ async fn settings_fixture_loads_through_the_settings_store() {
 
     assert_eq!(
         settings.worktree_root.as_deref(),
-        Some("/Users/jt/hyprlayer/worktrees")
+        Some("/Users/dev/hyprlayer/worktrees")
     );
     assert_eq!(settings.git.branch_prefix.as_deref(), Some("jt/"));
     assert_eq!(settings.prompts.custom.len(), 1);

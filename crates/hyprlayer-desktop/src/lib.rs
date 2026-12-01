@@ -7,6 +7,7 @@ pub mod connection;
 pub mod desktop;
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 pub mod drive;
+pub mod effects;
 pub mod endpoint;
 pub mod error;
 pub mod events;

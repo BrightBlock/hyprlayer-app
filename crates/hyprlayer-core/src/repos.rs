@@ -677,7 +677,7 @@ mod tests {
             name("ssh://git@github.com/acme/repo.git/").as_deref(),
             Some("repo")
         );
-        assert_eq!(name("/Users/jt/code/myrepo/").as_deref(), Some("myrepo"));
+        assert_eq!(name("/Users/dev/code/myrepo/").as_deref(), Some("myrepo"));
         assert_eq!(name(""), None);
         assert_eq!(name("/"), None);
         assert_eq!(name("   "), None);
@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn real_gh_failures_become_actionable_messages() {
-        let c = |s: &str| classify_github_failure(s, "jtsiros", "aurora-api");
+        let c = |s: &str| classify_github_failure(s, "octo-org", "aurora-api");
 
         // Captured verbatim from gh 2.98.0.
         assert_eq!(
@@ -877,7 +877,7 @@ mod tests {
         );
 
         assert_eq!(
-            c("GraphQL: jtsiros does not have the correct permissions to execute `createRepository`")
+            c("GraphQL: octo-org does not have the correct permissions to execute `createRepository`")
                 .code,
             "github_forbidden"
         );
@@ -891,7 +891,7 @@ mod tests {
         );
 
         let taken = c("GraphQL: Name already exists on this account (createRepository)");
-        assert!(taken.message.contains("jtsiros/aurora-api"));
+        assert!(taken.message.contains("octo-org/aurora-api"));
         assert!(taken.remedy.is_some());
 
         let unknown = c("something nobody has seen before");
@@ -906,37 +906,37 @@ mod tests {
     #[test]
     fn an_existing_origin_is_recognised_across_url_shapes() {
         assert!(remote_points_at(
-            "https://github.com/jtsiros/aurora-api.git",
-            "jtsiros",
+            "https://github.com/octo-org/aurora-api.git",
+            "octo-org",
             "aurora-api"
         ));
         assert!(remote_points_at(
-            "git@github.com:jtsiros/aurora-api.git",
-            "jtsiros",
+            "git@github.com:octo-org/aurora-api.git",
+            "octo-org",
             "aurora-api"
         ));
         assert!(remote_points_at(
-            "https://github.com/JTsiros/Aurora-API",
-            "jtsiros",
+            "https://github.com/Octo-Org/Aurora-API",
+            "octo-org",
             "aurora-api"
         ));
         assert!(!remote_points_at(
             "https://github.com/someone-else/aurora-api.git",
-            "jtsiros",
+            "octo-org",
             "aurora-api"
         ));
-        assert!(!remote_points_at("/local/path", "jtsiros", "aurora-api"));
+        assert!(!remote_points_at("/local/path", "octo-org", "aurora-api"));
     }
 
     #[test]
     fn a_retry_pushes_instead_of_creating_a_second_time() {
-        let plan = |origin: Option<&str>| plan_publish(origin, "jtsiros", "aurora-api");
+        let plan = |origin: Option<&str>| plan_publish(origin, "octo-org", "aurora-api");
 
         assert_eq!(plan(None), PublishPlan::Create);
         assert_eq!(
-            plan(Some("git@github.com:jtsiros/aurora-api.git")),
+            plan(Some("git@github.com:octo-org/aurora-api.git")),
             PublishPlan::PushOnly {
-                url: "https://github.com/jtsiros/aurora-api".into()
+                url: "https://github.com/octo-org/aurora-api".into()
             },
             "the repo gh already created is pushed to, not re-created"
         );

@@ -102,7 +102,7 @@ pub fn view_typed(state: &Entity<TextViewState>, base: Type, cx: &App) -> TextVi
         .stream_fade(true)
         .inline_code_style(
             StyleRefinement::default()
-                .font_family(fonts::MONO)
+                .font_family(fonts::mono().family)
                 .text_size(Rems(base.size().0 * 0.85))
                 .bg(t.panel_2)
                 .rounded(zpx(4.))

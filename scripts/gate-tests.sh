@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The release gate's Rust half: one cargo nextest run with local and container E2E, and the library targets.
-# release.sh runs it on nexus-dev from macOS (GATE_HOST=local runs it here); it regenerates src/lib/bindings.ts.
+# release.sh runs it on the Linux test host from macOS (GATE_HOST=local runs it here); it regenerates src/lib/bindings.ts.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

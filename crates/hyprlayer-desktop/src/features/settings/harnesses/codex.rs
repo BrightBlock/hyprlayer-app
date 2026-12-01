@@ -27,7 +27,7 @@ use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     auth_card, binary, binary_card, call_in, counted_title, detail_rows, disclosure, docs,
     error_note, install_badge, installed, intro, item_row, link, loading, on, patch, primary,
-    providers, query, query_dump, refresh_settings, run_in_terminal, spinning, Op,
+    providers, query, query_dump, refresh_settings, reveal_binary, run_in_terminal, spinning, Op,
 };
 use crate::catalog::unique;
 use crate::query::Query;
@@ -52,6 +52,8 @@ pub struct CodexTab {
     logout: Op,
     redetect: Op,
     advanced: Option<bool>,
+    /// The last "Open in Finder" failure, for the state dump.
+    reveal_failed: Option<String>,
     binary: Entity<BinaryCard>,
     picker: Option<WeakEntity<Picker>>,
 }
@@ -80,6 +82,7 @@ impl CodexTab {
             logout: Op::default(),
             redetect: Op::default(),
             advanced: None,
+            reveal_failed: None,
             binary: cx.new(|cx| BinaryCard::new(ctx, BinaryKind::Codex, window, cx)),
             picker: None,
         }
@@ -528,13 +531,19 @@ impl CodexTab {
                 cx,
             ))
             .when(open, |el| {
-                // G11h: "Open in Finder" reveals the binary.
                 el.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(zpx(12.0))
                         .child(install_badge(status.as_ref(), cx))
+                        .children(reveal_binary(
+                            "settings:harness:codex:advanced:reveal",
+                            status.as_ref(),
+                            &this,
+                            |t: &mut Self| &mut t.reveal_failed,
+                            cx,
+                        ))
                         .child(docs("settings:harness:codex:advanced:docs", DOCS_URL, cx))
                         .child(div().flex_1())
                         .child(link(
@@ -553,14 +562,20 @@ impl CodexTab {
                     ))
                 })
                 .children(error_note(self.redetect.error.as_ref(), cx))
-                .child(ui::copy("Override the auto-detected Codex executable.", cx))
-                .child(binary_card(
-                    &self.binary,
-                    &self.ctx,
-                    BinaryKind::Codex,
-                    "Codex status unavailable.",
-                    cx,
-                ))
+                .child(
+                    div()
+                        .child(
+                            ui::copy("Override the auto-detected Codex executable.", cx)
+                                .mb(zpx(8.0)),
+                        )
+                        .child(binary_card(
+                            &self.binary,
+                            &self.ctx,
+                            BinaryKind::Codex,
+                            "Codex status unavailable.",
+                            cx,
+                        )),
+                )
             })
     }
 
@@ -590,6 +605,7 @@ impl CodexTab {
             "commitModel": codex.commit_model,
             "commitEffort": codex.commit_effort,
             "advanced": self.advanced.unwrap_or(!installed),
+            "revealFailed": self.reveal_failed,
             "binary": self.binary.read(cx).dump(cx),
             "picker": self.picker.as_ref().and_then(|p| p.upgrade()).map(|p| p.read(cx).dump(cx)),
             "pending": store.pending(),
