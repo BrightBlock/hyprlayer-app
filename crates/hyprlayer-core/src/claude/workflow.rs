@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn workflow_launch_from_result_returns_none_for_non_workflow_result() {
-        let bash_output = "total 12\ndrwxr-xr-x  3 jt jt 4096 Aug 22 10:00 .\n-rw-r--r--  1 jt jt  123 Aug 22 10:00 Cargo.toml\n";
+        let bash_output = "total 12\ndrwxr-xr-x  3 dev dev 4096 Aug 22 10:00 .\n-rw-r--r--  1 dev dev  123 Aug 22 10:00 Cargo.toml\n";
         assert!(workflow_launch_from_result(bash_output).is_none());
         assert!(workflow_launch_from_result("").is_none());
     }
