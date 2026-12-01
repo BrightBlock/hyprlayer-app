@@ -478,6 +478,21 @@ fn gpui_worktree() {
         json!({}),
     );
 
+    j.step("ws.ship opens the Ship check over the review's readiness, and Cancel closes it");
+    let (gated, d) = shell.wait(SETTLE, |d| !d["shell"]["changes"]["ship"].is_null());
+    let gate = d["shell"]["changes"]["ship"].clone();
+    let (_, handled) = shell.chord("ws.ship");
+    let (opened, _) = shell.wait(SETTLE, |d| {
+        painted(d, "ship-check") && painted(d, "ship-check-ship")
+    });
+    let cancelled = shell.click("ship-check-cancel");
+    let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "ship-check"));
+    j.guard(
+        "with work and no PR, the chord opens the check, and Cancel ships nothing",
+        gated && gate["ready"] == true && handled && opened && cancelled && closed,
+        json!({ "ship": gate }),
+    );
+
     let other = io
         .handle()
         .block_on(create_workstream(&mut j, &client, &project, "Other work"));
