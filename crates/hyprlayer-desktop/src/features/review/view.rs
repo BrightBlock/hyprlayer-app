@@ -123,6 +123,7 @@ impl Render for ReviewTab {
             .flex_col()
             .bg(t.surface)
             .child(self.header(&weak, cx))
+            .children(query.last().map(|r| files_strip(r.files.files.len(), &t)))
             .child(body)
             .children(self.submit.as_ref().map(|s| s.render(self, &weak, cx)))
     }
@@ -284,20 +285,23 @@ impl ReviewTab {
                     .gap(zpx(12.))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .typed(Type::Title)
                             .text_color(t.ink)
                             .child("Review changes"),
                     )
-                    .children(chip)
+                    .children(chip.map(|c| div().min_w_0().child(c)))
                     .child(div().flex_1())
-                    .children(progress)
-                    .child(submit)
+                    .children(progress.map(|p| p.flex_none()))
+                    .child(div().flex_none().child(submit))
                     .children(
                         changes::ship_for(&self.ws, cx)
                             .filter(|(_, gate)| !gate.live_pr)
                             .and_then(|_| {
                                 ship::ship_button("review-ship", &self.ws, Variant::Primary, cx)
-                            }),
+                            })
+                            .map(|b| div().flex_none().child(b)),
                     ),
             )
             .child(sub)
@@ -549,8 +553,8 @@ impl ReviewTab {
                     .text_color(t.ink_4)
                     .child(format!("{} of {total}", index + 1)),
             )
-            .child(step("review-prev-file", false, Key::ArrowUp))
-            .child(step("review-next-file", true, Key::ArrowDown))
+            .child(step("review-prev-file", false, Key::ChevronLeft))
+            .child(step("review-next-file", true, Key::ChevronRight))
             .child(tracked(
                 "review-file-viewed",
                 div()
@@ -765,9 +769,11 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
                         .rounded_full()
                         .border_1()
                         .border_color(t.edge)
+                        .gap(zpx(2.))
                         .typed(Type::Meta)
                         .tabular()
                         .text_color(t.ink_2)
+                        .child(icon(Key::Comment, IconSize::Xs))
                         .child(count.to_string()),
                 )
             })
@@ -775,4 +781,37 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
             .on_click(act(ctx.weak, move |tab, _, cx| tab.select(&pick, cx))),
     )
     .into_any_element()
+}
+
+/// `TabStrip` with its one `Files N` tab; the Plan tab isn't ported.
+fn files_strip(count: usize, t: &Tokens) -> impl IntoElement {
+    div()
+        .h(zpx(36.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(zpx(6.))
+        .px(zpx(10.))
+        .border_b_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+        .child(
+            div()
+                .flex()
+                .gap(zpx(4.))
+                .px(zpx(8.))
+                .py(zpx(4.))
+                .rounded(zpx(6.))
+                .bg(t.panel_2)
+                .typed(Type::Ui)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.ink)
+                .child("Files")
+                .child(
+                    div()
+                        .tabular()
+                        .text_color(t.ink_dim)
+                        .child(count.to_string()),
+                ),
+        )
 }

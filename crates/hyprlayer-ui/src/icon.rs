@@ -20,7 +20,9 @@ pub enum Key {
     Chat,
     Check,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
+    Comment,
     Clear,
     Close,
     Code,
@@ -107,6 +109,7 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const MESSAGE_SQUARE_PLUS: &[u8] = include_bytes!("../assets/icons/message-square-plus.svg");
 const ROCKET: &[u8] = include_bytes!("../assets/icons/rocket.svg");
 const GIT_PULL_REQUEST: &[u8] = include_bytes!("../assets/icons/git-pull-request.svg");
 const GIT_COMMIT_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/git-commit-horizontal.svg");
@@ -125,6 +128,8 @@ impl Key {
             Self::Chat => return Icon::default().data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
+            Self::ChevronLeft => IconName::ChevronLeft,
+            Self::Comment => return Icon::default().data(MESSAGE_SQUARE_PLUS),
             Self::ChevronRight => IconName::ChevronRight,
             Self::Clear => return Icon::default().data(ERASER),
             Self::Close => IconName::Close,

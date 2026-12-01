@@ -27,7 +27,8 @@ use crate::type_scale::{Type, Typed as _};
 /// GPUI text has no tab stops, so tabs become spaces to the next one.
 const TAB: usize = 4;
 const GUTTER: f32 = 16.;
-const SIGN: f32 = 14.;
+/// `@codemirror/merge`'s change gutter, which Tauri leaves at its light-theme colours.
+const BAR: f32 = 2.;
 const GROUP: &str = "diff-line";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,16 +359,14 @@ impl DiffView {
                         Kind::Removed => (Side::Original, line.old),
                         _ => (Side::Modified, line.new),
                     };
-                    let numbers = [
-                        (line.old, self.number_width(Side::Original)),
-                        (line.new, self.number_width(Side::Modified)),
-                    ];
-                    let indent = numbers.iter().map(|(_, w)| *w).sum::<f32>() + self.gutter();
+                    // `unifiedMergeView` numbers the modified side only.
+                    let width = self.number_width(Side::Modified);
+                    let numbers = [(line.new, width)];
                     div()
                         .flex()
                         .flex_col()
-                        .child(self.cell(line, side, n.unwrap_or(0), &numbers, &t, cx))
-                        .child(under(None, indent))
+                        .child(self.cell(line, side, n.unwrap_or(0), &numbers, true, &t, cx))
+                        .child(under(None, width + self.gutter()))
                 }
                 Some(Row::Collapsed { id, count }) => self.collapsed(*id, *count, &t, cx),
                 None => div(),
@@ -389,17 +388,13 @@ impl DiffView {
                                         side,
                                         n.unwrap_or(0),
                                         &[(n, width)],
+                                        false,
                                         &t,
                                         cx,
                                     ))
                                     .child(under(Some(side), width + self.gutter()))
                             }
-                            None => column.child(
-                                div()
-                                    .flex_1()
-                                    .min_h(Type::Meta.line_height())
-                                    .bg(t.panel_2.opacity(0.5)),
-                            ),
+                            None => column.child(div().flex_1().min_h(Type::Meta.line_height())),
                         }
                     };
                     div()
@@ -438,14 +433,29 @@ impl DiffView {
         side: Side,
         n: u32,
         numbers: &[(Option<u32>, f32)],
+        unified: bool,
         t: &Tokens,
         cx: &App,
     ) -> Div {
         let tag = side_tag(side);
-        let (bg, mark, sign, sign_color) = match line.kind {
-            Kind::Added => (Some(t.ok.opacity(0.11)), t.ok.opacity(0.26), "+", t.ok),
-            Kind::Removed => (Some(t.bad.opacity(0.11)), t.bad.opacity(0.26), "−", t.bad),
-            Kind::Context => (None, transparent_black(), "", t.ink_dim),
+        let (bg, mark, bar) = match line.kind {
+            Kind::Added => (
+                Some(t.ok.opacity(0.11)),
+                t.ok.opacity(0.26),
+                gpui::rgb(0x22bb22).into(),
+            ),
+            // A unified view's deleted chunk carries no word marks.
+            Kind::Removed if unified => (
+                Some(t.bad.opacity(0.11)),
+                transparent_black(),
+                gpui::rgb(0xee4433).into(),
+            ),
+            Kind::Removed => (
+                Some(t.bad.opacity(0.11)),
+                t.bad.opacity(0.26),
+                gpui::rgb(0xee4433).into(),
+            ),
+            Kind::Context => (None, transparent_black(), transparent_black()),
         };
         let number_color = t.ink_dim.opacity(0.7);
         let numbers = numbers.iter().map(|(number, width)| {
@@ -459,7 +469,8 @@ impl DiffView {
                 .child(number.map(|n| n.to_string()).unwrap_or_default())
         });
         let (accent, accent_ink) = (t.accent, t.accent_ink);
-        let offered = n <= self.commentable[side_ix(side)];
+        // Tauri's unified view puts its comment gutter on the modified side only.
+        let offered = n <= self.commentable[side_ix(side)] && !(unified && side == Side::Original);
         let add = self.on_add.clone().map(|on_add| {
             if !offered {
                 return div().flex_none().w(zpx(GUTTER)).into_any_element();
@@ -503,20 +514,15 @@ impl DiffView {
                 .flex_row()
                 .w_full()
                 .min_h(Type::Meta.line_height())
-                .when_some(bg, |row, bg| row.bg(bg))
                 .children(numbers)
                 .children(add)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(zpx(SIGN))
-                        .text_color(sign_color)
-                        .child(sign),
-                )
+                .child(div().flex_none().w(zpx(BAR)).bg(bar))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .pl(zpx(6.))
+                        .when_some(bg, |d, bg| d.bg(bg))
                         .child(StyledText::new(text).with_highlights(highlights)),
                 ),
         )
@@ -583,7 +589,7 @@ impl DiffView {
     }
 
     fn gutter(&self) -> f32 {
-        SIGN + if self.on_add.is_some() { GUTTER } else { 0. }
+        BAR + if self.on_add.is_some() { GUTTER } else { 0. }
     }
 }
 
