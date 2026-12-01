@@ -15,7 +15,7 @@ use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ToolResult};
 use hyprlayer_core::Harness;
 use hyprlayer_models::Workstream;
-use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::button::{button, sm, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -1366,20 +1366,25 @@ fn review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
                     .gap(zpx(8.))
                     .child(tracked(
                         "ready-review",
-                        button("ready-review", "Review changes", Variant::Primary, cx)
-                            .children(keymap::shown_chord("ws.review", cx).map(|chord| {
-                                div()
-                                    .typed(Type::Meta)
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .opacity(0.7)
-                                    .child(chord)
-                            }))
-                            .on_click({
-                                let workstream = workstream.clone();
-                                move |_, _, cx| {
-                                    review::request_open_at(&workstream, Default::default(), cx)
-                                }
-                            }),
+                        sm(button(
+                            "ready-review",
+                            "Review changes",
+                            Variant::Primary,
+                            cx,
+                        ))
+                        .children(keymap::shown_chord("ws.review", cx).map(|chord| {
+                            div()
+                                .typed(Type::Meta)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .opacity(0.7)
+                                .child(chord)
+                        }))
+                        .on_click({
+                            let workstream = workstream.clone();
+                            move |_, _, cx| {
+                                review::request_open_at(&workstream, Default::default(), cx)
+                            }
+                        }),
                     ))
                     .children(changes::ship::ship_button(
                         "ready-ship",

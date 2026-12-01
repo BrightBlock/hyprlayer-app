@@ -15,6 +15,8 @@ use crate::type_scale::{Type, Typed};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
     Subtle,
+    /// `Button`'s default `ghost`: bordered on panel-2.
+    Ghost,
     Primary,
     Danger,
 }
@@ -64,6 +66,12 @@ fn frame(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> 
             .border_color(t.edge)
             .text_color(t.ink)
             .hover(move |s| s.bg(t.panel_2)),
+        Variant::Ghost => base
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel_2)
+            .text_color(t.ink)
+            .hover(move |s| s.bg(t.edge.opacity(0.6))),
         Variant::Primary => base
             .bg(t.accent)
             .text_color(t.accent_ink)
@@ -101,4 +109,9 @@ pub fn icon_button(
             .hover(move |s| s.bg(t.panel_2).text_color(t.ink)),
     }
     .when(disabled, |b| b.opacity(0.5))
+}
+
+/// `Button size="sm"`'s `h-6 px-2`.
+pub fn sm(button: Stateful<Div>) -> Stateful<Div> {
+    button.h(zpx(24.0)).px(zpx(8.0))
 }

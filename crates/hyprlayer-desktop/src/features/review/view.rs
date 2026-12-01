@@ -10,11 +10,11 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
-use gpui_component::{Disableable as _, Sizable as _};
+use gpui_component::Sizable as _;
 use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_models::FileChangeKind;
-use hyprlayer_ui::button::Variant;
+use hyprlayer_ui::button::{button, sm, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
@@ -180,15 +180,19 @@ impl ReviewTab {
                 .items_center()
                 .gap(zpx(8.))
                 .when(seen < total, |d| {
+                    let busy = self.marking_all;
                     d.child(tracked(
                         "review-mark-all",
-                        Button::new("review-mark-all")
-                            .relative()
-                            .small()
-                            .ghost()
-                            .label("Mark all viewed")
-                            .loading(self.marking_all)
-                            .on_click(act(weak, |tab, _, cx| tab.mark_all_viewed(cx))),
+                        sm(button(
+                            "review-mark-all",
+                            "Mark all viewed",
+                            Variant::Ghost,
+                            cx,
+                        ))
+                        .when(busy, |b| b.opacity(0.5).cursor_default())
+                        .when(!busy, |b| {
+                            b.on_click(act(weak, |tab, _, cx| tab.mark_all_viewed(cx)))
+                        }),
                     ))
                 })
                 .child(
@@ -209,16 +213,14 @@ impl ReviewTab {
         });
         let submit = tracked(
             "review-submit",
-            Button::new("review-submit")
-                .relative()
-                .small()
-                .outline()
-                .label("Submit review")
+            sm(button("review-submit", "Submit review", Variant::Ghost, cx))
                 .when(unsent > 0, |b| {
                     b.child(badge(unsent.to_string(), Tone::Dim, &t))
                 })
-                .disabled(blocked)
-                .on_click(act(weak, |tab, window, cx| tab.open_submit(window, cx))),
+                .when(blocked, |b| b.opacity(0.5).cursor_default())
+                .when(!blocked, |b| {
+                    b.on_click(act(weak, |tab, window, cx| tab.open_submit(window, cx)))
+                }),
         );
         let ws = self
             .services
@@ -412,9 +414,23 @@ impl ReviewTab {
                     .border_color(t.edge_2)
                     .child(tracked(
                         "review-filter",
+                        // `TextInput`; a single-line `Input` takes only its preset heights.
                         div()
                             .relative()
-                            .child(Input::new(&self.filter).small().typed(Type::Ui)),
+                            .h(zpx(28.))
+                            .px(zpx(2.))
+                            .flex()
+                            .items_center()
+                            .rounded(zpx(3.))
+                            .border_1()
+                            .border_color(t.edge)
+                            .bg(t.panel_2)
+                            .child(
+                                Input::new(&self.filter)
+                                    .small()
+                                    .appearance(false)
+                                    .typed(Type::Body),
+                            ),
                     )),
             )
             .child(
