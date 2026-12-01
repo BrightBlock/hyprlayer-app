@@ -1029,11 +1029,9 @@ impl Composer {
         };
         self.starting = true;
         let (workstream, stage) = (self.workstream.clone(), self.stage);
-        // The tab's docs go first, as `startSession`'s attachment list puts them.
-        let attached = self.chips(cx).into_iter().map(|chip| chip.path);
-        let docs = attached
-            .chain(self.attachments.iter().map(|a| a.path.clone()))
-            .collect();
+        // The chips are the workstream's plans, not the tab's docs, so they stay out until a
+        // per-tab doc source exists.
+        let docs = self.attachments.iter().map(|a| a.path.clone()).collect();
         let reply = (self.io).spawn(start(client, workstream, stage, text, docs, prompt_name));
         cx.spawn_in(window, async move |this, cx| {
             let result = reply
