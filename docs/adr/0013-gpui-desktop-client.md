@@ -201,6 +201,9 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   loads a variable face at its default weight only. `scripts/gpui-fonts.py` builds static TTFs
   from the same upstream files into `hyprlayer-ui/assets/fonts`, and `fonts::register` embeds them
   on every OS under `Hyprlayer …` family names, so an installed face of the same name can't win.
+- Settings → Appearance's Interface and Code fonts pick among the embedded families (Tauri's
+  seven, Geist, IBM Plex Sans, Geist Mono and Fira Code included). The pick is process-wide
+  (`fonts::pick`), as text size is, and every type token, code face and the terminal follow it.
 - GPUI has no letter spacing, so each tracked token has its own face with the tracking in its
   advances. GPUI rounds line boxes where WebKit truncates them, so `typed()` sets the truncated
   pixel height outside Windows. `gpui_fonts` checks every token's face.
@@ -214,8 +217,9 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   one. The client polls `theme.name` and `theme/colors.toml` every 2 s on the io thread, as the
   Tauri shell does, and re-sends the terminal theme and `COLORFGBG` on a change. Only Linux
   honours `XDG_STATE_HOME`; macOS and Windows read `omarchy/current` under the config dir.
-- The theme, zoom, text size and terminal font size are machine-wide: `appearance` sits beside
-  `hosts` in `native-client-state.json`, as the webview keeps them out of its per-host keys.
+- The theme, zoom, text size, fonts and terminal font size are machine-wide: `appearance` sits
+  beside `hosts` in `native-client-state.json`, as the webview keeps them out of its per-host
+  keys. So does the Browser card's `browser` (`hyprlayer:browser`).
 - Zoom is `Window::set_rem_size` at 16px × 1.2^level, levels 0–8. GPUI's `px` doesn't follow the
   rem, so the crates size with `hyprlayer_ui::scale::zpx`, a rem length. After merging a branch
   that adds `px(..)` lengths, run `node scripts/zoomable-px.mjs`; a site that needs real
