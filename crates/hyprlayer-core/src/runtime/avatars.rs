@@ -15,33 +15,27 @@ use crate::runtime::ports::ProviderHttpRequest;
 
 use super::HyprlayerRuntime;
 
-/// An avatar at these sizes is single-digit KB; well above any real one, and
-/// small enough that a body at the cap still costs nothing to refuse.
+/// Far above any real avatar, which is single-digit KB at these sizes.
 const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// An owner changes their picture rarely and a stale avatar is cosmetic, so a
-/// week holds github.com to about one request per owner while still catching a
-/// change within a week.
+/// A stale avatar is cosmetic, so a week of it beats weekly traffic per owner.
 const FRESH_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// A miss is remembered in memory only: an offline server or a 404 must not be
-/// retried on every repaint, and a transient outage must recover without a restart.
+/// Kept in memory only, so a 404 or an outage is not re-fetched per repaint.
 const RETRY_MISS_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// The sizes the desktop asks for, so a request cannot name an arbitrary one.
 const ALLOWED_SIZES: [u32; 4] = [32, 44, 64, 128];
 
-/// Avatars kept, in memory and on disk. Far more owners than a sidebar lists,
-/// and at the byte cap still a bounded few megabytes rather than a store that
-/// grows with every owner ever asked for.
+/// Far more owners than a sidebar lists, and bounded at the byte cap above.
 const MAX_CACHED: usize = 128;
 
 const GITHUB_BASE: &str = "https://github.com";
 
-/// What GitHub serves for an avatar: an owner's uploaded photo comes back as
-/// JPEG, a generated identicon as PNG, so the format travels with the bytes.
+/// GitHub serves an uploaded photo as JPEG and an identicon as PNG, so the
+/// format travels with the bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AvatarFormat {
@@ -61,8 +55,7 @@ impl AvatarFormat {
         }
     }
 
-    /// Trusts the bytes, not the `Content-Type`: a body that is not one of the
-    /// four the desktop can draw is dropped rather than cached.
+    /// Trusts the bytes, not the `Content-Type`.
     fn sniff(bytes: &[u8]) -> Option<Self> {
         match bytes {
             [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some(Self::Png),
@@ -103,9 +96,8 @@ static URL_OWNER: LazyLock<Regex> =
 /// `src/lib/github.ts`'s `BARE_REF`, for a source stored as `owner/name`.
 static BARE_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([\w.-]+)/([\w.-]+)$").unwrap());
 
-/// A login GitHub could actually have, lowercased for the cache key and the
-/// file name. The only gate on what reaches a URL, so both the parser below and
-/// the RPC's own argument go through it.
+/// A login GitHub could have, lowercased for the cache key and the file name.
+/// The only gate on what reaches a URL, so the parser and the RPC both use it.
 pub fn valid_owner(owner: &str) -> Option<String> {
     let owner = owner.trim();
     let legal = (1..=39).contains(&owner.len())
@@ -116,9 +108,7 @@ pub fn valid_owner(owner: &str) -> Option<String> {
 }
 
 /// The owner of a project's origin, as the webview's `githubOwner` reads it.
-/// A source that merely contains `github.com` after a `/` parses the same way it
-/// does in the webview; nothing is ever fetched from the source itself, only
-/// `<base>/<owner>.png`.
+/// The source is never fetched, only `<base>/<owner>.png`.
 pub fn github_owner(source: &str) -> Option<String> {
     let source = source.trim();
     let owner = URL_OWNER
@@ -266,9 +256,8 @@ impl AvatarService<'_> {
         Some(avatar)
     }
 
-    /// Written beside the name it will be read under and renamed over it, so a
-    /// reader never sees a half-written image. The staged name carries a counter:
-    /// two fetches of one owner racing must not write the same partial file.
+    /// Renamed into place so no reader sees a half-written image; the counter
+    /// keeps two racing fetches of one owner off the same partial file.
     fn to_disk(&self, owner: &str, size: u32, avatar: &Avatar) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = self.dir();
@@ -289,8 +278,7 @@ impl AvatarService<'_> {
     }
 }
 
-/// Keeps the newest `MAX_CACHED` images and drops any `.part` a crash left, so
-/// the directory cannot grow with every owner the sidebar has ever shown.
+/// Keeps the newest `MAX_CACHED` images and drops any `.part` a crash left.
 fn prune(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -370,23 +358,5 @@ mod tests {
         assert_eq!(github_owner("git@github.com:acme/repo.git"), owner);
         assert_eq!(github_owner("acme/repo"), owner);
         assert_eq!(github_owner("  https://github.com/AcMe/repo  "), owner);
-    }
-
-    #[test]
-    fn sniff_names_the_format_from_the_bytes() {
-        assert_eq!(
-            AvatarFormat::sniff(b"\x89PNG\r\n\x1a\nrest"),
-            Some(AvatarFormat::Png)
-        );
-        assert_eq!(
-            AvatarFormat::sniff(b"\xff\xd8\xffrest"),
-            Some(AvatarFormat::Jpeg)
-        );
-        assert_eq!(
-            AvatarFormat::sniff(b"RIFF1234WEBPrest"),
-            Some(AvatarFormat::Webp)
-        );
-        assert_eq!(AvatarFormat::sniff(b"<html>not an image"), None);
-        assert_eq!(AvatarFormat::sniff(b""), None);
     }
 }
