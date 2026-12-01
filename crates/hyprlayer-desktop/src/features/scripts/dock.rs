@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, point, px, AnyElement, App, AppContext as _, BoxShadow, Context, Div,
-    DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Point, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    canvas, deferred, div, linear_color_stop, linear_gradient, point, px, AnyElement, App,
+    AppContext as _, BoxShadow, Context, Div, DragMoveEvent, EmptyView, Entity, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::repo_settings::ScriptSettings;
@@ -102,6 +102,9 @@ pub struct DockView {
     pending: bool,
     menu: Menu,
     focus_next: bool,
+    tabs_scroll: ScrollHandle,
+    /// (left, right) clipped, as last drawn.
+    tabs_overflow: (bool, bool),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -182,6 +185,8 @@ impl DockView {
             pending: false,
             menu: Menu::Closed(None),
             focus_next: false,
+            tabs_scroll: ScrollHandle::new(),
+            tabs_overflow: (false, false),
             _subscriptions: subscriptions,
         }
     }
@@ -595,6 +600,15 @@ pub fn state_dump(ws: &WsDock, running: bool) -> Value {
     })
 }
 
+/// Whether the strip hides pills off its (left, right) end.
+fn clipped(scroll: &ScrollHandle) -> (bool, bool) {
+    let (at, max) = (
+        -f32::from(scroll.offset().x),
+        f32::from(scroll.max_offset().x),
+    );
+    (at > 1.0, at < max - 1.0)
+}
+
 /// A 24px icon button (`grid h-6 w-6 rounded`).
 fn icon_button(id: &'static str, key: Key, t: Tokens) -> Stateful<Div> {
     div()
@@ -911,15 +925,7 @@ impl DockView {
             .flex()
             .items_center()
             .gap(zpx(4.0))
-            .child(
-                div()
-                    .id("scripts-dock:tabs")
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_x_scroll()
-                    .child(div().flex().items_center().gap(zpx(4.0)).children(strip)),
-            )
+            .child(self.render_strip(strip, t, cx))
             .child(new_terminal);
 
         let active = match ws.tab {
@@ -990,6 +996,85 @@ impl DockView {
                     .child(run_split),
             )
             .into_any_element()
+    }
+
+    /// `ScrollableTabStrip`: the pills scroll sideways, with a nudge at each clipped end.
+    fn render_strip(&mut self, strip: Vec<AnyElement>, t: Tokens, cx: &mut Context<Self>) -> Div {
+        let scroll = self.tabs_scroll.clone();
+        let overflow = clipped(&scroll);
+        self.tabs_overflow = overflow;
+        let nudge = |id: &'static str, right: bool| {
+            let scroll = scroll.clone();
+            tracked(
+                id,
+                div()
+                    .id(id)
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .map(|el| if right { el.right_0() } else { el.left_0() })
+                    .flex()
+                    .items_center()
+                    .pl(zpx(if right { 24.0 } else { 4.0 }))
+                    .pr(zpx(if right { 4.0 } else { 24.0 }))
+                    .bg(linear_gradient(
+                        if right { 270.0 } else { 90.0 },
+                        linear_color_stop(t.panel, 0.5),
+                        linear_color_stop(t.panel.opacity(0.0), 1.0),
+                    ))
+                    .text_color(t.ink_dim)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(move |_, window, cx| {
+                        let step = f32::from(scroll.bounds().size.width) * 0.7;
+                        let max = f32::from(scroll.max_offset().x);
+                        let at = -f32::from(scroll.offset().x);
+                        let to = if right { at + step } else { at - step }.clamp(0.0, max);
+                        scroll.set_offset(point(px(-to), px(0.0)));
+                        window.refresh();
+                        cx.stop_propagation();
+                    })
+                    .child(icon(
+                        if right {
+                            Key::ChevronRight
+                        } else {
+                            Key::ChevronLeft
+                        },
+                        Size::Md,
+                    )),
+            )
+        };
+        let (view, follow) = (cx.entity(), scroll.clone());
+        div()
+            .relative()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("scripts-dock:tabs")
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .track_scroll(&scroll)
+                    .child(div().flex().items_center().gap(zpx(4.0)).children(strip)),
+            )
+            .children(overflow.0.then(|| nudge("scripts-dock:tabs-left", false)))
+            .children(overflow.1.then(|| nudge("scripts-dock:tabs-right", true)))
+            // Overflow is known only after layout, so a change draws once more.
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, _, cx| {
+                        if clipped(&follow) != view.read(cx).tabs_overflow {
+                            view.update(cx, |_, cx| cx.notify());
+                        }
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
     }
 
     /// `RunSplit`: Run or Stop, and the menu that holds Configure.

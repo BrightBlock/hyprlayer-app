@@ -360,13 +360,20 @@ impl Navigation {
                         .h_full()
                         .child(
                             div()
-                                .size_full()
+                                .absolute()
+                                .inset_0()
+                                .border_l_1()
+                                .border_color(t.edge)
+                                .bg(t.panel),
+                        )
+                        // Over the border, as the aside's `absolute right-0` content is.
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
                                 .flex()
                                 .flex_col()
                                 .overflow_hidden()
-                                .border_l_1()
-                                .border_color(t.edge)
-                                .bg(t.panel)
                                 .child(div().flex_1().min_h_0())
                                 .child(dock),
                         ),

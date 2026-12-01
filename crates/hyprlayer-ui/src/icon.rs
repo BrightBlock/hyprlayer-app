@@ -78,6 +78,7 @@ pub enum Key {
     Terminal,
     PanelBottom,
     Tool,
+    ChevronLeft,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +194,7 @@ impl Key {
             Self::Terminal => return Icon::default().data(TERMINAL),
             Self::PanelBottom => return Icon::default().data(PANEL_BOTTOM),
             Self::Tool => return Icon::default().data(WRENCH),
+            Self::ChevronLeft => IconName::ChevronLeft,
         };
         Icon::new(name)
     }
