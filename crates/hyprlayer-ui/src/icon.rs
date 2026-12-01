@@ -23,6 +23,7 @@ gpui_kit_assets::icon_assets!(
         FoldHorizontal,
         GitCommitHorizontal,
         GitPullRequest,
+        Hammer,
         Image,
         Import,
         Layers,
@@ -140,6 +141,7 @@ pub enum Key {
     Visible,
     Warning,
     Widen,
+    Workshop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +246,7 @@ impl Key {
             Self::Visible => IconName::Eye,
             Self::Warning => IconName::TriangleAlert,
             Self::Widen => IconName::UnfoldHorizontal,
+            Self::Workshop => IconName::Hammer,
         }
     }
 

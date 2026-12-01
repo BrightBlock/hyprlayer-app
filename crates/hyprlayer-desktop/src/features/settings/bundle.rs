@@ -7,8 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla, IntoElement,
-    ParentElement as _, Render, Styled as _, Window,
+    div, AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agent_bundle::BundleSource;
@@ -21,6 +22,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -30,6 +32,7 @@ use super::ui::{self, click, pick, Choice};
 use super::Ctx;
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::workshop::Section as WorkshopSection;
 use crate::query::{fetch, Query};
 
 const VERSION_ID: &str = "settings:general:bundle-version";
@@ -936,8 +939,24 @@ impl HyprlayerCard {
                     Self::act(|this, cx| this.install(None, cx), cx),
                     cx,
                 ))
-            });
-        // G11c: "Manage" opens the workshop.
+            })
+            .child(tracked(
+                "settings:general:bundle-manage",
+                div()
+                    .id("settings:general:bundle-manage")
+                    .flex_none()
+                    .px(zpx(4.0))
+                    .typed(Type::Ui)
+                    .text_color(t.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this.ctx.nav.update(cx, |nav, cx| {
+                            nav.open_workshop(WorkshopSection::default(), None, cx)
+                        });
+                    }))
+                    .child("Manage"),
+            ));
 
         let layout_note = match v.layout {
             Some(Layout::Legacy) => Some(self.legacy_note(status, cx).into_any_element()),

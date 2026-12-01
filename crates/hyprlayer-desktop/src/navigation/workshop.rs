@@ -13,7 +13,7 @@ use crate::tabs::kinds::TabPlace;
 use crate::tabs::tree::SESSION;
 
 impl Navigation {
-    /// What the settings popover's Workshop row and the bundle's Manage open.
+    /// What the Settings nav's Workshop link, the bundle card's Manage and the palette open.
     pub fn open_workshop(
         &mut self,
         section: Section,

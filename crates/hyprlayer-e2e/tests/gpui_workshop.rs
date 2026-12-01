@@ -182,6 +182,8 @@ fn gpui_workshop() {
         ("ship", Key::Ship),
         ("tool", Key::Tool),
         ("chevronDown", Key::ChevronDown),
+        ("workshop", Key::Workshop),
+        ("trash", Key::Trash),
     ]
     .into_iter()
     .map(|(name, key)| (name, matches!(Assets.load(&key.path()), Ok(Some(_)))))
@@ -385,6 +387,44 @@ fn gpui_workshop() {
         carried && managed && grew && went_back && returned,
         json!({ "tab": tab, "route": d["shell"]["route"]["page"] }),
     );
+
+    j.step(
+        "Settings' Workshop link and the agent bundle's Manage open the Workshop on Your agents",
+    );
+    let size = shell.bounds().size;
+    // The bundle card sits low on General; a tall window paints it without scrolling.
+    shell.resize(1280.0, 2400.0);
+    shell.chord("nav.settings");
+    let (settings, d) = shell.wait(SETTLE, |d| {
+        page(d) == "settings" && painted(d, "settings-nav:workshop")
+    });
+    let before = back(&d);
+    let linked = shell.click("settings-nav:workshop");
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        page(d) == "workshop" && d["shell"]["route"]["section"] == "agents"
+    });
+    j.guard(
+        "the nav's Workshop link leaves Settings for Your agents, one Back away",
+        settings && linked && opened && back(&d) == before + 1,
+        json!({ "route": d["shell"]["route"], "grew": back(&d) - before }),
+    );
+    shell.click("workshop-section:skills");
+    shell.wait(SETTLE, |d| d["shell"]["route"]["section"] == "skills");
+    shell.chord("nav.settings");
+    let (card, d) = shell.wait(SETTLE, |d| {
+        page(d) == "settings" && painted(d, "settings:general:bundle-manage")
+    });
+    let before = back(&d);
+    let managed = shell.click("settings:general:bundle-manage");
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        page(d) == "workshop" && d["shell"]["route"]["section"] == "agents"
+    });
+    j.guard(
+        "the bundle card's Manage opens the Workshop on Your agents, not the section last shown",
+        card && managed && opened && back(&d) == before + 1,
+        json!({ "route": d["shell"]["route"], "grew": back(&d) - before }),
+    );
+    shell.resize(size.width.into(), size.height.into());
 
     j.step("the sidebar chord folds the Workshop's nav away and back");
     shell.nav(|n, _, cx| n.open_workshop(Section::Agents, None, cx));
