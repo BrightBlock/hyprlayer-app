@@ -626,6 +626,15 @@ fn gpui_agent_tab() {
     );
 
     j.step("a tab's mode suggests the newest doc of the kind the workstream's sessions wrote");
+    // Back off the CLI default the step above set, so these tabs hold composers again.
+    let mut settings = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    settings.multiplexer.enabled = false;
+    io.handle()
+        .block_on(client.set_app_settings(settings))
+        .expect("set_app_settings");
     let docs_ws = created(&mut j, "Doc chips", "$WS_DOCS");
     let research_doc = sandbox
         .root
@@ -640,10 +649,15 @@ fn gpui_agent_tab() {
     goal_stub::control(&sandbox, "script", &wrote(&research_doc));
     let writer = start(&io, &mut j, &client, &docs_ws, "E2E_WROTE_RESEARCH");
     j.alias(&writer, "$WRITER_SESSION");
-    // The writing session's own tab, so its transcript is read and the write is seen.
+    // The writing session's own tab, so its transcript is read and the write is seen; the seed
+    // adopts a running session, so one is opened only when it did not.
     let shown = open(&mut shell, &docs_ws);
-    let (ws_docs, keyed) = (docs_ws.clone(), writer.clone());
-    shell.nav(move |n, _, cx| n.open_tab(&ws_docs, TabSpec::keyed("session", keyed, "Writer"), cx));
+    if !select_tab(&mut shell, |t| t["key"] == writer.as_str()) {
+        let (ws_docs, keyed) = (docs_ws.clone(), writer.clone());
+        shell.nav(move |n, _, cx| {
+            n.open_tab(&ws_docs, TabSpec::keyed("session", keyed, "Writer"), cx)
+        });
+    }
     let (wrote_doc, _) = shell.wait(START, |d| {
         d["session"]["id"] == writer.as_str()
             && d["session"]["kinds"]
