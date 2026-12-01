@@ -93,6 +93,10 @@ name = "gpui_system"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_system_settings"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_project_surfaces"
 required-features = ["gpui"]
 

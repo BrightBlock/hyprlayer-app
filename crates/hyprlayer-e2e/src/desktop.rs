@@ -117,25 +117,41 @@ impl Shell {
         name: &str,
         setup: impl FnOnce(Config) -> Config,
     ) -> Self {
+        let config = setup(Self::config_as(sandbox, name));
         let proxy_dir = sandbox.root.join(format!("proxy-{name}"));
+        if config.target == Target::LocalProfile(proxy_dir.clone()) {
+            proxy(io, &proxy_dir, sandbox.socket());
+        }
+        Self::start(io, config)
+    }
+
+    /// Quits and relaunches `open_as`'s desktop on the same profile, through the proxy it bound.
+    pub fn reopen_as(
+        self,
+        io: &Io,
+        sandbox: &Sandbox,
+        name: &str,
+        setup: impl FnOnce(Config) -> Config,
+    ) -> Self {
+        self.quit();
+        Self::start(io, setup(Self::config_as(sandbox, name)))
+    }
+
+    fn config_as(sandbox: &Sandbox, name: &str) -> Config {
         let dir = sandbox.root.join(name);
         let paths = AppPaths {
             config: dir.join("config"),
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let config = setup(
-            Config::new(
-                "ai.brightblock.hyprlayer.e2e".into(),
-                paths,
-                Some(Target::LocalProfile(proxy_dir.clone())),
-            )
-            .expect("prepare the desktop's profile"),
-        );
-        if config.target == Target::LocalProfile(proxy_dir.clone()) {
-            proxy(io, &proxy_dir, sandbox.socket());
-        }
-        Self::start(io, config)
+        Config::new(
+            "ai.brightblock.hyprlayer.e2e".into(),
+            paths,
+            Some(Target::LocalProfile(
+                sandbox.root.join(format!("proxy-{name}")),
+            )),
+        )
+        .expect("prepare the desktop's profile")
     }
 
     fn start(io: &Io, config: Config) -> Self {
