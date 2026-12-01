@@ -175,6 +175,23 @@
       ]
     },
     {
+      "step": "ws.ship opens the Ship check over the review's readiness, and Cancel closes it",
+      "guards": [
+        {
+          "guard": "with work and no PR, the chord opens the check, and Cancel ships nothing",
+          "ok": true,
+          "evidence": {
+            "ship": {
+              "livePr": false,
+              "ready": true,
+              "blocked": null,
+              "shipping": false
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "ws.commit starts one commit-stage session, through a press during the start and a sidebar rebuilt for another workstream",
       "guards": [
         {
