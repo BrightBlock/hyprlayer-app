@@ -126,8 +126,7 @@ pub fn open(
         // The taskbar and Alt-Tab read it; macOS hides it under the transparent title bar.
         titlebar: Some(TitlebarOptions {
             title: Some("Hyprlayer".into()),
-            // Where the webview's lights sit (`TRAFFIC_LIGHTS`), measured at zoom 1.
-            traffic_light_position: Some(point(px(18.0), px(11.0))),
+            traffic_light_position: Some(traffic_lights(1.0)),
             ..TitleBar::title_bar_options()
         }),
         window_bounds: Some(restore(&state, cx)),
@@ -304,4 +303,10 @@ fn bind(log_dir: PathBuf, cx: &mut App) {
         ]),
         Menu::new("Help").items([MenuItem::action("Reveal Logs", RevealLogs)]),
     ]);
+}
+
+/// Where the webview's lights sit at `zoom`: Tauri insets them by `TRAFFIC_LIGHTS` × zoom, which
+/// grows AppKit's title bar container by 20px a step, so their top moves 20px a step from 11.
+pub fn traffic_lights(zoom: f32) -> gpui::Point<gpui::Pixels> {
+    point(px(18.0 * zoom), px(11.0 + 20.0 * (zoom - 1.0)))
 }

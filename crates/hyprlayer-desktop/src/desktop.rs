@@ -46,6 +46,8 @@ pub struct Desktop {
     os: Mode,
     /// Every window draw renders the root, so an idle window's count stands still.
     renders: u64,
+    /// The zoom the macOS traffic lights were last placed for.
+    lights_zoom: f32,
     /// The drive bridge's type specimen, shown in place of the page for parity captures.
     #[cfg(any(debug_assertions, feature = "drive-bridge"))]
     pub specimen: bool,
@@ -189,6 +191,7 @@ impl Desktop {
             os,
             watch,
             renders: 0,
+            lights_zoom: 1.0,
             #[cfg(any(debug_assertions, feature = "drive-bridge"))]
             specimen: false,
             _subscriptions: subscriptions,
@@ -356,7 +359,13 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         Tracker::clear(cx);
-        window.set_rem_size(self.navigation.read(cx).appearance.rem_size());
+        let appearance = &self.navigation.read(cx).appearance;
+        window.set_rem_size(appearance.rem_size());
+        let zoom = appearance.zoom_factor();
+        if zoom != self.lights_zoom {
+            self.lights_zoom = zoom;
+            window.set_traffic_light_position(crate::shell::traffic_lights(zoom));
+        }
         let t = tokens(cx);
         // The shell draws its own title bar; the type specimen gets a bare one.
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
