@@ -65,14 +65,33 @@ impl Navigation {
                 }))
                 .child(icon(Key::Sidebar, Size::Md)),
         );
+        // Off macOS the cluster leads with the mark (`Root.tsx`'s `HEADER_MARK`).
+        let mark = (!cfg!(target_os = "macos")).then(|| {
+            div()
+                .flex_none()
+                .size(zpx(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(t.accent)
+                .child(hyprlayer_ui::brand::hyprlayer_mark(zpx(21.0)))
+        });
         let bar = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .items_center()
-            .gap(zpx(12.0))
-            .child(toggle)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .children(mark)
+                    .child(toggle),
+            )
+            .child(div().flex_none().w(zpx(12.0)))
             .child(
                 div()
                     .flex_1()

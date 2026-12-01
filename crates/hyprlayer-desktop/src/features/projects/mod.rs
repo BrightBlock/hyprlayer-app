@@ -112,18 +112,23 @@ fn rail_button(
     )
 }
 
-/// `WorkstreamGitChip`, in the same priority as `git_chip_typed`.
+/// `WorkstreamGitChip`, in the same priority as `git_chip_typed`; a zero side is left out.
 fn git_chip_view(t: Tokens, view: &WorkstreamView) -> Option<AnyElement> {
     let git = &view.git;
     let text = |token: Type, color: Hsla, text: String| {
-        div().flex_none().typed(token).text_color(color).child(text)
+        div()
+            .flex_none()
+            .typed(token)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color)
+            .child(text)
+            .into_any_element()
+    };
+    let side = |n: u32, sign: char, color: Hsla| {
+        (n > 0).then(|| div().text_color(color).child(format!("{sign}{n}")))
     };
     if git.unreadable.is_some() {
-        Some(
-            text(Type::Ui, t.warn_ink, "?".into())
-                .font_weight(FontWeight::MEDIUM)
-                .into_any_element(),
-        )
+        Some(text(Type::Ui, t.warn_ink, "?".into()))
     } else if git.additions + git.deletions > 0 {
         Some(
             div()
@@ -132,22 +137,14 @@ fn git_chip_view(t: Tokens, view: &WorkstreamView) -> Option<AnyElement> {
                 .gap(zpx(4.0))
                 .typed(Type::Meta)
                 .font_weight(FontWeight::MEDIUM)
-                .child(
-                    div()
-                        .text_color(t.diff_add)
-                        .child(format!("+{}", git.additions)),
-                )
-                .child(
-                    div()
-                        .text_color(t.diff_del)
-                        .child(format!("-{}", git.deletions)),
-                )
+                .children(side(git.additions, '+', t.diff_add))
+                .children(side(git.deletions, '-', t.diff_del))
                 .into_any_element(),
         )
     } else if git.dirty > 0 {
-        Some(text(Type::Ui, t.ink_dim, format!("●{}", git.dirty)).into_any_element())
+        Some(text(Type::Ui, t.ink_dim, format!("●{}", git.dirty)))
     } else if git.unpushed > 0 {
-        Some(text(Type::Ui, t.accent, format!("↑{}", git.unpushed)).into_any_element())
+        Some(text(Type::Ui, t.accent, format!("↑{}", git.unpushed)))
     } else {
         None
     }
