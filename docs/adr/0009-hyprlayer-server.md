@@ -594,7 +594,7 @@ by 652 MB in 12 s. `PROTOCOL_VERSION` stays 1; everything below is negotiated.
   first. On a 32 KiB/s link a 25 s flood of revisions held a 128 KiB answer 22.5 s
   against 4.1 s alone, and paused a ticking terminal 4.9 s; now 6.5 to 7.4 s and 0.9
   to 1.0 s. That was on macOS. On Linux the terminal paused 3.8 s until a slow link's
-  floor followed its rate; now 1.5 to 1.9 s.
+  floor followed its rate; now 1.3 to 1.5 s.
 - **A queued revision gives way to a newer one.** A `SessionRevised` takes the place and
   the `seq` of its session's latest queued event when that one is a revision by the same
   author and both carry turns or neither does, so a turn's end or a released send never
@@ -677,8 +677,8 @@ host (2026-12-01). Before is `fac773ae`:
 
 | Measure | Before | After |
 |---|---|---|
-| Longest terminal gap during a revision flood and a 128 KiB read at 32 KiB/s | 3.78 s, 4 of 4 runs | 1.51 to 1.89 s, 3 runs |
-| That read during the flood (4.0 s alone) | 6.6 to 6.9 s | 8.9 to 9.4 s |
+| Longest terminal gap during a revision flood and a 128 KiB read at 32 KiB/s | 3.78 s, 4 of 4 runs | 1.33 to 1.51 s, 3 runs |
+| That read during the flood (4.0 s alone) | 6.6 to 6.9 s | 6.6 to 8.0 s |
 
 `transport_fairness.rs` was removed on 2026-11-22. Its timing guards failed
 intermittently: the far-link guard failed a full-suite run at a stack tip that does not
