@@ -131,7 +131,8 @@ From the repo root:
 
 It needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
 checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise, `JAVA=` to pick a
-java), and runs TLC with `WORKERS` threads (default 4). One TLC run checks
+java), and runs TLC with `TLC_WORKERS` threads (default a quarter of the cores, at least 2)
+and a `TLC_HEAP` heap (default `6g`). One TLC run checks
 every rule of a config still unresolved; breadth-first, it stops at the
 shortest path that breaks any of them, that rule is FAIL, and TLC runs again
 without it, so each FAIL's trace is its own shortest path and the passing rules
@@ -140,11 +141,11 @@ its real end states. It prints `PASS`/`FAIL` per rule, compares the list with
 `expected.txt` (a `#` starts a note to the end of the line), and exits
 non-zero when they differ.
 
-Timing, all 62 rules: 29 min on the Mac with `WORKERS=12` (18 cores, load
+Timing, all 62 rules: 29 min on the Mac with `TLC_WORKERS=12` (18 cores, load
 average 1 to 12 from other runs, at 785ce817; `OpenCodeTurns` 22 min,
 `SessionTurns` 4 min, `SessionSync` 1 min, the rest seconds). Run it on the Mac
 when you can (nexus is shared):
-`/home/jt/.cache/mac-run.sh <worktree> <run-name> 'JAVA=<mise java> WORKERS=12
+`/home/jt/.cache/mac-run.sh <worktree> <run-name> 'JAVA=<mise java> TLC_WORKERS=12
 sh .claude/skills/verify-native-chat/check.sh'`; that shell has no mise shims on
 `PATH`, so name the java binary under `~/.local/share/mise/installs/java/`.
 Distinct states in each model's passing run: `SessionTurns` 117.8 M,

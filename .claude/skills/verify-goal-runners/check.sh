@@ -17,6 +17,10 @@ java=${JAVA:-java}
 if [ -z "${JAVA:-}" ] && ! "$java" -version >/dev/null 2>&1; then
   java=$(ls -d "${MISE_DATA_DIR:-$HOME/.local/share/mise}"/installs/java/*/bin/java 2>/dev/null | tail -1)
 fi
+# The machine is shared: a quarter of the cores (at least 2) and a fixed heap, so TLC can't swamp or swap it.
+cores=$(getconf _NPROCESSORS_ONLN)
+workers=${TLC_WORKERS:-$(( cores / 4 > 2 ? cores / 4 : 2 ))}
+jvm="-Xmx${TLC_HEAP:-6g} -XX:+UseParallelGC -XX:ParallelGCThreads=$workers"
 out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
 
@@ -30,8 +34,8 @@ for rule in $rules; do
   mkdir -p "$dir"
   cp "$spec" "$dir/GoalRunners.tla"
   printf '%s\nSPECIFICATION Spec\nINVARIANT %s\n' "$consts" "$rule" > "$dir/GoalRunners.cfg"
-  (cd "$dir" && "$java" -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC \
-      -workers auto -deadlock -metadir "$dir/states" GoalRunners.tla > tlc.out 2>&1) || true
+  (cd "$dir" && "$java" $jvm -cp "$TLA2TOOLS" tlc2.TLC \
+      -workers "$workers" -deadlock -metadir "$dir/states" GoalRunners.tla > tlc.out 2>&1) || true
   if grep -q "Invariant $rule is violated" "$dir/tlc.out"; then
     verdict=FAIL
   elif grep -q "No error has been found" "$dir/tlc.out"; then

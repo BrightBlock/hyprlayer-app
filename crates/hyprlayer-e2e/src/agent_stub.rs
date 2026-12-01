@@ -707,7 +707,8 @@ lines() {
 # Kitty flags are the active screen's own; modifyOtherKeys is the terminal's.
 keys() { printf '\033[>1u\033[>4;2m'; paint; }
 rekey() { printf '\033[=3;1u\033[>4m'; paint; }
-copy() { printf '\033]52;c;%s\a' "$(printf 'copied by the program' | base64)"; paint; }
+# Painted first: once the copy lands, so has its repaint.
+copy() { paint; printf '\033]52;c;%s\a' "$(printf 'copied by the program' | base64)"; }
 # A resize redraws everything, as claude does: scrollback cleared, the transcript printed again.
 redraw() {
   printf '\033[2J\033[3J\033[H'
@@ -732,6 +733,8 @@ while :; do
     u) wide_url ;;
     L) lines ;;
     C) copy ;;
+    G) printf '\033]52;c;%s\a' "$(printf 'copied with no press' | base64)"
+       printf '\033[%s;1H\033[2K UNPROMPTED COPY SENT' $((rows - 11)); paint ;;
     K) keys ;;
     k) rekey ;;
     W) full=1; redraw ;;

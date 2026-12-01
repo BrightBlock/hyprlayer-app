@@ -17,6 +17,9 @@ it. The release gate, `scripts/release.sh`, runs the Rust tests as one `cargo ne
 run --run-ignored all`, which adds the container tier and the desktop's ssh sign-in;
 it needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
 
+**Lean testing** (the Mac and nexus are shared): per PR, run only the E2E and gpui scenarios the change touches; the full tier runs once, at validation.
+TLA+ runs only when its skill's trigger files are touched. nextest defaults to 8 threads and TLC to a quarter of the cores (`-j`, `TLC_WORKERS`, `TLC_HEAP` override).
+
 Every Rust build compiles `crates/ghostty-vt`, whose build script needs Zig 0.16.0:
 `mise install` reads the pin in `mise.toml`, or set `ZIG` to the binary.
 

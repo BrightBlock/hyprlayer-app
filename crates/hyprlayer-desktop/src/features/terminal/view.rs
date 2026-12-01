@@ -37,6 +37,10 @@ use crate::tabs::kinds::{self, TabPlace, TabUpdate};
 
 /// The browsers' transient-activation window `terminalEngine.ts` gates a program's copy by.
 const USER_GESTURE: Duration = Duration::from_secs(5);
+/// Set by a test so a gesture never goes stale: a copy then needs a press, not a quick host.
+#[cfg(feature = "test-support")]
+pub static HOLD_USER_GESTURE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 const ALTERNATE_SCROLL: u16 = 1007;
 const FOCUS_EVENTS: u16 = 1004;
 
@@ -437,9 +441,7 @@ impl TerminalView {
                     .decode(data)
                     .ok()
                     .and_then(|b| String::from_utf8(b).ok());
-                let acted = self
-                    .last_gesture
-                    .is_some_and(|at| at.elapsed() < USER_GESTURE);
+                let acted = self.last_gesture.is_some_and(fresh);
                 if let Some(text) = text.filter(|_| acted) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     self.copies.push(text);
@@ -1352,4 +1354,12 @@ impl Render for TerminalView {
                 .children(status),
         )
     }
+}
+
+fn fresh(gesture: Instant) -> bool {
+    #[cfg(feature = "test-support")]
+    if HOLD_USER_GESTURE.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    gesture.elapsed() < USER_GESTURE
 }

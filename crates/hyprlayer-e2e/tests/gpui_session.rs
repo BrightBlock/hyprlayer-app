@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,7 +33,7 @@ use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
 use hyprlayer_desktop::drive;
 use hyprlayer_desktop::features::session::composer::Composer;
-use hyprlayer_desktop::features::session::model::SessionModel;
+use hyprlayer_desktop::features::session::model::{self, SessionModel};
 use hyprlayer_desktop::features::session::rows::{self, Row};
 use hyprlayer_desktop::features::session::store;
 use hyprlayer_desktop::features::session::tab::SessionTab;
@@ -834,6 +835,8 @@ fn compare(j: &mut Journey, what: &str, settled: &Settled) {
 
 #[test]
 fn gpui_session() {
+    // Stop's check runs where a step has seen the turn end, not on a timer a loaded host can lose.
+    model::HOLD_STOP_CHECKS.store(true, Ordering::Relaxed);
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_session", &sandbox);
@@ -1093,7 +1096,8 @@ fn gpui_session() {
 
     j.step("Stop on an idle session interrupts without a kill");
     run.act(|m, cx| m.stop(cx));
-    // Past the escalation, pumped, so its check runs.
+    run.act(|m, cx| m.stop_due(cx));
+    // Pumped, so a kill from the interrupt or the check lands before the settle.
     run.wait(Duration::from_secs(4), |_| false);
     let stopped = run.settle(&s1, at_rest);
     j.guard(
@@ -1545,6 +1549,8 @@ fn gpui_session() {
                 .is_some_and(|k| k.iter().any(|k| k == "tool"))
     });
     let handled = run.chord("session.stop");
+    run.settle(&s5, at_rest);
+    run.act(|m, cx| m.stop_due(cx));
     let stopped = run.settle(&s5, at_rest);
     j.guard(
         "the shown tab's composer takes typing and Enter, and the chord stops the turn without a kill",
@@ -1575,6 +1581,8 @@ fn gpui_session() {
         d["session"]["streaming"] == true && tools(d) == before + 1
     });
     let handled = run.chord("session.stop");
+    run.settle(&s5, at_rest);
+    run.act(|m, cx| m.stop_due(cx));
     let refocused = run.settle(&s5, at_rest);
     j.guard(
         "nav.back's chord is handled after the tab was hidden, and the shown tab's composer takes Enter and session.stop",
