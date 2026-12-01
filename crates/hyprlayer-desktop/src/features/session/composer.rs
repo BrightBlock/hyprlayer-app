@@ -1262,7 +1262,11 @@ impl Composer {
                 div()
                     .flex()
                     .flex_col()
-                    .typed(Type::Ui)
+                    // AttachMenu's rows are MenuItem's `text-body`; the mode menu's options are `text-ui`.
+                    .typed(match which {
+                        Popup::Attach => Type::Body,
+                        _ => Type::Ui,
+                    })
                     .children(menu_rows(which, stage, library, &weak, cx))
             })
     }
