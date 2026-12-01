@@ -142,7 +142,36 @@ fn gpui_quick_settings() {
     let (ready, _) = shell.wait(SETTLE, |d| {
         d["connection"]["state"] == json!("connected") && painted(d, GEAR)
     });
+    let hovered = {
+        let bounds = shell
+            .cx
+            .read(|cx| hyprlayer_ui::track::Tracker::find(cx, GEAR));
+        if let Some(b) = bounds {
+            let mut vcx = gpui::VisualTestContext::from_window(shell.window.into(), &shell.cx);
+            vcx.simulate_mouse_move(b.center(), None, gpui::Modifiers::default());
+            shell
+                .cx
+                .executor()
+                .advance_clock(Duration::from_millis(700));
+            vcx.run_until_parked();
+        }
+        painted(&shell.dump(), "quick-settings:tooltip")
+    };
     let (shown, d) = open_popover(&mut shell);
+    let menu_keeps_open = shell.action("hyprlayer::OpenSettings") && open(&shell.dump());
+    shell.key("escape");
+    let _ = shell.wait(PAINT, closed);
+    let menu_opens = shell.action("hyprlayer::OpenSettings") && shell.wait(PAINT, open).0;
+    let sidebar_before = shell.dump()["shell"]["sidebarCollapsed"].as_bool();
+    let (_, sidebar_chord) = shell.chord("view.toggleProjectSidebar");
+    let sidebar_flipped = shell
+        .wait(PAINT, |d| {
+            d["shell"]["sidebarCollapsed"].as_bool() != sidebar_before
+        })
+        .0;
+    if sidebar_flipped {
+        shell.chord("view.toggleProjectSidebar");
+    }
     let (loaded, d) = if shown {
         shell.wait(SETTLE, |d| !qs(d)["server"].is_null() && counted(d))
     } else {
@@ -151,8 +180,8 @@ fn gpui_quick_settings() {
     let missing: Vec<&str> = ROWS.iter().copied().filter(|id| !painted(&d, id)).collect();
     j.guard(
         "it opens on a click with the gear marked open",
-        ready && shown && qs(&d)["expanded"] == json!(true),
-        json!({ "open": qs(&d)["open"], "expanded": qs(&d)["expanded"], "chord": qs(&d)["chord"].is_string() }),
+        ready && hovered && shown && menu_opens && menu_keeps_open && sidebar_chord && sidebar_flipped && qs(&d)["expanded"] == json!(true),
+        json!({ "open": qs(&d)["open"], "expanded": qs(&d)["expanded"], "chord": qs(&d)["chord"].is_string(), "tooltip": hovered, "menuOpens": menu_opens, "menuKeepsOpen": menu_keeps_open, "sidebarWhilePopoverFocused": sidebar_flipped }),
     );
     j.guard(
         "every row paints with the state a fresh profile has",

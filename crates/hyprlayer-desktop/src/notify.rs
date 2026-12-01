@@ -18,8 +18,48 @@ impl std::fmt::Display for Refused {
 }
 
 /// `identifier` names the app on Windows (its AUMID); macOS uses the bundle's.
-pub fn send(identifier: &str, title: &str, body: &str) -> Result<(), Refused> {
-    imp::send(identifier, title, body)
+pub fn send(
+    identifier: &str,
+    title: &str,
+    body: &str,
+    workstream_id: Option<&str>,
+) -> Result<(), Refused> {
+    imp::send(identifier, title, body, workstream_id)
+}
+
+static CLICKS: std::sync::OnceLock<tokio::sync::broadcast::Sender<String>> =
+    std::sync::OnceLock::new();
+
+fn click_tx() -> &'static tokio::sync::broadcast::Sender<String> {
+    CLICKS.get_or_init(|| tokio::sync::broadcast::channel(16).0)
+}
+
+/// Subscribes to clicked notifications carrying a workstream id.
+pub fn clicks() -> tokio::sync::broadcast::Receiver<String> {
+    click_tx().subscribe()
+}
+
+/// Delivers a notification click to open its workstream.
+pub fn click_workstream(workstream_id: impl Into<String>) {
+    let id = workstream_id.into();
+    if !id.is_empty() {
+        let _ = click_tx().send(id);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn request_id(nanos: u128, workstream_id: Option<&str>) -> String {
+    match workstream_id {
+        Some(ws) if !ws.is_empty() => format!("hyprlayer:{nanos}:ws:{ws}"),
+        _ => format!("hyprlayer-{nanos}"),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn workstream_from_request_id(id: &str) -> Option<&str> {
+    id.split_once(":ws:")
+        .map(|(_, ws)| ws)
+        .filter(|ws| !ws.is_empty())
 }
 
 #[cfg(target_os = "macos")]
@@ -34,7 +74,8 @@ mod imp {
     use objc2_foundation::{NSBundle, NSError, NSString};
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
-        UNNotificationPresentationOptions, UNNotificationRequest, UNUserNotificationCenter,
+        UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions,
+        UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter,
         UNUserNotificationCenterDelegate,
     };
 
@@ -61,6 +102,24 @@ mod imp {
                     | UNNotificationPresentationOptions::List
                     | UNNotificationPresentationOptions::Sound,));
             }
+
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn did_receive_response(
+                &self,
+                _center: &UNUserNotificationCenter,
+                response: &UNNotificationResponse,
+                handler: &DynBlock<dyn Fn()>,
+            ) {
+                // SAFETY: Foundation constant string defined by UserNotifications.
+                let dismissed = unsafe { UNNotificationDismissActionIdentifier }.to_string();
+                if response.actionIdentifier().to_string() != dismissed {
+                    let id = response.notification().request().identifier().to_string();
+                    if let Some(ws) = super::workstream_from_request_id(&id) {
+                        super::click_workstream(ws);
+                    }
+                }
+                handler.call(());
+            }
         }
     );
 
@@ -86,7 +145,12 @@ mod imp {
         Refused::Failed(e.into())
     }
 
-    pub fn send(_identifier: &str, title: &str, body: &str) -> Result<(), Refused> {
+    pub fn send(
+        _identifier: &str,
+        title: &str,
+        body: &str,
+        workstream_id: Option<&str>,
+    ) -> Result<(), Refused> {
         // An unbundled binary has no identity, and the center raises when one asks for it.
         if NSBundle::mainBundle().bundleIdentifier().is_none() {
             return Err(failed(
@@ -124,7 +188,7 @@ mod imp {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let id = NSString::from_str(&format!("hyprlayer-{nanos}"));
+        let id = NSString::from_str(&super::request_id(nanos, workstream_id));
         let request =
             UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
         let (tx, rx) = mpsc::channel();
@@ -145,7 +209,12 @@ mod imp {
 mod imp {
     use super::Refused;
 
-    pub fn send(identifier: &str, title: &str, body: &str) -> Result<(), Refused> {
+    pub fn send(
+        identifier: &str,
+        title: &str,
+        body: &str,
+        _workstream_id: Option<&str>,
+    ) -> Result<(), Refused> {
         let mut toast = notify_rust::Notification::new();
         toast.summary(title).body(body);
         // Windows drops a toast whose AUMID nothing registered, so until G13's installer
@@ -167,13 +236,39 @@ mod imp {
 mod imp {
     use super::Refused;
 
-    pub fn send(_identifier: &str, title: &str, body: &str) -> Result<(), Refused> {
-        notify_rust::Notification::new()
-            .appname("Hyprlayer")
-            .summary(title)
-            .body(body)
-            .show()
-            .map(|_| ())
-            .map_err(|e| Refused::Failed(e.to_string()))
+    pub fn send(
+        _identifier: &str,
+        title: &str,
+        body: &str,
+        workstream_id: Option<&str>,
+    ) -> Result<(), Refused> {
+        let mut toast = notify_rust::Notification::new();
+        toast.appname("Hyprlayer").summary(title).body(body);
+        if workstream_id.is_some() {
+            toast.action("default", "Open");
+        }
+        let handle = toast.show().map_err(|e| Refused::Failed(e.to_string()))?;
+        if let Some(ws) = workstream_id.map(str::to_string) {
+            std::thread::spawn(move || {
+                handle.wait_for_action(|action| {
+                    if action == "default" {
+                        super::click_workstream(ws);
+                    }
+                });
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{request_id, workstream_from_request_id};
+
+    #[test]
+    fn request_id_roundtrips_workstream_id() {
+        let id = request_id(1234, Some("ws-abc-123"));
+        assert_eq!(workstream_from_request_id(&id), Some("ws-abc-123"));
+        assert_eq!(workstream_from_request_id(&request_id(1234, None)), None);
     }
 }

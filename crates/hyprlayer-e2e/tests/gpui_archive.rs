@@ -126,8 +126,8 @@ fn gpui_archive() {
     let (deleted, d) = shell.wait(SETTLE, |d| !rows(d).contains(&drop_id));
     j.guard(
         "the archive is gone from the list",
-        deleted,
-        json!({ "rows": rows(&d) }),
+        deleted && d["shell"]["overlay"]["meta"] == json!("0"),
+        json!({ "rows": rows(&d), "emptyMeta": d["shell"]["overlay"]["meta"] }),
     );
 
     j.step("a taken path asks where to restore");

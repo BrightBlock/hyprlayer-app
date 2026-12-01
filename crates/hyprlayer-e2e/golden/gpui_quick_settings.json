@@ -10,7 +10,11 @@
           "evidence": {
             "open": true,
             "expanded": true,
-            "chord": true
+            "chord": true,
+            "tooltip": true,
+            "menuOpens": true,
+            "menuKeepsOpen": true,
+            "sidebarWhilePopoverFocused": true
           }
         },
         {

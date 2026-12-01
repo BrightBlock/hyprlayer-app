@@ -332,6 +332,17 @@ fn gpui_workstreams() {
 
     j.step("search finds the workstream and Enter opens it");
     shell.chord("nav.dashboard");
+    let _ = shell.wait(SETTLE, |d| page(d) == "home");
+    hyprlayer_desktop::notify::click_workstream(&ws);
+    let (notified_open, _) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && route_ws(d).as_deref() == Some(ws.as_str())
+    });
+    j.guard(
+        "a notification click opens its workstream",
+        notified_open,
+        json!({ "opened": notified_open }),
+    );
+    shell.chord("nav.dashboard");
     shell.chord("search.open");
     shell.type_text("GPUI tabs");
     let hit = format!("search:workstream:{ws}");

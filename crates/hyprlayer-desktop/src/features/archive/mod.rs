@@ -59,6 +59,14 @@ fn pr_ref(a: &ArchivedWorkstreamView) -> Option<String> {
     }
 }
 
+fn header_meta(count: usize, total: f64) -> String {
+    if total > 0.0 {
+        format!("{count} · {}", size(Some(total)).unwrap_or_default())
+    } else {
+        count.to_string()
+    }
+}
+
 fn size(bytes: Option<f64>) -> Option<String> {
     let b = bytes?;
     Some(match b {
@@ -126,12 +134,25 @@ impl ArchivePanel {
     }
 
     pub fn dump(&self, nav: &Navigation, cx: &App) -> Value {
+        let all = nav.archived.read(cx).last().cloned().unwrap_or_default();
+        let total = Self::total_bytes(&all);
         let rows: Vec<Value> = self
             .rows(nav, cx)
             .iter()
             .map(|a| json!({ "id": a.item.id, "status": status(a), "kept": a.info.kept, "exists": a.archive_exists }))
             .collect();
-        json!({ "kind": "archive", "mergedOnly": self.merged_only, "rows": rows })
+        json!({
+            "kind": "archive",
+            "mergedOnly": self.merged_only,
+            "meta": header_meta(all.len(), total),
+            "rows": rows,
+        })
+    }
+
+    fn total_bytes(all: &[ArchivedWorkstreamView]) -> f64 {
+        all.iter()
+            .filter_map(|a| a.info.size_bytes)
+            .fold(0.0, |acc, b| acc + b)
     }
 
     fn row(
@@ -292,7 +313,7 @@ impl Render for ArchivePanel {
             .cloned()
             .unwrap_or_default();
         let rows = self.rows(nav.read(cx), cx);
-        let total: f64 = all.iter().filter_map(|a| a.info.size_bytes).sum();
+        let total = Self::total_bytes(&all);
         let mut list = div()
             .id("archive-rows")
             .max_h(zpx(420.0))
@@ -375,11 +396,12 @@ impl Render for ArchivePanel {
                                     .text_color(t.ink)
                                     .child("ARCHIVED WORKTREES"),
                             )
-                            .child(div().typed(Type::Meta).text_color(t.ink_dim).child(format!(
-                                "{} · {}",
-                                all.len(),
-                                size(Some(total)).unwrap_or_default()
-                            ))),
+                            .child(
+                                div()
+                                    .typed(Type::Meta)
+                                    .text_color(t.ink_dim)
+                                    .child(header_meta(all.len(), total)),
+                            ),
                     )
                     .child(
                         div()
@@ -693,5 +715,18 @@ impl Navigation {
             window,
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header_meta;
+
+    #[test]
+    fn empty_archive_header_omits_negative_zero_size() {
+        let empty: [f64; 0] = [];
+        let total = empty.iter().copied().fold(0.0, |acc, b| acc + b);
+        assert_eq!(header_meta(0, total), "0");
+        assert_eq!(header_meta(2, 1500.0), "2 · 2 KB");
     }
 }

@@ -445,6 +445,13 @@
       "step": "search finds the workstream and Enter opens it",
       "guards": [
         {
+          "guard": "a notification click opens its workstream",
+          "ok": true,
+          "evidence": {
+            "opened": true
+          }
+        },
+        {
           "guard": "the workstream ranks first, and Enter opens it and closes the palette",
           "ok": true,
           "evidence": {

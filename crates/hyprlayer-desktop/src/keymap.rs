@@ -133,7 +133,7 @@ commands! {
     HelpResumeTour "help.resumeTour" "Resume the Tour" Help Always None, None;
 }
 
-actions!(hyprlayer, [Dismiss]);
+actions!(hyprlayer, [Dismiss, OpenSettings]);
 
 pub fn command(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
