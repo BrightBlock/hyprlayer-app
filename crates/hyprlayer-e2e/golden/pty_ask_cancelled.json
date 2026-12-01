@@ -18,7 +18,7 @@
         {
           "evidence": {
             "opened": true,
-            "refusal": "agent_control_denied: agent control refused this: that agent is asking its user something, and a message now would answer it",
+            "refusal": "agent_control_denied: agent control refused this: that agent is asking its user something, and a message now would answer it; read_prompt shows the prompt and answer_prompt answers it",
             "typedSince": 0
           },
           "guard": "while it reads awaiting_question, a message is refused and nothing reaches the TUI",
@@ -49,7 +49,7 @@
         {
           "evidence": {
             "opened": true,
-            "refusal": "agent_control_denied: agent control refused this: that agent is asking its user something, and a message now would answer it",
+            "refusal": "agent_control_denied: agent control refused this: that agent is asking its user something, and a message now would answer it; read_prompt shows the prompt and answer_prompt answers it",
             "typedSince": 0
           },
           "guard": "while it reads awaiting_permission, a message is refused and nothing reaches the TUI",
@@ -106,7 +106,7 @@
       "guards": [
         {
           "evidence": {
-            "refusal": "agent_control_denied: agent control refused this: that agent is asking its user something, and a message now would answer it",
+            "refusal": "agent_control_denied: agent control refused this: that agent is asking its user something, and a message now would answer it; read_prompt shows the prompt and answer_prompt answers it",
             "state": "awaiting_question"
           },
           "guard": "past the settle it still reads awaiting_question, and a message is refused",

@@ -2,10 +2,10 @@
   "scenario": "gpui_project_surfaces",
   "steps": [
     {
-      "step": "a launch that never connects shows the recovery screen, and clears once the server is up",
+      "step": "a launch that never connects blocks behind the server dialog until the server is up",
       "guards": [
         {
-          "guard": "the recovery screen names the problem and offers a retry, with no shell behind it",
+          "guard": "the dialog names the problem and offers Relaunch, with no way to dismiss it",
           "ok": true,
           "evidence": {
             "state": "blocked",
@@ -13,7 +13,7 @@
           }
         },
         {
-          "guard": "after Retry the shell replaces the screen",
+          "guard": "the paced retry connects and the dialog clears",
           "ok": true,
           "evidence": {
             "state": "connected"

@@ -29,6 +29,7 @@ use crate::connection::{Connection, Notice, Status};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
+use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::search::SearchPalette;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
@@ -39,6 +40,8 @@ use crate::state::{ClientState, HostState};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
+
+mod titlebar;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -110,6 +113,7 @@ pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
 pub struct Navigation {
     pub connection: Entity<Connection>,
+    pub hosts: Entity<Hosts>,
     pub io: Io,
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
@@ -140,6 +144,8 @@ pub struct Navigation {
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     pub sessions_open: bool,
+    /// Each pane's tab scroller and the tab it last scrolled to.
+    pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
     /// The status bar's session controls.
     pub controls: crate::features::statusbar::ControlsState,
     pub toast: Option<Toast>,
@@ -183,6 +189,7 @@ impl Navigation {
         store: ClientState,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hosts = crate::features::hosts::new(&connection, &io, cx);
         let state = store.get();
         let appearance = store.appearance();
         let settings_store = {
@@ -217,6 +224,19 @@ impl Navigation {
             cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.observe(&archived, |_, _, cx| cx.notify()),
             cx.observe(&leads, |_, _, cx| cx.notify()),
+            cx.observe(&hosts, |this, hosts, cx| {
+                this.status_open &= hosts.read(cx).confirm.is_none();
+                cx.notify();
+            }),
+            cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| match event {
+                HostsEvent::Toast { message, bad } => {
+                    this.toast = Some(Toast {
+                        message: message.clone().into(),
+                        bad: *bad,
+                    });
+                    cx.notify();
+                }
+            }),
             cx.observe(&settings_store, |_, store, cx| {
                 if let Some(s) = store.read(cx).view() {
                     rebind(&s.keybindings.overrides, cx);
@@ -232,6 +252,7 @@ impl Navigation {
         ];
         Self {
             connection,
+            hosts,
             io,
             projects,
             workstreams,
@@ -255,6 +276,7 @@ impl Navigation {
             overlay: None,
             status_open: false,
             sessions_open: false,
+            tab_scroll: HashMap::new(),
             controls: Default::default(),
             toast: None,
             lost_at: None,
@@ -268,6 +290,7 @@ impl Navigation {
     }
 
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
+        self.status_open &= self.connection.read(cx).client().is_some();
         let lost = matches!(self.connection.read(cx).status(), Status::Lost { .. });
         if lost && self.lost_at.is_none() {
             self.lost_at = Some(Instant::now());
@@ -740,7 +763,11 @@ impl Navigation {
         cx.notify();
     }
 
-    fn tab_command(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut WsTabs) -> bool) {
+    pub(crate) fn tab_command(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut WsTabs) -> bool,
+    ) {
         self.with_tabs(cx, |tabs, _| f(tabs));
     }
 
@@ -754,6 +781,11 @@ impl Navigation {
     }
 
     fn on_archive_tab(&mut self, _: &TabArchive, window: &mut Window, cx: &mut Context<Self>) {
+        self.archive_active_tab(window, cx);
+    }
+
+    /// Archives the focused tab, asking first while its agent works.
+    pub fn archive_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self
             .current_tabs()
             .and_then(|(_, t)| t.active_tab())
@@ -795,7 +827,7 @@ impl Navigation {
         });
     }
 
-    fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
+    pub(crate) fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
         let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
@@ -937,6 +969,19 @@ impl Navigation {
     }
 }
 
+impl Navigation {
+    /// Workstreams whose worktree the app owns, as `worktreeCount` counts them.
+    pub fn worktree_count(
+        workstreams: &Entity<Query<(), Vec<WorkstreamView>>>,
+        cx: &App,
+    ) -> Option<usize> {
+        workstreams
+            .read(cx)
+            .current(cx)
+            .map(|list| list.iter().filter(|w| w.item.app_owns_worktree()).count())
+    }
+}
+
 /// Library is G11a's page.
 fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
     let t = tokens(cx);
@@ -1068,6 +1113,7 @@ impl Render for Navigation {
                         this.on_terminal_zoom(None, cx)
                     }))
             })
+            .child(self.render_title_bar(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1081,10 +1127,10 @@ impl Render for Navigation {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .child(page),
+                            .child(div().flex_1().min_h_0().flex().flex_col().child(page))
+                            .child(self.render_status_bar(window, cx)),
                     ),
             )
-            .child(self.render_status_bar(window, cx))
             .children(self.render_toast(cx))
             .when_some(overlay, |el, overlay| {
                 el.child(tracked(
