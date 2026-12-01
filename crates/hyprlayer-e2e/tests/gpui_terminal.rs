@@ -1241,7 +1241,16 @@ printf '\033[?2004l'; stty sane
             && painted(d, "scripts-dock:open-port")
     });
     let opened = click(&mut cx, any, "scripts-dock:open-port");
-    let url = cx.opened_url();
+    let url = cx
+        .read(hyprlayer_desktop::effects::dump)
+        .as_array()
+        .and_then(|e| {
+            e.iter()
+                .rev()
+                .find(|e| e["op"] == json!("openUrl"))
+                .cloned()
+        })
+        .and_then(|e| e["url"].as_str().map(str::to_string));
     j.guard(
         "the Run script paints in the dock, marked running in the bar and on its tab",
         started,
