@@ -77,6 +77,10 @@ name = "gpui_quick_settings"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_account"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_project_surfaces"
 required-features = ["gpui"]
 
