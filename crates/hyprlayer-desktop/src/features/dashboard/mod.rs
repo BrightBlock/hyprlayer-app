@@ -1181,10 +1181,15 @@ fn hero_search(
         n => format!("{n} documents, "),
     };
     // `ChordHint`'s 0.14em tracking on macOS: a gap after each key, as letter-spacing leaves one.
-    let track = if MAC {
-        Type::Meta.size().0 * 16.0 * 0.14
-    } else {
-        0.0
+    let tracked_keys = |chord: String| -> Vec<AnyElement> {
+        if !MAC {
+            return vec![chord.into_any_element()];
+        }
+        let track = zpx(Type::Meta.size().0 * 16.0 * 0.14);
+        chord
+            .chars()
+            .map(|key| div().pr(track).child(key.to_string()).into_any_element())
+            .collect()
     };
     let kbd = chord.map(|chord| {
         div()
@@ -1201,11 +1206,7 @@ fn hero_search(
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink_dim)
             .whitespace_nowrap()
-            .children(
-                chord
-                    .chars()
-                    .map(|key| div().pr(zpx(track)).child(key.to_string())),
-            )
+            .children(tracked_keys(chord))
     });
     let open: Go = Arc::new(|_, window, cx| {
         if let Some(cmd) = keymap::command("search.open") {
