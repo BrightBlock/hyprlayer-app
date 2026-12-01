@@ -17,6 +17,7 @@ pub mod activity;
 pub mod background;
 pub mod badges;
 pub mod prompts;
+pub mod pty;
 pub mod sessions;
 pub mod skill;
 mod widgets;
@@ -30,6 +31,7 @@ struct Extras {
     nav: WeakEntity<Navigation>,
     bars: HashMap<EntityId, Entity<activity::ActivityBar>>,
     sessions: Entity<sessions::AgentSessions>,
+    pty: Entity<pty::PtyControls>,
     /// The pinned prompts the composer last drew.
     chips: Vec<String>,
 }
@@ -41,12 +43,14 @@ pub fn register(connection: Entity<Connection>, io: Io, nav: WeakEntity<Navigati
         let (connection, io, nav) = (connection.clone(), io.clone(), nav.clone());
         cx.new(|cx| sessions::AgentSessions::new(connection, io, nav, cx))
     };
+    let pty = cx.new(|_| pty::PtyControls::new(nav.clone()));
     cx.set_global(Extras {
         connection,
         io,
         nav,
         bars: HashMap::new(),
         sessions,
+        pty,
         chips: Vec::new(),
     });
 }
@@ -76,5 +80,6 @@ pub fn dump(desktop: &Desktop, cx: &App) -> Value {
         "chips": extras(cx).map(|e| e.chips.clone()),
         "sessions": sessions::dump(cx),
         "badges": badges::dump(nav, cx),
+        "pty": pty::dump(nav, cx),
     })
 }

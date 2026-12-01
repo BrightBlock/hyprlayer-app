@@ -599,6 +599,23 @@ pub fn close(cx: &mut App) {
     }
 }
 
+/// The shown workstream's PTY agent on `terminal`, with what its CLI reported.
+pub(super) fn pty_agent(workstream: &str, terminal: &str, cx: &App) -> Option<PtyAgent> {
+    let s = sessions_entity(cx)?;
+    let s = s.read(cx);
+    (s.workstream.as_deref() == Some(workstream))
+        .then(|| {
+            s.ptys
+                .as_ref()?
+                .read(cx)
+                .last()?
+                .iter()
+                .find(|a| a.terminal_id == terminal)
+                .cloned()
+        })
+        .flatten()
+}
+
 /// The workstream's sessions, for the tab strip's spawned-by badge.
 pub(super) fn listed(workstream: &str, cx: &App) -> Option<Vec<Session>> {
     let s = sessions_entity(cx)?;
