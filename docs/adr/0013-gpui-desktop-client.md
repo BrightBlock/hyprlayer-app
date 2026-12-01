@@ -101,6 +101,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
 | `terminal-open {kind, workstream?, terminal?, engine?}` | a `terminal` tab on the shown or given workstream's page: `shell`, `agent`, `script`, or `attach` to an id |
 | `terminal-type {text}` | bytes to the active tab's PTY, bypassing the key path |
+| `project-settings {path}` | `ProjectSettingsDialog` for a project path, as a project row's menu opens it |
 | `drag {from, to, shift?}` and `scroll {from, lines, shift?}` | pointer events in window coordinates |
 | `resize {width, height}` | the window's size, for a check of resizing itself; never to force a frame, since the user sees the window jump |
 | `clipboard {text?}` | writes the text if given, answers the clipboard's |
