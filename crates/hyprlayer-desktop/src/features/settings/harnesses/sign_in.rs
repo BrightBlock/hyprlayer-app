@@ -158,7 +158,7 @@ impl SignIn {
                 match result {
                     Ok(attempt) => {
                         if !attempt.url.is_empty() {
-                            cx.open_url(&attempt.url);
+                            crate::effects::open_link(attempt.url.clone(), cx);
                         }
                         this.attempt = Some(attempt);
                         this.check(window, cx);
@@ -321,7 +321,7 @@ impl Render for SignIn {
                     format!("{ID}:reopen"),
                     "Open the sign-in page again",
                     false,
-                    ui::click(move |_, cx| cx.open_url(&url)),
+                    ui::click(move |_, cx| crate::effects::open_link(url.clone(), cx)),
                     cx,
                 ))
             })

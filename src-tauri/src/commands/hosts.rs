@@ -309,17 +309,17 @@ mod tests {
 
     #[test]
     fn a_reconnect_to_the_same_destination_is_allowed() {
-        let connected = host("nexus", "Nexus");
+        let connected = host("buildbox", "Buildbox");
         // The label is editable and free to change; the destination is the
         // profile namespace, so only it decides.
-        let configured = host("nexus", "Nexus (linux)");
+        let configured = host("buildbox", "Buildbox (linux)");
         assert!(server_change(&connected, &configured).is_none());
         assert!(server_change(&Target::Own, &Target::Own).is_none());
     }
 
     #[test]
     fn a_changed_host_is_refused_and_names_relaunching() {
-        let err = server_change(&host("nexus", "Nexus"), &host("office", "Office"))
+        let err = server_change(&host("buildbox", "Buildbox"), &host("office", "Office"))
             .expect("a different destination is refused");
         assert_eq!(err.code, "host_changed");
         assert!(err.message.contains("Office"));
@@ -328,12 +328,12 @@ mod tests {
 
     #[test]
     fn switching_to_or_from_the_local_server_is_refused_too() {
-        let err = server_change(&host("nexus", "Nexus"), &Target::Own)
+        let err = server_change(&host("buildbox", "Buildbox"), &Target::Own)
             .expect("the local server is a different profile");
         assert_eq!(err.code, "host_changed");
         assert!(err.message.contains("this machine"));
         assert_eq!(
-            server_change(&Target::Own, &host("nexus", "Nexus"))
+            server_change(&Target::Own, &host("buildbox", "Buildbox"))
                 .expect("a remote host is a different profile")
                 .code,
             "host_changed"
