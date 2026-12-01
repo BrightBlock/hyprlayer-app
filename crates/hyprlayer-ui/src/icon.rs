@@ -185,6 +185,7 @@ const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
 const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
 const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
+const PUZZLE: &[u8] = include_bytes!("../assets/icons/puzzle.svg");
 const SHARE: &[u8] = include_bytes!("../assets/icons/share.svg");
 const IMPORT: &[u8] = include_bytes!("../assets/icons/import.svg");
 const LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
@@ -265,7 +266,7 @@ impl Key {
             Self::Increase => IconName::Plus,
             Self::Keyboard => return Source::Data(KEYBOARD),
             Self::Notifications => IconName::Bell,
-            Self::Plugin => IconName::Cpu,
+            Self::Plugin => return Source::Data(PUZZLE),
             Self::Sliders => IconName::Settings2,
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
