@@ -1,5 +1,5 @@
 //! An installed or found skill (`SkillDetail.tsx`) in `SkillDetailFrame.tsx`: header, the
-//! Instructions and Files tabs, and the rail. Files show as raw text until G10's code view.
+//! Instructions and Files tabs, and the rail.
 
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use gpui::{
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
+use gpui_component::input::EditorState;
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
@@ -16,6 +17,7 @@ use hyprlayer_core::skill_sources::SkillInstallPreview;
 use hyprlayer_core::skills::{SkillAssetText, SkillFile};
 use hyprlayer_models::SkillScope;
 use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::editor::{code_editor, editor, Look};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
@@ -217,18 +219,6 @@ pub fn repo_link(repo: &str, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-fn raw_text(text: &str, cx: &App) -> AnyElement {
-    let t = tokens(cx);
-    div()
-        .typed(Type::Meta)
-        .text_color(t.ink)
-        .children(
-            text.lines()
-                .map(|l| div().min_h(zpx(15.4)).child(l.to_string())),
-        )
-        .into_any_element()
-}
-
 pub enum DetailEvent {
     Tab(SkillTab),
     Removed,
@@ -259,6 +249,10 @@ pub struct SkillDetail {
     instructions: markdown::Store,
     picked: String,
     asset: Asset,
+    /// `FileViewer`'s read-only CodeMirror for the picked file's read text.
+    code: Option<Entity<EditorState>>,
+    /// The code view's content height at the last render; it grows to fit, as CodeMirror does.
+    code_height: f64,
     menu_open: bool,
     previewing: bool,
     /// The library's update queue or a review is open, and it takes one review at a time.
@@ -316,7 +310,7 @@ impl SkillDetail {
         wide: Entity<bool>,
         skill: SkillFile,
         tab: SkillTab,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let text = read_text(&services, place.project.clone(), skill.path.clone(), cx);
@@ -335,7 +329,9 @@ impl SkillDetail {
             }),
             cx.observe(&wide, |_, _, cx| cx.notify()),
             cx.observe(&text, |_, _, cx| cx.notify()),
-            cx.observe(&asset, |_, _, cx| cx.notify()),
+            cx.observe_in(&asset, window, |this, _, window, cx| {
+                this.show_file(window, cx)
+            }),
         ];
         Self {
             services,
@@ -350,6 +346,8 @@ impl SkillDetail {
             instructions: markdown::Store::default(),
             picked,
             asset,
+            code: None,
+            code_height: 0.,
             menu_open: false,
             previewing: false,
             reviewing: false,
@@ -380,7 +378,7 @@ impl SkillDetail {
         cx.notify();
     }
 
-    fn pick_file(&mut self, rel: String, cx: &mut Context<Self>) {
+    fn pick_file(&mut self, rel: String, window: &mut Window, cx: &mut Context<Self>) {
         if rel == self.picked {
             return;
         }
@@ -393,9 +391,51 @@ impl SkillDetail {
         );
         self._subscriptions.truncate(3);
         self._subscriptions
-            .push(cx.observe(&self.asset, |_, _, cx| cx.notify()));
+            .push(cx.observe_in(&self.asset, window, |this, _, window, cx| {
+                this.show_file(window, cx)
+            }));
         self.picked = rel;
         cx.notify();
+    }
+
+    fn show_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.asset.read(cx).last().and_then(|a| a.text.clone());
+        self.code = text.map(|text| {
+            let code = code_editor(Some(&self.picked), &text, Look::Code, window, cx);
+            // Its height follows the text, so no blank rows below the last line.
+            code.update(cx, |c, cx| {
+                c.set_scroll_beyond_last_line(Some(0), window, cx)
+            });
+            code
+        });
+        self.code_height = 0.;
+        cx.notify();
+    }
+
+    /// The editor fills its box, so the box takes the height its last layout measured, and the
+    /// page scrolls as it does around CodeMirror.
+    fn render_code(
+        &mut self,
+        code: Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.code_height = code.read(cx).content_height_f64();
+        let measured = code.clone();
+        cx.on_next_frame(window, move |this, _, cx| {
+            if measured.read(cx).content_height_f64() != this.code_height {
+                cx.notify();
+            }
+        });
+        let height = (self.code_height > 0.).then(|| gpui::px(self.code_height as f32));
+        tracked(
+            "skill-file-text",
+            div()
+                .relative()
+                .when_some(height, |el, h| el.h(h))
+                .child(editor(&code, true, Look::Code, cx).h(gpui::relative(1.))),
+        )
+        .into_any_element()
     }
 
     /// "Review update": an update preview, approved in the library's review dialog.
@@ -720,7 +760,7 @@ impl SkillDetail {
         .into_any_element()
     }
 
-    fn render_files(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let rows = file_rows(&self.skill);
         let selected = if rows.iter().any(|r| !r.dir && r.path == self.picked) {
@@ -771,13 +811,13 @@ impl SkillDetail {
                                 el.hover(move |s| s.bg(t.edge.opacity(0.5)))
                             }
                         })
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.pick_file(rel.clone(), cx)),
-                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_file(rel.clone(), window, cx)
+                        }))
                         .child(
                             div()
                                 .text_color(t.ink_dim)
-                                .child(icon(Key::Doc, IconSize::Sm)),
+                                .child(icon(Key::File, IconSize::Sm)),
                         )
                         .child(
                             div()
@@ -809,28 +849,26 @@ impl SkillDetail {
         });
         let asset = self.asset.read(cx);
         let size = asset.last().map(|a| format_bytes(a.bytes));
-        let viewer_body = match (asset.last(), asset.error()) {
-            (_, Some(e)) => div()
+        let read = (
+            asset.error().cloned(),
+            asset.last().map(|a| a.text.is_some()),
+        );
+        let viewer_body = match (read, self.code.clone()) {
+            ((Some(e), _), _) => div()
                 .p(zpx(12.0))
-                .child(error_note("skill-file-error", e, None, cx))
+                .child(error_note("skill-file-error", &e, None, cx))
                 .into_any_element(),
-            (None, None) => spinner(cx).into_any_element(),
-            (Some(a), None) => match &a.text {
-                Some(text) => tracked(
-                    "skill-file-text",
-                    div().relative().p(zpx(12.0)).child(raw_text(text, cx)),
-                )
+            ((None, Some(true)), Some(code)) => self.render_code(code, window, cx),
+            ((None, None | Some(true)), _) => spinner(cx).into_any_element(),
+            ((None, Some(false)), _) => div()
+                .px(zpx(12.0))
+                .py(zpx(24.0))
+                .flex()
+                .justify_center()
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child("Binary or too large to show")
                 .into_any_element(),
-                None => div()
-                    .px(zpx(12.0))
-                    .py(zpx(24.0))
-                    .flex()
-                    .justify_center()
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim)
-                    .child("Binary or too large to show")
-                    .into_any_element(),
-            },
         };
         let viewer = div()
             .flex_1()
