@@ -4,7 +4,6 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, svg, Anchor, AnyElement, App, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Styled as _, TimedTransformation, Transformation,
@@ -301,7 +300,6 @@ pub fn indicator(session: Option<&Entity<SessionModel>>, cx: &mut App) -> Option
             .px(zpx(6.))
             .cursor_pointer()
             .text_color(t.stages.validate)
-            .when(open, |el| el.bg(t.edge.opacity(0.6)))
             .hover(move |s| s.bg(t.edge.opacity(0.6)))
             .child(pulsing_terminal(t.stages.validate))
             .child(div().typed(Type::Meta).child(n.to_string())),
@@ -337,7 +335,7 @@ pub fn indicator(session: Option<&Entity<SessionModel>>, cx: &mut App) -> Option
                             .pt(zpx(2.))
                             .typed(Type::Label)
                             .text_color(t.ink_dim.opacity(0.6))
-                            .child(count_label(tasks.len())),
+                            .child(count_label(tasks.len()).to_uppercase()),
                     )
                     .children(rows(tasks, cx)),
             )

@@ -1010,7 +1010,9 @@ impl AgentSessions {
                 .flex()
                 .flex_col()
                 .child(
+                    // Flex, so the segments hug their labels like Tauri's `inline-flex`.
                     div()
+                        .flex()
                         .px(zpx(12.))
                         .pb(zpx(10.))
                         .pt(zpx(12.))
@@ -1038,10 +1040,12 @@ impl AgentSessions {
                                     .child(icon(Key::Search, Size::Sm)),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&filter).appearance(false).typed(Type::Ui)),
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&filter)
+                                        .appearance(false)
+                                        .typed(Type::Ui)
+                                        .px(zpx(0.)),
+                                ),
                             ),
                     )),
                 )
