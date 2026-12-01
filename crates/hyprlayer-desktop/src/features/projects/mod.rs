@@ -9,15 +9,17 @@ use gpui::{
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use hyprlayer_core::repos::RepoPathStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
+use hyprlayer_core::worktree::thoughts_links::LinkStatus;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use crate::features::workstreams;
 use crate::navigation::{Navigation, Route};
 
 pub mod add;
@@ -806,32 +808,41 @@ impl Navigation {
             .context_menu({
                 let id = id.clone();
                 let title = w.item.title.clone();
-                move |menu, _, _| {
+                let broken = w.git.exists && w.git.thoughts == LinkStatus::Broken;
+                move |menu, window, _| {
                     let (open, pin, rename, archive) =
                         (nav.clone(), nav.clone(), nav.clone(), nav.clone());
                     let (i1, i2, i3, i4) = (id.clone(), id.clone(), id.clone(), id.clone());
                     let title = title.clone();
-                    menu.item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
+                    let menu = sized_menu(menu, window);
+                    menu.item(menu_item("menu:open", "Open").on_click(move |_, _, cx| {
                         open.update(cx, |n, cx| n.open_workstream(&i1, cx))
                     }))
                     .item(
-                        PopupMenuItem::new(if pinned {
-                            "Unpin workstream"
-                        } else {
-                            "Pin workstream"
-                        })
+                        menu_item(
+                            "menu:pin",
+                            if pinned {
+                                "Unpin workstream"
+                            } else {
+                                "Pin workstream"
+                            },
+                        )
                         .on_click(move |_, _, cx| pin.update(cx, |n, cx| n.toggle_pin(&i2, cx))),
                     )
-                    .item(PopupMenuItem::new("Rename workstream…").on_click(
+                    .item(menu_item("menu:rename", "Rename workstream…").on_click(
                         move |_, window, cx| {
                             rename.update(cx, |n, cx| n.rename_dialog(&i3, &title, window, cx))
                         },
                     ))
-                    .item(PopupMenuItem::separator())
+                    .when(broken, |menu| {
+                        menu.item(workstreams::repair_item(nav.clone(), id.clone()))
+                    })
                     .item(
-                        PopupMenuItem::new("Archive workstream…").on_click(move |_, window, cx| {
-                            archive.update(cx, |n, cx| n.archive_dialog(&i4, window, cx))
-                        }),
+                        danger_menu_item("menu:archive", "Archive workstream…").on_click(
+                            move |_, window, cx| {
+                                archive.update(cx, |n, cx| n.archive_dialog(&i4, window, cx))
+                            },
+                        ),
                     )
                 }
             });

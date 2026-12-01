@@ -10,6 +10,7 @@ use gpui::{
     Window,
 };
 use gpui_component::input::{Input, InputState};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::WindowExt as _;
 use hyprlayer_models::Stage;
 use hyprlayer_ui::button::{button, Variant};
@@ -22,7 +23,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::plan;
 use crate::features::projects::git_chip_typed;
-use crate::navigation::{Navigation, Route};
+use crate::navigation::{Navigation, Route, Toast};
 
 pub mod create;
 pub mod rename;
@@ -123,6 +124,38 @@ impl Navigation {
             |this, result, _, cx| match result {
                 Ok(()) => this.workstreams.update(cx, |q, cx| q.invalidate(cx)),
                 Err(e) => this.fail(&e, cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Root.tsx's Repair thoughts links: reprovision, then a toast either way.
+    pub fn reprovision_workstream(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = id.to_string();
+        self.rpc(
+            move |c| async move { c.reprovision_workstream(target).await },
+            |this, result, _, cx| {
+                this.workstreams.update(cx, |q, cx| q.invalidate(cx));
+                this.toast = Some(match result {
+                    Ok(_) => Toast {
+                        message: "Thoughts links repaired".into(),
+                        bad: false,
+                    },
+                    Err(e) => {
+                        log::warn!("{}: {}", e.code, e.message);
+                        Toast {
+                            message: "Couldn't repair thoughts links".into(),
+                            bad: true,
+                        }
+                    }
+                });
+                cx.notify();
             },
             window,
             cx,
@@ -458,4 +491,49 @@ impl Navigation {
             )
             .into_any_element()
     }
+}
+
+/// The workstream menu's Repair thoughts links, shown while its links are broken.
+pub(crate) fn repair_item(nav: Entity<Navigation>, id: String) -> PopupMenuItem {
+    hinted_item(
+        "menu:repair-thoughts",
+        "Repair thoughts links",
+        "Symlinks into the thoughts repo are missing or stale.",
+    )
+    .on_click(move |_, window, cx| {
+        nav.update(cx, |n, cx| n.reprovision_workstream(&id, window, cx))
+    })
+}
+
+/// `ContextMenuItem` with a `hint`: track.rs's `menu_item` row with a warn-ink line under it.
+fn hinted_item(id: &'static str, label: &'static str, hint: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        let t = tokens(cx);
+        tracked(
+            id,
+            div()
+                .relative()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .mx(zpx(-8.0))
+                .my(zpx(-1.0))
+                .px(zpx(10.0))
+                .py(zpx(6.0))
+                .rounded(zpx(3.0))
+                .typed(Type::Body)
+                .text_color(t.ink)
+                .hover(move |s| s.bg(t.panel_2))
+                .child(label)
+                .child(tracked(
+                    format!("{id}:hint"),
+                    div()
+                        .relative()
+                        .mt(zpx(2.0))
+                        .typed(Type::Ui)
+                        .text_color(t.warn_ink)
+                        .child(hint),
+                )),
+        )
+    })
 }
