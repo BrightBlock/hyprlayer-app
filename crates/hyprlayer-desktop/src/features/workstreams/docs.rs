@@ -304,6 +304,8 @@ impl DocsPanel {
                         .px(zpx(8.0))
                         .py(zpx(4.0))
                         .typed(Type::Ui)
+                        // `text-ui` swaps the size only; Button's `font-medium` stays.
+                        .font_weight(FontWeight::MEDIUM)
                         .on_click(toggle),
                     )),
             )
