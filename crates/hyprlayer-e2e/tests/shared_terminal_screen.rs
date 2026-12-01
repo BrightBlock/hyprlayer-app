@@ -1221,17 +1221,17 @@ async fn shared_terminal_screen() {
     j.step("frames: the size flips between C at 124 and D at 72 columns, the program redrawing everything each time");
     let paints = tap.paints();
     c.send("W").await;
-    let mut redrawn = tap.repainted(paints).await;
+    let mut redrawn = tap.painted(paints + 1).await;
     let flips = 20;
     for flip in 0..flips {
-        if flip % 2 == 0 {
-            d.take().await
-        } else {
-            c.take().await
+        let paints = tap.paints();
+        let (owner, cols) = if flip % 2 == 0 { (&d, 72) } else { (&c, 124) };
+        owner.take().await;
+        if !tap.painted(paints + 1).await || model.snapshot().cols != cols {
+            redrawn = false;
+            break;
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    redrawn &= tap.settled(Duration::from_millis(1500)).await;
     let (c_shows, d_shows) = (c.shows(&model).await, d.shows(&model).await);
     let paints = tap.paints();
     c.send("w").await;
