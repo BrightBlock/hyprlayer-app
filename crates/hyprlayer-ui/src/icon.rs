@@ -48,6 +48,8 @@ pub enum Key {
     Image,
     Info,
     Lead,
+    LeadLocal,
+    LeadRemote,
     Library,
     Loading,
     Lock,
@@ -179,6 +181,7 @@ const SHIELD: &[u8] = include_bytes!("../assets/icons/shield.svg");
 const CIRCLE_HELP: &[u8] = include_bytes!("../assets/icons/circle-help.svg");
 const REPEAT: &[u8] = include_bytes!("../assets/icons/repeat.svg");
 const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
+const SMARTPHONE: &[u8] = include_bytes!("../assets/icons/smartphone.svg");
 const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
 const PANEL_BOTTOM: &[u8] = include_bytes!("../assets/icons/panel-bottom.svg");
@@ -220,7 +223,9 @@ impl Key {
             Self::Home => return Source::Data(LAMBDA),
             Self::Image => return Source::Data(IMAGE),
             Self::Info => IconName::Info,
-            Self::Lead => IconName::CircleUser,
+            Self::Lead => return Source::Data(LAMBDA),
+            Self::LeadLocal => return Source::Data(LAPTOP),
+            Self::LeadRemote => return Source::Data(SMARTPHONE),
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Source::Data(LOCK),

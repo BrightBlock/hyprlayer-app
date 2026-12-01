@@ -25,7 +25,7 @@ use crate::Sandbox;
 /// fixed recap (its prompts append to `recap.log`);
 /// `hold-summary` holds the summary until `release`, touching `summary-held`. A session opened by
 /// `/validate_plan` reads its controls from `goal-control/validate/` instead and replies with
-/// `validation-report`.
+/// `validation-report`. Between turns it answers Remote Control with a fixed `session_url`.
 pub fn stage(sandbox: &Sandbox, exe: &str) -> PathBuf {
     sandbox.stage_binary("claude", Path::new(exe))
 }
