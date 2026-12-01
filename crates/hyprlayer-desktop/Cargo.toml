@@ -21,7 +21,7 @@ drive-bridge = []
 # (`HOLD_USER_GESTURE`).
 test-support = []
 # The drive bridge's `capture {render: true}`: the scene drawn offscreen, for captures while the screen is locked.
-render-capture = ["gpui/test-support", "gpui_platform/test-support", "dep:image"]
+render-capture = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 # Pinned with hyprlayer-ui's gpui-component (ADR-0013).
@@ -38,7 +38,6 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs.workspace = true
 ghostty-vt.workspace = true
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
