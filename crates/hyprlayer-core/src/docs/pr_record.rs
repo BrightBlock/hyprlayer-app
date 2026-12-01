@@ -46,7 +46,7 @@ mod tests {
         format!(
             "---\ntitle: \"PR #216: Ship Linux packages\"\ntype: pr\ndate: 2026-08-15\n\
              status: {status}\nticket:\nproject: hyprlayer-app\nscope: shared\n\
-             author: Jon Tsiros\ntags: [linux, aur]\nrelated: []\n---\n\n\
+             author: Alex Rivera\ntags: [linux, aur]\nrelated: []\n---\n\n\
              ## What problem(s) was I solving?\n\nBody stays put.\n"
         )
     }
@@ -91,7 +91,7 @@ mod tests {
         assert!(out.contains("Body stays put."));
         assert!(out.contains("title: \"PR #216: Ship Linux packages\""));
         assert!(out.contains("tags: [linux, aur]"));
-        assert!(out.contains("author: Jon Tsiros"));
+        assert!(out.contains("author: Alex Rivera"));
     }
 
     #[test]

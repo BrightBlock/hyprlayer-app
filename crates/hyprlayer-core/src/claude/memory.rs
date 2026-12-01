@@ -228,22 +228,22 @@ mod tests {
     #[test]
     fn project_key_matches_claude_codes_fixtures() {
         assert_eq!(
-            project_key("/home/jt/.claude/agents"),
-            "-home-jt--claude-agents"
+            project_key("/home/dev/.claude/agents"),
+            "-home-dev--claude-agents"
         );
         assert_eq!(
-            project_key("/home/jt/.config/hypr"),
-            "-home-jt--config-hypr"
+            project_key("/home/dev/.config/hypr"),
+            "-home-dev--config-hypr"
         );
         assert_eq!(
-            project_key("/home/jt/hyprlayer/repos/hyprlayer-app"),
-            "-home-jt-hyprlayer-repos-hyprlayer-app"
+            project_key("/home/dev/hyprlayer/repos/hyprlayer-app"),
+            "-home-dev-hyprlayer-repos-hyprlayer-app"
         );
         assert_eq!(project_key("/tmp/claude-1000"), "-tmp-claude-1000");
-        assert_eq!(project_key("/home/jt/my_repo.v2"), "-home-jt-my-repo-v2");
+        assert_eq!(project_key("/home/dev/my_repo.v2"), "-home-dev-my-repo-v2");
         assert_eq!(project_key("/tmp/caf\u{e9}"), "-tmp-caf-");
         assert_eq!(project_key("/tmp/\u{1f600}"), "-tmp---");
-        assert_eq!(project_key(r"C:\Users\jt\repo"), "C--Users-jt-repo");
+        assert_eq!(project_key(r"C:\Users\dev\repo"), "C--Users-dev-repo");
 
         let long_input = format!("/p/{}", "segment-".repeat(30));
         let expected = format!("-p-{}segme-vk5hdy", "segment-".repeat(24));

@@ -65,7 +65,7 @@ export function shortSha(sha: string): string {
   return sha.slice(0, 7);
 }
 
-// Two letters even for a one-word handle ("jt" → "JT").
+// Two letters even for a one-word handle ("ar" → "AR").
 export function initials(handle: string | null | undefined): string | null {
   const words = (handle ?? "").split(/[\s._-]+/).filter(Boolean);
   if (words.length === 0) return null;

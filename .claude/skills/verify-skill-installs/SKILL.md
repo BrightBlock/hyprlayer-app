@@ -34,7 +34,7 @@ From the repo root:
 .claude/skills/verify-skill-installs/check.sh
 ```
 
-It runs TLC on nexus-dev through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
+It runs TLC on the Linux test host (`HL_LINUX_HOST`) through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
 checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise). It runs TLC once per
 rule per config and compares `<PASS|FAIL> <platform> <rule>` lines with
 `expected.txt`, exiting non-zero when they differ. It takes about 13 s on 16 cores.
