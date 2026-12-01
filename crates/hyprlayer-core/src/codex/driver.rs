@@ -13,10 +13,12 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use super::protocol::{
     approval_reply, decode_line, question_reply, CodexPosture, CollabMode, Incoming, Translator,
 };
-use crate::agent::{declined_message, rewind_unsupported, KillFlag, UsageSoFar};
+use crate::agent::{
+    declined_message, rewind_unsupported, AskReply, AskTaken, KillFlag, UsageSoFar,
+};
 use crate::claude::events::{ExitOutcome, SessionEvent};
 use crate::error::{CoreError, Result};
-use hyprlayer_models::session::QuestionAnswers;
+use hyprlayer_models::session::{ClientRef, QuestionAnswers};
 
 const STDERR_RING_LINES: usize = 200;
 const EVENT_CHANNEL_CAP: usize = 1024;
@@ -445,6 +447,7 @@ impl CodexDriver {
             request_id: request_id.to_string(),
             allow,
             withdrawn: false,
+            by: None,
         });
         self.reply(rpc_id, approval_reply(&kind, allow, message))
     }
@@ -473,9 +476,58 @@ impl CodexDriver {
         };
         let _ = self.events.send(SessionEvent::QuestionAnswered {
             request_id: request_id.to_string(),
+            by: None,
         });
         let body = question_reply(&pending, &json!(answers));
         self.reply(pending.rpc_id.clone(), body)
+    }
+
+    pub fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let request = request_id.to_string();
+        let taken = match reply {
+            AskReply::Permission { allow, message } => state
+                .pending_approvals
+                .remove(request_id)
+                .map(|(rpc_id, kind)| {
+                    let event = SessionEvent::PermissionResolved {
+                        request_id: request,
+                        allow,
+                        withdrawn: false,
+                        by: Some(by),
+                    };
+                    (
+                        event,
+                        rpc_id,
+                        approval_reply(&kind, allow, message.as_deref()),
+                    )
+                })
+                .ok_or_else(|| state.pending_questions.contains_key(request_id)),
+            AskReply::Answers(answers) => state
+                .pending_questions
+                .remove(request_id)
+                .map(|pending| {
+                    let event = SessionEvent::QuestionAnswered {
+                        request_id: request,
+                        by: Some(by),
+                    };
+                    let body = question_reply(&pending, &json!(answers));
+                    (event, pending.rpc_id, body)
+                })
+                .ok_or_else(|| state.pending_approvals.contains_key(request_id)),
+        };
+        drop(state);
+        match taken {
+            Ok((event, rpc_id, body)) => {
+                let _ = self.events.send(event);
+                self.reply(rpc_id, body).map(|()| AskTaken::Answered)
+            }
+            Err(true) => Ok(AskTaken::OtherKind),
+            Err(false) => Ok(AskTaken::NotPending),
+        }
     }
 
     pub fn interrupt(&self) -> Result<()> {
@@ -1630,6 +1682,7 @@ mod tests {
                 request_id: "th:exec-1".into(),
                 allow: false,
                 withdrawn: false,
+                by: None,
             }]
         );
 
@@ -1643,6 +1696,7 @@ mod tests {
             settled(),
             [SessionEvent::QuestionAnswered {
                 request_id: "th:call-1".into(),
+                by: None,
             }]
         );
 
@@ -1657,6 +1711,7 @@ mod tests {
                 request_id: "th:exec-2".into(),
                 allow: true,
                 withdrawn: false,
+                by: None,
             }]
         );
     }
