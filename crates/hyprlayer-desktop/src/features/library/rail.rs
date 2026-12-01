@@ -12,12 +12,14 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::detail::DocDetail;
+use super::draft::Draft;
 use super::model::Memory;
+use super::scroll_area;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
-    Contents,
-    Properties,
+    Contents = 0,
+    Properties = 1,
 }
 
 impl Section {
@@ -108,24 +110,48 @@ impl DocDetail {
                                 Size::Xs,
                             )),
                     )
-                    .child(div().typed(Type::Label).child(section.title()))
+                    // `.text-label` is uppercase in Tauri; the token leaves casing to the caller.
+                    .child(
+                        div()
+                            .typed(Type::Label)
+                            .child(section.title().to_uppercase()),
+                    )
                     .when(count > 0, |el| {
                         el.child(div().ml_auto().typed(Type::Meta).child(count.to_string()))
                     }),
             ))
             .when(!collapsed, |el| {
+                let slot = section as usize;
+                let handle = self.rail_scroll[slot].clone();
+                let weak = cx.weak_entity();
+                let content = div()
+                    .id(SharedString::from(format!(
+                        "doc-rail-{}-body",
+                        section.key()
+                    )))
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(body);
                 el.child(
                     div()
-                        .id(SharedString::from(format!(
-                            "doc-rail-{}-body",
-                            section.key()
-                        )))
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
                         .border_t_1()
                         .border_color(t.edge)
-                        .child(body),
+                        .child(scroll_area(
+                            content,
+                            &handle,
+                            self.rail_gutters[slot],
+                            move |over, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.rail_gutters[slot] = over;
+                                    cx.notify();
+                                });
+                            },
+                            t,
+                        )),
                 )
             })
             .into_any_element()
@@ -204,10 +230,11 @@ impl DocDetail {
             .child(div().flex_1())
             .child(edit)
             .child(save);
+        // The raw block leaves the draft empty, so the file's keys count.
+        let empty = Draft::default();
         let present = self
             .head(cx)
-            .zip(self.fm.draft())
-            .map_or(0, |(h, d)| d.present(&h));
+            .map_or(0, |h| self.fm.draft().unwrap_or(&empty).present(&h));
         let contents = self.contents(cx);
         let contents = self.section(
             Section::Contents,

@@ -23,7 +23,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::detail::DocDetail;
 use super::draft::{Field, FmEdit, Value};
-use super::model::{harness_label, initials};
+use super::model::harness_label;
 use crate::navigation::Route;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +114,15 @@ fn date_shaped(v: &str) -> bool {
                     c.is_ascii_digit()
                 }
             }))
+}
+
+/// `initialsOf`: each word's first letter, two at most; `DocAvatar`'s `initials` splits differently.
+fn initials_of(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
 }
 
 fn url_shaped(v: &str) -> bool {
@@ -294,12 +303,6 @@ impl DocDetail {
                     cx.notify();
                 }))
                 .child(div().min_w_0().truncate().child(shown))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(t.ink_dim)
-                        .child(icon(Key::ChevronDown, Size::Xs)),
-                )
                 .children(list),
         )
         .into_any_element()
@@ -356,12 +359,11 @@ impl DocDetail {
         let t = tokens(cx);
         let value = self.field(Field::Author, cx).str().to_string();
         let hint = self.head(cx).and_then(|h| Field::Author.placeholder(&h));
-        let letters = initials(if value.is_empty() {
+        let letters = initials_of(if value.is_empty() {
             hint.as_deref().unwrap_or("")
         } else {
             &value
-        })
-        .unwrap_or_default();
+        });
         div()
             .flex()
             .items_center()
@@ -610,7 +612,7 @@ impl DocDetail {
                     .mb(zpx(4.0))
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
-                    .child(label.to_string()),
+                    .child(label.to_uppercase()),
             )
             .child(body)
             .children(was)
@@ -705,6 +707,7 @@ impl DocDetail {
                             Textarea::new(&area)
                                 .appearance(false)
                                 .bordered(false)
+                                .p_0()
                                 .typed(Type::Meta)
                                 .font_family(fonts::MONO),
                         ),

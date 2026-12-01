@@ -82,6 +82,9 @@ pub struct DocDetail {
     pub(super) active: Option<usize>,
     scroll: ScrollHandle,
     gutter: bool,
+    /// Contents' and Properties' scrollers, and whether each overflowed last frame.
+    pub(super) rail_scroll: [ScrollHandle; 2],
+    pub(super) rail_gutters: [bool; 2],
     pub(super) props: Props,
     pub(super) related: Related,
     pub(super) web_url: Entity<Query<String, Option<String>>>,
@@ -129,6 +132,8 @@ impl DocDetail {
             active: None,
             scroll: ScrollHandle::new(),
             gutter: false,
+            rail_scroll: [ScrollHandle::new(), ScrollHandle::new()],
+            rail_gutters: [false; 2],
             props: Props::default(),
             related: Related::default(),
             web_url,
@@ -431,7 +436,8 @@ impl DocDetail {
                     .id(id)
                     .relative()
                     .h(zpx(20.0))
-                    .px(zpx(8.0))
+                    // `px-2` less the border that stands in for `ring-inset`.
+                    .px(zpx(7.0))
                     .flex()
                     .items_center()
                     .rounded(zpx(2.0))

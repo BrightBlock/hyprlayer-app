@@ -515,9 +515,9 @@ impl DocDetail {
                             }))
                             .child(div().flex_1().min_w_0().truncate().child(title))
                             .child(
+                                // `shrink-0 truncate`, as Tauri's: a long path takes the row.
                                 div()
                                     .flex_none()
-                                    .max_w(zpx(140.0))
                                     .truncate()
                                     .typed(Type::Ui)
                                     .text_color(t.ink_dim.opacity(0.7))
