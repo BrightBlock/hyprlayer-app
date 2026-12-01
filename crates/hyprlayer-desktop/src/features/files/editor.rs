@@ -19,6 +19,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::editor::Look;
+use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -445,13 +446,27 @@ impl Render for TextEditor {
                     .child(label),
             )
             .children(self.status().map(|s| {
+                // `SaveStatus`: its own wording and marks, not the dump's.
+                let (text, color) = match s {
+                    "Read-only" => ("read-only", t.ink_dim),
+                    "Unsaved" => (s, t.warn_ink),
+                    "Saved" => (s, t.ok),
+                    _ => (s, t.ink_dim),
+                };
                 tracked(
                     "editor-status",
                     div()
                         .relative()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(4.0))
                         .typed(Type::UiSm)
-                        .text_color(t.ink_dim)
-                        .child(s),
+                        .text_color(color)
+                        .when(s == "Unsaved", |d| {
+                            d.child(div().size(zpx(6.0)).rounded_full().bg(t.warn))
+                        })
+                        .when(s == "Saved", |d| d.child(icon(Key::Check, Size::Xs)))
+                        .child(text),
                 )
             }))
             .when(self.markdown(), |el| {
@@ -466,14 +481,18 @@ impl Render for TextEditor {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                 ))
             })
-            .when(self.base.is_some() && !self.read_only(), |el| {
-                el.child(tracked(
-                    "editor-save",
-                    button("editor-save", "Save", Variant::Primary, cx)
-                        .when(clean, |b| b.opacity(0.5).cursor_default())
-                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                ))
-            });
+            // `FileViewerTab` saves with the chord alone; `DocDetail` has the button.
+            .when(
+                self.base.is_some() && !self.read_only() && self.source.look() == Look::Prose,
+                |el| {
+                    el.child(tracked(
+                        "editor-save",
+                        button("editor-save", "Save", Variant::Primary, cx)
+                            .when(clean, |b| b.opacity(0.5).cursor_default())
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    ))
+                },
+            );
         let conflict = self.source.conflict();
         let note = self.error.as_ref().or(self.unreadable.as_ref()).map(|e| {
             let offers_reload = e.code == conflict;
