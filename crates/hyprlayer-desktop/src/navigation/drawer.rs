@@ -2,10 +2,12 @@
 //! page from the right, and below 640 the projects sidebar slides out from the rail. A scrim
 //! behind the open one closes it.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -22,6 +24,7 @@ pub const SIDEBAR: f32 = 268.;
 /// `PROJECT_SIDEBAR_MIN`: the sidebar's width when narrow, and the project drawer's.
 const SIDEBAR_NARROW: f32 = 180.;
 const STATUS_BAR: f32 = 34.;
+const SCROLLBAR: f32 = 8.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawer {
@@ -163,5 +166,53 @@ impl Navigation {
         std::iter::once(scrim)
             .chain(panel.map(|p| tracked(format!("drawer:{}", open.name()), p).into_any_element()))
             .collect()
+    }
+}
+
+impl Navigation {
+    /// `<main overflow-y-auto>`: a page taller than the window scrolls, and WebKit's classic 8px
+    /// scrollbar (`::-webkit-scrollbar`) takes its width from the page.
+    pub(crate) fn render_outlet(
+        &self,
+        page: AnyElement,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let px = |v: f32| zpx(v).to_pixels(window.rem_size());
+        let overflowing = self.page_scroll.max_offset().y > gpui::px(0.);
+        let bar = overflowing.then(|| {
+            Scrollbar::vertical(&self.page_scroll)
+                .mode(ScrollbarMode::Always)
+                .styles(|s| {
+                    s.track(|s| s.bg(gpui::transparent_black()).width(px(SCROLLBAR)))
+                        .thumb(|s| {
+                            s.bg(t.panel_2)
+                                .width(px(SCROLLBAR - 4.))
+                                .inset(px(2.))
+                                .radius(px(SCROLLBAR))
+                        })
+                        .thumb_hover(|s| s.bg(t.edge))
+                        .thumb_active(|s| s.bg(t.edge))
+                })
+        });
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(
+                div()
+                    .id("page")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.page_scroll)
+                    .when(overflowing, |el| el.pr(zpx(SCROLLBAR)))
+                    .child(page),
+            )
+            .children(bar)
+            .into_any_element()
     }
 }

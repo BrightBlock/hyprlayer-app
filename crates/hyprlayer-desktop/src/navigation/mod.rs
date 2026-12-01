@@ -152,6 +152,8 @@ pub struct Navigation {
     pub drawer: Option<Drawer>,
     /// This frame's width in CSS px, and whether it is narrow and compact.
     viewport: (f32, bool, bool),
+    /// The page outlet's scroll: Tauri's `<main overflow-y-auto>`.
+    page_scroll: gpui::ScrollHandle,
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
@@ -302,6 +304,7 @@ impl Navigation {
             refocus: false,
             drawer: None,
             viewport: (f32::MAX, false, false),
+            page_scroll: gpui::ScrollHandle::new(),
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -1191,7 +1194,7 @@ impl Render for Navigation {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .child(div().flex_1().min_h_0().flex().flex_col().child(page))
+                            .child(self.render_outlet(page, window, cx))
                             .child(self.render_status_bar(window, cx)),
                     )
                     .children(self.render_drawers(cx)),
