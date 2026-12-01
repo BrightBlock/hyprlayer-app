@@ -91,6 +91,7 @@
           "evidence": {
             "hovered": true,
             "painted": [
+              "account",
               "activity",
               "breadcrumb-agents",
               "breadcrumb-project",
@@ -128,6 +129,7 @@
               "projects-add",
               "projects-new:$SANDBOX/home/code/demo",
               "projects:$SANDBOX/home/code/demo",
+              "quick-settings",
               "rail-home",
               "rail-library",
               "rail-projects",
