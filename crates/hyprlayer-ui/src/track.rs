@@ -73,7 +73,7 @@ pub fn sized_menu(menu: PopupMenu, window: &Window) -> PopupMenu {
 }
 
 /// `ContextMenuItem`'s row. gpui-component pads each item 8px across and spaces items 2px apart,
-/// so the row takes the padding back and lends 1px each side to the gap: rows sit 30px apart.
+/// so the row takes the padding back and hangs 2px into the gap below: rows start 5px in, 30px apart.
 fn item(id: SharedString, label: SharedString, danger: bool) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
         let t = tokens(cx);
@@ -83,7 +83,7 @@ fn item(id: SharedString, label: SharedString, danger: bool) -> PopupMenuItem {
                 .relative()
                 .flex_1()
                 .mx(zpx(-8.0))
-                .my(zpx(-1.0))
+                .mb(zpx(-2.0))
                 .px(zpx(10.0))
                 .py(zpx(6.0))
                 .rounded(zpx(3.0))
