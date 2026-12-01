@@ -440,7 +440,7 @@ impl LibraryPage {
         tracked(
             id,
             icon_button(id, active, false, cx)
-                .child(probe(&self.anchors, id))
+                .child(probe(&self.anchors, id, 0.0))
                 .on_click(cx.listener(move |this, _, window, cx| this.open(popup, window, cx)))
                 .child(icon(key, Size::Sm))
                 .when(dot, |el| {

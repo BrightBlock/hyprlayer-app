@@ -318,7 +318,7 @@ impl LibraryPage {
                 .shadow_xs()
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.edge.opacity(0.5)))
-                .child(probe(&self.anchors, "scope"))
+                .child(probe(&self.anchors, "scope", 1.0))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open(Popup::Picker(Anchor::Scope), window, cx)
                 }))
@@ -403,7 +403,7 @@ impl LibraryPage {
                 .text_color(t.ink_4)
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                .child(probe(&self.anchors, "find"))
+                .child(probe(&self.anchors, "find", 0.0))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open(Popup::Picker(Anchor::Find), window, cx)
                 }))
@@ -458,7 +458,7 @@ impl LibraryPage {
                     cx,
                 )
                 .text_color(t.ink_dim)
-                .child(probe(&self.anchors, "all"))
+                .child(probe(&self.anchors, "all", 0.0))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open(Popup::Picker(Anchor::All), window, cx)
                 })),

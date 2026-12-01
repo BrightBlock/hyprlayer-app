@@ -42,7 +42,8 @@ pub const DOC: &str = "doc";
 /// Each popover anchor's bounds from the last frame, recorded at prepaint.
 pub(crate) type Anchors = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
 
-pub(crate) fn probe(anchors: &Anchors, key: &'static str) -> impl IntoElement {
+/// `border`: the anchor's border width, since an absolute child fills only the padding box.
+pub(crate) fn probe(anchors: &Anchors, key: &'static str, border: f32) -> impl IntoElement {
     let anchors = anchors.clone();
     canvas(
         move |bounds, _, _| {
@@ -51,7 +52,7 @@ pub(crate) fn probe(anchors: &Anchors, key: &'static str) -> impl IntoElement {
         |_, _, _, _| {},
     )
     .absolute()
-    .inset_0()
+    .inset(zpx(-border))
 }
 
 /// Below the anchor by `Popover`'s 4px gap, at its left edge or, for `end`, its right.
