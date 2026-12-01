@@ -31,13 +31,9 @@ impl Navigation {
     }
 
     pub(super) fn workshop_page(&mut self, cx: &mut Context<Self>) -> Entity<WorkshopPage> {
-        if let Some(page) = &self.workshop {
-            return page.clone();
-        }
-        let services = self.services.clone();
-        let page = cx.new(|cx| WorkshopPage::new(services, cx));
-        self.workshop = Some(page.clone());
-        page
+        self.workshop
+            .get_or_insert_with(|| cx.new(|cx| WorkshopPage::new(self.services.clone(), cx)))
+            .clone()
     }
 
     /// An open tab's model of `session`, once its first read landed.

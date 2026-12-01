@@ -361,13 +361,12 @@ impl WorkshopPage {
     }
 
     pub fn footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<BundleFooter> {
-        if let Some(footer) = &self.footer {
-            return footer.clone();
-        }
-        let (services, scope) = (self.services.clone(), self.scope.clone());
-        let footer = cx.new(|cx| BundleFooter::new(services, scope, window, cx));
-        self.footer = Some(footer.clone());
-        footer
+        self.footer
+            .get_or_insert_with(|| {
+                let (services, scope) = (self.services.clone(), self.scope.clone());
+                cx.new(|cx| BundleFooter::new(services, scope, window, cx))
+            })
+            .clone()
     }
 
     fn render_section_row(
@@ -498,10 +497,13 @@ impl WorkshopPage {
             )
             .into_any_element()
         };
-        let mut items = vec![item("workshop-scope:global".into(), None, cx)];
-        for p in &projects {
-            items.push(item(format!("workshop-scope:{}", p.0), Some(p), cx));
-        }
+        let items = std::iter::once(item("workshop-scope:global".into(), None, cx))
+            .chain(
+                projects
+                    .iter()
+                    .map(|p| item(format!("workshop-scope:{}", p.0), Some(p), cx)),
+            )
+            .collect();
         let page = cx.weak_entity();
         let picker = self.scope_open.then(|| {
             menu(

@@ -51,21 +51,17 @@ pub enum Chip {
 
 impl Chip {
     pub fn of(status: Option<&BundleStatus>, loading: bool, error: bool) -> Self {
-        if loading {
-            return Self::Unknown {
-                detail: "Checking for agent updates…",
-            };
+        let unknown = |detail| Self::Unknown { detail };
+        match status.filter(|_| !error) {
+            _ if loading => unknown("Checking for agent updates…"),
+            None => unknown("Could not check — the hyprlayer CLI did not answer."),
+            Some(s) if !s.manageable => unknown("The Claude and Codex bundle pair is not ready."),
+            Some(status) => Self::ready(status),
         }
-        let Some(status) = status.filter(|_| !error) else {
-            return Self::Unknown {
-                detail: "Could not check — the hyprlayer CLI did not answer.",
-            };
-        };
-        if !status.manageable {
-            return Self::Unknown {
-                detail: "The Claude and Codex bundle pair is not ready.",
-            };
-        }
+    }
+
+    /// A manageable bundle's chip, once the read landed.
+    fn ready(status: &BundleStatus) -> Self {
         let last_checked_ms = status.last_checked.map(|s| s * 1000.0);
         let from = status.installed_version.clone().or_else(|| {
             status
@@ -383,22 +379,22 @@ fn failure_body(
             });
         }
     };
-    let mut lead = div()
+    let lead = div()
         .flex()
         .flex_wrap()
         .typed(Type::Body)
         .text_color(t.ink_dim)
-        .child("Your agents are most likely unchanged");
-    if let Some(v) = still_on {
-        lead = lead.child(", still on ").child(
-            div()
-                .font_family(hyprlayer_ui::fonts::MONO)
-                .child(v.to_string()),
+        .child("Your agents are most likely unchanged")
+        .when_some(still_on, |el, v| {
+            el.child(", still on ").child(
+                div()
+                    .font_family(hyprlayer_ui::fonts::MONO)
+                    .child(v.to_string()),
+            )
+        })
+        .child(
+            ". This is usually a network problem or an older CLI that cannot provision the bundle pair.",
         );
-    }
-    lead = lead.child(
-        ". This is usually a network problem or an older CLI that cannot provision the bundle pair.",
-    );
     div()
         .flex()
         .flex_col()
