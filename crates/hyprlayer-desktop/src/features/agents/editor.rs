@@ -78,10 +78,10 @@ impl AgentLibrary {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.fields.contains_key(&field) {
+        let (state, _) = self.fields.entry(field.clone()).or_insert_with(|| {
             let (value, placeholder, key) =
                 (value.to_string(), placeholder.to_string(), field.clone());
-            let state = match field {
+            match field {
                 Field::Description | Field::Prompt => {
                     let rows = if field == Field::Prompt {
                         (15, 40)
@@ -116,11 +116,10 @@ impl AgentLibrary {
                     });
                     (FieldState::Line(state), sub)
                 }
-            };
-            self.fields.insert(field.clone(), state);
-        }
+            }
+        });
         // A disabled fieldset fades its `TextInput`s; its textareas keep their look.
-        let el = match &self.fields[&field].0 {
+        let el = match state {
             FieldState::Line(s) => div()
                 .when(ro, |el| el.opacity(0.5))
                 .child(text_input(s, cx).readonly(ro))
@@ -196,19 +195,16 @@ impl AgentLibrary {
         } else {
             self.project_name().unwrap_or_else(|| "this project".into())
         };
-        let mut badges = Vec::new();
-        if is_default {
-            badges.push(badge("Default", Tone::Accent, cx));
-        }
-        if system {
-            badges.push(badge("System", Tone::Dim, cx));
-        }
-        if managed {
-            badges.push(badge("Read-only", Tone::Dim, cx));
-        }
-        if draft_status {
-            badges.push(badge("Draft", Tone::Warn, cx));
-        }
+        let badges: Vec<_> = [
+            (is_default, "Default", Tone::Accent),
+            (system, "System", Tone::Dim),
+            (managed, "Read-only", Tone::Dim),
+            (draft_status, "Draft", Tone::Warn),
+        ]
+        .into_iter()
+        .filter(|(on, ..)| *on)
+        .map(|(_, label, tone)| badge(label, tone, cx))
+        .collect();
         let can_save = dirty && !agent.name.trim().is_empty() && !self.saving;
         let more = (!managed).then(|| {
             tracked(
@@ -361,16 +357,15 @@ impl AgentLibrary {
         let t = tokens(cx);
         let agent = &now.agent;
         let system = is_system(agent);
-        let mut out = Vec::new();
-        if agent.managed {
-            out.push(callout(
+        let notice = if agent.managed {
+            Some(callout(
                 Tone::Warn,
                 Key::Permissions,
                 "Hyprlayer manages this linked agent as part of the Claude and Codex bundle. It is read-only here so edits cannot change the shared bundle store. Duplicate it from the agent menu to create a personal copy.",
                 cx,
-            ).into_any_element());
+            ).into_any_element())
         } else if system {
-            out.push(
+            Some(
                 callout(
                     Tone::Warn,
                     Key::Permissions,
@@ -394,8 +389,10 @@ impl AgentLibrary {
                     cx,
                 )
                 .into_any_element(),
-            );
-        }
+            )
+        } else {
+            None
+        };
 
         let name = self.field(
             Field::Name,
@@ -413,25 +410,22 @@ impl AgentLibrary {
             window,
             cx,
         );
-        let first = out.is_empty();
-        out.push(
-            editor_section(first, Some("Identity"), None, None, cx)
-                .child(form_row("Name", name, None, cx))
-                .child(form_row(
-                    "Description",
-                    description,
-                    Some("Claude reads this to decide when to use the agent.".into_any_element()),
-                    cx,
-                ))
-                .into_any_element(),
-        );
+        let identity = editor_section(notice.is_none(), Some("Identity"), None, None, cx)
+            .child(form_row("Name", name, None, cx))
+            .child(form_row(
+                "Description",
+                description,
+                Some("Claude reads this to decide when to use the agent.".into_any_element()),
+                cx,
+            ))
+            .into_any_element();
 
         let catalog = self.catalog(cx);
         let inherit = agent
             .model
             .as_deref()
             .is_none_or(|m| m.is_empty() || m == INHERIT_MODEL);
-        let mut models = vec![radio_row(
+        let inherit_row = radio_row(
             "agent-model:inherit",
             inherit,
             false,
@@ -443,8 +437,8 @@ impl AgentLibrary {
         .when(!ro, |el| {
             el.on_click(cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.model = None)))
         })
-        .into_any_element()];
-        for m in &catalog {
+        .into_any_element();
+        let model_rows = catalog.iter().map(|m| {
             let key = m.key.clone();
             let hint = if m.disabled {
                 Some(
@@ -455,25 +449,24 @@ impl AgentLibrary {
             } else {
                 m.hint.clone()
             };
-            models.push(
-                radio_row(
-                    format!("agent-model:{key}"),
-                    agent.model.as_deref() == Some(key.as_str()),
-                    m.disabled,
-                    div().text_color(t.ink).child(m.label.clone()),
-                    hint,
-                    None,
-                    cx,
-                )
-                .when(!ro && !m.disabled, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        let key = key.clone();
-                        this.patch(cx, move |w| w.agent.model = Some(key))
-                    }))
-                })
-                .into_any_element(),
-            );
-        }
+            radio_row(
+                format!("agent-model:{key}"),
+                agent.model.as_deref() == Some(key.as_str()),
+                m.disabled,
+                div().text_color(t.ink).child(m.label.clone()),
+                hint,
+                None,
+                cx,
+            )
+            .when(!ro && !m.disabled, |el| {
+                el.on_click(cx.listener(move |this, _, _, cx| {
+                    let key = key.clone();
+                    this.patch(cx, move |w| w.agent.model = Some(key))
+                }))
+            })
+            .into_any_element()
+        });
+        let models: Vec<AnyElement> = std::iter::once(inherit_row).chain(model_rows).collect();
         let efforts = EFFORTS.map(|(key, label)| {
             self.pick(
                 format!("agent-effort:{key}"),
@@ -495,23 +488,21 @@ impl AgentLibrary {
             )
         });
         let memory = agent.memory.clone();
-        let mut scopes =
-            vec![
-                self.pick("agent-memory:off", "Off", memory.is_none(), ro, cx, |w| {
-                    w.agent.memory = None
-                }),
-            ];
-        for s in &MEMORY_SCOPES {
+        let off = self.pick("agent-memory:off", "Off", memory.is_none(), ro, cx, |w| {
+            w.agent.memory = None
+        });
+        let picked = MEMORY_SCOPES.iter().map(|s| {
             let key = s.key;
-            scopes.push(self.pick(
+            self.pick(
                 format!("agent-memory:{key}"),
                 s.label,
                 memory.as_deref() == Some(key),
                 ro,
                 cx,
                 move |w| w.agent.memory = Some(key.into()),
-            ));
-        }
+            )
+        });
+        let scopes: Vec<Segment> = std::iter::once(off).chain(picked).collect();
         let memory_hint = if has_unknown_memory_scope(memory.as_deref()) {
             div()
                 .text_color(t.warn_ink)
@@ -527,39 +518,37 @@ impl AgentLibrary {
                 .map_or("Starts fresh every invocation", |s| s.hint)
                 .into_any_element()
         };
-        out.push(
-            editor_section(false, Some("Runtime"), None, None, cx)
-                .child(form_row(
-                    "Model",
-                    div()
-                        .grid()
-                        .grid_cols(2)
-                        .gap_x(px(16.0))
-                        .gap_y(px(2.0))
-                        .children(models),
-                    Some("Fixed when a session spawns.".into_any_element()),
-                    cx,
-                ))
-                .child(form_row(
-                    "Reasoning effort",
-                    div().flex().child(segmented(efforts.into(), false, cx)),
-                    None,
-                    cx,
-                ))
-                .child(form_row(
-                    "Harness",
-                    div().flex().child(segmented(harnesses.into(), false, cx)),
-                    None,
-                    cx,
-                ))
-                .child(form_row(
-                    "Persistent memory",
-                    div().flex().child(segmented(scopes, false, cx)),
-                    Some(memory_hint),
-                    cx,
-                ))
-                .into_any_element(),
-        );
+        let runtime = editor_section(false, Some("Runtime"), None, None, cx)
+            .child(form_row(
+                "Model",
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_x(px(16.0))
+                    .gap_y(px(2.0))
+                    .children(models),
+                Some("Fixed when a session spawns.".into_any_element()),
+                cx,
+            ))
+            .child(form_row(
+                "Reasoning effort",
+                div().flex().child(segmented(efforts.into(), false, cx)),
+                None,
+                cx,
+            ))
+            .child(form_row(
+                "Harness",
+                div().flex().child(segmented(harnesses.into(), false, cx)),
+                None,
+                cx,
+            ))
+            .child(form_row(
+                "Persistent memory",
+                div().flex().child(segmented(scopes, false, cx)),
+                Some(memory_hint),
+                cx,
+            ))
+            .into_any_element();
 
         let project = self.project_name();
         let all_projects = is_all_projects(agent);
@@ -606,9 +595,9 @@ impl AgentLibrary {
         };
         let all = self.agents(cx).to_vec();
         let folders = self.listing(&all, cx).folders;
-        let combo = match &self.folder_combo {
-            Some((combo, _)) => combo.clone(),
-            None => {
+        let combo = self
+            .folder_combo
+            .get_or_insert_with(|| {
                 let combo = cx.new(|cx| {
                     FolderCombo::new(
                         "agent-field:folder",
@@ -620,47 +609,43 @@ impl AgentLibrary {
                     )
                 });
                 let sub = follow_combo(&combo, cx);
-                self.folder_combo = Some((combo.clone(), sub));
-                combo
-            }
-        };
+                (combo, sub)
+            })
+            .0
+            .clone();
         combo.update(cx, |c, _| {
             c.set_folders(folders);
             c.set_disabled(ro);
         });
-        out.push(
-            editor_section(false, Some("Where it appears"), None, None, cx)
-                .child(form_row(
-                    "All projects",
-                    all_switch,
-                    Some(scope_hint),
-                    cx,
-                ))
-                .child(form_row(
-                    "Default agent",
-                    default_switch,
-                    Some(
-                        "The composer opens on this agent unless a stage picks another."
-                            .into_any_element(),
-                    ),
-                    cx,
-                ))
-                .child(form_row(
-                    "Folder",
-                    div().w(px(220.0)).child(combo),
-                    Some(
-                        if system {
-                            "Groups this agent in the list only. The shipped file is untouched."
-                        } else {
-                            "Groups this agent in the list, and travels with the file wherever it goes."
-                        }
+        let placement = editor_section(false, Some("Where it appears"), None, None, cx)
+            .child(form_row("All projects", all_switch, Some(scope_hint), cx))
+            .child(form_row(
+                "Default agent",
+                default_switch,
+                Some(
+                    "The composer opens on this agent unless a stage picks another."
                         .into_any_element(),
-                    ),
-                    cx,
-                ))
-                .into_any_element(),
-        );
-        out
+                ),
+                cx,
+            ))
+            .child(form_row(
+                "Folder",
+                div().w(px(220.0)).child(combo),
+                Some(
+                    if system {
+                        "Groups this agent in the list only. The shipped file is untouched."
+                    } else {
+                        "Groups this agent in the list, and travels with the file wherever it goes."
+                    }
+                    .into_any_element(),
+                ),
+                cx,
+            ))
+            .into_any_element();
+        notice
+            .into_iter()
+            .chain([identity, runtime, placement])
+            .collect()
     }
 
     fn prompt_tab(
@@ -920,7 +905,7 @@ impl AgentLibrary {
                     .children(names.into_iter().map(|n| chip(n, t.panel_2, t.ink_dim, cx)))
             })
         };
-        let mut out = vec![editor_section(
+        let tools_section = editor_section(
             true,
             Some("Built-in tools"),
             Some(tool_summary(&agent).into_any_element()),
@@ -929,7 +914,7 @@ impl AgentLibrary {
         )
         .child(div().grid().grid_cols(2).gap_x(px(20.0)).children(tools))
         .children(also(extras, cx))
-        .into_any_element()];
+        .into_any_element();
 
         let servers = self.reads.mcp.read(cx).last().cloned().unwrap_or_default();
         let mcp = if servers.is_empty() {
@@ -1020,11 +1005,9 @@ impl AgentLibrary {
                 .children(cards)
                 .into_any_element()
         };
-        out.push(
-            editor_section(false, Some("MCP servers"), None, None, cx)
-                .child(mcp)
-                .into_any_element(),
-        );
+        let mcp_section = editor_section(false, Some("MCP servers"), None, None, cx)
+            .child(mcp)
+            .into_any_element();
 
         let skills = self
             .scope
@@ -1138,50 +1121,44 @@ impl AgentLibrary {
             div().flex().flex_col().children(rows).into_any_element()
         };
         let extra_skill_names = extra_skills(&agent.skills, &skills);
-        out.push(
-            editor_section(
-                false,
-                Some("Skills"),
-                Some(
-                    format!(
-                        "Preloaded into this agent when it runs · {}",
-                        skill_summary(&agent, &skills)
-                    )
-                    .into_any_element(),
+        let skills_section = editor_section(
+            false,
+            Some("Skills"),
+            Some(
+                format!(
+                    "Preloaded into this agent when it runs · {}",
+                    skill_summary(&agent, &skills)
+                )
+                .into_any_element(),
+            ),
+            None,
+            cx,
+        )
+        .child(skill_list)
+        .children(also(extra_skill_names, cx))
+        .child(
+            div()
+                .mt(px(12.0))
+                .border_t_1()
+                .border_color(t.edge.opacity(0.6))
+                .pt(px(12.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child("Only allow these skills")
+                .child(
+                    self.switch("agent-skills:only", restricted, !ro, cx, move |this, cx| {
+                        this.drop_rule_fields();
+                        this.patch(cx, move |w| {
+                            w.overlay.rules =
+                                sync_skill_rules(&w.overlay.rules, &w.agent.skills, !restricted)
+                        })
+                    }),
                 ),
-                None,
-                cx,
-            )
-            .child(skill_list)
-            .children(also(extra_skill_names, cx))
-            .child(
-                div()
-                    .mt(px(12.0))
-                    .border_t_1()
-                    .border_color(t.edge.opacity(0.6))
-                    .pt(px(12.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim)
-                    .child("Only allow these skills")
-                    .child(self.switch(
-                        "agent-skills:only",
-                        restricted,
-                        !ro,
-                        cx,
-                        move |this, cx| {
-                            this.drop_rule_fields();
-                            this.patch(cx, move |w| {
-                                w.overlay.rules =
-                                    sync_skill_rules(&w.overlay.rules, &w.agent.skills, !restricted)
-                            })
-                        },
-                    )),
-            )
-            .into_any_element(),
-        );
+        )
+        .into_any_element();
 
         let peers: Vec<AgentFile> = self
             .agents(cx)
@@ -1254,29 +1231,33 @@ impl AgentLibrary {
                 .collect();
             div().flex().flex_col().children(rows).into_any_element()
         };
-        out.push(
-            editor_section(
-                false,
-                Some("Can delegate to"),
-                Some(
-                    div()
-                        .flex()
-                        .child("Agents this one may spawn with the ")
-                        .child(div().font_family(hyprlayer_ui::fonts::MONO).child("Task"))
-                        .child(" tool.")
-                        .into_any_element(),
-                ),
-                None,
-                cx,
-            )
-            .child(delegates)
-            .into_any_element(),
-        );
+        let delegates_section = editor_section(
+            false,
+            Some("Can delegate to"),
+            Some(
+                div()
+                    .flex()
+                    .child("Agents this one may spawn with the ")
+                    .child(div().font_family(hyprlayer_ui::fonts::MONO).child("Task"))
+                    .child(" tool.")
+                    .into_any_element(),
+            ),
+            None,
+            cx,
+        )
+        .child(delegates)
+        .into_any_element();
+
         vec![div()
             .flex()
             .flex_col()
             .gap(px(24.0))
-            .children(out)
+            .children([
+                tools_section,
+                mcp_section,
+                skills_section,
+                delegates_section,
+            ])
             .into_any_element()]
     }
 
@@ -1320,7 +1301,7 @@ impl AgentLibrary {
                 cx,
             ))
         });
-        let mut out = vec![editor_section(
+        let mode_section = editor_section(
             true,
             Some("Permission mode"),
             Some("Rules below take precedence.".into_any_element()),
@@ -1341,7 +1322,7 @@ impl AgentLibrary {
                 .children(modes),
         )
         .children(bypass)
-        .into_any_element()];
+        .into_any_element();
 
         let rules = overlay.rules.clone();
         let rows: Vec<AnyElement> = rules
@@ -1452,64 +1433,61 @@ impl AgentLibrary {
                 cx,
             )
             .into_any_element();
-        out.push(
-            editor_section(
-                false,
-                Some("Rules"),
-                Some(
-                    with_code(
-                        "Matched top to bottom; the first hit wins. Patterns use the harness's ",
-                        "Tool(arg:*)",
-                        " syntax.",
-                        t.ink_dim,
-                    )
-                    .into_any_element(),
-                ),
-                Some(add),
-                cx,
-            )
-            .child(if rows.is_empty() {
-                div()
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim)
-                    .child("No rules yet. Every tool call follows the mode above.")
-                    .into_any_element()
-            } else {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .children(rows)
-                    .into_any_element()
-            })
-            .into_any_element(),
-        );
+        let rules_section = editor_section(
+            false,
+            Some("Rules"),
+            Some(
+                with_code(
+                    "Matched top to bottom; the first hit wins. Patterns use the harness's ",
+                    "Tool(arg:*)",
+                    " syntax.",
+                    t.ink_dim,
+                )
+                .into_any_element(),
+            ),
+            Some(add),
+            cx,
+        )
+        .child(if rows.is_empty() {
+            div()
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child("No rules yet. Every tool call follows the mode above.")
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .children(rows)
+                .into_any_element()
+        })
+        .into_any_element();
 
         let network = overlay.network;
         let outside = overlay.outside_worktree;
-        out.push(
-            editor_section(false, Some("Reach"), None, None, cx)
-                .child(form_row(
-                    "Network access",
-                    self.switch("agent-network", network, !ro, cx, move |this, cx| {
-                        this.patch(cx, move |w| w.overlay.network = !network)
-                    }),
-                    Some("Allow WebFetch and MCP calls to leave the machine.".into_any_element()),
-                    cx,
-                ))
-                .child(form_row(
-                    "Outside the worktree",
-                    self.switch("agent-outside", outside, !ro, cx, move |this, cx| {
-                        this.patch(cx, move |w| w.overlay.outside_worktree = !outside)
-                    }),
-                    Some(
-                        "Off confines every read and write to this workstream's worktree."
-                            .into_any_element(),
-                    ),
-                    cx,
-                ))
-                .into_any_element(),
-        );
-        out
+        let reach_section = editor_section(false, Some("Reach"), None, None, cx)
+            .child(form_row(
+                "Network access",
+                self.switch("agent-network", network, !ro, cx, move |this, cx| {
+                    this.patch(cx, move |w| w.overlay.network = !network)
+                }),
+                Some("Allow WebFetch and MCP calls to leave the machine.".into_any_element()),
+                cx,
+            ))
+            .child(form_row(
+                "Outside the worktree",
+                self.switch("agent-outside", outside, !ro, cx, move |this, cx| {
+                    this.patch(cx, move |w| w.overlay.outside_worktree = !outside)
+                }),
+                Some(
+                    "Off confines every read and write to this workstream's worktree."
+                        .into_any_element(),
+                ),
+                cx,
+            ))
+            .into_any_element();
+
+        vec![mode_section, rules_section, reach_section]
     }
 }
