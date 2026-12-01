@@ -1,6 +1,6 @@
 //! `agents.ts` and `models.ts`' catalog: the agent library's rules, with no view state.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use hyprlayer_core::agents::{AgentFile, AgentOverlay, AgentRule};
@@ -273,14 +273,17 @@ fn pinned_tools(agent: &AgentFile) -> Vec<String> {
     }
 }
 
-pub fn set_tool(agent: &AgentFile, key: &str, on: bool) -> Vec<String> {
-    let mut base = pinned_tools(agent);
-    if !on {
-        base.retain(|t| t != key);
-    } else if !base.iter().any(|t| t == key) {
-        base.push(key.into());
+/// Off drops every `item`; on appends it unless already there.
+fn toggled(list: Vec<String>, item: &str, on: bool) -> Vec<String> {
+    match (on, list.iter().any(|t| t == item)) {
+        (true, false) => list.into_iter().chain([item.to_string()]).collect(),
+        (false, true) => list.into_iter().filter(|t| t != item).collect(),
+        _ => list,
     }
-    base
+}
+
+pub fn set_tool(agent: &AgentFile, key: &str, on: bool) -> Vec<String> {
+    toggled(pinned_tools(agent), key, on)
 }
 
 pub fn read_only_tools(agent: &AgentFile) -> Vec<String> {
@@ -331,14 +334,12 @@ pub fn mcp_tools(agent: &AgentFile, server: &str) -> Vec<String> {
 
 pub fn set_mcp(agent: &AgentFile, server: &str, on: bool) -> Vec<String> {
     let prefix = mcp_prefix(server);
-    let mut without: Vec<String> = pinned_tools(agent)
+    let wildcard = on.then(|| format!("{prefix}*"));
+    pinned_tools(agent)
         .into_iter()
         .filter(|t| !t.starts_with(&prefix))
-        .collect();
-    if on {
-        without.push(format!("{prefix}*"));
-    }
-    without
+        .chain(wildcard)
+        .collect()
 }
 
 pub fn skill_enabled(agent: &AgentFile, name: &str) -> bool {
@@ -347,12 +348,7 @@ pub fn skill_enabled(agent: &AgentFile, name: &str) -> bool {
 
 /// `setSkill`: enabling a skill on a pinned tool list also pins the Skill tool.
 pub fn set_skill(agent: &AgentFile, name: &str, on: bool) -> (Vec<String>, Vec<String>) {
-    let mut skills = agent.skills.clone();
-    if !on {
-        skills.retain(|s| s != name);
-    } else if !skills.iter().any(|s| s == name) {
-        skills.push(name.into());
-    }
+    let skills = toggled(agent.skills.clone(), name, on);
     let tools = if on && !inherits_all_tools(agent) {
         set_tool(agent, "Skill", true)
     } else {
@@ -396,37 +392,37 @@ pub fn skills_restricted(rules: &[AgentRule]) -> bool {
 static SKILL_RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Skill(\([^)]*\))?$").expect("a skill rule pattern"));
 
-fn rule_number(id: &str) -> u64 {
-    id.get(1..).and_then(|n| n.parse().ok()).unwrap_or(0)
+fn next_rule_number(rules: &[AgentRule]) -> u64 {
+    rules
+        .iter()
+        .map(|r| r.id.get(1..).and_then(|n| n.parse().ok()).unwrap_or(0))
+        .max()
+        .unwrap_or(0)
+        + 1
 }
 
 /// `syncSkillRules`: one allow per preloaded skill, then a deny on the rest when restricted.
 pub fn sync_skill_rules(rules: &[AgentRule], skills: &[String], restrict: bool) -> Vec<AgentRule> {
-    let mut out: Vec<AgentRule> = rules
+    let kept: Vec<AgentRule> = rules
         .iter()
         .filter(|r| !SKILL_RULE.is_match(&r.pattern))
         .cloned()
         .collect();
-    let first = out.iter().map(|r| rule_number(&r.id)).max().unwrap_or(0) + 1;
+    let first = next_rule_number(&kept);
     let wanted = skills
         .iter()
         .map(|name| ("allow", format!("Skill({name})")))
         .chain(restrict.then(|| ("deny", "Skill".to_string())));
-    out.extend(wanted.zip(first..).map(|((action, pattern), n)| AgentRule {
+    let synced = wanted.zip(first..).map(|((action, pattern), n)| AgentRule {
         id: format!("r{n}"),
         action: action.into(),
         pattern,
-    }));
-    out
+    });
+    kept.into_iter().chain(synced).collect()
 }
 
 pub fn new_rule(existing: &[AgentRule]) -> AgentRule {
-    let next = existing
-        .iter()
-        .map(|r| rule_number(&r.id))
-        .max()
-        .unwrap_or(0)
-        + 1;
+    let next = next_rule_number(existing);
     AgentRule {
         id: format!("r{next}"),
         action: "ask".into(),
@@ -482,21 +478,17 @@ static STAGE_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// `phaseFolder`: the stage the description names, else the bundle's known agents, else Any stage.
 pub fn phase_folder(agent: &AgentFile) -> String {
-    if let Some(stage) = STAGE_PHRASE
+    let phase_in = |table: &[(&str, &'static str)], key: &str| {
+        table
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(ANY_STAGE, |(_, p)| *p)
+    };
+    STAGE_PHRASE
         .captures(&agent.description)
         .and_then(|c| c.get(1))
-    {
-        let stage = stage.as_str().to_lowercase();
-        return STAGE_PHASE
-            .iter()
-            .find(|(k, _)| *k == stage)
-            .map_or(ANY_STAGE, |(_, p)| p)
-            .to_string();
-    }
-    AGENT_PHASE
-        .iter()
-        .find(|(name, _)| *name == agent.name)
-        .map_or(ANY_STAGE, |(_, p)| p)
+        .map(|stage| phase_in(&STAGE_PHASE, &stage.as_str().to_lowercase()))
+        .unwrap_or_else(|| phase_in(&AGENT_PHASE, &agent.name))
         .to_string()
 }
 
@@ -509,23 +501,19 @@ pub fn stages_for_phase(folder: &str) -> Vec<&'static str> {
 }
 
 pub fn folder_of(agent: &AgentFile, overlay: &AgentOverlay, group_uncategorized: bool) -> String {
+    let overlay_folder = Some(&overlay.folder).filter(|f| !f.is_empty()).cloned();
     if is_system(agent) {
-        return if overlay.folder.is_empty() {
-            agent.plugin.clone().unwrap_or_default()
-        } else {
-            overlay.folder.clone()
-        };
-    }
-    if let Some(category) = agent.category.as_ref().filter(|c| !c.is_empty()) {
-        return category.clone();
-    }
-    if !overlay.folder.is_empty() {
-        return overlay.folder.clone();
-    }
-    if group_uncategorized {
-        phase_folder(agent)
+        overlay_folder
+            .or_else(|| agent.plugin.clone())
+            .unwrap_or_default()
     } else {
-        String::new()
+        agent
+            .category
+            .clone()
+            .filter(|c| !c.is_empty())
+            .or(overlay_folder)
+            .or_else(|| group_uncategorized.then(|| phase_folder(agent)))
+            .unwrap_or_default()
     }
 }
 
@@ -567,24 +555,21 @@ pub fn folder_list(
     library: &AgentLibrarySettings,
     folders: Folders,
 ) -> Vec<String> {
-    let mut named: Vec<String> = Vec::new();
-    for folder in agents
+    let named: BTreeSet<String> = agents
         .iter()
         .map(|a| folders.of(a, library))
         .filter(|f| !f.is_empty())
         .chain(library.folders.iter().cloned())
-    {
-        if !named.contains(&folder) {
-            named.push(folder);
-        }
-    }
-    let rank = |f: &str| SDLC_PHASES.iter().position(|p| *p == f);
-    let (mut phases, mut rest): (Vec<String>, Vec<String>) =
-        named.into_iter().partition(|f| rank(f).is_some());
-    phases.sort_by_key(|f| rank(f));
-    rest.sort_by(|a, b| locale_cmp(a, b));
-    phases.extend(rest);
-    phases
+        .collect();
+    let rank = |f: &str| {
+        SDLC_PHASES
+            .iter()
+            .position(|p| *p == f)
+            .unwrap_or(SDLC_PHASES.len())
+    };
+    let mut sorted: Vec<String> = named.into_iter().collect();
+    sorted.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| locale_cmp(a, b)));
+    sorted
 }
 
 /// `localeCompare` closely enough for folder names: case-insensitive, then by case.
@@ -629,38 +614,40 @@ pub fn agent_rows<'a>(
     folder_of: impl Fn(&AgentFile) -> String,
     keep_empty: &BTreeSet<String>,
 ) -> Vec<AgentRow<'a>> {
-    let mut rows = Vec::new();
-    let mut inside: HashMap<String, Vec<&'a AgentFile>> = HashMap::new();
-    for agent in agents {
-        let folder = folder_of(agent);
-        if folder.is_empty() {
-            rows.push(AgentRow::Agent {
-                agent,
-                indented: false,
-            });
-        } else {
-            inside.entry(folder).or_default().push(agent);
-        }
-    }
-    for folder in folders {
-        let members = inside.remove(folder).unwrap_or_default();
-        if members.is_empty() && !keep_empty.contains(folder) {
-            continue;
-        }
-        let open = !closed.contains(folder);
-        rows.push(AgentRow::Group {
-            folder: folder.clone(),
-            count: members.len(),
-            open,
-        });
-        if open {
-            rows.extend(members.into_iter().map(|agent| AgentRow::Agent {
+    let (loose, filed): (Vec<_>, Vec<_>) = agents
+        .iter()
+        .map(|a| (folder_of(a), *a))
+        .partition(|(f, _)| f.is_empty());
+    // A loose agent never joins a group, even one named "".
+    let members_of = |folder: &str| -> Vec<&'a AgentFile> {
+        filed
+            .iter()
+            .filter(|(f, _)| f == folder)
+            .map(|(_, a)| *a)
+            .collect()
+    };
+    let loose = loose.into_iter().map(|(_, agent)| AgentRow::Agent {
+        agent,
+        indented: false,
+    });
+    let grouped = folders
+        .iter()
+        .map(|folder| (folder, members_of(folder)))
+        .filter(|(folder, members)| !members.is_empty() || keep_empty.contains(*folder))
+        .flat_map(|(folder, members)| {
+            let open = !closed.contains(folder);
+            let header = AgentRow::Group {
+                folder: folder.clone(),
+                count: members.len(),
+                open,
+            };
+            let shown = if open { members } else { Vec::new() };
+            std::iter::once(header).chain(shown.into_iter().map(|agent| AgentRow::Agent {
                 agent,
                 indented: true,
-            }));
-        }
-    }
-    rows
+            }))
+        });
+    loose.chain(grouped).collect()
 }
 
 /// A Claude model the editor offers (`ModelOption`).
@@ -733,9 +720,10 @@ fn legacy_models() -> Vec<ModelOption> {
 
 /// `MODELS`.
 fn all_models() -> Vec<ModelOption> {
-    let mut models = fallback_models();
-    models.extend(legacy_models());
-    models
+    fallback_models()
+        .into_iter()
+        .chain(legacy_models())
+        .collect()
 }
 
 static RESOLVED_SUFFIX: LazyLock<Regex> =
@@ -771,27 +759,32 @@ fn one_million(ids: &[Option<&str>]) -> bool {
     ids.iter().flatten().any(|id| id.contains("[1m]"))
 }
 
-fn live_model_options(live: &[ClaudeModel]) -> Vec<ModelOption> {
-    let models = all_models();
-    let mut keys: Vec<Option<String>> = vec![None; live.len()];
-    let mut taken: Vec<String> = Vec::new();
+/// Gives each keyless model, in order, its first candidate that no model holds yet.
+fn claim_keys<I: IntoIterator<Item = String>>(
+    live: &[ClaudeModel],
+    mut keys: Vec<Option<String>>,
+    candidates: impl Fn(&ClaudeModel) -> I,
+) -> Vec<Option<String>> {
     for (i, m) in live.iter().enumerate() {
-        let key = match &m.flag {
-            None => Some(DEFAULT_MODEL_KEY.to_string()),
-            Some(flag) => models
-                .iter()
-                .find(|s| s.flag.as_ref() == Some(flag))
-                .map(|s| s.key.clone()),
-        };
-        if let Some(key) = key.filter(|k| !taken.contains(k)) {
-            taken.push(key.clone());
-            keys[i] = Some(key);
+        if keys[i].is_none() {
+            keys[i] = candidates(m)
+                .into_iter()
+                .find(|c| !keys.iter().flatten().any(|k| k == c));
         }
     }
-    for (i, m) in live.iter().enumerate() {
-        if keys[i].is_some() {
-            continue;
-        }
+    keys
+}
+
+fn live_model_options(live: &[ClaudeModel]) -> Vec<ModelOption> {
+    let models = all_models();
+    let preferred = |m: &ClaudeModel| match &m.flag {
+        None => Some(DEFAULT_MODEL_KEY.to_string()),
+        Some(flag) => models
+            .iter()
+            .find(|s| s.flag.as_ref() == Some(flag))
+            .map(|s| s.key.clone()),
+    };
+    let fallback = |m: &ClaudeModel| {
         let million = one_million(&[m.flag.as_deref(), m.resolved_model.as_deref()]);
         let by_name = model_display_name(m.resolved_model.as_deref()).and_then(|name| {
             models
@@ -803,15 +796,13 @@ fn live_model_options(live: &[ClaudeModel]) -> Vec<ModelOption> {
                 })
                 .map(|s| s.key.clone())
         });
-        let key = [by_name, m.flag.clone(), m.resolved_model.clone()]
+        [by_name, m.flag.clone(), m.resolved_model.clone()]
             .into_iter()
             .flatten()
-            .find(|c| !c.is_empty() && !taken.contains(c));
-        if let Some(key) = key {
-            taken.push(key.clone());
-            keys[i] = Some(key);
-        }
-    }
+            .filter(|c| !c.is_empty())
+    };
+    let keys = claim_keys(live, vec![None; live.len()], preferred);
+    let keys = claim_keys(live, keys, fallback);
     live.iter()
         .zip(keys)
         .filter_map(|(m, key)| {
