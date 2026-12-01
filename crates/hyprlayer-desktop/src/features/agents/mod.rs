@@ -83,6 +83,15 @@ enum Menu {
     Editor { at: Point<Pixels> },
 }
 
+/// A row menu item: key, label, danger, shown, and what a click does with the row's agent.
+type MenuAction = (
+    &'static str,
+    &'static str,
+    bool,
+    bool,
+    fn(&mut AgentLibrary, AgentFile, &mut Window, &mut Context<AgentLibrary>),
+);
+
 impl Menu {
     fn kind(&self) -> &'static str {
         match self {
@@ -295,16 +304,17 @@ impl AgentLibrary {
 
     /// The editor's agent as edited, and as it opened: the draft, else the stored file.
     fn working(&self, library: &AgentLibrarySettings, cx: &App) -> Option<(Working, Working)> {
-        if let Some(draft) = self.live_draft() {
-            return Some((draft.now.clone(), draft.base.clone()));
-        }
-        let selected = self.selected.as_deref()?;
-        let stored = self.agents(cx).iter().find(|a| a.path == selected)?;
-        let working = Working {
-            agent: stored.clone(),
-            overlay: overlay_for(library, &stored.path),
-        };
-        Some((working.clone(), working))
+        self.live_draft()
+            .map(|draft| (draft.now.clone(), draft.base.clone()))
+            .or_else(|| {
+                let selected = self.selected.as_deref()?;
+                let stored = self.agents(cx).iter().find(|a| a.path == selected)?;
+                let working = Working {
+                    agent: stored.clone(),
+                    overlay: overlay_for(library, &stored.path),
+                };
+                Some((working.clone(), working))
+            })
     }
 
     fn is_default(&self, agent: &AgentFile, library: &AgentLibrarySettings) -> bool {
@@ -324,12 +334,11 @@ impl AgentLibrary {
     /// `patchDraft`: the first edit starts a draft from what the editor shows.
     fn patch(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Working)) {
         let library = self.library(cx);
-        let mut draft = match self.live_draft() {
-            Some(d) => d.clone(),
-            None => match self.working(&library, cx) {
-                Some((now, base)) => Draft { base, now },
-                None => return,
-            },
+        let Some(mut draft) = self
+            .working(&library, cx)
+            .map(|(now, base)| Draft { base, now })
+        else {
+            return;
         };
         f(&mut draft.now);
         self.draft = Some(draft);
@@ -397,8 +406,10 @@ impl AgentLibrary {
             });
             return;
         }
-        let mut blank = new_agent(self.new_source());
-        blank.category = category;
+        let blank = AgentFile {
+            category,
+            ..new_agent(self.new_source())
+        };
         self.open_draft(blank, AgentOverlay::default(), NEW_AGENT_PATH.into(), cx);
     }
 
@@ -444,18 +455,18 @@ impl AgentLibrary {
         self.services.call(
             move |c| async move {
                 let agent = next.agent;
-                let mut path = agent.path.clone();
-                if path.is_empty() || (is_system(&agent) && !agent.modified) {
+                let path = if agent.path.is_empty() || (is_system(&agent) && !agent.modified) {
                     let source = if agent.source == "project" {
                         "project"
                     } else {
                         "user"
                     };
-                    path = c
-                        .new_agent_file_path(agent.name.clone(), source.into(), project)
+                    c.new_agent_file_path(agent.name.clone(), source.into(), project)
                         .await?
-                        .ok_or_else(no_agents_dir)?;
-                }
+                        .ok_or_else(no_agents_dir)?
+                } else {
+                    agent.path.clone()
+                };
                 let saved = c
                     .save_agent_file(AgentFile {
                         path: path.clone(),
@@ -504,9 +515,7 @@ impl AgentLibrary {
                 Ok(()) => {
                     let gone = paths.clone();
                     this.write_library(cx, move |library| {
-                        for path in &gone {
-                            library.overlays.remove(path);
-                        }
+                        library.overlays.retain(|path, _| !gone.contains(path))
                     });
                     this.refetch(cx);
                     if this.selected.as_ref().is_some_and(|s| paths.contains(s)) {
@@ -553,8 +562,10 @@ impl AgentLibrary {
         if is_system(&agent) {
             let path = agent.path.clone();
             self.write_library(cx, move |library| {
-                let mut overlay = overlay_for(library, &path);
-                overlay.folder = folder.clone();
+                let overlay = AgentOverlay {
+                    folder: folder.clone(),
+                    ..overlay_for(library, &path)
+                };
                 library.overlays.insert(path.clone(), overlay);
             });
             self.refetch(cx);
@@ -702,16 +713,15 @@ impl AgentLibrary {
         self.agents_loaded(cx)?;
         let all = self.agents(cx).to_vec();
         let listing = self.listing(&all, cx);
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for a in &listing.in_scope {
-            let f = listing.resolver.of(a, &listing.library);
-            if !f.is_empty() {
-                *counts.entry(f).or_default() += 1;
-            }
-        }
+        let filed: Vec<String> = listing
+            .in_scope
+            .iter()
+            .map(|a| listing.resolver.of(a, &listing.library))
+            .filter(|f| !f.is_empty())
+            .collect();
         let total = listing.in_scope.len();
         let group = listing.library.group_uncategorized;
-        let mut rows = vec![tracked(
+        let all_row = tracked(
             "agent-filter-all",
             nav_filter_row(
                 "agent-filter-all",
@@ -723,38 +733,37 @@ impl AgentLibrary {
             )
             .on_click(cx.listener(|this, _, _, cx| this.set_folder(None, cx))),
         )
-        .into_any_element()];
-        for f in &listing.folders {
+        .into_any_element();
+        let folder_rows = listing.folders.iter().map(|f| {
             let id = format!("agent-filter:{f}");
             let (pick, menu) = (f.clone(), f.clone());
-            rows.push(
-                tracked(
-                    id.clone(),
-                    nav_filter_row(
-                        SharedString::from(id),
-                        f.clone(),
-                        Some(counts.get(f).copied().unwrap_or(0)),
-                        Some(folder_color(f, cx)),
-                        self.folder.as_deref() == Some(f.as_str()),
-                        cx,
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.set_folder(Some(pick.clone()), cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                            this.menu = Some(Menu::Folder {
-                                folder: menu.clone(),
-                                at: e.position,
-                            });
-                            cx.notify();
-                        }),
-                    ),
+            tracked(
+                id.clone(),
+                nav_filter_row(
+                    SharedString::from(id),
+                    f.clone(),
+                    Some(filed.iter().filter(|g| *g == f).count()),
+                    Some(folder_color(f, cx)),
+                    self.folder.as_deref() == Some(f.as_str()),
+                    cx,
                 )
-                .into_any_element(),
-            );
-        }
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set_folder(Some(pick.clone()), cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.menu = Some(Menu::Folder {
+                            folder: menu.clone(),
+                            at: e.position,
+                        });
+                        cx.notify();
+                    }),
+                ),
+            )
+            .into_any_element()
+        });
+        let rows: Vec<AnyElement> = std::iter::once(all_row).chain(folder_rows).collect();
         let t = tokens(cx);
         Some(
             div()
@@ -789,14 +798,15 @@ impl AgentLibrary {
     fn dot_color(&self, agent: &AgentFile, listing: &Listing, cx: &App) -> gpui::Hsla {
         let overlay = overlay_for(&listing.library, &agent.path);
         if is_draft(agent, &overlay) {
-            return tokens(cx).warn;
-        }
-        let resolver = if is_system(agent) {
-            Folders::System
+            tokens(cx).warn
         } else {
-            listing.resolver
-        };
-        folder_color(&resolver.of(agent, &listing.library), cx)
+            let resolver = if is_system(agent) {
+                Folders::System
+            } else {
+                listing.resolver
+            };
+            folder_color(&resolver.of(agent, &listing.library), cx)
+        }
     }
 
     /// `AgentCard`.
@@ -811,19 +821,24 @@ impl AgentLibrary {
         let library = &listing.library;
         let system = is_system(agent);
         let meta = agent_meta(agent, catalog);
-        let mut badges = Vec::new();
-        if library.default_agent.as_deref() == Some(agent.path.as_str()) {
-            badges.push(badge("Default", Tone::Accent, cx));
-        }
-        if is_draft(agent, &overlay_for(library, &agent.path)) {
-            badges.push(badge("Draft", Tone::Warn, cx));
-        }
-        if system && self.tab != AgentTab::System {
-            badges.push(badge("System", Tone::Dim, cx));
-        }
-        if is_managed(agent) {
-            badges.push(badge("Read-only", Tone::Dim, cx));
-        }
+        let badges: Vec<_> = [
+            (
+                library.default_agent.as_deref() == Some(agent.path.as_str()),
+                "Default",
+                Tone::Accent,
+            ),
+            (
+                is_draft(agent, &overlay_for(library, &agent.path)),
+                "Draft",
+                Tone::Warn,
+            ),
+            (system && self.tab != AgentTab::System, "System", Tone::Dim),
+            (is_managed(agent), "Read-only", Tone::Dim),
+        ]
+        .into_iter()
+        .filter(|(on, ..)| *on)
+        .map(|(_, label, tone)| badge(label, tone, cx))
+        .collect();
         let meta = match (&agent.plugin, system) {
             (Some(plugin), true) => format!("{plugin} · {meta}"),
             _ => meta,
@@ -987,15 +1002,10 @@ impl AgentLibrary {
             }
             _ => Vec::new(),
         };
-        let total = if folder.is_some() {
-            flat.len()
+        let (total, empty) = if folder.is_some() {
+            (flat.len(), flat.is_empty())
         } else {
-            listing.visible.len()
-        };
-        let empty = if folder.is_some() {
-            flat.is_empty()
-        } else {
-            rows.is_empty()
+            (listing.visible.len(), rows.is_empty())
         };
         let loading = !self.scope.agents.read(cx).settled();
         let place = folder.clone().unwrap_or_else(|| "All folders".into());
@@ -1031,33 +1041,30 @@ impl AgentLibrary {
             )
             .into_any_element()
         });
-        let mut items: Vec<AnyElement> = Vec::new();
-        if folder.is_some() {
-            for agent in &flat {
-                items.push(self.card(agent, &listing, &catalog, selected, cx));
-            }
+        let listed: Vec<AnyElement> = if folder.is_some() {
+            flat.iter()
+                .map(|agent| self.card(agent, &listing, &catalog, selected, cx))
+                .collect()
         } else {
-            for row in &rows {
-                match row {
+            rows.iter()
+                .map(|row| match row {
                     AgentRow::Group {
                         folder,
                         count,
                         open,
-                    } => items.push(self.folder_row(folder, *count, *open, cx)),
+                    } => self.folder_row(folder, *count, *open, cx),
                     AgentRow::Agent { agent, indented } => {
                         let card = self.card(agent, &listing, &catalog, selected, cx);
                         // Centres the child's dot under the folder icon: 10 + 7 - (1 + 10 + 3).
-                        items.push(
-                            div()
-                                .when(*indented, |el| el.pl(px(3.0)))
-                                .child(card)
-                                .into_any_element(),
-                        );
+                        div()
+                            .when(*indented, |el| el.pl(px(3.0)))
+                            .child(card)
+                            .into_any_element()
                     }
-                }
-            }
-        }
-        if empty && !loading {
+                })
+                .collect()
+        };
+        let empty_note = (empty && !loading).then(|| {
             let text = if !search.is_empty() {
                 format!("No agents match “{search}”")
             } else if self.tab == AgentTab::System {
@@ -1065,38 +1072,37 @@ impl AgentLibrary {
             } else {
                 "No agents yet".into()
             };
-            items.push(
-                tracked(
-                    "agent-list-empty",
-                    div()
-                        .relative()
-                        .mx(px(2.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_dashed()
-                        .border_color(t.edge)
-                        .px(px(10.0))
-                        .py(px(10.0))
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child(text),
-                )
-                .into_any_element(),
-            );
-        }
-        if let (Some(f), false) = (&folder, system_in_folder.is_empty()) {
-            let cards: Vec<AnyElement> = system_in_folder
-                .iter()
-                .map(|a| self.card(a, &listing, &catalog, selected, cx))
-                .collect();
-            items.push(
+            tracked(
+                "agent-list-empty",
+                div()
+                    .relative()
+                    .mx(px(2.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(t.edge)
+                    .px(px(10.0))
+                    .py(px(10.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child(text),
+            )
+            .into_any_element()
+        });
+        let system_section = folder
+            .as_ref()
+            .filter(|_| !system_in_folder.is_empty())
+            .map(|f| {
+                let cards: Vec<AnyElement> = system_in_folder
+                    .iter()
+                    .map(|a| self.card(a, &listing, &catalog, selected, cx))
+                    .collect();
                 div()
                     .pt(px(16.0))
                     .child(nav_group_label(format!("System agents in {f}"), None, cx))
                     .child(div().flex().flex_col().gap(px(2.0)).children(cards))
-                    .into_any_element(),
-            );
-        }
+                    .into_any_element()
+            });
         div()
             .size_full()
             .min_h_0()
@@ -1129,7 +1135,9 @@ impl AgentLibrary {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .children(items),
+                    .children(listed)
+                    .children(empty_note)
+                    .children(system_section),
             )
             .into_any_element()
     }
@@ -1148,174 +1156,10 @@ impl AgentLibrary {
 
     /// The open context menu: a row's, a folder's, or the editor's More actions.
     fn render_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.menu.clone()?;
-        let library = self.library(cx);
-        let mut items: Vec<AnyElement> = Vec::new();
-        let at = match &menu {
-            Menu::Agent { path, at } => {
-                let agent = self.agent_at(path, cx)?;
-                let item = |key: &str, label: &str, danger: bool, cx: &App| {
-                    menu_item(
-                        format!("agent-menu:{key}"),
-                        label.to_string(),
-                        danger,
-                        false,
-                        None,
-                        cx,
-                    )
-                };
-                let a = agent.clone();
-                items.push(
-                    item("open", "Open", false, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            this.open_agent(a.path.clone(), cx)
-                        }))
-                        .into_any_element(),
-                );
-                let a = agent.clone();
-                items.push(
-                    item("duplicate", "Duplicate", false, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.close_menu(cx);
-                            this.duplicate(a.clone(), cx)
-                        }))
-                        .into_any_element(),
-                );
-                let p = agent.path.clone();
-                items.push(
-                    item("default", "Set as default", false, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.close_menu(cx);
-                            this.set_default(p.clone(), cx)
-                        }))
-                        .into_any_element(),
-                );
-                if !is_managed(&agent) {
-                    let a = agent.clone();
-                    items.push(
-                        item("move", "Move to folder…", false, cx)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_menu(cx);
-                                this.move_dialog(a.clone(), window, cx)
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                let a = agent.clone();
-                items.push(
-                    item("export", "Export .agent.json", false, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.close_menu(cx);
-                            this.export(a.clone(), cx)
-                        }))
-                        .into_any_element(),
-                );
-                if !is_managed(&agent) {
-                    let label = if agent.modified {
-                        "Restore shipped version"
-                    } else {
-                        "Delete agent"
-                    };
-                    let a = agent.clone();
-                    items.push(
-                        item("delete", label, true, cx)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_menu(cx);
-                                this.delete_dialog(a.clone(), window, cx)
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                *at
-            }
-            Menu::Folder { folder, at } => {
-                let f = folder.clone();
-                items.push(
-                    menu_item(
-                        "folder-menu:new",
-                        format!("New agent in “{folder}”"),
-                        false,
-                        false,
-                        None,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_menu(cx);
-                        this.create_agent(Some(f.clone()), cx)
-                    }))
-                    .into_any_element(),
-                );
-                if library.folders.contains(folder) {
-                    let groups = Folders::Yours {
-                        group_uncategorized: library.group_uncategorized,
-                    };
-                    let occupied = self
-                        .agents(cx)
-                        .iter()
-                        .any(|a| groups.of(a, &library) == *folder);
-                    let f = folder.clone();
-                    let item = menu_item(
-                        "folder-menu:delete",
-                        "Delete folder",
-                        true,
-                        occupied,
-                        occupied.then_some("Move its agents out first."),
-                        cx,
-                    );
-                    items.push(
-                        item.when(!occupied, |el| {
-                            el.on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_menu(cx);
-                                this.delete_folder(f.clone(), cx)
-                            }))
-                        })
-                        .into_any_element(),
-                    );
-                }
-                *at
-            }
-            Menu::Editor { at } => {
-                let (now, _) = self.working(&library, cx)?;
-                if is_system(&now.agent) {
-                    let a = now.agent.clone();
-                    items.push(
-                        menu_item(
-                            "agent-editor-menu:reset",
-                            "Reset to default",
-                            false,
-                            false,
-                            None,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.close_menu(cx);
-                            this.reset(a.clone(), cx)
-                        }))
-                        .into_any_element(),
-                    );
-                } else {
-                    let draft = now.overlay.status == "draft";
-                    items.push(
-                        menu_item(
-                            "agent-editor-menu:status",
-                            if draft { "Publish" } else { "Unpublish" },
-                            false,
-                            false,
-                            (!draft).then_some("Sessions can't spawn a draft agent by name."),
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.close_menu(cx);
-                            this.patch(cx, |w| {
-                                w.overlay.status = if draft { "published" } else { "draft" }.into()
-                            })
-                        }))
-                        .into_any_element(),
-                    );
-                }
-                *at
-            }
+        let (items, at) = match self.menu.clone()? {
+            Menu::Agent { path, at } => (self.agent_menu(&self.agent_at(&path, cx)?, cx), at),
+            Menu::Folder { folder, at } => (self.folder_menu(&folder, cx), at),
+            Menu::Editor { at } => (self.editor_menu(cx)?, at),
         };
         let library_view = cx.entity();
         Some(context_menu(
@@ -1326,6 +1170,162 @@ impl AgentLibrary {
             window,
             cx,
         ))
+    }
+
+    /// A row's menu; a managed agent has no Move or Delete.
+    fn agent_menu(&self, agent: &AgentFile, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let editable = !is_managed(agent);
+        let delete = if agent.modified {
+            "Restore shipped version"
+        } else {
+            "Delete agent"
+        };
+        let actions: [MenuAction; 6] = [
+            ("open", "Open", false, true, |this, a, _, cx| {
+                this.menu = None;
+                this.open_agent(a.path, cx)
+            }),
+            ("duplicate", "Duplicate", false, true, |this, a, _, cx| {
+                this.close_menu(cx);
+                this.duplicate(a, cx)
+            }),
+            (
+                "default",
+                "Set as default",
+                false,
+                true,
+                |this, a, _, cx| {
+                    this.close_menu(cx);
+                    this.set_default(a.path, cx)
+                },
+            ),
+            (
+                "move",
+                "Move to folder…",
+                false,
+                editable,
+                |this, a, window, cx| {
+                    this.close_menu(cx);
+                    this.move_dialog(a, window, cx)
+                },
+            ),
+            (
+                "export",
+                "Export .agent.json",
+                false,
+                true,
+                |this, a, _, cx| {
+                    this.close_menu(cx);
+                    this.export(a, cx)
+                },
+            ),
+            ("delete", delete, true, editable, |this, a, window, cx| {
+                this.close_menu(cx);
+                this.delete_dialog(a, window, cx)
+            }),
+        ];
+        actions
+            .into_iter()
+            .filter(|(.., shown, _)| *shown)
+            .map(|(key, label, danger, _, run)| {
+                let agent = agent.clone();
+                menu_item(
+                    format!("agent-menu:{key}"),
+                    label.to_string(),
+                    danger,
+                    false,
+                    None,
+                    cx,
+                )
+                .on_click(
+                    cx.listener(move |this, _, window, cx| run(this, agent.clone(), window, cx)),
+                )
+                .into_any_element()
+            })
+            .collect()
+    }
+
+    /// A folder's menu; only a named folder can be deleted, and only once it is empty.
+    fn folder_menu(&self, folder: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let library = self.library(cx);
+        let f = folder.to_string();
+        let new = menu_item(
+            "folder-menu:new",
+            format!("New agent in “{folder}”"),
+            false,
+            false,
+            None,
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.close_menu(cx);
+            this.create_agent(Some(f.clone()), cx)
+        }))
+        .into_any_element();
+        let delete = library.folders.iter().any(|f| f == folder).then(|| {
+            let groups = Folders::Yours {
+                group_uncategorized: library.group_uncategorized,
+            };
+            let occupied = self
+                .agents(cx)
+                .iter()
+                .any(|a| groups.of(a, &library) == folder);
+            let f = folder.to_string();
+            menu_item(
+                "folder-menu:delete",
+                "Delete folder",
+                true,
+                occupied,
+                occupied.then_some("Move its agents out first."),
+                cx,
+            )
+            .when(!occupied, |el| {
+                el.on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_menu(cx);
+                    this.delete_folder(f.clone(), cx)
+                }))
+            })
+            .into_any_element()
+        });
+        std::iter::once(new).chain(delete).collect()
+    }
+
+    /// The editor's More actions: Reset for a system agent, else Publish or Unpublish.
+    fn editor_menu(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
+        let library = self.library(cx);
+        let (now, _) = self.working(&library, cx)?;
+        let item = if is_system(&now.agent) {
+            let a = now.agent.clone();
+            menu_item(
+                "agent-editor-menu:reset",
+                "Reset to default",
+                false,
+                false,
+                None,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.close_menu(cx);
+                this.reset(a.clone(), cx)
+            }))
+        } else {
+            let draft = now.overlay.status == "draft";
+            menu_item(
+                "agent-editor-menu:status",
+                if draft { "Publish" } else { "Unpublish" },
+                false,
+                false,
+                (!draft).then_some("Sessions can't spawn a draft agent by name."),
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.close_menu(cx);
+                this.patch(cx, |w| {
+                    w.overlay.status = if draft { "published" } else { "draft" }.into()
+                })
+            }))
+        };
+        Some(vec![item.into_any_element()])
     }
 
     fn new_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1529,10 +1529,10 @@ fn follow_combo(combo: &Entity<FolderCombo>, cx: &mut Context<AgentLibrary>) -> 
         this.patch(cx, move |w| {
             if is_system(&w.agent) {
                 w.overlay.folder = folder;
-                return;
+            } else {
+                w.agent.category = Some(folder.trim().to_string()).filter(|f| !f.is_empty());
+                w.overlay.folder.clear();
             }
-            w.agent.category = Some(folder.trim().to_string()).filter(|f| !f.is_empty());
-            w.overlay.folder.clear();
         });
     })
 }
