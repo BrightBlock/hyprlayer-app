@@ -1001,7 +1001,9 @@ impl AgentSessions {
             "sessions-popover",
             div()
                 .relative()
-                .w(zpx(440.))
+                // `w-[440px]` inside the popover's border; portaled in the webview, so no tabular digits.
+                .w(zpx(438.))
+                .font_features(gpui::FontFeatures::default())
                 .flex()
                 .flex_col()
                 .child(

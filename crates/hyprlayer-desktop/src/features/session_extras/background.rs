@@ -313,8 +313,7 @@ pub fn indicator(session: Option<&Entity<SessionModel>>, cx: &mut App) -> Option
         .on_open_change(move |open, _, cx| {
             let _ = toggle.update(cx, |b, cx| b.set_tasks_open(*open, cx));
         })
-        .p(zpx(6.))
-        .w(zpx(288.))
+        .p_0()
         .trigger(Trigger(button, open))
         .content(move |_, _, cx| {
             let t = tokens(cx);
@@ -326,6 +325,9 @@ pub fn indicator(session: Option<&Entity<SessionModel>>, cx: &mut App) -> Option
                 "bg-tasks:popover",
                 div()
                     .relative()
+                    // `w-72 p-1.5` inside the popover's border.
+                    .w(zpx(286.))
+                    .p(zpx(6.))
                     .flex()
                     .flex_col()
                     .child(
