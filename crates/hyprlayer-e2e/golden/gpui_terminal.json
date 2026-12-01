@@ -307,6 +307,19 @@
       ]
     },
     {
+      "step": "Appearance's terminal font size refits every terminal's text",
+      "guards": [
+        {
+          "guard": "a larger size grows the tab's cells and refits it; the default restores its size",
+          "ok": true,
+          "evidence": {
+            "grown": true,
+            "restored": true
+          }
+        }
+      ]
+    },
+    {
       "step": "scripts.run stops the running Run script, from the shell's own focus",
       "guards": [
         {

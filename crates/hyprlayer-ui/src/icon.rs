@@ -2,7 +2,8 @@
 //! Only gpui-component's bundled Lucide subset is embedded; other Lucide glyphs are vendored in
 //! `assets/icons`.
 
-use gpui::{px, Pixels, Styled};
+use crate::scale::zpx;
+use gpui::{Rems, Styled};
 use gpui_component::{Icon, IconName};
 
 pub use gpui_kit_assets::Assets;
@@ -57,7 +58,19 @@ pub enum Key {
     Stop,
     Tasks,
     Validate,
+    Trash,
     Warning,
+    Appearance,
+    Decrease,
+    External,
+    Increase,
+    Keyboard,
+    Notifications,
+    Plugin,
+    Sliders,
+    Hidden,
+    Visible,
+    Stepper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,8 +83,8 @@ pub enum Size {
 }
 
 impl Size {
-    pub fn px(self) -> Pixels {
-        px(match self {
+    pub fn px(self) -> Rems {
+        zpx(match self {
             Self::Xs => 12.0,
             Self::Sm => 14.0,
             Self::Md => 16.0,
@@ -82,6 +95,7 @@ impl Size {
 }
 
 /// Lucide glyphs the embedded subset lacks.
+const TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
 const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
 const TARGET: &[u8] = include_bytes!("../assets/icons/target.svg");
 const MESSAGE_SQUARE: &[u8] = include_bytes!("../assets/icons/message-square.svg");
@@ -125,6 +139,7 @@ impl Key {
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Icon::default().data(LOCK),
+            Self::Trash => return Icon::default().data(TRASH),
             Self::More => IconName::Ellipsis,
             Self::Permissions => IconName::CircleAlert,
             Self::Pin => IconName::Star,
@@ -145,6 +160,17 @@ impl Key {
             Self::Tasks => return Icon::default().data(LIST_CHECKS),
             Self::Validate => return Icon::default().data(CIRCLE_CHECK),
             Self::Warning => IconName::TriangleAlert,
+            Self::Appearance => IconName::Palette,
+            Self::Decrease => IconName::Minus,
+            Self::External => IconName::ExternalLink,
+            Self::Increase => IconName::Plus,
+            Self::Keyboard => IconName::CaseSensitive,
+            Self::Notifications => IconName::Bell,
+            Self::Plugin => IconName::Cpu,
+            Self::Sliders => IconName::Settings2,
+            Self::Hidden => IconName::EyeOff,
+            Self::Visible => IconName::Eye,
+            Self::Stepper => IconName::ChevronsUpDown,
         };
         Icon::new(name)
     }

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight,
-    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    div, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -21,6 +21,7 @@ use hyprlayer_models::{GoalCheck, GoalDetail, GoalSource, GoalSpec, Harness, Sta
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::rows::{row, Tier};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -660,7 +661,7 @@ impl GoalView {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .child(
                 div()
                     .typed(Type::Label)
@@ -680,7 +681,7 @@ impl GoalView {
             }
             _ => None,
         };
-        let mut col = div().flex().flex_col().gap(px(16.0));
+        let mut col = div().flex().flex_col().gap(zpx(16.0));
         if let Some(spec) = self.spec.as_ref().filter(|s| s.source_ref.is_some()) {
             let from = match spec.source {
                 GoalSource::Research => "From research",
@@ -697,7 +698,7 @@ impl GoalView {
             col = col.child(
                 div()
                     .flex()
-                    .gap(px(4.0))
+                    .gap(zpx(4.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child(from)
@@ -721,14 +722,14 @@ impl GoalView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .child(label)
                 .child(
                     div()
-                        .w(px(96.0))
-                        .rounded(px(3.0))
+                        .w(zpx(96.0))
+                        .rounded(zpx(3.0))
                         .when(warn, |el| {
                             el.border_1().border_color(t.warn).bg(t.warn.opacity(0.1))
                         })
@@ -760,7 +761,7 @@ impl GoalView {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(20.0))
+            .gap(zpx(20.0))
             .child(limit(
                 self,
                 "Iterations",
@@ -799,7 +800,7 @@ impl GoalView {
             return div().into_any_element();
         };
         let choices = model_choices(self.settings.read(cx).last(), form.harness);
-        let mut col = div().flex().flex_col().gap(px(8.0));
+        let mut col = div().flex().flex_col().gap(zpx(8.0));
         let can_use_this = matches!(
             self.start().map(|s| &s.target),
             Some(Target::Session { .. })
@@ -941,12 +942,12 @@ impl GoalView {
             div()
                 .id(SharedString::from(edit_id))
                 .relative()
-                .size(px(24.0))
+                .size(zpx(24.0))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3.0))
+                .rounded(zpx(3.0))
                 .cursor_pointer()
                 .text_color(if editing { t.ink } else { t.ink_dim })
                 .when(editing, |el| el.bg(t.edge.opacity(0.6)))
@@ -964,7 +965,7 @@ impl GoalView {
         let head = div()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .child(toggle_el)
             .child(
                 div()
@@ -993,15 +994,15 @@ impl GoalView {
             })
             .child(edit);
         let mut card = div()
-            .px(px(12.0))
-            .py(px(10.0))
-            .rounded(px(8.0))
+            .px(zpx(12.0))
+            .py(zpx(10.0))
+            .rounded(zpx(8.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .child(head);
         if editing {
             let (command_text, added) = (command.clone(), row_data.added);
@@ -1009,12 +1010,12 @@ impl GoalView {
                 div()
                     .flex()
                     .items_start()
-                    .gap(px(10.0))
+                    .gap(zpx(10.0))
                     .child(
                         div()
-                            .w(px(72.0))
+                            .w(zpx(72.0))
                             .flex_none()
-                            .pt(px(4.0))
+                            .pt(zpx(4.0))
                             .typed(Type::Ui)
                             .text_color(t.ink_dim)
                             .child(label),
@@ -1041,10 +1042,10 @@ impl GoalView {
             );
             let timeout_el = self.field(Field::Command(id, CommandField::Timeout), "", window, cx);
             let mut edit = div()
-                .ml(px(44.0))
+                .ml(zpx(44.0))
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .child(grid_row("Label", label_el))
                 .child(grid_row("Command", command_el))
                 .child(grid_row(
@@ -1052,16 +1053,16 @@ impl GoalView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(zpx(10.0))
                         .child(div().flex_1().min_w_0().child(dir_el))
                         .child(div().typed(Type::Ui).text_color(t.ink_dim).child("Timeout"))
-                        .child(div().w(px(80.0)).child(timeout_el))
+                        .child(div().w(zpx(80.0)).child(timeout_el))
                         .child(div().typed(Type::Ui).text_color(t.ink_dim).child("s"))
                         .into_any_element(),
                 ));
             if added {
                 let remove_id = format!("goal-remove:{id}");
-                edit = edit.child(div().pl(px(82.0)).flex().child(track::tracked(
+                edit = edit.child(div().pl(zpx(82.0)).flex().child(track::tracked(
                     remove_id.clone(),
                     button(SharedString::from(remove_id), "Remove", Variant::Danger, cx).on_click(
                         cx.listener(move |this, _, _, cx| {
@@ -1077,10 +1078,10 @@ impl GoalView {
         } else if !command.trim().is_empty() {
             card = card.child(
                 div()
-                    .ml(px(44.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(3.0))
+                    .ml(zpx(44.0))
+                    .px(zpx(10.0))
+                    .py(zpx(6.0))
+                    .rounded(zpx(3.0))
                     .bg(t.panel_2)
                     .typed(Type::Meta)
                     .text_color(t.ink)
@@ -1120,16 +1121,16 @@ impl GoalView {
         };
         let on = row_data.on;
         div()
-            .min_h(px(32.0))
+            .min_h(zpx(32.0))
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .child(toggle(format!("goal-check:{id}"), on, true, cx).on_click(
                 cx.listener(move |this, _, _, cx| this.edit_form(cx, |f| f.toggle_row(id))),
             ))
             .child(
                 div()
-                    .w(px(96.0))
+                    .w(zpx(96.0))
                     .flex_none()
                     .typed(Type::Ui)
                     .text_color(t.ink)
@@ -1231,7 +1232,7 @@ impl GoalView {
         let header = div()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .child(
                 div()
                     .flex_none()
@@ -1273,7 +1274,7 @@ impl GoalView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
+                .gap(zpx(10.0))
                 .child(
                     div()
                         .flex_none()
@@ -1293,7 +1294,7 @@ impl GoalView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(zpx(4.0))
                 .child(
                     div()
                         .typed(Type::Label)
@@ -1306,7 +1307,7 @@ impl GoalView {
                     track::tracked(
                         row_id.clone(),
                         row(SharedString::from(row_id), Tier::Compact, cx)
-                            .gap(px(8.0))
+                            .gap(zpx(8.0))
                             .typed(Type::Ui)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.page = Some(Page::Phase(target.clone()));
@@ -1333,10 +1334,10 @@ impl GoalView {
         div()
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(zpx(16.0))
             .child(header)
             .children(runs_in)
-            .child(div().flex().flex_col().gap(px(8.0)).children(cards))
+            .child(div().flex().flex_col().gap(zpx(8.0)).children(cards))
             .child(div().flex().child(add))
             .children(shared_section)
             .into_any_element()
@@ -1366,7 +1367,7 @@ impl GoalView {
         };
         let others_el = self.cards(others, None, window, cx);
         let commands_el = self.cards(commands, None, window, cx);
-        let others_block = div().flex().flex_col().gap(px(4.0)).children(others_el);
+        let others_block = div().flex().flex_col().gap(zpx(4.0)).children(others_el);
         let add = self.add_button(None, None, cx);
         // Phased plans list the other checks first; a plan without phases lists them last.
         let (before, after) = if phases.is_empty() {
@@ -1377,7 +1378,7 @@ impl GoalView {
         div()
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(zpx(16.0))
             .child(
                 div()
                     .typed(Type::Body)
@@ -1386,7 +1387,7 @@ impl GoalView {
                     .child(heading),
             )
             .children(before)
-            .child(div().flex().flex_col().gap(px(8.0)).children(commands_el))
+            .child(div().flex().flex_col().gap(zpx(8.0)).children(commands_el))
             .child(div().flex().child(add))
             .children(after)
             .into_any_element()
@@ -1398,7 +1399,7 @@ impl GoalView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(zpx(4.0))
                 .children(group[0].phase.as_ref().map(|phase| {
                     div()
                         .typed(Type::Label)
@@ -1415,7 +1416,7 @@ impl GoalView {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(zpx(12.0))
             .child(
                 div()
                     .typed(Type::Body)
@@ -1442,8 +1443,8 @@ impl GoalView {
             id.clone(),
             row(SharedString::from(id), Tier::Compact, cx)
                 .flex_none()
-                .gap(px(8.0))
-                .px(px(8.0))
+                .gap(zpx(8.0))
+                .px(zpx(8.0))
                 .typed(Type::Ui)
                 .when(selected, |el| el.bg(t.accent.opacity(0.15)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1464,8 +1465,8 @@ impl GoalView {
                 .when(off, |el| {
                     el.child(
                         div()
-                            .px(px(4.0))
-                            .rounded(px(3.0))
+                            .px(zpx(4.0))
+                            .rounded(zpx(3.0))
                             .border_1()
                             .border_color(t.edge)
                             .typed(Type::Tag)
@@ -1537,11 +1538,11 @@ impl GoalView {
         };
         div()
             .flex_none()
-            .px(px(20.0))
-            .py(px(10.0))
+            .px(zpx(20.0))
+            .py(zpx(10.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .border_t_1()
             .border_color(t.edge)
             .when(matches!(self.request, Some(GoalRequest::Edit(_))), |el| {
@@ -1666,12 +1667,12 @@ impl Render for GoalView {
             (at..title.len(), normal)
         });
         let header = div()
-            .h(px(38.0))
+            .h(zpx(38.0))
             .flex_none()
-            .px(px(20.0))
+            .px(zpx(20.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .border_b_1()
             .border_color(t.edge)
             .child(div().text_color(t.ink_4).child(icon(Key::Goal, Size::Sm)))
@@ -1729,12 +1730,12 @@ impl Render for GoalView {
 
         let mut nav = div()
             .id("goal-nav")
-            .w(px(208.0))
+            .w(zpx(208.0))
             .flex_none()
-            .p(px(8.0))
+            .p(zpx(8.0))
             .flex()
             .flex_col()
-            .gap(px(1.0))
+            .gap(zpx(1.0))
             .overflow_y_scroll()
             .border_r_1()
             .border_color(t.edge)
@@ -1753,9 +1754,9 @@ impl Render for GoalView {
             ))
             .child(
                 div()
-                    .mx(px(8.0))
-                    .mt(px(14.0))
-                    .mb(px(6.0))
+                    .mx(zpx(8.0))
+                    .mt(zpx(14.0))
+                    .mb(zpx(6.0))
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
                     .child(format!("CHECKS · {checks_on} ON")),
@@ -1846,8 +1847,8 @@ impl Render for GoalView {
                         .id("goal-page")
                         .flex_1()
                         .min_w_0()
-                        .px(px(20.0))
-                        .py(px(16.0))
+                        .px(zpx(20.0))
+                        .py(zpx(16.0))
                         .overflow_y_scroll()
                         .child(content)
                         .children(error),

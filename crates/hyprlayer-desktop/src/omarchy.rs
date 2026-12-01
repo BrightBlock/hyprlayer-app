@@ -5,10 +5,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use gpui::{rgb, Hsla};
 use hyprlayer_core::omarchy::{self, OmarchyMode, OmarchyStatus, OmarchyTheme};
 use hyprlayer_models::{Rgb, TerminalTheme};
-use hyprlayer_ui::theme::{Mode, Stages, Tokens};
+use hyprlayer_ui::theme::{self, Mode, Tokens};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use crate::io::Io;
@@ -82,16 +81,6 @@ impl Palette {
     }
 }
 
-/// `color-mix(in srgb, a p, b)`.
-fn mix(a: [u8; 3], b: [u8; 3], p: f32) -> [u8; 3] {
-    let channel = |i: usize| (a[i] as f32 * p + b[i] as f32 * (1.0 - p)).round() as u8;
-    [channel(0), channel(1), channel(2)]
-}
-
-fn hsla(c: [u8; 3]) -> Hsla {
-    rgb(u32::from_be_bytes([0, c[0], c[1], c[2]])).into()
-}
-
 pub fn mode(theme: &OmarchyTheme) -> Mode {
     match theme.mode {
         OmarchyMode::Dark => Mode::Dark,
@@ -99,8 +88,7 @@ pub fn mode(theme: &OmarchyTheme) -> Mode {
     }
 }
 
-/// The palette's twelve tokens; the rest are `index.css`'s base derivations, or `html.light`'s
-/// literals, since a light palette also sets that class.
+/// The palette's twelve tokens over the base palette's `bad`.
 pub fn tokens(theme: &OmarchyTheme) -> Tokens {
     let p = Palette::new(theme);
     let [surface, panel, panel_2, edge, ink, ink_dim, accent, accent_ink, ok, warn, brand, brand_soft] =
@@ -119,58 +107,22 @@ pub fn tokens(theme: &OmarchyTheme) -> Tokens {
             "brand-soft",
         ]
         .map(|name| p.get(&format!("--color-{name}")));
-    let light = theme.mode == OmarchyMode::Light;
-    let bad = if light {
-        [0xef, 0x00, 0x28]
-    } else {
-        [0xef, 0x53, 0x50]
+    let palette = theme::Palette {
+        surface,
+        panel,
+        panel_2,
+        edge,
+        ink,
+        ink_dim,
+        accent,
+        accent_ink,
+        ok,
+        warn,
+        bad: [0xef, 0x53, 0x50],
+        brand,
+        brand_soft,
     };
-    let [accent_hover, accent_soft, info, warn_ink, bad_ink] = if light {
-        [
-            [0, 0, 0],
-            mix(accent, panel, 0.063),
-            [0x20, 0x6e, 0xec],
-            [0x7a, 0x5a, 0x00],
-            [0xb8, 0x00, 0x20],
-        ]
-    } else {
-        [
-            mix(accent, panel, 0.90),
-            mix(accent, panel, 0.15),
-            brand,
-            warn,
-            bad,
-        ]
-    };
-    Tokens {
-        surface: hsla(surface),
-        panel: hsla(panel),
-        panel_2: hsla(panel_2),
-        edge: hsla(edge),
-        edge_2: hsla(mix(edge, panel, 0.68)),
-        line_strong: hsla(edge),
-        ink: hsla(ink),
-        ink_2: hsla(mix(ink, ink_dim, 0.60)),
-        ink_dim: hsla(ink_dim),
-        ink_4: hsla(mix(ink_dim, panel, 0.725)),
-        accent: hsla(accent),
-        accent_hover: hsla(accent_hover),
-        accent_ink: hsla(accent_ink),
-        accent_soft: hsla(accent_soft),
-        info: hsla(info),
-        ok: hsla(ok),
-        warn: hsla(warn),
-        warn_ink: hsla(warn_ink),
-        bad: hsla(bad),
-        bad_ink: hsla(bad_ink),
-        brand: hsla(brand),
-        brand_soft: hsla(brand_soft),
-        stages: if light {
-            Stages::light()
-        } else {
-            Stages::dark()
-        },
-    }
+    Tokens::derived(&palette, theme.mode == OmarchyMode::Light)
 }
 
 /// `xtermThemeFromCss` with the palette's `--color-ansi-*` set inline.

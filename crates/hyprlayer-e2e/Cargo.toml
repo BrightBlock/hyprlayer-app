@@ -71,6 +71,10 @@ name = "gpui_lead_ask"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_settings"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_terminal"
 required-features = ["gpui"]
 
