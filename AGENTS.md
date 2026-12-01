@@ -30,6 +30,8 @@ A new scenario, or one that starts covering a new area, adds its lines to `affec
 nexus-dev (x86_64, Tailscale) for the shell; the verify skill's `container.sh` and `verify.sh` do it themselves.
 A `-v` bind mount names a path on nexus-dev, so `scripts/nexus-dev.sh sync` copies the tree there first.
 `scripts/nexus-dev.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
+`scripts/smoke.sh codex|opencode [test filter]` runs core's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
+here). nexus-dev's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
 
 TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on nexus-dev
 (`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides).
