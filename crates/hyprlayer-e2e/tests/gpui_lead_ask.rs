@@ -154,11 +154,28 @@ fn gpui_lead_ask() {
     let collapsed = shell.dump();
     let docked_anchors = ["lead-dock-header", "lead-dock-expand", "lead-dock-remote"];
     let (replied, d) = shell.wait(SETTLE, |d| text(lead(d), "/reply").contains("counter is 1"));
+    if !replied {
+        // Off the golden: whether the live list ever held the Lead, for a failure's cause.
+        eprintln!(
+            "reply timed out: session {} listed {} fetches {}",
+            lead(&d)["session"],
+            d["lists"]["sessions"],
+            d["fetches"]["sessions"],
+        );
+    }
     j.guard(
         "the collapsed header shows the Lead's latest reply",
         replied,
         json!({ "phase": phase(&collapsed), "reply": lead(&d)["reply"] }),
     );
+    shell.type_text("E2E_NEXT");
+    let kept = lead(&shell.dump())["ask"].clone();
+    j.guard(
+        "the ask bar keeps focus while the Lead's chat opens in the background",
+        kept == json!("E2E_NEXT"),
+        json!({ "ask": kept }),
+    );
+    shell.clear_field();
     let expanded = shell.click("lead-dock-expand");
     // The user row may name the sending device, so it is matched by its start.
     let asked = |rows: &[String]| rows.iter().any(|r| r.starts_with("user: E2E_LEAD"));

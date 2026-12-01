@@ -46,6 +46,13 @@
           }
         },
         {
+          "guard": "the ask bar keeps focus while the Lead's chat opens in the background",
+          "ok": true,
+          "evidence": {
+            "ask": "E2E_NEXT"
+          }
+        },
+        {
           "guard": "expand grows the dock open on the Lead's own transcript",
           "ok": true,
           "evidence": {
