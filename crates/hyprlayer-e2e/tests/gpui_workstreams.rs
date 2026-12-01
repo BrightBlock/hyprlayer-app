@@ -321,10 +321,13 @@ fn gpui_workstreams() {
     let open = d["shell"]["status"]["popover"] == json!(true) && painted(&d, "status-popover");
     shell.key("escape");
     let d = shell.dump();
+    // A local profile's server is named, as `syncLabel` names it.
+    let server = d["target"].as_str().unwrap_or_default().to_string();
+    j.alias(&server, "$SERVER");
     j.guard(
-        "the bar reads connected, and Escape closes its popover",
+        "the bar reads connected to the named server, and Escape closes its popover",
         open && d["shell"]["status"]
-            == json!({ "label": "connected", "tone": "ok", "popover": false }),
+            == json!({ "label": format!("connected · {server}"), "tone": "ok", "popover": false }),
         json!({ "status": d["shell"]["status"] }),
     );
 

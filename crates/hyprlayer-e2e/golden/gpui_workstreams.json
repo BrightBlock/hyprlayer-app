@@ -450,11 +450,11 @@
       "step": "the server popover shows the versions and closes on Escape",
       "guards": [
         {
-          "guard": "the bar reads connected, and Escape closes its popover",
+          "guard": "the bar reads connected to the named server, and Escape closes its popover",
           "ok": true,
           "evidence": {
             "status": {
-              "label": "connected",
+              "label": "connected · $SERVER",
               "tone": "ok",
               "popover": false
             }
