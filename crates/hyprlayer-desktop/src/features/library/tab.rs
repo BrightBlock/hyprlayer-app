@@ -589,8 +589,8 @@ fn save_button(
     t: Tokens,
     cx: &mut Context<DocPreviewTab>,
 ) -> AnyElement {
-    // `disabled:opacity-50` fades the button as one layer, so the fill blends over the panel.
-    let fade = |c: gpui::Hsla| t.panel.blend(c.opacity(0.5));
+    // `disabled:opacity-50` fades the button as one layer, so the fill blends over the tab's surface.
+    let fade = |c: gpui::Hsla| t.surface.blend(c.opacity(0.5));
     tracked(
         "doc-tab-save",
         web_button("doc-tab-save", "Save", ButtonLook::Primary, Scale::Md, cx)
