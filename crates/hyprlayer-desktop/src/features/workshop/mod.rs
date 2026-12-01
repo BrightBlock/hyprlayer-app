@@ -81,7 +81,8 @@ pub type SkillFiles = Entity<Query<Option<String>, Vec<SkillFile>>>;
 pub type AgentSkills = Entity<Query<Option<String>, Vec<AgentSkill>>>;
 
 /// One scope's file lists, shared by the rail's counts and the sections that list them. No
-/// runtime event names a change to them, so whatever writes one invalidates it.
+/// runtime event names a change to them, so whatever writes one invalidates it, and the page
+/// re-reads them on entry and on a section switch for other writers' files.
 #[derive(Clone)]
 pub struct Scope {
     /// `None` is Global · all projects.
@@ -130,6 +131,23 @@ impl Scope {
             agent_skills,
             toast,
         }
+    }
+
+    /// The webview's remount re-reads; a read already under way is current enough.
+    fn reread(&self, cx: &mut App) {
+        fn again<K: Clone + Send + 'static, T: Send + 'static>(
+            query: &Entity<Query<K, T>>,
+            cx: &mut App,
+        ) {
+            query.update(cx, |q, cx| {
+                if q.settled() {
+                    q.invalidate(cx);
+                }
+            });
+        }
+        again(&self.agents, cx);
+        again(&self.skills, cx);
+        again(&self.agent_skills, cx);
     }
 }
 
@@ -221,6 +239,7 @@ impl WorkshopPage {
     }
 
     pub fn show(&mut self, section: Section, project: Option<String>, cx: &mut Context<Self>) {
+        self.scope.reread(cx);
         self.set_section(section, cx);
         self.set_project(project, cx);
     }
@@ -228,6 +247,7 @@ impl WorkshopPage {
     pub fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if section != self.section {
             self.view = None;
+            self.scope.reread(cx);
         }
         self.section = section;
         self.scope_open = false;

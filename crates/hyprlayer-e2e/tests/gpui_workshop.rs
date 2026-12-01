@@ -443,6 +443,75 @@ fn gpui_workshop() {
         folded && unfolded && d["shell"]["sidebarCollapsed"] == sidebar,
         json!({ "navCollapsed": workshop(&d)["navCollapsed"] }),
     );
+    let pressed = shell.click("titlebar-sidebar");
+    let (folded, _) = shell.wait(SETTLE, |d| {
+        workshop(d)["navCollapsed"] == true && !painted(d, "workshop-nav")
+    });
+    shell.click("titlebar-sidebar");
+    let (unfolded, d) = shell.wait(SETTLE, |d| {
+        workshop(d)["navCollapsed"] == false && painted(d, "workshop-nav")
+    });
+    j.guard(
+        "the title bar's toggle folds the nav as the chord does",
+        pressed && folded && unfolded && d["shell"]["sidebarCollapsed"] == sidebar,
+        json!({ "navCollapsed": workshop(&d)["navCollapsed"] }),
+    );
+
+    j.step("another client's agent shows on a section switch, and its removal when the page opens again");
+    let outside = io.handle().block_on(async {
+        let path = j
+            .call(
+                &client,
+                Request::NewAgentFilePath {
+                    name: "e2e-outside".into(),
+                    source: "user".into(),
+                    project_path: None,
+                },
+            )
+            .await
+            .expect("new_agent_file_path");
+        let path = text(&path, "");
+        let agent = AgentFile {
+            path: path.clone(),
+            source: "user".into(),
+            plugin: None,
+            managed: false,
+            name: "e2e-outside".into(),
+            description: "Written by another client.".into(),
+            tools: vec![],
+            skills: vec![],
+            model: None,
+            color: None,
+            memory: None,
+            category: None,
+            prompt: "You were written outside this window.".into(),
+            updated_at: None,
+            shipped_path: None,
+            modified: false,
+        };
+        j.call(&client, Request::SaveAgentFile { agent })
+            .await
+            .expect("save_agent_file");
+        path
+    });
+    let grown = expected(&io, &mut j, &client, None);
+    shell.click("workshop-section:system");
+    shell.click("workshop-section:agents");
+    let (shown, _) = shell.wait(SETTLE, |d| same_lists(d, &grown));
+    io.handle().block_on(async {
+        j.call(&client, Request::DeleteAgentFile { path: outside })
+            .await
+            .expect("delete_agent_file")
+    });
+    shell.click("rail-home");
+    shell.wait(SETTLE, |d| page(d) != "workshop");
+    shell.nav(|n, _, cx| n.open_workshop(Section::Agents, None, cx));
+    let (gone, d) = shell.wait(SETTLE, |d| page(d) == "workshop" && same_lists(d, &global));
+    j.guard(
+        "the rail counts the new agent after a switch, and not after it is deleted and the page reopens",
+        shown && gone && grown["agents"] != global["agents"],
+        json!({ "shownOnSwitch": shown, "goneOnReopen": gone, "agents": counts(&d)["agents"] == global["agents"] }),
+    );
 
     j.step("with the server gone, the page keeps the counts it read and says the link is lost");
     let (ready, d) = shell.wait(SETTLE, |d| same_lists(d, &global));
