@@ -1001,7 +1001,7 @@ impl Render for Navigation {
             .on_action(cx.listener(Self::on_toggle_lead_panel))
             .on_action(cx.listener(Self::on_lead_open))
             .on_action(cx.listener(|this, _: &ProjectOpen, window, cx| {
-                this.add_project(AddMode::Disk, window, cx)
+                this.add_project(AddMode::Disk, None, window, cx)
             }))
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))

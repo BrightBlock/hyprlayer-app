@@ -302,6 +302,19 @@
           }
         }
       ]
+    },
+    {
+      "step": "an opener's URL starts Clone filled in, as a Discover pick does",
+      "guards": [
+        {
+          "guard": "the Repository URL holds the pick and Next is ready",
+          "ok": true,
+          "evidence": {
+            "mode": "clone",
+            "url": "$SANDBOX/home/remotes/upstream.git"
+          }
+        }
+      ]
     }
   ]
 }

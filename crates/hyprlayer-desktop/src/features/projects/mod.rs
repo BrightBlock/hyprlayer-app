@@ -23,6 +23,8 @@ pub mod add;
 pub mod browse;
 pub mod path;
 
+pub use add::Mode;
+
 const RAIL_W: f32 = 48.0;
 const PANEL_W: f32 = 268.0;
 
@@ -233,7 +235,7 @@ impl Navigation {
                     .text_color(t.ink_dim)
                     .hover(move |s| s.bg(t.edge.opacity(0.6)))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.add_project(add::Mode::Clone, window, cx)
+                        this.add_project(Mode::Clone, None, window, cx)
                     }))
                     .child(icon(Key::Add, Size::Sm)),
             ));

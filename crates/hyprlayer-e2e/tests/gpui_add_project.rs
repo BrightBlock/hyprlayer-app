@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hyprlayer_desktop::features::projects::browse;
+use hyprlayer_desktop::features::projects::{browse, Mode};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::fake_gh::{self, OWNER};
@@ -479,6 +479,23 @@ fn gpui_add_project() {
         closed && reopened && add(&d)["mode"] == json!("clone") && add(&d)["url"] == json!(""),
         json!({ "mode": add(&d)["mode"], "url": add(&d)["url"] }),
     );
+
+    j.step("an opener's URL starts Clone filled in, as a Discover pick does");
+    shell.click("add-cancel");
+    shell.wait(SETTLE, |d| add(d).is_null());
+    let seeded = path(&bare);
+    let url = seeded.clone();
+    shell.nav(move |n, window, cx| n.add_project(Mode::Clone, Some(url), window, cx));
+    let (filled, d) = shell.wait(SETTLE, |d| {
+        painted(d, "add-url") && primary(d) == ("Next", true)
+    });
+    j.guard(
+        "the Repository URL holds the pick and Next is ready",
+        filled && add(&d)["mode"] == json!("clone") && add(&d)["url"] == json!(seeded),
+        json!({ "mode": add(&d)["mode"], "url": add(&d)["url"] }),
+    );
+    shell.click("add-cancel");
+    shell.wait(SETTLE, |d| add(d).is_null());
 
     shell.quit();
     drop(server);

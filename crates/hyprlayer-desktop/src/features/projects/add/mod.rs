@@ -609,6 +609,7 @@ impl AddProject {
         nav: &Navigation,
         weak: WeakEntity<Navigation>,
         mode: Mode,
+        url: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -636,6 +637,9 @@ impl AddProject {
             cx,
         );
         let inputs = Inputs::new(window, cx);
+        if let Some(url) = url {
+            inputs.url.update(cx, |i, cx| i.set_value(url, window, cx));
+        }
         let mut subs: Vec<Subscription> =
             inputs
                 .all()
@@ -1335,8 +1339,14 @@ impl AddProject {
 }
 
 impl Navigation {
-    /// `AddProjectDialog`, opened on `mode`: the sidebar's add button opens Clone, `project.open` Disk.
-    pub fn add_project(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+    /// `AddProjectDialog` on `mode`; `url` fills Clone's Repository URL, as `initialUrl` does.
+    pub fn add_project(
+        &mut self,
+        mode: Mode,
+        url: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .add_dialog
             .as_ref()
@@ -1346,7 +1356,7 @@ impl Navigation {
             return;
         }
         let weak = cx.weak_entity();
-        let wizard = cx.new(|cx| AddProject::new(self, weak, mode, window, cx));
+        let wizard = cx.new(|cx| AddProject::new(self, weak, mode, url, window, cx));
         self.add_dialog = Some(wizard.downgrade());
         let first = Rc::new(Cell::new(true));
         window.open_dialog(cx, move |dialog, window, cx| {
