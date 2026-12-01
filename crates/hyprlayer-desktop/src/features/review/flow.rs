@@ -202,8 +202,14 @@ pub fn newest_implement(sessions: &[Session]) -> Option<&Session> {
         })
 }
 
-/// `useImplementWorking`: a row's `working` only refreshes on lifecycle events, so an open tab's wins.
-pub fn implement_working(workstream: &str, sessions: &[Session], cx: &App) -> bool {
+/// `useImplementWorking`: a row's `working` only refreshes on lifecycle events, so an open tab's
+/// wins, and so does `read`, a session read's (id, working), since no event marks a turn's end.
+pub fn implement_working(
+    workstream: &str,
+    sessions: &[Session],
+    read: Option<(&str, bool)>,
+    cx: &App,
+) -> bool {
     let models = live::all(cx);
     let open_working = models.iter().any(|m| {
         m.read(cx).entry().is_some_and(|e| {
@@ -218,7 +224,11 @@ pub fn implement_working(workstream: &str, sessions: &[Session], cx: &App) -> bo
             .iter()
             .any(|m| m.read(cx).id() == n.id && m.read(cx).entry().is_some())
     });
-    open_working || (!newest_open && newest.is_some_and(|n| n.working))
+    let newest_working = newest.is_some_and(|n| match read {
+        Some((id, working)) if id == n.id => working,
+        _ => n.working,
+    });
+    open_working || (!newest_open && newest_working)
 }
 
 /// `knownPr`.
@@ -260,6 +270,7 @@ pub fn ship_gate(
     view: Option<&WorkstreamView>,
     lookup: Option<&PrLookup>,
     sessions: &[Session],
+    read: Option<(&str, bool)>,
     cx: &App,
 ) -> ShipGate {
     let Some(view) = view.filter(|v| v.item.worktree_mode != WorktreeMode::Folder) else {
@@ -269,7 +280,7 @@ pub fn ship_gate(
             implement_working: false,
         };
     };
-    let working = implement_working(&view.item.id, sessions, cx);
+    let working = implement_working(&view.item.id, sessions, read, cx);
     let label = harness_label(newest_implement(sessions).map(|s| s.harness));
     let changed = view.git.dirty + view.git.untracked;
     let live_pr =
@@ -569,9 +580,15 @@ impl ValidateFlow {
         }
     }
 
+    fn implement_digest<'a>(&'a self, cx: &'a App) -> Option<(&'a str, bool)> {
+        let digest = self.implement_read.read(cx).digest()?;
+        Some((self.implement.as_str(), digest.working))
+    }
+
     pub fn built(&self, cx: &App) -> bool {
+        let sessions = self.sessions(cx);
         self.tasks_done()
-            && !implement_working(&self.workstream, self.sessions(cx), cx)
+            && !implement_working(&self.workstream, sessions, self.implement_digest(cx), cx)
             && !self.implement_busy(cx)
     }
 
@@ -667,11 +684,17 @@ impl ValidateFlow {
             .read(cx)
             .last()
             .and_then(|l| l.iter().find(|w| w.item.id == self.workstream));
-        ship_gate(view, self.pr_lookup(cx), self.sessions(cx), cx)
+        ship_gate(
+            view,
+            self.pr_lookup(cx),
+            self.sessions(cx),
+            self.implement_digest(cx),
+            cx,
+        )
     }
 
     /// Something the flow waits on that no event announces: a turn ending in a session no tab
-    /// watches, or the inline grace running out.
+    /// watches, the implement one's included, or the inline grace running out.
     fn pending(&self, cx: &App) -> bool {
         let unfinished = matches!(
             self.step(cx),
@@ -685,7 +708,7 @@ impl ValidateFlow {
                 }
             )
         );
-        unfinished || self.agent_running(cx) || self.snapshot(cx).1
+        unfinished || self.implement_busy(cx) || self.agent_running(cx) || self.snapshot(cx).1
     }
 
     /// Brings the reads in line with the step, then repaints.

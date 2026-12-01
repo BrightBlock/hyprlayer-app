@@ -279,7 +279,7 @@ impl GoalCard {
                 .last()
                 .and_then(|l| l.iter().find(|w| w.item.id == self.place.workstream));
             let sessions = g.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
-            ship_gate(view, g.pr.read(cx).last(), sessions, cx).can_ship
+            ship_gate(view, g.pr.read(cx).last(), sessions, None, cx).can_ship
         });
         plan.map(|path| {
             Btn::new(
