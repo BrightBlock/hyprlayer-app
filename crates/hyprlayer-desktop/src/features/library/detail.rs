@@ -674,6 +674,12 @@ impl DocDetail {
             .id("doc-scroll")
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            // No scrollspy: a manual scroll lets go of the jumped-to heading rather than misname it.
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                if this.active.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .child(
                 self.column(memory).child(tracked(
                     "doc-preview",
@@ -716,6 +722,8 @@ impl DocDetail {
             .min_h_0()
             .flex()
             .flex_col()
+            // The doc scroller keeps its scrollbar's width in Tauri's edit mode too.
+            .when(self.gutter, |el| el.mr(zpx(8.0)))
             .child(
                 self.column(memory).flex_1().min_h_0().child(tracked(
                     "doc-editor",

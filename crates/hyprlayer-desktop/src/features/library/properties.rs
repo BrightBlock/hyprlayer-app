@@ -694,9 +694,11 @@ impl DocDetail {
                 .gap(zpx(6.0))
                 .child(tracked(
                     "fm-raw",
+                    // `rows={12}` of `text-meta` plus its padding and border.
                     div()
                         .relative()
                         .w_full()
+                        .h(zpx(212.0))
                         .p(zpx(8.0))
                         .rounded(zpx(3.0))
                         .border_1()
@@ -708,6 +710,7 @@ impl DocDetail {
                                 .appearance(false)
                                 .bordered(false)
                                 .p_0()
+                                .h_full()
                                 .typed(Type::Meta)
                                 .font_family(fonts::MONO),
                         ),
