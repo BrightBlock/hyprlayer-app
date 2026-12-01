@@ -1,5 +1,5 @@
-//! The GPUI Home page against the real server: the greeting, the status line, the stat pills from
-//! linked docs, Latest activity with a merged PR's archive, its View all and row clicks, an agent
+//! The GPUI Home page against the real server: Get set up before onboarding, the greeting, the
+//! status line, the stat pills from linked docs, Latest activity with a merged PR's archive, its View all and row clicks, an agent
 //! waiting on a permission going live and ending in review, and an idle Home drawing no frames
 //! but its slow clock's. Needs `--features gpui`.
 // Gated here rather than by a `[[test]]` stanza: a Cargo.toml edit sends `scripts/e2e.sh` to the full tier.
@@ -112,6 +112,31 @@ fn gpui_dashboard() {
     sandbox.git(&repo, &["remote", "add", "github", fake_gh::GITHUB_REMOTE]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
+
+    j.step("before thoughts are set up, Home centres the search and offers Get set up");
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1280.0, 800.0);
+    let (setup, d) = shell.wait(SETTLE, |d| {
+        home(d)["setup"] == json!(true) && painted(d, "dashboard:setup")
+    });
+    let h = home(&d).clone();
+    j.guard(
+        "no pills, pins or panels, and the search alone mid-page",
+        setup
+            && h["pills"].is_null()
+            && h["panels"].is_null()
+            && h["pins"] == json!([])
+            && painted(&d, "dashboard:hero-search"),
+        json!({ "setup": h["setup"], "status": h["status"] }),
+    );
+    shell.click("dashboard:setup");
+    let d = shell.dump();
+    j.guard(
+        "Get set up reaches the onboarding seam",
+        d["shell"]["toast"]["message"] == json!("Onboarding isn't available yet."),
+        json!({ "toast": d["shell"]["toast"]["message"] }),
+    );
+
     let project = io
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
@@ -199,8 +224,6 @@ fn gpui_dashboard() {
     let total = total.unwrap_or(0);
 
     j.step("Home greets the user and counts what was seeded");
-    let mut shell = Shell::open(&io, &sandbox);
-    shell.resize(1280.0, 800.0);
     let (settled, d) = shell.wait(SETTLE, |d| {
         let h = home(d);
         h["pills"]["documents"] == json!(total)

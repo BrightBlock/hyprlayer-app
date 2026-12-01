@@ -2,6 +2,30 @@
   "scenario": "gpui_dashboard",
   "steps": [
     {
+      "step": "before thoughts are set up, Home centres the search and offers Get set up",
+      "guards": [
+        {
+          "guard": "no pills, pins or panels, and the search alone mid-page",
+          "ok": true,
+          "evidence": {
+            "setup": true,
+            "status": {
+              "tone": "ok",
+              "pulse": false,
+              "text": "All quiet. No agents running"
+            }
+          }
+        },
+        {
+          "guard": "Get set up reaches the onboarding seam",
+          "ok": true,
+          "evidence": {
+            "toast": "Onboarding isn't available yet."
+          }
+        }
+      ]
+    },
+    {
       "step": "seed two workstreams, a third archived with its merged PR, and three linked docs",
       "guards": [
         {
