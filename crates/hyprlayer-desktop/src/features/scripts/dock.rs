@@ -490,12 +490,11 @@ impl DockView {
         let _ = self.scripts.update(cx, |s, cx| s.stop(&ws, cx));
     }
 
-    /// Project settings aren't in this client yet.
     fn configure(&mut self, cx: &mut Context<Self>) {
         self.menu = Menu::Closed(None);
         let _ = self.nav.update(cx, |n, cx| {
             n.note(
-                "Edit scripts in the project's settings in the Tauri app.",
+                "Project settings, where scripts are edited, aren't in this client yet.",
                 cx,
             )
         });
