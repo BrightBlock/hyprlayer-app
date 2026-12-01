@@ -337,7 +337,7 @@ pub fn tasks_panel(session: &Entity<SessionModel>, cx: &App) -> Option<AnyElemen
                 )),
         )
         .child(mark)
-        .child(div().typed(Type::Label).child("Tasks"))
+        .child(div().typed(Type::Label).child("TASKS"))
         .child(div().ml_auto().typed(Type::Meta).child(format!(
             "{}/{}",
             done(&tasks),
