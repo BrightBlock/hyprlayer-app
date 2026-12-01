@@ -25,6 +25,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, ResolvedBranchPrefixes, WorkstreamView};
 use hyprlayer_ui::dialog::{sized, title, Size};
 use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use serde_json::{json, Value};
 
@@ -851,6 +852,7 @@ impl Navigation {
             sized(dialog, Size::Md, window)
                 .centered()
                 .close_button(false)
+                .bg(tokens(cx).panel)
                 .keyboard(!busy)
                 .overlay_closable(!busy)
                 .pt(zpx(12.0))
