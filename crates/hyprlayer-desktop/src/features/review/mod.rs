@@ -1,11 +1,16 @@
 //! The plan's lifecycle after it is built (`src/features/review/`): validation, review and ship,
 //! read by the plan tab and the transcript. One global holds what every surface shares.
 
+pub mod checklist;
 pub mod flow;
+pub mod goal_actions;
 pub mod keys;
+pub mod lifecycle;
 pub mod reads;
 pub mod report;
+pub mod seams;
 pub mod steps;
+pub mod widgets;
 
 use std::path::Path;
 

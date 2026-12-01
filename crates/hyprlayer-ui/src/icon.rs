@@ -56,6 +56,7 @@ pub enum Key {
     Send,
     Server,
     Settings,
+    Ship,
     Sidebar,
     Star,
     Stop,
@@ -133,6 +134,7 @@ const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
 const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const ROCKET: &[u8] = include_bytes!("../assets/icons/rocket.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -185,6 +187,7 @@ impl Key {
             Self::Send => IconName::ArrowRight,
             Self::Server => return Icon::default().data(SERVER),
             Self::Settings => IconName::Settings,
+            Self::Ship => return Icon::default().data(ROCKET),
             Self::Sidebar => IconName::PanelLeft,
             Self::Star => IconName::Star,
             Self::Stop => IconName::Square,
