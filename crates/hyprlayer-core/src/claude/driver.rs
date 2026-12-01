@@ -12,10 +12,10 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::events::{ExitOutcome, SessionEvent};
 use super::protocol::{self, Block, ParsedLine};
-use crate::agent::{declined_message, KillFlag, UsageSoFar};
+use crate::agent::{declined_message, AskReply, AskTaken, KillFlag, UsageSoFar};
 use crate::error::{CoreError, Result};
 use crate::store::session_event_codec::questions_from_value;
-use hyprlayer_models::session::{QuestionAnswers, QuestionSubject};
+use hyprlayer_models::session::{ClientRef, QuestionAnswers, QuestionSubject};
 
 pub use hyprlayer_models::agent::PermissionMode;
 
@@ -115,8 +115,8 @@ impl Inbox {
     }
 }
 
-fn lock(inbox: &StdMutex<Inbox>) -> MutexGuard<'_, Inbox> {
-    inbox.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub struct ClaudeDriver {
@@ -392,6 +392,7 @@ impl ClaudeDriver {
                 request_id: request_id.to_string(),
                 allow,
                 withdrawn: false,
+                by: None,
             });
         }
         self.write_line(protocol::permission_response_json(
@@ -418,18 +419,60 @@ impl ClaudeDriver {
         if pending.is_some() {
             let _ = self.events.send(SessionEvent::QuestionAnswered {
                 request_id: request_id.to_string(),
+                by: None,
             });
         }
-        let mut input = pending.map_or_else(|| json!({}), |ask| ask.input);
-        if let Value::Object(map) = &mut input {
-            map.insert("answers".to_string(), json!(answers));
-        }
+        let input = pending.map_or_else(|| json!({}), |ask| ask.input);
         self.write_line(protocol::permission_response_json(
             request_id,
             true,
-            Some(input),
+            Some(with_answers(input, &answers)),
             None,
         ))
+    }
+
+    pub fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        let taken = {
+            let mut map = lock(&self.pending_permissions);
+            match map.get(request_id) {
+                None => return Ok(AskTaken::NotPending),
+                Some(ask) if ask.question != reply.answers_question() => {
+                    return Ok(AskTaken::OtherKind)
+                }
+                Some(_) => map.remove(request_id),
+            }
+        };
+        let input = taken.map_or_else(|| json!({}), |ask| ask.input);
+        let (event, line) = match reply {
+            AskReply::Permission { allow, message } => (
+                SessionEvent::PermissionResolved {
+                    request_id: request_id.to_string(),
+                    allow,
+                    withdrawn: false,
+                    by: Some(by),
+                },
+                protocol::permission_response_json(
+                    request_id,
+                    allow,
+                    Some(input),
+                    message.as_deref(),
+                ),
+            ),
+            AskReply::Answers(answers) => (
+                SessionEvent::QuestionAnswered {
+                    request_id: request_id.to_string(),
+                    by: Some(by),
+                },
+                protocol::permission_response_json(
+                    request_id,
+                    true,
+                    Some(with_answers(input, &answers)),
+                    None,
+                ),
+            ),
+        };
+        let _ = self.events.send(event);
+        self.write_line(line).map(|()| AskTaken::Answered)
     }
 
     pub fn interrupt(&self) -> Result<()> {
@@ -635,6 +678,13 @@ async fn stderr_loop(stderr: tokio::process::ChildStderr, ring: Arc<StdMutex<Vec
     }
 }
 
+fn with_answers(mut input: Value, answers: &QuestionAnswers) -> Value {
+    if let Value::Object(map) = &mut input {
+        map.insert("answers".to_string(), json!(answers));
+    }
+    input
+}
+
 struct PendingAsk {
     input: Value,
     question: bool,
@@ -758,7 +808,10 @@ async fn read_and_wait(
                         if let Some(ask) = withdrawn {
                             let request_id = request_id.clone();
                             if ask.question {
-                                let _ = events.send(SessionEvent::QuestionAnswered { request_id });
+                                let _ = events.send(SessionEvent::QuestionAnswered {
+                                    request_id,
+                                    by: None,
+                                });
                                 continue;
                             }
                             if let Some(tool_use_id) = ask.tool_use_id {
@@ -768,6 +821,7 @@ async fn read_and_wait(
                                 request_id,
                                 allow: false,
                                 withdrawn: true,
+                                by: None,
                             });
                         }
                         continue;
@@ -801,6 +855,7 @@ async fn read_and_wait(
                                     request_id,
                                     allow,
                                     withdrawn: false,
+                                    by: None,
                                 }
                             })
                         }),
@@ -1481,10 +1536,10 @@ mod tests {
                 resolutions.as_slice(),
                 [
                     SessionEvent::PermissionResolved { request_id: p, withdrawn: true, .. },
-                    SessionEvent::QuestionAnswered { request_id: q },
-                    SessionEvent::PermissionResolved { request_id: ran, allow: true, withdrawn: false },
+                    SessionEvent::QuestionAnswered { request_id: q, by: None },
+                    SessionEvent::PermissionResolved { request_id: ran, allow: true, withdrawn: false , by: None},
                     SessionEvent::PermissionResolved { request_id: r, withdrawn: true, .. },
-                    SessionEvent::PermissionResolved { request_id: denied, allow: false, withdrawn: false },
+                    SessionEvent::PermissionResolved { request_id: denied, allow: false, withdrawn: false , by: None},
                     SessionEvent::PermissionResolved { request_id: u, withdrawn: true, .. },
                 ] if p == "perm" && q == "question" && ran == "perm" && r == "ruled"
                     && denied == "ruled" && u == "unclear"

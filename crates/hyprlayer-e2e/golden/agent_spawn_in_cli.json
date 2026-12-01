@@ -26,6 +26,127 @@
       "guards": [
         {
           "evidence": {
+            "asking": true,
+            "error": null,
+            "kind": "permission",
+            "options": [
+              {
+                "label": "Yes",
+                "number": 1
+              },
+              {
+                "label": "No",
+                "number": 2
+              }
+            ],
+            "tool": "Bash"
+          },
+          "guard": "the prompt reads as a Bash permission with its command, and options 1 Yes and 2 No",
+          "ok": true
+        }
+      ],
+      "step": "read_prompt shows a PTY child's permission prompt as the screen draws it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "aboveCeiling": "agent_control_denied",
+            "noOption": "prompt_not_found",
+            "otherPrompt": "prompt_answered",
+            "untouched": true
+          },
+          "guard": "approval above the spawner's default mode is denied; option 3 doesn't exist; a prompt id it never read is already gone; no key reached the agent",
+          "ok": true
+        }
+      ],
+      "step": "a default-mode spawner can't approve, and a wrong option or prompt is refused"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "again": "prompt_answered",
+            "answered": "\"answered\"",
+            "idle": true,
+            "ran": true
+          },
+          "guard": "the answer lands as Enter on Yes, the approved tool's hooks idle the agent, and a second answer finds it already answered",
+          "ok": true
+        }
+      ],
+      "step": "an auto-mode spawner answers yes, and the tool runs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "late": "prompt_answered",
+            "noKeyFromSpawner": true,
+            "personAnswered": true
+          },
+          "guard": "the person's Enter answers it, and the spawner's later No is refused as already answered without a key",
+          "ok": true
+        }
+      ],
+      "step": "the person answers first, and the spawner hears it was already answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": "\"answered\"",
+            "denied": true,
+            "settled": true
+          },
+          "guard": "the cursor moves to No before Enter, and the agent leaves awaiting_permission",
+          "ok": true
+        }
+      ],
+      "step": "the spawner answers no, and the agent settles without running the tool"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": "\"answered\"",
+            "chose": true,
+            "kind": "question",
+            "options": [
+              {
+                "label": "This",
+                "number": 1
+              },
+              {
+                "label": "That",
+                "number": 2
+              }
+            ]
+          },
+          "guard": "a question reads with its options and the spawner picks the second",
+          "ok": true
+        }
+      ],
+      "step": "the spawner answers its PTY child's question"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answer": "agent_control_denied",
+            "read": "agent_control_denied",
+            "untouched": true
+          },
+          "guard": "read_prompt and answer_prompt on someone else's agent are refused, and nothing is typed",
+          "ok": true
+        }
+      ],
+      "step": "a PTY agent the person launched is not the spawner's to read or answer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "agentRunning": true,
             "refused": true,
             "status": "active",

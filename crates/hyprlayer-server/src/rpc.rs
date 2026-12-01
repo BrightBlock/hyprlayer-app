@@ -78,9 +78,9 @@ use hyprlayer_core::{
 use hyprlayer_models::{
     AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats, LeadQueueItem, LeadView, MessageDelivery,
-    PtyAgent, PtyControlOutcome, RevealTarget, ScriptRuntime, SessionRev, SessionTurns,
-    SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil,
-    Wake, WakeCondition,
+    PendingPrompt, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt,
+    ScriptRuntime, SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest,
+    SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde::{Deserialize, Serialize};
@@ -369,6 +369,9 @@ hyprlayer_proto::commands! {
     SpawnPtyAgent: spawn_pty_agent(request: SpawnPtyAgentRequest) -> PtyAgent;
     SendPtyMessage: send_pty_message(terminal_id: String, text: String, interrupt: bool) -> MessageDelivery;
     ReadTerminal: read_terminal(terminal_id: String, lines: u32) -> String;
+    ReadSessionPrompts: read_session_prompts(session_id: String) -> Vec<PendingPrompt>;
+    ReadPtyPrompt: read_pty_prompt(terminal_id: String) -> ScreenPrompt;
+    AnswerPrompt: answer_prompt(answer: PromptAnswer) -> ();
     WaitPtyAgent: wait_pty_agent(terminal_id: String, until: WaitUntil, timeout_ms: u32) -> WaitOutcome;
     InterruptPtyAgent: interrupt_pty_agent(terminal_id: String) -> ();
     KillPtyAgent: kill_pty_agent(terminal_id: String) -> ();
