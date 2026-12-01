@@ -298,19 +298,27 @@ impl Shell {
             .sum()
     }
 
-    /// An unstarted agent tab carrying `plan`, as `openPlanStageTab` seeds a stage tab with the
-    /// plan it was started for; its chip is `plan-chip:<plan>`.
-    pub fn seed_plan_tab(&mut self, workstream: &str, plan: &str) -> Option<u32> {
-        let (ws, spec) = (
-            workstream.to_string(),
-            hyprlayer_desktop::tabs::tree::TabSpec::agent("Agent").with_doc(plan, "plan"),
+    /// An unstarted agent tab carrying `plans`, as `openPlanStageTab` seeds a stage tab with the
+    /// plan it was started for; each chip is `plan-chip:<plan>`. Answers the tab's id.
+    pub fn seed_plan_tab(&mut self, workstream: &str, plans: &[&str]) -> u32 {
+        let spec = plans.iter().fold(
+            hyprlayer_desktop::tabs::tree::TabSpec::agent("Agent"),
+            |spec, plan| spec.with_doc(plan, "plan"),
         );
+        let ws = workstream.to_string();
         self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))
+            .unwrap_or_default()
     }
 
-    /// Answers the next "Open" dialog with `paths`, for the composer's Add files.
+    /// Shows the tab `id` holds in the first pane, by its pill.
+    pub fn show_tab(&mut self, id: u32) -> bool {
+        self.click(&format!("tab:1:{id}"))
+    }
+
+    /// Answers the "Open" dialog now waiting with `paths`, for the composer's Add files.
     pub fn pick_paths(&mut self, paths: Vec<PathBuf>) {
         self.cx.simulate_path_prompt_response(move |_| Some(paths));
+        self.cx.run_until_parked();
     }
 
     /// The test platform's clipboard text.

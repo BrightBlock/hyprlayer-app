@@ -34,8 +34,8 @@ use crate::features::session::{live, tools};
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::WsTabs;
 
-/// The newest doc of each kind the workstream's open sessions wrote, by the transcript stamp it
-/// was read from (`useWrittenDocs`' store, which the client keeps per workstream).
+/// `useMostRecentDoc`'s answer for every kind at once: the newest doc of each that the
+/// workstream's open sessions wrote, with the transcript stamp it was read from.
 pub struct Written {
     workstream: String,
     stamp: u64,
@@ -450,9 +450,8 @@ impl Navigation {
         }
     }
 
-    /// A tab's chips: its own attached docs, then the mode's suggestion unless this tab already
-    /// carries or dismissed it (`WorkstreamDocChips` over `shell.docs`). The suggestion comes from
-    /// the memo `render_workstream` refreshes just before the tabs render.
+    /// A tab's chips (`WorkstreamDocChips` over `shell.docs`): its own docs, then the mode's
+    /// suggestion from `follow_written`'s memo, unless the tab carries or dismissed it.
     pub fn tab_docs(&self, id: &str, tab: u32, stage: Stage) -> Vec<DocChip> {
         let Some(tabs) = self.state.tabs.get(id) else {
             return Vec::new();
@@ -490,9 +489,8 @@ impl Navigation {
             .collect()
     }
 
-    /// `useMostRecentDoc`'s scan, kept off the render path: the newest doc of each kind written by
-    /// a session of this workstream that the client has open, rescanned only when a transcript
-    /// grows. Called where `follow_docs` is, so the shown workstream's is always current.
+    /// `useMostRecentDoc`'s scan, rerun only when a transcript grows, so the render path parses no
+    /// tool input. Called where `follow_docs` is, before the tabs render.
     pub fn follow_written(&mut self, id: &str, cx: &gpui::App) {
         let models = live::all(cx);
         let mine = || {
@@ -500,10 +498,11 @@ impl Navigation {
                 .filter_map(|m| m.read(cx).entry())
                 .filter(|e| e.workstream_id == id)
         };
-        // Order-insensitive, since `live::all` is a map's values, whose order is its own.
+        // Order-insensitive, since `live::all` is a map's values, whose order is its own. A tool's
+        // input never grows in place, so a new item or a rewind's seq is the whole signal.
         let stamp = mine().fold(0u64, |stamp, e| {
             let mut hasher = DefaultHasher::new();
-            (e.id.as_str(), e.view.items.len()).hash(&mut hasher);
+            (e.id.as_str(), e.view.items.len(), e.applied_seq).hash(&mut hasher);
             stamp.wrapping_add(hasher.finish())
         });
         if self.written.as_ref().is_some_and(|w| w.is(id, stamp)) {

@@ -1405,15 +1405,9 @@ impl Composer {
                 .as_ref()
                 .and_then(|s| notice(s, terminal, self.dismissed))
         });
-        let docs = self.chips(cx);
-        json!({
+        let mut dump = json!({
             "text": self.text(cx),
             "attachments": self.attachments,
-            "docs": (!docs.is_empty()).then(|| docs.iter().map(|c| json!({
-                "path": c.path,
-                "role": c.role,
-                "suggested": c.suggested,
-            })).collect::<Vec<_>>()),
             "menu": menu.map(|(trigger, rows)| json!({
                 "kind": format!("{:?}", trigger.kind),
                 "query": trigger.query,
@@ -1426,7 +1420,16 @@ impl Composer {
             "history": { "prompts": self.prompts(cx).len(), "active": self.walk.index },
             "activity": self.activity(cx),
             "background": self.background(cx).iter().map(|(t, _)| &t.label).collect::<Vec<_>>(),
-        })
+        });
+        // Only a tab that carries docs says so, so every other composer's dump reads as before.
+        let docs = self.chips(cx);
+        if let (false, Some(fields)) = (docs.is_empty(), dump.as_object_mut()) {
+            let docs = docs
+                .iter()
+                .map(|c| json!({ "path": c.path, "role": c.role, "suggested": c.suggested }));
+            fields.insert("docs".into(), docs.collect::<Vec<_>>().into());
+        }
+        dump
     }
 
     fn notice_view(&self, notice: &Notice, cx: &mut Context<Self>) -> gpui::AnyElement {

@@ -23,25 +23,6 @@ fn tabs(dump: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// Plan chips sit in the unstarted composer, so a chip click first shows the agent tab.
-fn show_agent(shell: &mut Shell) {
-    let dump = shell.dump();
-    let panes = dump["shell"]["tabs"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten();
-    let tab = panes
-        .flat_map(|p| {
-            let tabs = p["tabs"].as_array().into_iter().flatten();
-            tabs.filter(|t| t["kind"] == "session" && t["key"].is_null())
-                .map(move |t| format!("tab:{}:{}", p["id"], t["id"]))
-        })
-        .next();
-    if let Some(tab) = tab {
-        shell.click(&tab);
-    }
-}
-
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
     tabs(dump)
         .into_iter()
@@ -146,33 +127,33 @@ fn gpui_plan() {
         listed && opened && !painted(&d, &chip_id),
         json!({ "page": d["shell"]["route"]["page"], "chip": painted(&d, &chip_id) }),
     );
-    let seeded = shell.seed_plan_tab(&ws, &plan_path).is_some();
+    let kept_tab = shell.seed_plan_tab(&ws, &[&plan_path]);
     let (chip, d) = shell.wait(SETTLE, |d| painted(d, &chip_id));
     let bare = shell.chord("tab.select1").1;
     let (unseeded, d2) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
     j.guard(
         "a tab seeded with a plan, as approving one seeds its stage tab, shows that plan alone",
-        seeded && chip && bare && unseeded,
+        kept_tab > 0 && chip && bare && unseeded,
         json!({ "seeded": painted(&d, &chip_id), "other": painted(&d2, &chip_id) }),
     );
 
     j.step("the chip's ✕ detaches it from one tab, and only that tab");
     // A second tab carrying the plan, so the first keeps its chip for the steps that follow.
-    let second = shell.seed_plan_tab(&ws, &plan_path).is_some();
+    let detached_tab = shell.seed_plan_tab(&ws, &[&plan_path]);
     let (offered, _) = shell.wait(SETTLE, |d| painted(d, &chip_id));
     let detached = shell.click(&format!("doc-detach:{plan_path}"));
     let (dropped, _) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
-    let first = shell.chord("tab.select2").1;
+    let first = shell.show_tab(kept_tab);
     let (kept, _) = shell.wait(SETTLE, |d| painted(d, &chip_id));
-    let back = shell.chord("tab.select3").1;
+    let back = shell.show_tab(detached_tab);
     let (still_gone, d) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
     j.guard(
         "the chip goes from the tab that detached it and stays, while the other keeps its own",
-        second && offered && detached && dropped && first && kept && back && still_gone,
+        detached_tab > 0 && offered && detached && dropped && first && kept && back && still_gone,
         json!({ "chip": painted(&d, &chip_id) }),
     );
     // Back to the tab that kept it, so the plan steps below read its composer.
-    let closed = shell.chord("tab.close").1;
+    let closed = shell.chord("tab.close").1 && shell.show_tab(kept_tab);
     let (alone, d) = shell.wait(SETTLE, |d| painted(d, &chip_id));
     j.guard(
         "closing the detached tab leaves the other with its chip",
@@ -594,7 +575,7 @@ fn gpui_plan() {
         ))
         .expect("attach_workstream_doc");
     let other_chip = format!("plan-chip:{other_path}");
-    show_agent(&mut shell);
+    let both_tab = shell.seed_plan_tab(&ws, &[&plan_path, &other_path]);
     let (both, _) = shell.wait(SETTLE, |d| painted(d, &chip_id) && painted(d, &other_chip));
     shell.click(&other_chip);
     let plan_keys = |d: &Value| -> Vec<Value> {
@@ -607,10 +588,10 @@ fn gpui_plan() {
     let (opened, d) = shell.wait(SETTLE, |d| plan_keys(d).len() == 2);
     j.guard(
         "two chips, and the second opens a tab for its own path beside the first",
-        both && opened && plan_keys(&d) == [json!(plan_path), json!(other_path)],
+        both_tab > 0 && both && opened && plan_keys(&d) == [json!(plan_path), json!(other_path)],
         json!({ "planTabs": plan_keys(&d) }),
     );
-    show_agent(&mut shell);
+    shell.show_tab(both_tab);
     shell.click(&chip_id);
     shell.wait(SETTLE, |d| painted(d, "plan-check:P2.3"));
 

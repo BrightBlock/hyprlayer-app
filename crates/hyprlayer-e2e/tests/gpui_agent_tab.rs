@@ -3,6 +3,7 @@
 //! opens a terminal agent. Against `goal_stub`'s claude. Needs `--features gpui`.
 #![cfg(unix)] // windows: the terminal step's PTY echo is a Unix tty's
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::{LogCursor, PtyLaunchSession};
@@ -101,14 +102,43 @@ fn start_attachments(dump: &Value) -> usize {
     })
 }
 
-/// The shown unstarted tab's view dump.
+/// Every pane's shown tab, the only ones a frame draws.
+fn active_tabs(dump: &Value) -> Vec<&Value> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|pane| {
+        (pane["tabs"].as_array().into_iter().flatten()).filter(|t| t["id"] == pane["active"])
+    })
+    .collect()
+}
+
+/// The shown unstarted tab's view dump; a tab out of sight draws nothing.
 fn start_view(dump: &Value) -> Option<&Value> {
-    dump["shell"]["tabs"]["panes"]
-        .as_array()?
-        .iter()
-        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+    (active_tabs(dump).into_iter())
         .find(|t| t["view"]["unstarted"] == true)
         .map(|t| &t["view"])
+}
+
+/// The shown tab's id, so a later step can come back to it.
+fn active_tab(dump: &Value) -> Value {
+    active_tabs(dump)
+        .first()
+        .map_or(Value::Null, |t| t["id"].clone())
+}
+
+/// Shows the first tab `keep` names, by its pill; whether one matched and took the click.
+fn select_tab(shell: &mut Shell, keep: impl Fn(&Value) -> bool) -> bool {
+    let dump = shell.dump();
+    let id = (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|pane| pane["tabs"].as_array().into_iter().flatten())
+    .find(|t| keep(t))
+    .and_then(|t| t["id"].as_u64());
+    id.is_some_and(|id| shell.click(&format!("tab:1:{id}")))
 }
 
 fn start_text(dump: &Value) -> Option<String> {
@@ -604,28 +634,33 @@ fn gpui_agent_tab() {
         .to_string();
     let chip = format!("doc-chip:{research_doc}");
     let tag = format!("doc-suggested:{research_doc}");
+    std::fs::create_dir_all(Path::new(&research_doc).parent().expect("a research dir"))
+        .expect("create the research dir");
+    std::fs::write(&research_doc, "# auth\n").expect("write the research doc");
     goal_stub::control(&sandbox, "script", &wrote(&research_doc));
     let writer = start(&io, &mut j, &client, &docs_ws, "E2E_WROTE_RESEARCH");
     j.alias(&writer, "$WRITER_SESSION");
-    goal_stub::clear(&sandbox, "script");
     // The writing session's own tab, so its transcript is read and the write is seen.
-    let adopted = open(&mut shell, &docs_ws)
-        && shell
-            .wait(START, |d| {
-                tabs(d)
-                    .iter()
-                    .any(|(kind, key)| kind == "session" && key.as_deref() == Some(&writer))
-            })
-            .0;
+    let shown = open(&mut shell, &docs_ws);
+    let (ws_docs, keyed) = (docs_ws.clone(), writer.clone());
+    shell.nav(move |n, _, cx| n.open_tab(&ws_docs, TabSpec::keyed("session", keyed, "Writer"), cx));
+    let (wrote_doc, _) = shell.wait(START, |d| {
+        d["session"]["id"] == writer.as_str()
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "tool"))
+    });
+    goal_stub::clear(&sandbox, "script");
     let fresh_tab = shell.chord("tab.new").1;
     let (general, d) = shell.wait(SETTLE, |d| start_text(d).is_some());
     j.guard(
         "a general tab suggests nothing, whatever the workstream wrote",
-        adopted && fresh_tab && general && !painted(&d, &chip),
-        json!({ "chip": painted(&d, &chip), "docs": start_docs(&d) }),
+        shown && wrote_doc && fresh_tab && general && !painted(&d, &chip),
+        json!({ "wrote": wrote_doc, "chip": painted(&d, &chip), "docs": start_docs(&d) }),
     );
     let planning = pick_mode(&mut shell, "plan");
     let (suggested, d) = shell.wait(SETTLE, |d| painted(d, &chip));
+    let dismissed_tab = active_tab(&d);
     j.guard(
         "plan mode suggests the research doc, marked Suggested",
         planning && suggested && painted(&d, &tag),
@@ -642,13 +677,13 @@ fn gpui_agent_tab() {
     shell.click(&project_row);
     let reopened = open(&mut shell, &docs_ws);
     // A view is built for the shown tab only, so the writer's tab is selected once to read it.
-    let writer_tab = tabs(&shell.dump())
-        .iter()
-        .position(|(kind, key)| kind == "session" && key.as_deref() == Some(&writer))
-        .map(|i| shell.chord(&format!("tab.select{}", i + 1)).1)
-        .unwrap_or_default();
-    shell.wait(START, |d| d["session"]["id"] == writer.as_str());
-    let back = shell.chord("tab.select2").1;
+    let writer_tab = select_tab(&mut shell, |t| t["key"] == writer.as_str())
+        && shell
+            .wait(START, |d| d["session"]["id"] == writer.as_str())
+            .0;
+    // A tab's mode is its composer's and no part of the saved spec, so plan is picked again.
+    let back =
+        select_tab(&mut shell, |t| t["id"] == dismissed_tab) && pick_mode(&mut shell, "plan");
     let (still_gone, d) = shell.wait(SETTLE, |d| start_text(d).is_some() && !painted(d, &chip));
     let another = shell.chord("tab.new").1 && pick_mode(&mut shell, "plan");
     let (offered, d2) = shell.wait(SETTLE, |d| painted(d, &chip));
@@ -666,12 +701,12 @@ fn gpui_agent_tab() {
     let picked = sandbox.root.join("thoughts/notes.txt");
     std::fs::create_dir_all(picked.parent().expect("a parent")).expect("create the notes dir");
     std::fs::write(&picked, "notes\n").expect("write the notes");
-    shell.pick_paths(vec![picked.clone()]);
     let attached = shell.click("composer:attach")
         && shell
             .wait(SETTLE, |d| painted(d, "composer:attach:files"))
             .0
         && shell.click("composer:attach:files");
+    shell.pick_paths(vec![picked.clone()]);
     let (staged, d) = shell.wait(SETTLE, |d| start_attachments(d) == 1);
     let order_before = start_docs(&d);
     shell.type_text("E2E_WITH_DOCS");
