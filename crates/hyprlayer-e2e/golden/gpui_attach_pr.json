@@ -1,0 +1,243 @@
+{
+  "scenario": "gpui_attach_pr",
+  "steps": [
+    {
+      "step": "a workstream with no PR offers Attach PR… in its sidebar menu",
+      "guards": [
+        {
+          "guard": "Attach PR… follows Rename, with no Detach, and the right-click opens nothing",
+          "ok": true,
+          "evidence": {
+            "menu": [
+              "menu:open",
+              "menu:pin",
+              "menu:rename",
+              "menu:attach-pr",
+              "menu:archive"
+            ],
+            "page": "board"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Attach PR… opens the dialog on its hint",
+      "guards": [
+        {
+          "guard": "the dialog shows its input and the hint, and the menu is gone",
+          "ok": true,
+          "evidence": {
+            "menu": []
+          }
+        }
+      ]
+    },
+    {
+      "step": "a number no PR has says so",
+      "guards": [
+        {
+          "guard": "No PR #404 found, and no row",
+          "ok": true,
+          "evidence": {
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "step": "Enter on a number attaches that PR and closes the dialog",
+      "guards": [
+        {
+          "guard": "#7 previews as its one row",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "7"
+            ]
+          }
+        },
+        {
+          "guard": "the dialog closes and the list carries PR 7",
+          "ok": true,
+          "evidence": {
+            "pr": 7
+          }
+        },
+        {
+          "guard": "the menu now offers Change PR… and Detach PR #7",
+          "ok": true,
+          "evidence": {
+            "menu": [
+              "menu:open",
+              "menu:pin",
+              "menu:rename",
+              "menu:change-pr",
+              "menu:detach-pr",
+              "menu:archive"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Change PR… finds a PR by title and attaches the picked row",
+      "guards": [
+        {
+          "guard": "the search lists only the matching open PR",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "9"
+            ],
+            "searched": true
+          }
+        },
+        {
+          "guard": "the dialog closes and the list carries PR 9",
+          "ok": true,
+          "evidence": {
+            "pr": 9
+          }
+        }
+      ]
+    },
+    {
+      "step": "a search nothing matches says so, and the close button closes",
+      "guards": [
+        {
+          "guard": "No open PRs found, and no row",
+          "ok": true,
+          "evidence": {
+            "rows": []
+          }
+        },
+        {
+          "guard": "the dialog closes with PR 9 still attached",
+          "ok": true,
+          "evidence": {
+            "pr": 9
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed attach shows its error and keeps the dialog open",
+      "guards": [
+        {
+          "guard": "the error shows, the dialog and its row stay, and PR 9 stays attached",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "7"
+            ],
+            "pr": 9
+          }
+        },
+        {
+          "guard": "dismiss clears the error and Escape closes the dialog",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "Detach PR #9 clears the PR",
+      "guards": [
+        {
+          "guard": "the list drops the PR and the menu offers Attach PR… again",
+          "ok": true,
+          "evidence": {
+            "pr": null,
+            "menu": [
+              "menu:open",
+              "menu:pin",
+              "menu:rename",
+              "menu:attach-pr",
+              "menu:archive"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the board card's menu has the PR items, and Run until met… once a plan is open",
+      "guards": [
+        {
+          "guard": "Attach PR… alone, with no plan open",
+          "ok": true,
+          "evidence": {
+            "menu": [
+              "menu:attach-pr"
+            ]
+          }
+        },
+        {
+          "guard": "the card's dialog attaches #7, and its menu then offers Change and Detach",
+          "ok": true,
+          "evidence": {
+            "pr": 7,
+            "menu": [
+              "menu:change-pr",
+              "menu:detach-pr"
+            ]
+          }
+        },
+        {
+          "guard": "an open plan adds Run until met…",
+          "ok": true,
+          "evidence": {
+            "menu": [
+              "menu:change-pr",
+              "menu:detach-pr",
+              "menu:run-until-met"
+            ]
+          }
+        },
+        {
+          "guard": "it opens the goal sheet from the plan, in a new implement session carrying it",
+          "ok": true,
+          "evidence": {
+            "goal": {
+              "source": "plan",
+              "plan": "$PLAN",
+              "phases": [],
+              "manual": null,
+              "spec": null,
+              "target": {
+                "kind": "new_session",
+                "stage": "implement",
+                "attached": [
+                  "$PLAN"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a folder workstream's menu has no PR items, and a folder board's cards no menu",
+      "guards": [
+        {
+          "guard": "the sidebar menu has no Attach PR…",
+          "ok": true,
+          "evidence": {
+            "menu": [
+              "menu:open",
+              "menu:pin",
+              "menu:rename",
+              "menu:archive"
+            ]
+          }
+        },
+        {
+          "guard": "a right-click on its card opens no menu",
+          "ok": true,
+          "evidence": {
+            "menu": []
+          }
+        }
+      ]
+    }
+  ]
+}
