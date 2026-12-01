@@ -115,6 +115,8 @@ pub struct Dashboard {
     away: bool,
     ticks: u64,
     wide: bool,
+    /// Reduced motion: `animate-pulse` holds still.
+    still: bool,
     /// What the last frame painted, for the dump.
     shown: Option<Home>,
     _nav: Option<Subscription>,
@@ -208,6 +210,7 @@ impl Dashboard {
             away: false,
             ticks: 0,
             wide: false,
+            still: false,
             shown: None,
             _nav: None,
             _tick: tick,
@@ -439,6 +442,7 @@ impl Render for Dashboard {
         }
         let zoom = f32::from(window.rem_size()) / 16.0;
         self.wide = f32::from(window.viewport_size().width) / zoom >= WIDE;
+        self.still = cx.reduce_motion();
         if let Some(e) = self.bootstrap.read(cx).error() {
             return div()
                 .size_full()
@@ -639,7 +643,7 @@ impl Dashboard {
                                 "dashboard:status-dot",
                                 7.0,
                                 color(status.tone, &t),
-                                status.pulse,
+                                status.pulse && !self.still,
                             ))
                             .child(status.text.clone()),
                     )),
@@ -681,7 +685,7 @@ impl Dashboard {
                     format!("{key}:dot"),
                     6.0,
                     color(pin.tone, &t),
-                    pin.pulse,
+                    pin.pulse && !self.still,
                 ))
                 .child(div().max_w(zpx(240.0)).truncate().child(pin.label.clone()));
             // `-translate-y-1/2`: a zero-height row centres the pin on its slot's line.
@@ -879,7 +883,7 @@ impl Dashboard {
                 format!("{key}:dot"),
                 8.0,
                 color(card.tone, &t),
-                card.pulse,
+                card.pulse && !self.still,
             ))
             .child(
                 div()
