@@ -181,6 +181,41 @@ fn gpui_onboarding() {
         json!({ "active": { "step": d["tour"]["active"]["step"], "index": d["tour"]["active"]["index"], "total": d["tour"]["active"]["total"] } }),
     );
 
+    j.step("an unreadable tour store starts first run over, as no store does");
+    let file = shell.tour_file();
+    let mut shell = shell.reopen_after(&io, &sandbox, |_| {
+        // The last launch's writer may still be saving; corrupt the file only once it has.
+        let _ = (0..100).any(|_| {
+            std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .is_some_and(|v| v["firstRun"]["status"] == json!("active"))
+                || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    false
+                }
+        });
+        std::fs::write(&file, "{not json").expect("corrupt the tour store");
+    });
+    let (decided, d) = shell.wait(SETTLE, |d| d["tour"]["decided"] == json!(true));
+    j.guard(
+        "first run opens at its intro, with the store counted as absent",
+        decided
+            && d["tour"]["active"]["step"] == json!("fr.intro")
+            && d["tour"]["storedAtLaunch"] == json!(false),
+        json!({ "active": d["tour"]["active"]["step"], "storedAtLaunch": d["tour"]["storedAtLaunch"] }),
+    );
+    j.guard(
+        "the what's-new card stays closed",
+        d["tour"]["cardOpen"] == json!(false) && !painted(&d, "whats-new"),
+        json!({ "cardOpen": d["tour"]["cardOpen"] }),
+    );
+    j.guard(
+        "the unreadable file is kept aside",
+        file.with_extension("json.bad").is_file(),
+        json!({}),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

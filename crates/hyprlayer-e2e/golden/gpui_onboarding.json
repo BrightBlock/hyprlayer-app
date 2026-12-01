@@ -142,6 +142,31 @@
           }
         }
       ]
+    },
+    {
+      "step": "an unreadable tour store starts first run over, as no store does",
+      "guards": [
+        {
+          "guard": "first run opens at its intro, with the store counted as absent",
+          "ok": true,
+          "evidence": {
+            "active": "fr.intro",
+            "storedAtLaunch": false
+          }
+        },
+        {
+          "guard": "the what's-new card stays closed",
+          "ok": true,
+          "evidence": {
+            "cardOpen": false
+          }
+        },
+        {
+          "guard": "the unreadable file is kept aside",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
     }
   ]
 }
