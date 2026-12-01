@@ -163,3 +163,7 @@ required-features = ["gpui"]
 [[test]]
 name = "remote_gpui_hosts"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_session_controls"
+required-features = ["gpui"]

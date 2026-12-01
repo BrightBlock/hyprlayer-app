@@ -1,0 +1,326 @@
+//! The status bar's session controls in the GPUI client (`SessionControlsCluster.tsx`): a focused
+//! chat tab's permission pill, effort and model pickers act on its session through real clicks,
+//! a model pick mid-turn asks before it restarts, an unstarted tab's picks start its session, and
+//! "Harnesses" opens their settings. Against `goal_stub`'s claude, which inits as `claude-e2e`
+//! whatever it runs, so a model pick is read from the launch's argv. Needs `--features gpui`.
+#![cfg(unix)] // windows: goal_claude's hold is a Unix stub's
+
+use std::time::{Duration, Instant};
+
+use hyprlayer_core::models::Session;
+use hyprlayer_core::{Harness, PermissionMode, Stage};
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{page, painted, Shell};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const START: Duration = Duration::from_secs(60);
+
+fn poll<T>(within: Duration, mut read: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(found) = read() {
+            return Some(found);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Each launch of `session_id`'s claude, oldest first.
+fn launches(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
+    let log = sandbox
+        .root
+        .join("goal-control")
+        .join(session_id)
+        .join("argv.log");
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The value after `flag` in a launch's argv.
+fn arg<'a>(launch: &'a str, flag: &str) -> Option<&'a str> {
+    let mut words = launch.split_whitespace();
+    words.find(|w| *w == flag)?;
+    words.next()
+}
+
+fn launched_with(launch: &str) -> Value {
+    json!({
+        "model": arg(launch, "--model"),
+        "effort": arg(launch, "--effort"),
+        "mode": arg(launch, "--permission-mode"),
+    })
+}
+
+fn row(io: &Io, client: &RpcClient, id: &str) -> Option<Session> {
+    io.handle()
+        .block_on(client.list_active_sessions())
+        .ok()?
+        .into_iter()
+        .find(|a| a.session.id == id)
+        .map(|a| a.session)
+}
+
+/// The shown workstream's session tab keys.
+fn session_keys(dump: &Value) -> Vec<Option<String>> {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .filter(|t| t["kind"] == "session")
+        .map(|t| t["key"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn controls(dump: &Value) -> &Value {
+    &dump["shell"]["controls"]
+}
+
+fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) -> String {
+    let (session, _, stream, events) = io
+        .handle()
+        .block_on(client.start_stage_session_stream(
+            ws.to_string(),
+            Stage::General,
+            input.into(),
+            Vec::new(),
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        ))
+        .expect("start_stage_session");
+    io.handle()
+        .block_on(j.call(
+            client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        ))
+        .expect("launch_and_converse");
+    let _ = io.handle().block_on(client.cancel_stream(stream));
+    drop(events);
+    session.id
+}
+
+/// Opens a menu by its trigger and clicks one of its items.
+fn pick(shell: &mut Shell, trigger: &str, item: &str) -> bool {
+    shell.click(trigger) && shell.wait(SETTLE, |d| painted(d, item)).0 && shell.click(item)
+}
+
+fn open(shell: &mut Shell, ws: &str) -> bool {
+    let row = format!("workstreams:{ws}");
+    shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
+}
+
+#[test]
+fn gpui_session_controls() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let mut j = Journey::new("gpui_session_controls", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let view = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Controls"));
+    let ws = text(&view, "/item/id");
+    j.alias(&ws, "$WS");
+    goal_stub::control(&sandbox, "usage", "180000 200000");
+    let sid = start(&io, &mut j, &client, &ws, "E2E_FIRST");
+    j.alias(&sid, "$SESSION");
+
+    let mut shell = Shell::open(&io, &sandbox);
+    let project_row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+
+    j.step("a focused chat tab shows its permission pill, model and effort in the status bar");
+    let shown = open(&mut shell, &ws);
+    let (attached, _) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == sid.as_str() && d["session"]["link"] == "attached"
+    });
+    let (painted_all, d) = shell.wait(SETTLE, |d| {
+        ["status:permission", "status:model", "status:effort"]
+            .iter()
+            .all(|id| painted(d, id))
+    });
+    j.guard(
+        "the cluster paints for the session's tab, on the claude catalog",
+        shown && attached && painted_all && controls(&d)["harness"] == "claude",
+        json!({ "attached": attached, "painted": painted_all, "harness": controls(&d)["harness"] }),
+    );
+
+    j.step("the context meter shows the turn's fill, and its popover the numbers");
+    let (metered, d) = shell.wait(SETTLE, |d| painted(d, "status:ctx"));
+    let context = controls(&d)["context"].clone();
+    let opened =
+        shell.click("status:ctx") && shell.wait(SETTLE, |d| painted(d, "status:ctx:popover")).0;
+    let closed =
+        shell.click("status:ctx") && shell.wait(SETTLE, |d| !painted(d, "status:ctx:popover")).0;
+    j.guard(
+        "the meter paints the reported tokens and window, and its popover opens and closes",
+        metered && opened && closed && context == json!({ "tokens": 180000, "window": 200000 }),
+        json!({ "context": context, "opened": opened, "closed": closed }),
+    );
+
+    j.step("the permission pill's menu switches claude's mode in place");
+    let launched = launches(&sandbox, &sid).len();
+    let picked = pick(
+        &mut shell,
+        "status:permission",
+        "status:permission:acceptEdits",
+    );
+    let requested = poll(SETTLE, || {
+        row(&io, &client, &sid)
+            .and_then(|s| s.requested_permission_mode)
+            .filter(|m| *m == PermissionMode::AcceptEdits)
+    });
+    let (shows, _) = shell.wait(SETTLE, |d| {
+        controls(d)["permission"]["mode"] == "acceptEdits"
+    });
+    j.guard(
+        "the row asks for Accept edits, the pill shows it, and claude was not relaunched",
+        picked && requested.is_some() && shows && launches(&sandbox, &sid).len() == launched,
+        json!({ "picked": picked, "requested": requested, "shows": shows }),
+    );
+
+    j.step("the effort picker writes the session's effort");
+    let picked = pick(&mut shell, "status:effort", "status:effort:low");
+    let effort = poll(SETTLE, || {
+        row(&io, &client, &sid)
+            .and_then(|s| s.effort)
+            .filter(|e| e == "low")
+    });
+    let (shows, _) = shell.wait(SETTLE, |d| controls(d)["effort"]["active"] == "low");
+    j.guard(
+        "the row's effort is low and the picker shows it",
+        picked && effort.is_some() && shows,
+        json!({ "picked": picked, "effort": effort, "shows": shows }),
+    );
+
+    j.step("a model pick on an idle live session relaunches claude on it, keeping effort and mode");
+    let picked = pick(&mut shell, "status:model", "status:model:claude:sonnet");
+    let relaunch = poll(START, || launches(&sandbox, &sid).get(launched).cloned());
+    let (reattached, d) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == "attached" && controls(d)["model"]["active"] == "claude:sonnet"
+    });
+    j.guard(
+        "one relaunch, with the picked model, the effort and the mode, and the tab follows it",
+        picked
+            && reattached
+            && relaunch
+                .as_deref()
+                .is_some_and(|l| arg(l, "--model") == Some("sonnet")),
+        json!({
+            "picked": picked,
+            "launch": relaunch.as_deref().map(launched_with),
+            "label": controls(&d)["model"]["label"],
+        }),
+    );
+
+    j.step("a model pick mid-turn asks first, then relaunches and leaves the tab idle");
+    goal_stub::control_for(&sandbox, &sid, "hold", "");
+    let launched = launches(&sandbox, &sid).len();
+    shell.type_text("E2E_HELD");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| d["session"]["streaming"] == true);
+    let asked = shell.click("status:model")
+        && shell
+            .wait(SETTLE, |d| painted(d, "status:model:claude:haiku"))
+            .0
+        && shell.click("status:model:claude:haiku")
+        && shell.wait(SETTLE, |d| painted(d, "status:confirm")).0;
+    let not_yet = launches(&sandbox, &sid).len() == launched;
+    let confirmed = shell.click("status:confirm");
+    let relaunch = poll(START, || launches(&sandbox, &sid).get(launched).cloned());
+    let _ = std::fs::remove_file(sandbox.root.join("goal-control").join(&sid).join("hold"));
+    let (settled, d) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == "attached"
+            && d["session"]["streaming"] == false
+            && controls(d)["model"]["active"] == "claude:haiku"
+    });
+    j.guard(
+        "the confirm comes before any relaunch, and the relaunch runs the picked model",
+        working
+            && asked
+            && not_yet
+            && confirmed
+            && relaunch.as_deref().is_some_and(|l| arg(l, "--model") == Some("haiku")),
+        json!({ "working": working, "asked": asked, "launch": relaunch.as_deref().map(launched_with) }),
+    );
+    j.guard(
+        "the tab settles idle on the new harness",
+        settled,
+        json!({ "streaming": d["session"]["streaming"] }),
+    );
+
+    j.step("an unstarted tab's picks are what its first send starts on");
+    let (_, added) = shell.chord("tab.new");
+    let (fresh, _) = shell.wait(SETTLE, |d| {
+        session_keys(d).contains(&None) && painted(d, "status:model")
+    });
+    let picked = pick(&mut shell, "status:model", "status:model:claude:haiku")
+        && pick(&mut shell, "status:permission", "status:permission:plan");
+    shell.type_text("E2E_NEW");
+    shell.key("enter");
+    let (keyed, d) = shell.wait(START, |d| {
+        session_keys(d)
+            .iter()
+            .flatten()
+            .any(|k| k.as_str() != sid.as_str())
+    });
+    let started = session_keys(&d)
+        .into_iter()
+        .flatten()
+        .find(|k| k.as_str() != sid.as_str())
+        .unwrap_or_default();
+    j.alias(&started, "$STARTED");
+    let first = poll(START, || launches(&sandbox, &started).first().cloned());
+    j.guard(
+        "the new session launches on Haiku in plan mode",
+        added
+            && fresh
+            && picked
+            && keyed
+            && first.as_deref().is_some_and(|l| {
+                arg(l, "--model") == Some("haiku") && arg(l, "--permission-mode") == Some("plan")
+            }),
+        json!({
+            "added": added,
+            "fresh": fresh,
+            "picked": picked,
+            "keyed": keyed,
+            "launch": first.as_deref().map(launched_with),
+        }),
+    );
+
+    j.step("Harnesses in the model menu opens Settings on Harnesses");
+    let opened = pick(&mut shell, "status:model", "status:model:harnesses");
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        page(d) == "settings" && d["shell"]["settings"]["section"] == "harnesses"
+    });
+    j.guard(
+        "Settings shows the Harnesses section",
+        opened && shown,
+        json!({ "page": page(&d), "section": d["shell"]["settings"]["section"] }),
+    );
+
+    shell.quit();
+    j.finish();
+}
