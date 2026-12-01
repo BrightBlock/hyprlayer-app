@@ -365,12 +365,22 @@
       ]
     },
     {
-      "step": "the strip's close-pane button drops a split pane with its tabs",
+      "step": "the strip's close-pane button drops a split pane, ending the agents of tabs it never showed",
       "guards": [
         {
-          "guard": "it closes the pane and takes its tab, where pane.close kept them",
+          "guard": "both tabs end, the one that never rendered included, and the pane goes",
           "ok": true,
           "evidence": {
+            "ended": [
+              [
+                "Hidden",
+                false
+              ],
+              [
+                "Shown",
+                false
+              ]
+            ],
             "panes": [
               {
                 "id": 1,

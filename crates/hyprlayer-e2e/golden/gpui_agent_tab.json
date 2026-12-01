@@ -158,7 +158,8 @@
           "evidence": {
             "tabs": 1,
             "listed": 1,
-            "after": 1
+            "after": 1,
+            "engine": "claude-code"
           }
         }
       ]
