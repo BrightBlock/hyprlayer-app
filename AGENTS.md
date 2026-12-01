@@ -17,7 +17,12 @@ it. The release gate, `scripts/release.sh`, runs the Rust tests as one `cargo ne
 run --run-ignored all`, which adds the container tier and the desktop's ssh sign-in;
 it needs Docker and cargo-nextest 0.9.145+ (`brew install cargo-nextest`).
 
-**Lean testing** (the Mac and nexus are shared): per PR, run only the E2E and gpui scenarios the change touches; the full tier runs once, at validation.
+**Lean testing** (the Mac and nexus are shared). Implementers run `scripts/e2e.sh affected`: it runs only
+the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
+change outside that map runs the full tier. Validators run `scripts/e2e.sh full` once, and use nexus only at
+validation. `scripts/e2e.sh list` prints the choice without running it. Both reuse a server built once per main
+commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
+A new scenario, or one that starts covering a new area, adds its lines to `affected.toml`.
 TLA+ runs only when its skill's trigger files are touched. nextest defaults to 8 threads and TLC to a quarter of the cores (`-j`, `TLC_WORKERS`, `TLC_HEAP` override).
 
 Every Rust build compiles `crates/ghostty-vt`, whose build script needs Zig 0.16.0:

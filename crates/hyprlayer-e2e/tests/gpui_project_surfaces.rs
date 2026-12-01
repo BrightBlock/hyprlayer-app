@@ -61,16 +61,17 @@ fn gpui_project_surfaces() {
     let mut j = Journey::new("gpui_project_surfaces", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
 
-    j.step(
-        "a launch that never connects shows the recovery screen, and clears once the server is up",
-    );
+    j.step("a launch that never connects blocks behind the server dialog until the server is up");
     let mut shell = Shell::open(&io, &sandbox);
     let (blocked, dump) = shell.wait(SETTLE, |d| {
-        d["connection"]["state"] == json!("blocked") && painted(d, "recovery-title")
+        d["connection"]["state"] == json!("blocked") && painted(d, "hosts-dialog")
     });
     j.guard(
-        "the recovery screen names the problem and offers a retry, with no shell behind it",
-        blocked && painted(&dump, "recovery-retry") && !painted(&dump, "projects"),
+        "the dialog names the problem and offers Relaunch, with no way to dismiss it",
+        blocked
+            && painted(&dump, "hosts-message")
+            && painted(&dump, "hosts-relaunch")
+            && !painted(&dump, "hosts-dialog-close"),
         json!({ "state": dump["connection"]["state"], "title": dump["connection"]["title"] }),
     );
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -78,13 +79,12 @@ fn gpui_project_surfaces() {
     let project = io
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
-    shell.click("recovery-retry");
     let (up, dump) = shell.wait(SETTLE, |d| {
         d["connection"]["state"] == json!("connected") && painted(d, "projects")
     });
     j.guard(
-        "after Retry the shell replaces the screen",
-        up && !painted(&dump, "recovery-title"),
+        "the paced retry connects and the dialog clears",
+        up && !painted(&dump, "hosts-dialog"),
         json!({ "state": dump["connection"]["state"] }),
     );
 

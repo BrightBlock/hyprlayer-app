@@ -4,19 +4,19 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, font, linear_color_stop, linear_gradient, relative, size, svg, AnyElement, App, Context,
     Div, ElementId, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Rems, Render, Rgba, SharedString, Stateful,
+    IntoElement, MouseButton, ParentElement as _, Rems, Render, Rgba, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledText, Transformation, Window,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::spinner::Spinner;
-use gpui_component::Sizable as _;
+use gpui_component::{Sizable as _, TitleBar};
 use hyprlayer_core::process::binaries::BinaryState;
 use hyprlayer_core::runtime::settings_service::CliInstallMethod;
 use hyprlayer_ui::art;
 use hyprlayer_ui::brand::{mark, Brand};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
-use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -24,6 +24,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::{hyprlayer, Mode, Onboarding, Phase, Step};
 use crate::error::UiError;
 use crate::features::terminal::TerminalView;
+use crate::navigation::titlebar::left_inset;
 
 const STEPS: [&str; 4] = ["Your name", "Hyprlayer CLI", "AI agents", "Thoughts"];
 const AGENTS_TITLE: &str = "Link your agents";
@@ -304,7 +305,8 @@ struct Shell {
 }
 
 impl Onboarding {
-    fn render_frame(&self, cx: &mut Context<Self>) -> Div {
+    /// `WizardFrame`'s header is the window's title bar, traffic lights inset as the shell's are.
+    fn render_frame(&self, window: &Window, cx: &mut Context<Self>) -> TitleBar {
         let t = tokens(cx);
         let progress = STEPS.iter().enumerate().map(|(i, label)| {
             let n = i as u8 + 1;
@@ -323,16 +325,14 @@ impl Onboarding {
                 .when(n > at, |el| el.text_color(t.ink_4))
                 .child(*label)
         });
-        div()
+        let zoom = f32::from(window.rem_size()) / BASE_REM;
+        let bar = div()
             .relative()
-            .h(zpx(40.0))
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
             .items_center()
-            .pl(zpx(12.0))
-            .border_b_1()
-            .border_color(t.edge)
-            .bg(t.panel)
             .child(
                 div()
                     .absolute()
@@ -374,9 +374,18 @@ impl Onboarding {
                     .text_color(t.ink_dim)
                     .cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
+                    // Its own press, so a click never starts a window move.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|this, _, _, cx| this.exit(cx)))
                     .child("Exit setup"),
-            ))
+            ));
+        TitleBar::new()
+            .h(zpx(40.0))
+            .pl(left_inset(zoom, window))
+            .bg(t.panel)
+            .border_color(t.edge)
+            .on_close_window(|_, _, cx| cx.quit())
+            .child(bar)
     }
 
     /// `Step`: the serif title, the lede, the body and Back / ↵ / Next.
@@ -1278,7 +1287,7 @@ impl Render for Onboarding {
                 .flex()
                 .flex_col()
                 .bg(t.surface)
-                .child(self.render_frame(cx))
+                .child(self.render_frame(window, cx))
                 .child(
                     div()
                         .id("setup-body")

@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src && node scripts/check-server-compat.mjs",
+    "lint": "eslint src && node scripts/check-server-compat.mjs && scripts/e2e.sh check",
     "test": "vitest run"
   },
   "dependencies": {

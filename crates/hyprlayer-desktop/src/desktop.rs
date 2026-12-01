@@ -1,5 +1,6 @@
-//! The root view: the navigation shell with sessions as its `session` tabs, the recovery screen
-//! while the first connect fails, and the state dump the drive bridge and the E2E tier read.
+//! The root view: the navigation shell with sessions as its `session` tabs, the hosts layer above
+//! it (which blocks while the first connect fails), and the state dump the drive bridge and the
+//! E2E tier read.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -20,6 +21,7 @@ use crate::appearance::{self, Look};
 use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::hosts::{Hosts, HostsLayer};
 use crate::features::onboarding::{self, Onboarding};
 use crate::features::session::drafts::Drafts;
 use crate::features::session::model::Watch;
@@ -31,7 +33,6 @@ use crate::keymap::{Dismiss, HelpResumeTour, HelpTour, HelpWhatsNew};
 use crate::navigation::{AppearanceChanged, NavEvent, Navigation};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
-use crate::recovery::Recovery;
 use crate::services::Services;
 use crate::state::ClientState;
 use crate::tabs::kinds;
@@ -49,6 +50,8 @@ pub struct Desktop {
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub navigation: Entity<Navigation>,
+    pub hosts: Entity<Hosts>,
+    hosts_layer: Entity<HostsLayer>,
     pub watch: Entity<Watch>,
     /// The whole bootstrap: the CLI config's state, the binaries, the projects.
     pub bootstrap: Entity<Query<(), BootstrapResult>>,
@@ -144,6 +147,8 @@ impl Desktop {
             nav.omarchy = omarchy;
             nav
         });
+        let hosts = navigation.read(cx).hosts.clone();
+        let hosts_layer = cx.new(|cx| HostsLayer::new(hosts.clone(), cx));
         let watch = cx.new(|cx| Watch::new(connection.clone(), io.clone(), cx));
         let tabs = SessionTabs::new(
             connection.clone(),
@@ -223,6 +228,8 @@ impl Desktop {
             workstreams,
             sessions,
             navigation,
+            hosts,
+            hosts_layer,
             os,
             watch,
             bootstrap,
@@ -404,6 +411,10 @@ impl Desktop {
                 Setup::Shown(wizard, _) => wizard.read(cx).dump(cx),
                 Setup::Hidden => Value::Null,
             },
+            "hosts": {
+                "model": self.hosts.read(cx).dump(cx),
+                "layer": self.hosts_layer.read(cx).dump(cx),
+            },
             "theme": {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.navigation.read(cx).omarchy.as_ref().map(|t| &t.name),
@@ -427,46 +438,47 @@ impl Desktop {
     }
 }
 
+fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
+    div()
+        .size_full()
+        .relative()
+        .flex()
+        .flex_col()
+        .bg(t.surface)
+        .text_color(t.ink)
+        .typed(Type::Body)
+}
+
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         Tracker::clear(cx);
         window.set_rem_size(self.navigation.read(cx).appearance.rem_size());
         let t = tokens(cx);
-        let (status, target, attempting) = {
-            let c = self.connection.read(cx);
-            (c.status().clone(), c.target().name(), c.attempting())
-        };
-        // Only a launch that never connected blocks; a dropped link keeps the shell.
-        let blocked = matches!(status, Status::Blocked { .. });
-        let body = match Recovery::for_status(&status, &target).filter(|_| blocked) {
-            Some(recovery) => {
-                let connection = self.connection.clone();
-                let retry = move |_: &mut Window, cx: &mut App| {
-                    connection.update(cx, |c, cx| c.connect(cx))
-                };
-                recovery.render(attempting, retry, cx).into_any_element()
-            }
-            None => match &self.setup {
-                Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
-                Setup::Hidden => self.navigation.clone().into_any_element(),
-            },
-        };
+        // The shell draws its own title bar; the type specimen gets a bare one.
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-        let body = if self.specimen {
-            crate::drive::specimen(t)
-        } else {
-            body
-        };
+        if self.specimen {
+            return root(t)
+                .child(TitleBar::new().on_close_window(|_, _, cx| cx.quit()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(crate::drive::specimen(t)),
+                )
+                .child(self.hosts_layer.clone());
+        }
+        let blocked = matches!(self.connection.read(cx).status(), Status::Blocked { .. });
         // Setup replaces the shell: none of its commands, and no tour, while it shows.
         let shell = !blocked && matches!(self.setup, Setup::Hidden);
         let tour = shell.then(|| self.tour.clone());
-        div()
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .bg(t.surface)
+        let body = match &self.setup {
+            Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
+            Setup::Hidden => self.navigation.clone().into_any_element(),
+        };
+        root(t)
             // Esc pauses a running step before the shell's Dismiss sees it.
             .when(shell, |el| {
                 el.capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
@@ -485,17 +497,8 @@ impl Render for Desktop {
                     this.tour.update(cx, |t, cx| t.resume(cx))
                 }))
             })
-            .text_color(t.ink)
-            .typed(Type::Body)
-            .child(
-                TitleBar::new().on_close_window(|_, _, cx| cx.quit()).child(
-                    div()
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child("Hyprlayer"),
-                ),
-            )
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(body)
+            .child(self.hosts_layer.clone())
             .children(tour)
     }
 }

@@ -38,6 +38,10 @@ At agent control Full:
   kill-agent <session>                    end an agent this agent spawned
   archive-agent <session>                 archive a session this agent spawned
   archive-workstream <workstream>         archive another workstream once the user said to
+  read-prompt <session>                   what an agent this agent spawned is asking
+  answer-prompt <session> <request> <allow|deny> [--message why]
+  answer-prompt --terminal <id> <prompt> <option>
+                                          answer its permission prompt, as read-prompt showed it
   answer <session> <request> <answers>    answer its question; answers is a JSON object
   title <title> [--session id]            rename this agent's session or one it spawned
   create-workstream <title> [--base b] [--branch b] [--worktree-mode isolated|existing]
@@ -63,7 +67,7 @@ At agent control Full:
   reveal <doc|file|diff> <path>           open it in a background tab on the user's desktops
 
 --terminal <id> in place of <session> targets a PTY agent: turns, wait-agent, message-agent,
-prompt-and-wait, stop-agent, kill-agent.
+prompt-and-wait, stop-agent, kill-agent, read-prompt.
 
 --json prints the raw result. Exit codes: 0 ok, 1 refused or no server, 2 usage.";
 
@@ -78,7 +82,7 @@ enum FlagValue {
     Switch,
 }
 
-const FLAGS: [(&str, &str, FlagValue); 26] = [
+const FLAGS: [(&str, &str, FlagValue); 27] = [
     ("--limit", "limit", FlagValue::Number),
     ("--workstream", "workstream_id", FlagValue::Text),
     ("--stage", "stage", FlagValue::Text),
@@ -105,6 +109,7 @@ const FLAGS: [(&str, &str, FlagValue); 26] = [
     ("--anchor", "anchor_text", FlagValue::Text),
     ("--reply-to", "parent_id", FlagValue::Text),
     ("--cancel", "cancel", FlagValue::Text),
+    ("--message", "message", FlagValue::Text),
 ];
 
 const TEXT: FlagValue = FlagValue::Text;
@@ -224,6 +229,15 @@ fn parse(argv: Vec<String>) -> Result<Parsed, String> {
         "kill-agent" => ("kill_agent", &[SESSION]),
         "archive-agent" => ("archive_agent", &[SESSION]),
         "archive-workstream" => ("archive_workstream", &[("workstream_id", TEXT)]),
+        "read-prompt" => ("read_prompt", &[SESSION]),
+        "answer-prompt" if flags.contains_key("terminal_id") => (
+            "answer_prompt",
+            &[("prompt_id", TEXT), ("option", FlagValue::Number)],
+        ),
+        "answer-prompt" => (
+            "answer_prompt",
+            &[SESSION, ("request_id", TEXT), ("decision", TEXT)],
+        ),
         "answer" => (
             "answer_question",
             &[SESSION, ("request_id", TEXT), ("answers", FlagValue::Json)],
@@ -274,6 +288,14 @@ fn parse(argv: Vec<String>) -> Result<Parsed, String> {
             _ => json!(value),
         };
         flags.insert(name.into(), value);
+    }
+    if let Some(decision) = flags.remove("decision") {
+        let allow = match decision.as_str() {
+            Some("allow") => true,
+            Some("deny") => false,
+            _ => return Err("answer-prompt takes allow or deny".into()),
+        };
+        flags.insert("allow".into(), json!(allow));
     }
     Ok(Parsed {
         tool,

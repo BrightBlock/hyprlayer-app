@@ -60,10 +60,11 @@
               "mcp__hyprlayer__notify_user",
               "mcp__hyprlayer__request_attention",
               "mcp__hyprlayer__read_terminal",
-              "mcp__hyprlayer__wake_when"
+              "mcp__hyprlayer__wake_when",
+              "mcp__hyprlayer__read_prompt"
             ]
           },
-          "guard": "the same file allows the 13 hyprlayer read tools, read_terminal included",
+          "guard": "the same file allows the 14 hyprlayer read tools, read_terminal and read_prompt included",
           "ok": true
         },
         {

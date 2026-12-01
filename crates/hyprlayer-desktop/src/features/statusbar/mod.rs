@@ -7,7 +7,8 @@ use gpui::{
     div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use hyprlayer_client::server_version::MIN_SERVER_VERSION;
+use gpui_component::spinner::Spinner;
+use gpui_component::Sizable as _;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -38,6 +39,26 @@ impl Tone {
     }
 }
 
+/// `formatCompactCount`: floors, so a count never reads larger than it is.
+fn compact(n: u32) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        _ => {
+            let (size, suffix) = if n >= 1_000_000 {
+                (1_000_000, "M")
+            } else {
+                (1_000, "k")
+            };
+            let tenths = n / (size / 10);
+            match (tenths / 10, tenths % 10) {
+                (units, 0) => format!("{units}{suffix}"),
+                (units, _) if units >= 10 => format!("{units}{suffix}"),
+                (units, tenth) => format!("{units}.{tenth}{suffix}"),
+            }
+        }
+    }
+}
+
 /// "offline · 12s", then a compact age past a minute.
 fn age(secs: u64) -> String {
     match secs {
@@ -50,13 +71,22 @@ fn age(secs: u64) -> String {
 impl Navigation {
     fn server_label(&self, cx: &App) -> (String, Tone) {
         let c = self.connection.read(cx);
+        // The drop an update causes is planned, not an outage.
+        if self.hosts.read(cx).updating {
+            return ("updating".into(), Tone::Warn);
+        }
         match c.status() {
-            Status::Connected { outdated } => (
-                "connected".into(),
-                if *outdated { Tone::Warn } else { Tone::Ok },
-            ),
+            Status::Connected { outdated } => {
+                let named = self.hosts.read(cx).link(cx).and_then(|l| l.name());
+                (
+                    named.map_or("connected".into(), |n| format!("connected · {n}")),
+                    if *outdated { Tone::Warn } else { Tone::Ok },
+                )
+            }
             Status::Connecting => ("connecting".into(), Tone::Warn),
-            Status::Lost { .. } if c.attempting() => ("retrying".into(), Tone::Warn),
+            Status::Lost { .. } if c.attempting() && c.halted().is_none() => {
+                ("retrying".into(), Tone::Warn)
+            }
             Status::Lost { .. } => {
                 let secs = self
                     .lost_at
@@ -68,6 +98,52 @@ impl Navigation {
         }
     }
 
+    /// `RepoStatus`: a git workstream's branch and its uncommitted diff.
+    fn render_repo(&self, cx: &App) -> Option<impl IntoElement> {
+        let t = tokens(cx);
+        let w = self.route.item().and_then(|id| self.workstream(id, cx))?;
+        let folder = w.item.worktree_mode == hyprlayer_models::WorktreeMode::Folder;
+        (!folder && w.git.exists).then(|| {
+            // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
+            let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(zpx(12.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(6.0))
+                        .child(
+                            div()
+                                .text_color(t.ink_dim)
+                                .child(icon(Key::Branch, Size::Xs)),
+                        )
+                        .child(div().truncate().text_color(t.ink_2).child(branch)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(6.0))
+                        .child(
+                            div()
+                                .text_color(t.diff_add)
+                                .child(format!("+{}", compact(w.git.additions))),
+                        )
+                        .child(
+                            div()
+                                .text_color(t.diff_del)
+                                .child(format!("−{}", compact(w.git.deletions))),
+                        ),
+                )
+        })
+    }
+
     pub fn render_status_bar(
         &mut self,
         window: &mut Window,
@@ -75,78 +151,110 @@ impl Navigation {
     ) -> impl IntoElement {
         let t = tokens(cx);
         let (label, tone) = self.server_label(cx);
-        let repo = self
-            .route
-            .item()
-            .and_then(|id| self.workstream(id, cx))
-            .map(|w| {
-                let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(6.0))
-                    .child(icon(Key::Branch, Size::Xs))
-                    .child(branch)
-                    .when(w.git.additions + w.git.deletions > 0, |el| {
-                        el.child(
-                            div()
-                                .text_color(t.ok)
-                                .child(format!("+{}", w.git.additions)),
-                        )
-                        .child(
-                            div()
-                                .text_color(t.bad)
-                                .child(format!("−{}", w.git.deletions)),
-                        )
-                    })
-            });
+        let (updating, outdated) = {
+            let h = self.hosts.read(cx);
+            let outdated = !h.updating && h.link(cx).is_some_and(|l| l.outdated);
+            (h.updating, outdated)
+        };
         let live = self
             .sessions
             .read(cx)
             .last()
             .map(|s| s.len())
             .unwrap_or_default();
-        let sessions = tracked(
-            "status-sessions",
+        let bar_button = |id: &'static str| {
             div()
-                .id("status-sessions")
+                .id(id)
                 .relative()
-                .h_full()
-                .px(zpx(8.0))
+                .h(zpx(24.0))
                 .flex()
                 .items_center()
-                .gap(zpx(4.0))
+                .rounded(zpx(3.0))
                 .cursor_pointer()
-                .hover(move |s| s.bg(t.panel_2))
+                .text_color(t.ink_dim)
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+        };
+        let sessions = tracked(
+            "status-sessions",
+            bar_button("status-sessions")
+                .min_w(zpx(26.0))
+                .px(zpx(4.0))
+                .gap(zpx(4.0))
+                .justify_center()
+                .when(self.sessions_open, |el| {
+                    el.bg(t.edge.opacity(0.6)).text_color(t.ink)
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sessions_open = !this.sessions_open;
                     this.status_open = false;
                     cx.notify();
                 }))
-                .child(icon(Key::Agents, Size::Xs))
-                .child(live.to_string()),
+                .child(icon(Key::Sessions, Size::Xs))
+                .when(live > 0, |el| el.child(live.to_string())),
         );
         let server = tracked(
             "status",
-            div()
-                .id("status")
-                .relative()
-                .h_full()
-                .px(zpx(8.0))
-                .flex()
-                .items_center()
+            bar_button("status")
+                .px(zpx(6.0))
                 .gap(zpx(6.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.panel_2))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.status_open = !this.status_open;
+                    // Disconnected, the server dialog says why and what to do.
+                    if this.connection.read(cx).client().is_none() {
+                        this.hosts.update(cx, |h, cx| h.open_dialog(cx));
+                        this.status_open = false;
+                    } else {
+                        this.status_open = !this.status_open;
+                        if this.status_open {
+                            this.hosts.update(cx, |h, cx| h.reload(cx));
+                        }
+                    }
                     this.sessions_open = false;
                     cx.notify();
                 }))
-                .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t)))
-                .child(icon(Key::Server, Size::Xs))
-                .child(label),
+                .map(|el| {
+                    if updating {
+                        el.child(Spinner::new().xsmall().color(t.ink_dim))
+                    } else {
+                        el.child(
+                            div()
+                                .text_color(match tone {
+                                    Tone::Ok => t.ink_dim,
+                                    Tone::Warn => t.warn,
+                                    Tone::Bad => t.bad_ink,
+                                })
+                                .child(icon(Key::Server, Size::Xs)),
+                        )
+                    }
+                })
+                .child(label)
+                .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t))),
         );
+        // A pending update runs to the bar's right edge.
+        let update = outdated.then(|| {
+            tracked(
+                "status-update",
+                div()
+                    .id("status-update")
+                    .relative()
+                    .h_full()
+                    .px(zpx(12.0))
+                    .mr(zpx(-10.0))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.0))
+                    .bg(t.warn.opacity(0.15))
+                    .text_color(t.warn_ink)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.warn.opacity(0.25)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.status_open = false;
+                        this.hosts.update(cx, |h, cx| h.request_update(true, cx));
+                    }))
+                    .child(icon(Key::Retry, Size::Xs))
+                    .child("Update server"),
+            )
+        });
         let popover = if self.status_open {
             Some(self.render_server_popover(window, cx))
         } else if self.sessions_open {
@@ -156,18 +264,19 @@ impl Navigation {
         };
         div()
             .relative()
-            .h(zpx(28.0))
+            .h(zpx(34.0))
             .flex_none()
             .flex()
             .items_center()
-            .px(zpx(10.0))
-            .gap(zpx(8.0))
+            .px(zpx(12.0))
+            .gap(zpx(12.0))
             .border_t_1()
             .border_color(t.edge)
             .bg(t.panel)
             .typed(Type::Meta)
+            .tabular()
             .text_color(t.ink_dim)
-            .children(repo)
+            .children(self.render_repo(cx))
             .children(
                 self.tour
                     .as_ref()
@@ -175,15 +284,29 @@ impl Navigation {
                     .and_then(|t| crate::features::tour::Tour::resume_button(&t, cx)),
             )
             .child(div().flex_1())
+            .child(tracked(
+                "status-controls",
+                div()
+                    .relative()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(4.0)),
+            ))
             .child(
                 div()
                     .h_full()
+                    .flex_none()
                     .flex()
                     .items_center()
+                    .justify_end()
+                    .gap(zpx(8.0))
+                    .pl(zpx(8.0))
                     .border_l_1()
                     .border_color(t.edge)
-                    .child(sessions)
-                    .child(server),
+                    // `SyncStatus` leads with the sessions button, flush against it.
+                    .child(div().flex().items_center().child(sessions).child(server))
+                    .children(update),
             )
             .children(popover)
     }
@@ -207,77 +330,33 @@ impl Navigation {
             .text_color(t.ink)
     }
 
+    /// `ServerMenu`, opened from the bar while connected.
     fn render_server_popover(
         &mut self,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let c = self.connection.read(cx);
-        let target = c.target().name();
-        let client = c.client();
-        let detail = match &client {
-            Some(client) => format!(
-                "v{} · protocol {}",
-                client.server_semver().unwrap_or("unknown"),
-                client.server_version()
-            ),
-            None => "not connected".into(),
-        };
-        let reason = match c.status() {
-            Status::Lost { error: Some(e) } | Status::Blocked { error: e, .. } => {
-                Some(e.message.clone())
-            }
-            _ => None,
-        };
-        let live = client.is_some();
-        let line = |label: &'static str, value: String| {
-            div()
-                .flex()
-                .justify_between()
-                .gap(zpx(8.0))
-                .child(div().text_color(t.ink_dim).child(label))
-                .child(div().typed(Type::Meta).child(value))
-        };
+        let worktrees = Self::worktree_count(&self.workstreams, cx);
+        let nav = cx.entity();
+        let menu = crate::features::hosts::menu::render(
+            &self.hosts,
+            worktrees,
+            move |cx| {
+                nav.update(cx, |n, cx| {
+                    n.status_open = false;
+                    n.open_settings(crate::features::settings::Section::Servers, None, cx);
+                })
+            },
+            cx,
+        );
         tracked(
             "status-popover",
             Self::panel(t)
-                .child(
-                    div()
-                        .typed(Type::Label)
-                        .text_color(t.ink_dim)
-                        .child("SERVER"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .child(div().size(zpx(6.0)).rounded_full().bg(if live {
-                            t.ok
-                        } else {
-                            t.warn
-                        }))
-                        .child(div().typed(Type::Body).child(target))
-                        .child(div().flex_1())
-                        .child(div().typed(Type::Meta).text_color(t.ink_dim).child(detail)),
-                )
-                .child(line("This app", env!("CARGO_PKG_VERSION").into()))
-                .child(line(
-                    "Needs server",
-                    format!("{MIN_SERVER_VERSION} or newer"),
-                ))
-                .children(reason.map(|r| div().typed(Type::UiSm).text_color(t.bad_ink).child(r)))
-                .when(!live, |el| {
-                    el.child(tracked(
-                        "server-retry",
-                        button("server-retry", "Retry now", Variant::Subtle, cx).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.connection.update(cx, |c, cx| c.connect(cx))
-                            }),
-                        ),
-                    ))
-                }),
+                .w(zpx(306.0))
+                .p(zpx(6.0))
+                .bottom(zpx(38.0))
+                .child(menu),
         )
         .into_any_element()
     }
@@ -358,7 +437,12 @@ impl Navigation {
                 .gap(zpx(6.0))
         };
         let c = self.connection.read(cx);
-        if let Status::Lost { error } = c.status() {
+        let planned = {
+            let h = self.hosts.read(cx);
+            h.planned_restart || h.updating
+        };
+        // An update's drop toasts nothing; a server that never came back is an outage.
+        if let (false, Status::Lost { error }) = (planned, c.status()) {
             let attempting = c.attempting();
             let body = error
                 .as_ref()
@@ -425,6 +509,7 @@ impl Navigation {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .typed(Type::Ui)
                             .text_color(if toast.bad { t.bad_ink } else { t.ink })
                             .child(toast.message),
