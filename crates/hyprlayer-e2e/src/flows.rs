@@ -19,21 +19,7 @@ pub async fn onboard_and_import(
     sandbox: &Sandbox,
     repo: &Path,
 ) -> String {
-    let probe = j
-        .call(client, Request::ProbeDefaultThoughts {})
-        .await
-        .expect("probe_default_thoughts");
-    j.call(
-        client,
-        Request::InitThoughtsRepo {
-            user: "e2e".into(),
-            source: ThoughtsSource::Create {
-                path: text(&probe, "/default_path"),
-            },
-        },
-    )
-    .await
-    .expect("init_thoughts_repo");
+    onboard(j, client).await;
     let project = j
         .call(
             client,
@@ -49,6 +35,25 @@ pub async fn onboard_and_import(
         .await
         .expect("import_project");
     text(&project, "/path")
+}
+
+/// The onboarding screen's thoughts setup, at the default location.
+pub async fn onboard(j: &mut Journey, client: &RpcClient) {
+    let probe = j
+        .call(client, Request::ProbeDefaultThoughts {})
+        .await
+        .expect("probe_default_thoughts");
+    j.call(
+        client,
+        Request::InitThoughtsRepo {
+            user: "e2e".into(),
+            source: ThoughtsSource::Create {
+                path: text(&probe, "/default_path"),
+            },
+        },
+    )
+    .await
+    .expect("init_thoughts_repo");
 }
 
 /// An isolated workstream off `main`; its id and slug are aliased in the artifact.

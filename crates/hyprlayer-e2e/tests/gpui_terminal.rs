@@ -113,6 +113,17 @@ fn wait(
     }
 }
 
+fn copied_text(dump: &Value) -> &str {
+    dump["effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|effect| effect["op"] == "copy")
+        .and_then(|effect| effect["text"].as_str())
+        .unwrap_or_default()
+}
+
 /// The shown workstream's `n`th terminal tab, in the order they opened.
 fn tab(dump: &Value, n: usize) -> &Value {
     dump["shell"]["tabs"]["panes"]
@@ -427,7 +438,7 @@ fn gpui_terminal() {
     let copies = &tab(&dump, 0)["copies"];
     j.guard(
         "the copy is dropped",
-        sent && copies == &json!([]),
+        sent && copies == &json!([]) && copied_text(&dump).is_empty(),
         json!({ "sent": sent, "copies": copies }),
     );
 
@@ -685,10 +696,7 @@ fn gpui_terminal() {
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let clipboard = cx
-        .read_from_clipboard()
-        .and_then(|c| c.text())
-        .unwrap_or_default();
+    let clipboard = copied_text(&dump);
     j.guard(
         "the selection is one history row's start, and it is what was copied",
         tracking && selected.starts_with("history line") && clipboard == selected,
@@ -699,17 +707,14 @@ fn gpui_terminal() {
     key(&mut cx, any, "shift-end");
     key(&mut cx, any, "shift-c");
     // Painted, as the next step hides this tab and a hidden tab doesn't repaint.
-    let (copied, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+    let (copied, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
         let t = tab(d, 0);
         agrees(t)
             && t["copies"]
                 .as_array()
                 .is_some_and(|c| c.iter().any(|c| c == "copied by the program"))
     });
-    let clipboard = cx
-        .read_from_clipboard()
-        .and_then(|c| c.text())
-        .unwrap_or_default();
+    let clipboard = copied_text(&dump);
     j.guard(
         "the size owner's copy lands on the clipboard",
         copied && clipboard == "copied by the program",

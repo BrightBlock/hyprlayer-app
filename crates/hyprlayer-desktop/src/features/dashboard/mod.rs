@@ -69,14 +69,8 @@ const SCRIM: [(f32, f32); 8] = [
     (1.0, 1.0),
 ];
 
-/// The Add project dialog's source, as `crate::features::projects::add::Mode` will name it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Clone,
-    Disk,
-}
+pub use crate::features::projects::add::Mode;
 
-/// `Navigation::add_project` once the projects stack lands; until then only Disk works.
 pub fn add_project(
     nav: &mut Navigation,
     mode: Mode,
@@ -84,11 +78,7 @@ pub fn add_project(
     window: &mut Window,
     cx: &mut Context<Navigation>,
 ) {
-    match (mode, url) {
-        (Mode::Disk, _) => nav.open_project(window, cx),
-        (Mode::Clone, None) => nav.note("Cloning a repository isn't available yet.", cx),
-        (Mode::Clone, Some(url)) => nav.note(format!("Cloning {url} isn't available yet."), cx),
-    }
+    nav.add_project(mode, url, window, cx);
 }
 
 /// The onboarding wizard once it lands.

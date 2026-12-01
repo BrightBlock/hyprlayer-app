@@ -26,6 +26,16 @@ fn discover(d: &Value) -> &Value {
     &d["shell"]["dashboard"]["discover"]
 }
 
+fn add(d: &Value) -> &Value {
+    &d["shell"]["addProject"]
+}
+
+/// Escape closes the Add project dialog a seam opened.
+fn shut_add(shell: &mut Shell) {
+    shell.key("escape");
+    shell.wait(SETTLE, |d| !painted(d, "add-project") && add(d).is_null());
+}
+
 fn toast(d: &Value) -> &Value {
     &d["shell"]["toast"]["message"]
 }
@@ -194,9 +204,7 @@ fn gpui_discover() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_discover", &sandbox);
-    let gh_state = sandbox.root.join("gh-state");
-    std::fs::create_dir_all(&gh_state).expect("create the gh state dir");
-    sandbox.stage_tool("gh", &fake_gh::script(&gh_state));
+    let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     // With claude missing, the server stops once the desktop's link drops; a stub keeps it up.
     sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::SESSION_LIFECYCLE);
     set_repos(&gh_state, &repos(true));
@@ -248,12 +256,13 @@ fn gpui_discover() {
         json!({ "toast": toast(&d) }),
     );
     shell.click("firstrun:clone");
-    let d = shell.dump();
+    let (opened, d) = shell.wait(SETTLE, |d| add(d)["mode"] == json!("clone"));
     j.guard(
-        "Clone reaches the Add project seam in clone mode, with no URL",
-        toast(&d) == &json!("Cloning a repository isn't available yet."),
-        json!({ "toast": toast(&d) }),
+        "Clone opens Add project in clone mode, with no URL",
+        opened && add(&d)["url"] == json!(""),
+        json!({ "mode": add(&d)["mode"], "url": add(&d)["url"] }),
     );
+    shut_add(&mut shell);
     shell.click("firstrun:connect");
     let d = shell.dump();
     j.guard(
@@ -292,12 +301,18 @@ fn gpui_discover() {
 
     j.step("Open a project imports the picked folder, and Home replaces the blank");
     shell.click("firstrun:open");
-    let prompted = shell.cx.did_prompt_for_paths();
+    let (prompted, _) = shell.wait(SETTLE, |d| {
+        add(d)["mode"] == json!("disk") && painted(d, "add-path")
+    });
     let picked = sandbox.as_given(&api);
     j.alias(picked.display().to_string(), "$API");
-    shell
-        .cx
-        .simulate_path_prompt_response(|_| Some(vec![picked.clone()]));
+    shell.fill("add-path", &picked.display().to_string());
+    shell.wait(SETTLE, |d| add(d)["primary"]["enabled"] == json!(true));
+    shell.click("add-next");
+    shell.wait(SETTLE, |d| {
+        add(d)["phase"] == json!("thoughts") && add(d)["primary"]["enabled"] == json!(true)
+    });
+    shell.click("add-submit");
     let (opened, d) = shell.wait(SETTLE, |d| page(d) == "board");
     let project = d["shell"]["route"]["project"]
         .as_str()
@@ -305,7 +320,7 @@ fn gpui_discover() {
         .to_string();
     j.alias(&project, "$API");
     j.guard(
-        "the folder picker asks once, and its folder opens as the project",
+        "Add project opens on disk, and the folder it's given opens as the project",
         prompted && opened && project.ends_with("/api"),
         json!({ "prompted": prompted, "page": page(&d), "project": project }),
     );
@@ -336,12 +351,14 @@ fn gpui_discover() {
     );
 
     j.step("Discover lists gh's repos by owner and marks the one a project already has");
+    // Add project's recent repos read gh too; Discover's reads count from here.
+    let base = repo_calls(&gh_state);
     shell.click("dashboard:discover");
     let (listed, d) = shell.wait(SETTLE, |d| read_landed(d, 1) && !rows(d).is_empty());
     j.guard(
         "one gh read lists every repo in gh's order",
         listed
-            && repo_calls(&gh_state) == 1
+            && (repo_calls(&gh_state) - base) == 1
             && rows(&d)
                 == [
                     "acme/api",
@@ -353,7 +370,7 @@ fn gpui_discover() {
             && rows(&d)
                 .iter()
                 .all(|r| painted(&d, &format!("discover:repo:{r}"))),
-        json!({ "ghReads": repo_calls(&gh_state), "rows": rows(&d) }),
+        json!({ "ghReads": (repo_calls(&gh_state) - base), "rows": rows(&d) }),
     );
     j.guard(
         "owners count their repos, most first, a tie in first-seen order, under All",
@@ -463,12 +480,14 @@ fn gpui_discover() {
         json!({ "open": !discover(&d).is_null(), "toast": toast(&d) }),
     );
     shell.click("discover:repo:acme/web");
-    let (gone, d) = closed(&mut shell);
+    let (gone, _) = closed(&mut shell);
+    let (added, d) = shell.wait(SETTLE, |d| add(d)["mode"] == json!("clone"));
     j.guard(
-        "the pick reaches the seam in clone mode with the repo's URL, and Discover closes",
-        toast(&d) == &json!("Cloning https://github.com/acme/web isn't available yet.") && gone,
-        json!({ "toast": toast(&d), "open": !gone }),
+        "the pick opens Add project in clone mode with the repo's URL, and Discover closes",
+        gone && added && add(&d)["url"] == json!("https://github.com/acme/web"),
+        json!({ "url": add(&d)["url"], "open": !gone }),
     );
+    shut_add(&mut shell);
 
     j.step("reopened, Discover starts over from the cache; Refresh reads gh again");
     let (open, d) = reopen(&mut shell);
@@ -476,9 +495,9 @@ fn gpui_discover() {
         "All and no filter, from the cache: gh isn't asked again",
         open && discover(&d)["owner"].is_null()
             && rows(&d).len() == 5
-            && repo_calls(&gh_state) == 1
+            && (repo_calls(&gh_state) - base) == 1
             && fetches(&d) == 1,
-        json!({ "owner": discover(&d)["owner"], "rows": rows(&d).len(), "ghReads": repo_calls(&gh_state) }),
+        json!({ "owner": discover(&d)["owner"], "rows": rows(&d).len(), "ghReads": (repo_calls(&gh_state) - base) }),
     );
     let synced = discover(&d)["sync"]
         .as_str()
@@ -494,10 +513,10 @@ fn gpui_discover() {
     let (read, d) = shell.wait(SETTLE, |d| read_landed(d, 2));
     j.guard(
         "a refresh without acme falls back to All",
-        read && repo_calls(&gh_state) == 2
+        read && (repo_calls(&gh_state) - base) == 2
             && discover(&d)["owner"].is_null()
             && rows(&d) == ["jane/thoughts", "bob/cli"],
-        json!({ "ghReads": repo_calls(&gh_state), "owner": discover(&d)["owner"], "rows": rows(&d) }),
+        json!({ "ghReads": (repo_calls(&gh_state) - base), "owner": discover(&d)["owner"], "rows": rows(&d) }),
     );
     set_repos(&gh_state, &repos(true));
     shell.click("discover:refresh");

@@ -1,0 +1,291 @@
+{
+  "scenario": "gpui_project_settings",
+  "steps": [
+    {
+      "step": "the opener shows a git project's storage, files, branch types, scripts and health",
+      "guards": [
+        {
+          "guard": "every section loads under the project's name, and each one paints",
+          "ok": true,
+          "evidence": {
+            "title": "Project settings: demo",
+            "states": {
+              "detail": "ready",
+              "files": "ready",
+              "types": "ready",
+              "scripts": "ready",
+              "health": "ready"
+            },
+            "storage": "git",
+            "patterns": [],
+            "source": "builtin",
+            "health": [
+              [
+                "project.mapped",
+                "pass"
+              ],
+              [
+                "backend.kind",
+                "pass"
+              ],
+              [
+                "thoughts.root",
+                "pass"
+              ],
+              [
+                "thoughts.symlinks",
+                "pass"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a pattern added with Enter, one with the button, and one removed",
+      "guards": [
+        {
+          "guard": "the input empties after each add, and the server keeps only certs/",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              "certs/"
+            ],
+            "draft": ""
+          }
+        }
+      ]
+    },
+    {
+      "step": "a repo branch type added, then its prefix edited and committed with Enter",
+      "guards": [
+        {
+          "guard": "the server stores the trimmed, lowercased type and reports the repo as its source",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              {
+                "label": "Bug fix",
+                "prefix": "fix/",
+                "keywords": [
+                  "bug",
+                  "crash"
+                ]
+              }
+            ],
+            "source": "repo"
+          }
+        },
+        {
+          "guard": "Enter saves the edit and closes the row",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              {
+                "label": "Bug fix",
+                "prefix": "bugfix/",
+                "keywords": [
+                  "bug",
+                  "crash"
+                ]
+              }
+            ],
+            "editing": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "an invalid prefix shows the validation error and saves nothing",
+      "guards": [
+        {
+          "guard": "the row stays open with Tauri's message, and the server keeps bugfix/",
+          "ok": true,
+          "evidence": {
+            "error": {
+              "label": null,
+              "prefix": "Prefix must not start with '-'."
+            },
+            "stored": [
+              {
+                "label": "Bug fix",
+                "prefix": "bugfix/",
+                "keywords": [
+                  "bug",
+                  "crash"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Escape still closes the dialog once the row's fields are gone",
+      "guards": [
+        {
+          "guard": "the fixed row closes on Enter, and Escape then closes the dialog",
+          "ok": true,
+          "evidence": {
+            "rowClosed": true,
+            "dialogClosed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a script typed autosaves after the pause",
+      "guards": [
+        {
+          "guard": "the debounce sends it and the header reads Saved",
+          "ok": true,
+          "evidence": {
+            "setup": "pwd > \"$HOME/e2e-setup-ran\"",
+            "status": "saved"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Enter in a script types a newline, and each line past three adds a row",
+      "guards": [
+        {
+          "guard": "the four lines save as typed, the dialog stays open, and the editor is one row taller",
+          "ok": true,
+          "evidence": {
+            "run": "npm ci\nnpm test\nnpm run lint\nnpm run build",
+            "grown": 22.0
+          }
+        }
+      ]
+    },
+    {
+      "step": "a script typed then closed at once is flushed on close",
+      "guards": [
+        {
+          "guard": "Escape closes the dialog before the autosave, and the server still gets the script",
+          "ok": true,
+          "evidence": {
+            "archive": "pwd > \"$HOME/e2e-archive-ran\"",
+            "setup": "pwd > \"$HOME/e2e-setup-ran\""
+          }
+        }
+      ]
+    },
+    {
+      "step": "the saved scripts run: setup on create, archive before archive",
+      "guards": [
+        {
+          "guard": "the reopened dialog shows both scripts, and both ran",
+          "ok": true,
+          "evidence": {
+            "setupRan": true,
+            "archiveRan": true,
+            "archived": true,
+            "closed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Run checks re-reads backend health",
+      "guards": [
+        {
+          "guard": "the button runs the checks once more and each result paints",
+          "ok": true,
+          "evidence": {
+            "checks": [
+              "project.mapped",
+              "backend.kind",
+              "thoughts.root",
+              "thoughts.symlinks"
+            ],
+            "loaded": true,
+            "rechecked": true,
+            "runs": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "a save the server refuses shows a dismissable error and keeps the list",
+      "guards": [
+        {
+          "guard": "the write fails on the read-only settings dir; the note shows, then dismisses",
+          "ok": true,
+          "evidence": {
+            "stored": [
+              "certs/"
+            ],
+            "patterns": [
+              "certs/"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a refused script save shows its note, not Saving…, and close sends the edit again",
+      "guards": [
+        {
+          "guard": "the note replaces the status, the draft stays armed, and the server gets it on close",
+          "ok": true,
+          "evidence": {
+            "status": null,
+            "rearmed": true,
+            "run": "echo kept"
+          }
+        }
+      ]
+    },
+    {
+      "step": "closing hands focus back to the field it took it from",
+      "guards": [
+        {
+          "guard": "text typed after Escape lands in the Lead's ask field",
+          "ok": true,
+          "evidence": {
+            "ask": "after close"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a plain folder hides the git-only sections",
+      "guards": [
+        {
+          "guard": "no worktree files or branch types, the local folder badge and the not-a-repository note",
+          "ok": true,
+          "evidence": {
+            "storage": "local folder",
+            "health": [
+              [
+                "folder.exists",
+                "pass"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a project whose folder is gone, and a path that is no project, show the page error",
+      "guards": [
+        {
+          "guard": "the moved project's settings show its error in place of the sections",
+          "ok": true,
+          "evidence": {
+            "error": true
+          }
+        },
+        {
+          "guard": "an unregistered path reads as no project mapped there",
+          "ok": true,
+          "evidence": {
+            "error": "No hyprlayer project is mapped at $NOWHERE"
+          }
+        }
+      ]
+    }
+  ]
+}
