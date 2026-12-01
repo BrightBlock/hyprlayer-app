@@ -1,6 +1,5 @@
 //! `normalizePreviewUrl` (`WebPreviewTab.tsx`). Its same-origin guard is dropped: there is no
 //! in-app frame to reach the app's IPC, since the page opens in the system browser.
-//! A hand parse, not WHATWG: no IDNA, userinfo, IPv6 compression or dot segments.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewUrl {
@@ -50,64 +49,18 @@ fn plain_http(value: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || value.starts_with("127.") || quad || v6 || port
 }
 
+/// `new URL(..)` in Tauri; only http and https pass.
 fn parse(url: &str) -> Option<PreviewUrl> {
-    let (scheme, rest) = url.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    let default_port = match scheme.as_str() {
-        "http" => 80,
-        "https" => 443,
-        _ => return None,
+    let url = ::url::Url::parse(url).ok()?;
+    let host = match (url.host_str(), url.port()) {
+        (Some(name), Some(port)) => format!("{name}:{port}"),
+        (Some(name), None) => name.to_string(),
+        (None, _) => return None,
     };
-    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
-    let (name, port) = match authority.strip_prefix('[') {
-        Some(v6) => {
-            let (inner, after) = v6.split_once(']')?;
-            let ok = !inner.is_empty()
-                && inner
-                    .chars()
-                    .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-                && (after.is_empty() || after.starts_with(':'));
-            ok.then(|| (format!("[{inner}]"), after.strip_prefix(':')))?
-        }
-        None => match authority.split_once(':') {
-            Some((name, port)) => (name.to_string(), Some(port)),
-            None => (authority.to_string(), None),
-        },
-    };
-    let name_ok = !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_graphic() && !b"#%/<>?@\\^|".contains(&b));
-    let port = match port.filter(|p| !p.is_empty()) {
-        Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => Some(p.parse::<u16>().ok()?),
-        Some(_) => return None,
-        None => None,
-    };
-    if !name_ok {
-        return None;
-    }
-    let host = match port.filter(|p| *p != default_port) {
-        Some(p) => format!("{}:{p}", name.to_ascii_lowercase()),
-        None => name.to_ascii_lowercase(),
-    };
-    let path = match tail.starts_with('/') {
-        true => encode(tail),
-        false => format!("/{}", encode(tail)),
-    };
-    Some(PreviewUrl {
-        href: format!("{scheme}://{host}{path}"),
+    matches!(url.scheme(), "http" | "https").then(|| PreviewUrl {
+        href: url.into(),
         host,
     })
-}
-
-/// Percent-encodes what a browser's address bar would: spaces, controls, quotes and non-ASCII.
-fn encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            0x21..=0x7e if !b"\"<>`".contains(&b) => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 #[cfg(test)]

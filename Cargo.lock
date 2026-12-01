@@ -4189,6 +4189,7 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
+ "url",
  "uuid",
  "windows-registry 0.6.1",
 ]
