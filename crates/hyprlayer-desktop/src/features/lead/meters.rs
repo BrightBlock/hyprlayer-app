@@ -357,17 +357,29 @@ pub fn host_meters(stats: &HostStats, cpu: f32, cx: &App) -> AnyElement {
                 cx,
             ))
             .child(
+                // Both halves shrink and wrap, as the webview's flex items do in a narrow panel.
                 caption(cx)
-                    .child(of_total(stats.memory_used, stats.memory_total))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(of_total(stats.memory_used, stats.memory_total)),
+                    )
                     .children(cache.map(|c| {
                         div()
+                            .min_w_0()
                             .ml_auto()
                             .pr(zpx(PERCENT_W + GAP))
                             .flex()
                             .items_center()
                             .gap(zpx(5.0))
-                            .child(div().size(zpx(7.0)).rounded(zpx(1.0)).bg(p.cache))
-                            .child(format!("{} cache", format_bytes(c)))
+                            .child(
+                                div()
+                                    .size(zpx(7.0))
+                                    .flex_none()
+                                    .rounded(zpx(1.0))
+                                    .bg(p.cache),
+                            )
+                            .child(div().min_w_0().child(format!("{} cache", format_bytes(c))))
                     })),
             )
     });
