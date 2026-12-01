@@ -715,8 +715,10 @@ pub fn select_as(
         // Rows are 30px, group headings about 22; index.css's 8px scrollbar takes from the rows.
         let content = 10.0 + 30.0 * (items.len() - headers) as f32 + 22.0 * headers as f32;
         let tall = px(content) > max_h.unwrap_or(px(288.0));
+        // DropdownSelect's scrollIntoView runs while its maxHeight is still 0, so the pick lands on
+        // top, as far as the list can scroll.
         if let Some(ix) = picked.filter(|_| m.reveal.replace(false)) {
-            m.scroll.scroll_to_item(ix);
+            m.scroll.scroll_to_top_of_item(ix);
         }
         let scroll = m.scroll.clone();
         let (menus, trigger) = (menus.clone(), id.clone());
