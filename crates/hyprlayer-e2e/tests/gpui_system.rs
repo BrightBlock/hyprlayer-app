@@ -1,0 +1,330 @@
+//! The GPUI desktop's system surfaces on the effects recorder, and the toast they share: the Full
+//! Disk Access notice (`FullDiskAccessNotice`), Copy diagnostics and Reveal logs
+//! (`lib/diagnostics.ts`, the Help menu, Settings → Advanced) and Send test
+//! (`NotificationsSettings`). Needs `--features gpui`.
+
+use std::time::Duration;
+
+use hyprlayer_client::server_version::SERVER_VERSION;
+use hyprlayer_core::settings::AppSettings;
+use hyprlayer_core::system::FullDiskAccess;
+use hyprlayer_desktop::config::{Config, DiskAccess};
+use hyprlayer_desktop::effects::{self, Op};
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{mac, painted, Shell};
+use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_ui::track::Tracker;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const PAINT: Duration = Duration::from_secs(10);
+
+const FDA_TITLE: &str = "Full Disk Access needed";
+const FDA_BODY: &str = "Add Hyprlayer in Settings and restart to stop the repeated “access data from other apps” prompts. If it looks enabled, remove and re-add it.";
+const FDA_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+const COPIED: &str = "Diagnostics copied";
+const COPIED_BODY: &str = "Home paths are masked; review it before sharing.";
+/// Under the FDA toast's action at 1180x620.
+const UNDER_ACTION: &str = "settings:keyboard:nav.projectDocs:edit";
+const TEST_TITLE: &str = "Hyprlayer test toast";
+const TEST_BODY: &str = "If you see this, notifications are wired up correctly.";
+
+fn toast(d: &Value) -> &Value {
+    &d["shell"]["toast"]
+}
+
+fn titled(d: &Value, title: &str) -> bool {
+    toast(d)["message"] == json!(title) && painted(d, "toast")
+}
+
+fn effects_of(d: &Value) -> Vec<Value> {
+    d["effects"].as_array().cloned().unwrap_or_default()
+}
+
+fn last(d: &Value) -> Value {
+    effects_of(d).last().cloned().unwrap_or(Value::Null)
+}
+
+fn count(d: &Value, op: &str) -> usize {
+    effects_of(d)
+        .iter()
+        .filter(|e| e["op"] == json!(op))
+        .count()
+}
+
+/// The toast without its countdown, which the golden can't pin.
+fn face(d: &Value) -> Value {
+    let t = toast(d);
+    json!({
+        "message": t["message"],
+        "bad": t["bad"],
+        "body": t["body"],
+        "tone": t["tone"],
+        "action": t["action"],
+        "sticky": t["left"].is_null(),
+    })
+}
+
+async fn settings(j: &mut Journey, client: &RpcClient) -> AppSettings {
+    let raw = j
+        .call(client, Request::GetAppSettings {})
+        .await
+        .expect("get_app_settings");
+    serde_json::from_value(raw).expect("decode the settings")
+}
+
+/// Opens Settings at a section: from anywhere through quick settings' All settings link.
+fn section(shell: &mut Shell, id: &str) -> bool {
+    let on_page = shell.dump()["shell"]["route"]["page"] == json!("settings");
+    let opened = on_page || {
+        let (_, handled) = shell.chord("nav.settings");
+        let link = "quick-settings:link:all-settings";
+        let (shown, _) = shell.wait(SETTLE, |d| painted(d, link));
+        handled && shown && shell.click(link)
+    };
+    let nav = format!("settings-nav:{id}");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &nav));
+    shell.click(&nav);
+    let (there, _) = shell.wait(SETTLE, |d| d["shell"]["settings"]["section"] == json!(id));
+    opened && listed && there
+}
+
+/// Polls an independent client until the dismissed flag reads `want`.
+fn dismissed_reads(
+    io: &Io,
+    j: &mut Journey,
+    client: &RpcClient,
+    shell: &mut Shell,
+    want: bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + SETTLE;
+    loop {
+        let read = io.handle().block_on(settings(j, client));
+        if read.full_disk_access_notice_dismissed == want {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        shell.wait(Duration::from_millis(200), |_| false);
+    }
+}
+
+#[test]
+fn gpui_system() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_system", &sandbox);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let mut shell = Shell::open_as(&io, &sandbox, "denied", |c| Config {
+        disk_access: DiskAccess::Fixed(FullDiskAccess::Denied),
+        ..c
+    });
+
+    j.step("denied access shows the Full Disk Access notice");
+    let (noticed, d) = shell.wait(SETTLE, |d| titled(d, FDA_TITLE));
+    j.guard(
+        "a sticky warn toast with Tauri's copy and its Open Settings… action",
+        noticed
+            && toast(&d)["tone"] == json!("warn")
+            && toast(&d)["body"] == json!(FDA_BODY)
+            && toast(&d)["action"] == json!("Open Settings…")
+            && toast(&d)["left"].is_null()
+            && painted(&d, "toast:action")
+            && painted(&d, "toast:dismiss"),
+        face(&d),
+    );
+
+    j.step("its action opens System Settings and leaves the notice up");
+    // At 1180x620 the action sits over Keyboard's Edit button, which a click must not reach.
+    let keyboard = section(&mut shell, "keyboard");
+    shell.resize(1180., 620.);
+    let covered = shell.cx.read(|cx| {
+        Tracker::find(cx, "toast:action")
+            .zip(Tracker::find(cx, UNDER_ACTION))
+            .is_some_and(|(action, under)| under.contains(&action.center()))
+    });
+    shell.click("toast:action");
+    let (opened, d) = shell.wait(PAINT, |d| last(d)["op"] == json!("openUrl"));
+    j.guard(
+        "the recorder holds the Full Disk Access pane's URL and the toast stays",
+        opened && last(&d) == json!({ "op": "openUrl", "url": FDA_URL }) && titled(&d, FDA_TITLE),
+        json!({ "effect": last(&d), "toast": toast(&d)["message"] }),
+    );
+    let recording = &d["shell"]["settings"]["page"]["recording"];
+    j.guard(
+        "the toast takes the click: the Edit button under its action doesn't start recording",
+        keyboard && covered && recording.is_null(),
+        json!({ "covered": covered, "recording": recording }),
+    );
+    shell.resize(1920., 1080.);
+
+    j.step("dismissing it saves the flag");
+    shell.click("toast:dismiss");
+    let (gone, d) = shell.wait(PAINT, |d| toast(d).is_null() && !painted(d, "toast"));
+    let saved = dismissed_reads(&io, &mut j, &client, &mut shell, true);
+    j.guard(
+        "the toast closes and an independent client reads the notice dismissed",
+        gone && saved,
+        json!({ "toast": toast(&d), "dismissed": saved }),
+    );
+
+    j.step("Copy diagnostics copies a report with the versions, then toasts");
+    let advanced = section(&mut shell, "advanced");
+    let before = count(&shell.dump(), "copy");
+    shell.click("settings:advanced:copy-diagnostics");
+    let (copied, d) = shell.wait(SETTLE, |d| {
+        count(d, "copy") == before + 1 && titled(d, COPIED)
+    });
+    let report = last(&d)["text"].as_str().unwrap_or_default().to_string();
+    let release = client
+        .server_semver()
+        .map(str::to_string)
+        .unwrap_or_default();
+    let facts = json!({
+        "app": report.starts_with("Hyprlayer "),
+        "protocol": report.contains(&format!(", protocol {},", hyprlayer_proto::PROTOCOL_VERSION)),
+        "ships": report.contains(&format!("ships server {SERVER_VERSION} ")),
+        "server": report.contains(&format!(", Connected, version {release}, ")),
+        "clientLog": report.contains("hyprlayer-native.log =="),
+        "serverLogs": report.contains("\n== server ==\n"),
+    });
+    j.guard(
+        "the report names the app, the protocol, the bundled and the connected server, and both logs",
+        advanced && copied && facts.as_object().is_some_and(|f| f.values().all(|v| v == &json!(true))),
+        facts,
+    );
+    j.guard(
+        "the ok toast says so with Tauri's copy and counts down from 5",
+        toast(&d)["tone"] == json!("ok")
+            && toast(&d)["body"] == json!(COPIED_BODY)
+            && toast(&d)["left"] == json!(5),
+        face(&d),
+    );
+
+    j.step("a plain toast counts down and hides itself");
+    let (counted, _) = shell.wait(PAINT, |d| toast(d)["left"] == json!(3));
+    let (hidden, d) = shell.wait(PAINT, |d| toast(d).is_null() && !painted(d, "toast"));
+    j.guard(
+        "it reads 3 on the way and is gone after five seconds",
+        counted && hidden,
+        json!({ "counted": counted, "toast": toast(&d) }),
+    );
+
+    j.step("the Help menu's Copy Diagnostics does the same");
+    let before = count(&shell.dump(), "copy");
+    let sent = shell.action("hyprlayer::CopyDiagnostics");
+    let (copied, d) = shell.wait(SETTLE, |d| {
+        count(d, "copy") == before + 1 && titled(d, COPIED)
+    });
+    j.guard(
+        "one more copy and the same toast",
+        sent && copied,
+        json!({ "registered": sent, "toast": face(&d) }),
+    );
+
+    j.step("a failed copy shows the bad toast");
+    shell.cx.update(|cx| effects::fail(Op::Copy, true, cx));
+    shell.click("settings:advanced:copy-diagnostics");
+    let (failed, d) = shell.wait(SETTLE, |d| titled(d, "Couldn't copy diagnostics"));
+    shell.cx.update(|cx| effects::fail(Op::Copy, false, cx));
+    j.guard(
+        "it names the failure",
+        failed
+            && toast(&d)["bad"] == json!(true)
+            && toast(&d)["body"] == json!("the recorder failed this copy"),
+        face(&d),
+    );
+
+    j.step("Reveal logs reveals the log directory, from the row and the Help menu");
+    let logs = sandbox.root.join("denied").join("logs");
+    let before = count(&shell.dump(), "reveal");
+    shell.click("settings:advanced:reveal-logs");
+    let (row, d) = shell.wait(PAINT, |d| count(d, "reveal") == before + 1);
+    let revealed = last(&d)["path"] == json!(logs.display().to_string());
+    let sent = shell.action("hyprlayer::RevealLogs");
+    let (menu, d) = shell.wait(PAINT, |d| count(d, "reveal") == before + 2);
+    j.guard(
+        "each records a reveal of the client's log dir, which holds no log file in a test",
+        row && revealed && sent && menu && last(&d)["path"] == json!(logs.display().to_string()),
+        json!({ "row": row, "menu": menu, "logDir": revealed }),
+    );
+
+    j.step("a failed reveal shows the bad toast");
+    shell.cx.update(|cx| effects::fail(Op::Reveal, true, cx));
+    shell.click("settings:advanced:reveal-logs");
+    let (failed, d) = shell.wait(PAINT, |d| titled(d, "Couldn't reveal the logs"));
+    shell.cx.update(|cx| effects::fail(Op::Reveal, false, cx));
+    j.guard(
+        "it names the failure",
+        failed
+            && toast(&d)["bad"] == json!(true)
+            && toast(&d)["body"] == json!("the recorder failed this reveal"),
+        face(&d),
+    );
+
+    j.step("Send test posts the test notification");
+    let shown = section(&mut shell, "notifications");
+    let (notifies, sounds) = {
+        let d = shell.dump();
+        (count(&d, "notify"), count(&d, "sound"))
+    };
+    shell.click("settings:notifications:test");
+    let (posted, d) = shell.wait(PAINT, |d| {
+        count(d, "notify") == notifies + 1
+            && d["shell"]["settings"]["page"]["test"] == json!("sent")
+    });
+    let notified = effects_of(&d)
+        .into_iter()
+        .rev()
+        .find(|e| e["op"] == json!("notify"));
+    let (sounded, d) = shell.wait(PAINT, |d| count(d, "sound") == sounds + usize::from(mac()));
+    j.guard(
+        "the recorder holds Tauri's test copy, the row says it was sent, and macOS plays the sound",
+        shown
+            && posted
+            && sounded
+            && notified == Some(json!({ "op": "notify", "title": TEST_TITLE, "body": TEST_BODY }))
+            && painted(&d, "settings:notifications:test-status"),
+        json!({ "notify": notified, "status": d["shell"]["settings"]["page"]["test"], "soundMatchesPlatform": sounded }),
+    );
+
+    j.step("a failed post says so");
+    shell.cx.update(|cx| effects::fail(Op::Notify, true, cx));
+    shell.click("settings:notifications:test");
+    let (failed, d) = shell.wait(PAINT, |d| {
+        d["shell"]["settings"]["page"]["test"] == json!("failed")
+    });
+    shell.cx.update(|cx| effects::fail(Op::Notify, false, cx));
+    j.guard(
+        "the row reads failed",
+        failed && painted(&d, "settings:notifications:test-status"),
+        json!({ "status": d["shell"]["settings"]["page"]["test"] }),
+    );
+
+    j.step("granted access clears the dismissed flag");
+    shell.quit();
+    let mut stored = io.handle().block_on(settings(&mut j, &client));
+    stored.full_disk_access_notice_dismissed = true;
+    let primed = io
+        .handle()
+        .block_on(j.call(&client, Request::SetAppSettings { settings: stored }))
+        .is_ok_and(|s| s["fullDiskAccessNoticeDismissed"] == json!(true));
+    let mut granted = Shell::open_as(&io, &sandbox, "granted", |c| Config {
+        disk_access: DiskAccess::Fixed(FullDiskAccess::Granted),
+        ..c
+    });
+    let (connected, _) = granted.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    let cleared = dismissed_reads(&io, &mut j, &client, &mut granted, false);
+    let d = granted.dump();
+    j.guard(
+        "from dismissed, an independent client reads the flag cleared, and no notice shows",
+        primed && connected && cleared && toast(&d).is_null(),
+        json!({ "primed": primed, "cleared": cleared, "toast": toast(&d) }),
+    );
+
+    granted.quit();
+    drop(server);
+    j.finish();
+}

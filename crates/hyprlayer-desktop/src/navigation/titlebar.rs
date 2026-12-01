@@ -112,7 +112,7 @@ impl Navigation {
             .pl(left_inset(self.appearance.zoom_factor(), window))
             .bg(t.panel)
             .border_color(t.edge)
-            .on_close_window(|_, _, cx| cx.quit())
+            .on_close_window(|_, _, cx| crate::features::system::request_quit(cx))
             .child(bar)
     }
 
@@ -254,7 +254,20 @@ impl Navigation {
             .gap(zpx(8.0))
             .children(ahead_behind)
             .children(crate::features::library::title_actions(self, cx))
+            .child(self.open_in.clone())
+            .child(self.quick_settings.clone())
+            .children(crate::features::library::rail_toggle(self, cx))
             .children(lead_toggle)
+            // `mx-0.5 h-4 w-px shrink-0 bg-edge`, then the account button, last as in Root.tsx.
+            .child(
+                div()
+                    .flex_none()
+                    .mx(zpx(2.0))
+                    .h(zpx(16.0))
+                    .w(zpx(1.0))
+                    .bg(t.edge),
+            )
+            .child(self.account.clone())
             .into_any_element()
     }
 }

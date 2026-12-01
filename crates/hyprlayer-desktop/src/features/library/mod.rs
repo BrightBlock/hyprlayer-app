@@ -141,18 +141,27 @@ pub fn breadcrumb(nav: &Navigation, cx: &App) -> Option<Breadcrumb> {
         .map(|page| page.read(cx).breadcrumb(cx))
 }
 
-/// The title bar's Library actions: "View on GitHub" and the rail toggle while a doc is open.
-pub fn title_actions(nav: &Navigation, cx: &App) -> Option<AnyElement> {
-    // TODO(G11a layer 4): `LibrarySyncButton` mounts here.
+/// The doc open on the Library, for its title-bar actions.
+fn open_doc(
+    nav: &Navigation,
+    cx: &App,
+) -> Option<(Entity<LibraryPage>, Entity<detail::DocDetail>)> {
     let page = nav
         .library
         .page
         .as_ref()
         .filter(|_| nav.route == Route::Library)?;
     let detail = page.read(cx).shown()?.clone();
+    Some((page.clone(), detail))
+}
+
+/// The title bar's leading Library actions: "View on GitHub" while the open doc has a web URL.
+pub fn title_actions(nav: &Navigation, cx: &App) -> Option<AnyElement> {
+    // TODO(G11a layer 4): `LibrarySyncButton` mounts here.
+    let (_, detail) = open_doc(nav, cx)?;
+    let url = detail.read(cx).web_url(cx)?.to_string();
     let t = tokens(cx);
-    let link = detail.read(cx).web_url(cx).map(|url| {
-        let url = url.to_string();
+    Some(
         tracked(
             "library-web-url",
             div()
@@ -170,39 +179,39 @@ pub fn title_actions(nav: &Navigation, cx: &App) -> Option<AnyElement> {
                 .child("View on GitHub")
                 .child(icon(Key::External, Size::Xs)),
         )
-    });
-    let page = page.clone();
-    let toggle = tracked(
-        "library-rail-toggle",
-        div()
-            .id("library-rail-toggle")
-            .relative()
-            .size(zpx(28.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(zpx(6.0))
-            .text_color(t.ink_dim)
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-            .on_click(move |_, _, cx| {
-                page.update(cx, |p, cx| {
-                    p.memory.rail_hidden = !p.memory.rail_hidden;
-                    p.persist(cx);
-                    cx.notify();
-                });
-                detail.update(cx, |_, cx| cx.notify());
-            })
-            .child(icon(Key::Panels, Size::Md)),
-    );
+        .into_any_element(),
+    )
+}
+
+/// `toggleDocRail`, after the settings button as in `Root.tsx`.
+pub fn rail_toggle(nav: &Navigation, cx: &App) -> Option<AnyElement> {
+    let (page, detail) = open_doc(nav, cx)?;
+    let t = tokens(cx);
     Some(
-        div()
-            .flex()
-            .items_center()
-            .gap(zpx(8.0))
-            .children(link)
-            .child(toggle)
-            .into_any_element(),
+        tracked(
+            "library-rail-toggle",
+            div()
+                .id("library-rail-toggle")
+                .relative()
+                .size(zpx(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(6.0))
+                .text_color(t.ink_dim)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                .on_click(move |_, _, cx| {
+                    page.update(cx, |p, cx| {
+                        p.memory.rail_hidden = !p.memory.rail_hidden;
+                        p.persist(cx);
+                        cx.notify();
+                    });
+                    detail.update(cx, |_, cx| cx.notify());
+                })
+                .child(icon(Key::Panels, Size::Md)),
+        )
+        .into_any_element(),
     )
 }
 

@@ -9,10 +9,10 @@ LABEL=hyprlayer-verify
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/crates/hyprlayer-server/Cargo.toml" | head -1)
 die() { echo "container.sh: $*" >&2; exit 1; }
 
-# The Mac has no Docker of its own: its containers run on nexus-dev unless DOCKER_HOST says otherwise.
-[ "$(uname -s)" != Darwin ] || [ -n "${DOCKER_HOST:-}" ] || eval "$("$ROOT/scripts/nexus-dev.sh" env)"
+# The Mac has no Docker of its own: its containers run on the Linux test host unless DOCKER_HOST says otherwise.
+[ "$(uname -s)" != Darwin ] || [ -n "${DOCKER_HOST:-}" ] || eval "$("$ROOT/scripts/remote-host.sh" env)"
 case ${DOCKER_HOST:-} in
-  ssh://*) REMOTE=1 ;;
+  ssh://*) REMOTE=1 DEST=${DOCKER_HOST#ssh://} DEST=${DEST%:*} ;;
   *) REMOTE='' ;;
 esac
 # The client relays only to Linux x86_64 (triple_for_uname), so an arm64 daemon runs the amd64 image.
@@ -39,7 +39,7 @@ build() {
   # A bind mount names a path on the daemon's machine, so a remote build works on a synced copy.
   local src=$ROOT out=$OUT
   if [ -n "$REMOTE" ]; then
-    src=$("$ROOT/scripts/nexus-dev.sh" sync | tail -1)
+    src=$("$ROOT/scripts/remote-host.sh" sync | tail -1)
     out=$src.out
   fi
   # Two builds, so the server's features match the tier's and its cache doesn't churn.
@@ -50,8 +50,8 @@ build() {
       cargo build --release --locked --quiet --package hyprlayer-server --bin hyprlayer-server \
       && cargo build --release --locked --quiet --package hyprlayer-e2e --bin goal_claude \
       && for b in hyprlayer-server goal_claude; do cp /target/release/$b /out/.$b.tmp && mv -f /out/.$b.tmp /out/$b; done'
-  [ -z "$REMOTE" ] || rsync -a -e "$ROOT/scripts/nexus-dev-ssh/ssh -p 22" \
-    "jt@nexus-dev.tail576ed2.ts.net:$out/hyprlayer-server" "jt@nexus-dev.tail576ed2.ts.net:$out/goal_claude" "$OUT/"
+  [ -z "$REMOTE" ] || rsync -a -e "$ROOT/scripts/remote-host-ssh/ssh -p 22" \
+    "$DEST:$out/hyprlayer-server" "$DEST:$out/goal_claude" "$OUT/"
   # The host's CLI version, as the E2E tier pins it; a git import runs `thoughts init` through it.
   local cli
   cli=$(hyprlayer --version | awk '{print $2}')
@@ -130,9 +130,9 @@ start() {
   else
     CONF=/home/e2e/.config/ai.brightblock.hyprlayer DATA=/home/e2e/.local/share/ai.brightblock.hyprlayer LOGS='' HHOME=/home/e2e
   fi
-  # nexus-dev's ufw drops tailnet traffic to published ports, so a remote container's sshd is reached through an ssh hop.
+  # The test host's firewall drops published ports, so a remote container's sshd is reached through an ssh hop.
   local proxy=''
-  [ -z "$REMOTE" ] || proxy="ProxyCommand $ROOT/scripts/nexus-dev-ssh/ssh -p 22 -W 127.0.0.1:%p jt@nexus-dev.tail576ed2.ts.net"
+  [ -z "$REMOTE" ] || proxy="ProxyCommand $ROOT/scripts/remote-host-ssh/ssh -p 22 -W 127.0.0.1:%p $DEST"
   # PermitUserEnvironment lets --profile point the relay's server at the mounted profile.
   docker run --detach --rm --label "$LABEL=1" --label "$LABEL.run=$R" --name "$NAME" \
     --platform $PLATFORM --publish 127.0.0.1::22 ${mount[@]+"${mount[@]}"} "$IMAGE" \
