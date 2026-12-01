@@ -228,7 +228,7 @@ impl LibraryPage {
         })
     }
 
-    fn picker_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn picker_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (options, _, _) = self.picker_options(cx);
         if options.is_empty() {
             return;
@@ -253,7 +253,6 @@ impl LibraryPage {
             "escape" => self.close(cx),
             _ => return,
         }
-        let _ = window;
         cx.stop_propagation();
         cx.notify();
     }
