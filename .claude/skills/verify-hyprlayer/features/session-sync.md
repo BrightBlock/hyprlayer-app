@@ -19,7 +19,7 @@ Two desktops attached to one server can both show the same session. Turns anothe
 Preconditions:
 
 - **App A:** a doctor-passed `verify.sh launch isolated` instance with a folder workstream. Start a stub session there from the composer (`bump`); the stub answers `counter is 1`. `BOX` in A's `run.env` is its container.
-- **App B:** a second debug app on A's container, never a second server: `verify.sh launch container <A's BOX>`. Vite and the bridge take the next free ports (1432, 9224). <!-- src: src-tauri/src/supervisor.rs:226 -->
+- **App B:** a second debug app on A's container, never a second server: `verify.sh launch container <A's BOX>`. Read B's `VITE_PORT` and `BRIDGE_PORT` from its `run.env`.
   - Ready is `connected to` in B's `dev.log`, and `announced this client as <device>; transcript sync on`.
   - B's doctor checks that B reached the container and spawned no server of its own. Clean up B with `verify.sh cleanup` on B's run dir first: it leaves A's container running. A's cleanup stops it.
   - Drive each app with `appIdentifier` set to its port.
