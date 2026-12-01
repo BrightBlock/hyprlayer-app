@@ -269,7 +269,7 @@ impl CodexTab {
             .children(error_note(probe.and_then(|q| q.error()), cx))
     }
 
-    fn auth_card(&self, cx: &mut Context<Self>) -> Div {
+    fn auth_card(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let this = cx.weak_entity();
         let auth = self
             .probe
@@ -308,7 +308,7 @@ impl CodexTab {
                             .gap(zpx(8.0))
                             .child(tracked(
                                 "settings:harness:codex:api-key",
-                                div().relative().w(zpx(360.0)).child(ui::input(&self.key, cx)),
+                                div().relative().w(zpx(360.0)).child(ui::input(&self.key, window, cx)),
                             ))
                             .child(primary(
                                 "settings:harness:codex:api-key:sign-in",
@@ -615,7 +615,7 @@ impl CodexTab {
 }
 
 impl Render for CodexTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let installed = self.installed(cx);
         self.probe(cx);
         div()
@@ -632,7 +632,7 @@ impl Render for CodexTab {
                 cx,
             ))
             .when(!installed, |el| el.child(self.advanced_card(false, cx)))
-            .when(installed, |el| el.child(self.auth_card(cx)))
+            .when(installed, |el| el.child(self.auth_card(window, cx)))
             .child(self.models_card(installed, cx))
             .when(installed, |el| el.child(self.advanced_card(true, cx)))
     }

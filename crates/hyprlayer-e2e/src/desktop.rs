@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, Keystroke, TestAppContext, VisualTestContext, Window,
-    WindowHandle,
+    AppContext as _, Context, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, Window, WindowHandle,
 };
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
@@ -250,6 +251,22 @@ impl Shell {
         clicked
     }
 
+    /// Opens `id`'s context menu as a right-click does; the menu paints on the next frame.
+    pub fn right_click(&mut self, id: &str) -> bool {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
+            return false;
+        };
+        let clicked = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::right_click(window, bounds.center(), cx)
+            })
+            .is_ok();
+        self.cx.run_until_parked();
+        clicked
+    }
+
     /// Moves the pointer onto `id`'s centre, as a hover does.
     pub fn hover(&mut self, id: &str) -> bool {
         self.cx.run_until_parked();
@@ -398,6 +415,97 @@ impl Shell {
 
     pub fn quit(self) {
         self.cx.update(|cx| cx.quit());
+    }
+
+    fn input(&mut self, events: impl IntoIterator<Item = PlatformInput>) {
+        self.cx.run_until_parked();
+        let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+            for event in events {
+                window.dispatch_event(event, cx);
+            }
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// The pointer moves to `at`, in window coordinates, with no button down.
+    pub fn move_to(&mut self, at: Point<Pixels>) {
+        self.input([PlatformInput::MouseMove(MouseMoveEvent {
+            position: at,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        })]);
+    }
+
+    /// A left-button press at `from`, a move to `to` and the release there.
+    pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.input([
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: from,
+                pressed_button: None,
+                modifiers,
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: from,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: to,
+                modifiers,
+                click_count: 1,
+            }),
+        ]);
+    }
+
+    pub fn double_click(&mut self, at: Point<Pixels>) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.input((1..=2).flat_map(|click_count| {
+            [
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                }),
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                }),
+            ]
+        }));
+    }
+
+    /// A mouse wheel's `lines` at `at`; positive rolls away from the user.
+    pub fn scroll(&mut self, at: Point<Pixels>, lines: f32) {
+        self.input([PlatformInput::Scroll(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(gpui::point(0.0, lines)),
+            ..Default::default()
+        })]);
+    }
+
+    /// The window gains or loses the user's focus, as switching apps does.
+    pub fn set_active(&mut self, active: bool) {
+        if active {
+            let _ = self
+                .cx
+                .update_window(self.window.into(), |_, window, _| window.activate_window());
+        } else {
+            VisualTestContext::from_window(self.window.into(), &self.cx).deactivate_window();
+        }
+        self.cx.run_until_parked();
     }
 }
 

@@ -15,6 +15,7 @@ pub enum Topic {
     Binaries,
     /// A script's runtime and kept output.
     Scripts,
+    PtyAgents,
     Account,
 }
 
@@ -37,7 +38,9 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             change: DocStateChange::Agent,
             ..
         } => &[Topic::Docs],
-        E::GoalChanged { .. } => &[Topic::Goals],
+        // Tauri patches the sessions' goal briefs in place; this re-reads them.
+        E::GoalChanged { .. } => &[Topic::Goals, Topic::ActiveSessions],
+        E::PtyAgentChanged { .. } => &[Topic::PtyAgents],
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
         E::AccountChanged => &[Topic::Account],
         _ => &[],
