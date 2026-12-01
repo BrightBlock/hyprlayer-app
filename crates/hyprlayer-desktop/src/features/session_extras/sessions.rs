@@ -34,7 +34,7 @@ use crate::connection::Connection;
 use crate::events::Topic;
 use crate::features::terminal::TERMINAL;
 use crate::io::Io;
-use crate::navigation::Navigation;
+use crate::navigation::{Navigation, Toast, Tone};
 use crate::query::{fetch, Query};
 use crate::tabs::tree::TabSpec;
 
@@ -465,11 +465,8 @@ impl AgentSessions {
                     log::warn!("agent sessions: {what} failed");
                     if let Some(nav) = this.nav.upgrade() {
                         nav.update(cx, |n, cx| {
-                            n.toast = Some(crate::navigation::Toast {
-                                message: what.into(),
-                                bad: true,
-                            });
-                            cx.notify();
+                            let toast = Toast::new(what, Tone::Bad);
+                            n.show_toast(toast, cx)
                         });
                     }
                 }

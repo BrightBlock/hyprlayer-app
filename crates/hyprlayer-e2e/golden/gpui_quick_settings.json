@@ -1,0 +1,244 @@
+{
+  "scenario": "gpui_quick_settings",
+  "steps": [
+    {
+      "step": "the title bar's gear opens quick settings, every row painted",
+      "guards": [
+        {
+          "guard": "it opens on a click with the gear marked open",
+          "ok": true,
+          "evidence": {
+            "open": true,
+            "expanded": true,
+            "chord": true
+          }
+        },
+        {
+          "guard": "every row paints with the state a fresh profile has",
+          "ok": true,
+          "evidence": {
+            "missing": [],
+            "appearance": "system",
+            "serverStats": false,
+            "autoUpdate": true,
+            "server": {
+              "defaultHarness": "claude",
+              "notify": true,
+              "confirmQuit": true
+            },
+            "links": [
+              {
+                "to": "workshop",
+                "enabled": false,
+                "meta": "<agents> · <skills>"
+              },
+              {
+                "to": "servers",
+                "enabled": true,
+                "meta": "1"
+              },
+              {
+                "to": "archived",
+                "enabled": true,
+                "meta": "0"
+              },
+              {
+                "to": "tour",
+                "enabled": false,
+                "meta": null
+              },
+              {
+                "to": "whats-new",
+                "enabled": false,
+                "meta": null
+              },
+              {
+                "to": "keyboard",
+                "enabled": true,
+                "meta": null
+              },
+              {
+                "to": "all-settings",
+                "enabled": true,
+                "meta": null
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Escape, the chord and an outside press each close it",
+      "guards": [
+        {
+          "guard": "Escape closes it, and the settings chord opens then closes it",
+          "ok": true,
+          "evidence": {
+            "escape": true,
+            "chordOpens": true,
+            "chordCloses": true
+          }
+        },
+        {
+          "guard": "a press outside closes it without reaching what is under it",
+          "ok": true,
+          "evidence": {
+            "statusPopover": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "Appearance switches the theme",
+      "guards": [
+        {
+          "guard": "Light, Dark and Auto each apply, as an explicit pick, and the popover stays open",
+          "ok": true,
+          "evidence": {
+            "themes": [
+              {
+                "segment": "light",
+                "applied": true,
+                "choice": "light",
+                "explicit": true,
+                "selected": "light",
+                "stillOpen": true
+              },
+              {
+                "segment": "dark",
+                "applied": true,
+                "choice": "dark",
+                "explicit": true,
+                "selected": "dark",
+                "stillOpen": true
+              },
+              {
+                "segment": "system",
+                "applied": true,
+                "choice": "system",
+                "explicit": true,
+                "selected": "system",
+                "stillOpen": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the machine's toggles survive a relaunch",
+      "guards": [
+        {
+          "guard": "server stats on and server updates off, on disk and after a relaunch",
+          "ok": true,
+          "evidence": {
+            "onDisk": {
+              "server_stats": true,
+              "server_auto_update": false
+            },
+            "serverStats": true,
+            "autoUpdate": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "the server-backed rows land on the server",
+      "guards": [
+        {
+          "guard": "an independent client reads notify off, confirm-quit off and Codex as the default",
+          "ok": true,
+          "evidence": {
+            "notify": false,
+            "confirmQuit": false,
+            "defaultHarness": "codex",
+            "shown": {
+              "defaultHarness": "codex",
+              "notify": false,
+              "confirmQuit": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed save shows its note until dismissed",
+      "guards": [
+        {
+          "guard": "the note shows and the row keeps the stored value",
+          "ok": true,
+          "evidence": {
+            "error": true,
+            "confirmQuit": false
+          }
+        },
+        {
+          "guard": "Dismiss clears it and the popover stays open",
+          "ok": true,
+          "evidence": {
+            "error": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "links navigate and close the popover",
+      "guards": [
+        {
+          "guard": "Keyboard shortcuts, Servers, All settings and Archived worktrees each open their page and close it",
+          "ok": true,
+          "evidence": {
+            "keyboard": {
+              "page": "settings",
+              "section": "keyboard"
+            },
+            "servers": {
+              "page": "settings",
+              "section": "servers"
+            },
+            "all": {
+              "page": "settings",
+              "section": "general"
+            },
+            "archive": true,
+            "gearOpen": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "links whose feature hasn't landed stay put",
+      "guards": [
+        {
+          "guard": "Workshop, Take the tour and What's new are disabled; clicks neither navigate nor close",
+          "ok": true,
+          "evidence": {
+            "disabled": [
+              true,
+              true,
+              true
+            ],
+            "route": {
+              "page": "settings"
+            },
+            "open": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a dropped server closes it and keeps it shut",
+      "guards": [
+        {
+          "guard": "the popover closes on the drop, and neither the gear nor the chord opens it",
+          "ok": true,
+          "evidence": {
+            "closedOnDrop": true,
+            "afterClick": true,
+            "chordHandled": true
+          }
+        }
+      ]
+    }
+  ]
+}

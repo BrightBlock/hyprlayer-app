@@ -24,7 +24,7 @@ use super::sessions;
 use super::widgets::Trigger;
 use crate::events::Topic;
 use crate::features::terminal::{AgentLaunch, TerminalView};
-use crate::navigation::{Navigation, Toast};
+use crate::navigation::{Navigation, Toast, Tone};
 use crate::query::{fetch, Query};
 use hyprlayer_core::claude::probe::ClaudeProbe;
 use hyprlayer_core::codex::probe::CodexProbe;
@@ -322,11 +322,7 @@ impl PtyControls {
     fn toast(&self, message: &str, cx: &mut Context<Self>) {
         if let Some(nav) = self.nav.upgrade() {
             nav.update(cx, |n, cx| {
-                n.toast = Some(Toast {
-                    message: message.to_string().into(),
-                    bad: true,
-                });
-                cx.notify();
+                n.show_toast(Toast::new(message.to_string(), Tone::Bad), cx)
             });
         }
     }

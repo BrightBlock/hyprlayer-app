@@ -4,8 +4,11 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window,
 };
+use hyprlayer_client::editors::{self, EditorTarget};
+use hyprlayer_client::error::AppError;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::settings::AppSettings;
@@ -21,21 +24,21 @@ use super::bundle::HyprlayerCard;
 use super::models;
 use super::store::Settings;
 use super::ui::{self, click, pick};
-use super::{Ctx, Tab};
+use super::{Ctx, Tab, DEFAULT_HARNESSES};
+use crate::config::Editors;
+use crate::error::UiError;
 use crate::query::Query;
 
-const HARNESSES: [(&str, &str); 4] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("opencode", "OpenCode"),
-    ("ollama", "Ollama"),
-];
+const BROWSER: &str = "settings:general:browser";
 
 pub struct General {
     ctx: Ctx,
     hyprlayer: Entity<HyprlayerCard>,
     probe: Entity<Query<(), ClaudeProbe>>,
     catalog: Entity<Query<(), OpencodeCatalog>>,
+    /// `useBrowserTargets`: this machine's browsers, detected once per page.
+    browsers: Result<Vec<EditorTarget>, UiError>,
+    _detect: Option<Task<()>>,
 }
 
 fn save(settings: &Entity<Settings>, patch: impl Fn(&mut AppSettings) + 'static, cx: &mut App) {
@@ -49,12 +52,57 @@ fn default_harness(s: &AppSettings) -> &str {
 impl General {
     pub fn new(ctx: &Ctx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&ctx.settings, |_, _, cx| cx.notify()).detach();
+        if let Some(nav) = ctx.nav.upgrade() {
+            cx.observe(&nav, |_, _, cx| cx.notify()).detach();
+        }
+        let (browsers, detect) = match &ctx.connection.read(cx).config().browsers {
+            Editors::Fixed(list) => (list.clone(), None),
+            Editors::Detect => {
+                let found = ctx
+                    .io
+                    .spawn(async { tokio::task::spawn_blocking(editors::detect_browsers).await });
+                let task = cx.spawn(async move |this, cx| {
+                    let found = match found.await {
+                        Ok(Ok(found)) => Ok(found),
+                        failed => Err(UiError::from(AppError::internal(format!(
+                            "browser detection failed: {failed:?}"
+                        )))),
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        this.browsers = found;
+                        cx.notify();
+                    });
+                });
+                (Vec::new(), Some(task))
+            }
+        };
         Self {
             ctx: ctx.clone(),
             hyprlayer: cx.new(|cx| HyprlayerCard::new(ctx, cx)),
-            probe: models::claude_probe(ctx, cx),
-            catalog: models::opencode_catalog(ctx, cx),
+            probe: crate::catalog::claude_probe(&ctx.connection, &ctx.io, cx),
+            catalog: crate::catalog::opencode_catalog(&ctx.connection, &ctx.io, cx),
+            browsers: Ok(browsers),
+            _detect: detect,
         }
+    }
+
+    fn browser(&self, cx: &App) -> Option<String> {
+        self.ctx
+            .nav
+            .upgrade()
+            .and_then(|nav| nav.read(cx).browser())
+    }
+
+    /// `BrowserCard`'s options: System default, then each browser that names its app.
+    fn browser_choices(&self) -> Vec<ui::Choice> {
+        let detected = self.browsers.as_deref().unwrap_or_default();
+        std::iter::once(ui::Choice::new("", "System default"))
+            .chain(
+                detected
+                    .iter()
+                    .filter_map(|t| Some(ui::Choice::new(t.open_with.clone()?, t.name.clone()))),
+            )
+            .collect()
     }
 
     fn title_choices(&self, s: &AppSettings, cx: &App) -> Vec<ui::Choice> {
@@ -159,6 +207,25 @@ impl Render for General {
             "Ask before closing the window quits. Agents, terminals, and scripts keep running on the server."
         };
 
+        let browser = {
+            let nav = self.ctx.nav.clone();
+            ui::select(
+                BROWSER,
+                &self.browser(cx).unwrap_or_default(),
+                self.browser_choices(),
+                false,
+                &self.ctx.menus,
+                pick(move |v, _, cx| {
+                    let next = (!v.is_empty()).then(|| v.to_string());
+                    if let Some(nav) = nav.upgrade() {
+                        nav.update(cx, |n, cx| n.set_browser(next, cx));
+                    }
+                }),
+                cx,
+            )
+            .w(zpx(220.0))
+        };
+
         // G13: the Updates card (not on macOS).
         div()
             .flex()
@@ -212,7 +279,18 @@ impl Render for General {
                         cx,
                     )),
             )
-            // G11h: the Browser card.
+            .child(
+                ui::card(cx)
+                    .child(ui::card_head(
+                        "Browser",
+                        Some("Links, and a web preview's Open in browser, open here."),
+                        cx,
+                    ))
+                    .when_some(self.browsers.as_ref().err(), |el, e| {
+                        el.child(ui::error_note(&format!("{BROWSER}:error"), e, None, cx).mb(zpx(12.0)))
+                    })
+                    .child(browser),
+            )
             .child(
                 ui::card(cx)
                     .child(ui::card_head("Quitting", None, cx))
@@ -228,7 +306,7 @@ fn harness_picker(value: &str, on: ui::Pick, cx: &App) -> impl IntoElement {
     div()
         .flex()
         .gap(zpx(8.0))
-        .children(HARNESSES.iter().map(|(key, label)| {
+        .children(DEFAULT_HARNESSES.iter().map(|(key, label)| {
             let selected = *key == value;
             let (on, key) = (on.clone(), key.to_string());
             let id: SharedString = format!("settings:general:default-harness:{key}").into();
@@ -283,6 +361,8 @@ impl Tab for General {
                 .map(|s| self.title_choices(s, cx).into_iter().map(|c| c.value).collect::<Vec<_>>()),
             "recaps": view.as_ref().map(|s| s.recaps.enabled),
             "confirmQuit": view.as_ref().map(|s| s.quit.confirm),
+            "browser": self.browser(cx),
+            "browsers": self.browser_choices().into_iter().map(|c| json!({ "value": c.value, "label": c.label })).collect::<Vec<_>>(),
             "error": store.error.as_ref().map(|e| &e.message),
             "hyprlayer": self.hyprlayer.read(cx).dump(cx),
         })

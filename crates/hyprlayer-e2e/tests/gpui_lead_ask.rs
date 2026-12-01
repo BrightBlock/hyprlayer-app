@@ -268,12 +268,20 @@ fn gpui_lead_ask() {
     });
     let copied = shell.click("lead-dock-panel-copy");
     let d = shell.dump();
+    // The effects recorder holds every copy in a test.
+    let clipboard: Vec<&Value> = d["effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["op"] == "copy")
+        .map(|e| &e["text"])
+        .collect();
     j.guard(
         "Copy link records the Remote Control link through the seam",
-        toggled && linked && copied && d["clipboard"] == json!([REMOTE_URL]),
+        toggled && linked && copied && clipboard == [&json!(REMOTE_URL)],
         json!({
             "url": lead(&d)["remoteUrl"],
-            "clipboard": d["clipboard"],
+            "clipboard": clipboard,
             "toast": d["shell"]["toast"]["message"],
         }),
     );

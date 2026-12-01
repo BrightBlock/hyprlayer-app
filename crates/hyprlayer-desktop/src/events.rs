@@ -18,6 +18,7 @@ pub enum Topic {
     /// A workstream's session rows (`list_sessions`).
     Sessions,
     PtyAgents,
+    Account,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
@@ -43,6 +44,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         // A session row's goal brief is the event's payload, which the webview patches in place.
         E::GoalChanged { .. } => &[Topic::Goals, Topic::ActiveSessions],
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
+        E::AccountChanged => &[Topic::Account],
         _ => &[],
     }
 }

@@ -19,7 +19,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const NEXUS = { destination: "nexus", label: "Nexus" };
+const BUILDBOX = { destination: "buildbox", label: "Buildbox" };
 
 function listing(path: string, parent: string | null, names: string[]): DirListing {
   return {
@@ -36,7 +36,7 @@ function listing(path: string, parent: string | null, names: string[]): DirListi
 
 const pathInput = () => screen.getByPlaceholderText(/Type a path/) as HTMLInputElement;
 
-function setup(host: typeof NEXUS | null) {
+function setup(host: typeof BUILDBOX | null) {
   m.useConnectionStatus.mockReturnValue({ data: { host } });
   const onChange = vi.fn();
   render(<PathField value="" onChange={onChange} browseTitle="Choose a folder" />);
@@ -53,7 +53,7 @@ describe("PathField", () => {
   });
 
   it("opens the server-side picker when the server is remote", async () => {
-    setup(NEXUS);
+    setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/srv", null, ["app"]) });
     fireEvent.click(screen.getByRole("button", { name: "Browse" }));
     expect(await screen.findByText("app")).toBeTruthy();
@@ -63,7 +63,7 @@ describe("PathField", () => {
   });
 
   it("navigates with the entry's own server-joined path", async () => {
-    setup(NEXUS);
+    setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/srv", null, ["work"]) });
     fireEvent.click(screen.getByRole("button", { name: "Browse" }));
     fireEvent.click(await screen.findByText("work"));
@@ -71,7 +71,7 @@ describe("PathField", () => {
   });
 
   it("chooses the directory being listed, not a selected entry", async () => {
-    const { onChange } = setup(NEXUS);
+    const { onChange } = setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({
       status: "ok",
       data: listing("/srv/work", "/srv", ["a.txt"]),
@@ -86,7 +86,7 @@ describe("PathField", () => {
   });
 
   it("filters the current folder without re-querying the server", async () => {
-    setup(NEXUS);
+    setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({
       status: "ok",
       data: listing("/srv", null, ["work", "warehouse", "logs"]),
@@ -108,7 +108,7 @@ describe("PathField", () => {
   });
 
   it("chooses a fully typed directory, not its parent", async () => {
-    const { onChange } = setup(NEXUS);
+    const { onChange } = setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({
       status: "ok",
       data: listing("/srv", null, ["work", "logs"]),
@@ -124,7 +124,7 @@ describe("PathField", () => {
   });
 
   it("caps how many rows it renders and says how many it held back", async () => {
-    setup(NEXUS);
+    setup(BUILDBOX);
     const many = Array.from({ length: 260 }, (_, i) => `dir${String(i).padStart(3, "0")}`);
     m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/srv", null, many) });
     fireEvent.click(screen.getByRole("button", { name: "Browse" }));
@@ -137,7 +137,7 @@ describe("PathField", () => {
   });
 
   it("hides dot files until asked", async () => {
-    setup(NEXUS);
+    setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({
       status: "ok",
       data: listing("/srv", null, [".cache", "work"]),
@@ -152,8 +152,8 @@ describe("PathField", () => {
 
   it("walks up with the server's own parent, and stops at the top", async () => {
     // The server supplies the parent, so no separator is guessed client-side.
-    setup(NEXUS);
-    m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/home/jt/projects", "/home/jt", ["app"]) });
+    setup(BUILDBOX);
+    m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/home/dev/projects", "/home/dev", ["app"]) });
     fireEvent.click(screen.getByRole("button", { name: "Browse" }));
 
     // The button renders before the first listing resolves, so wait for the
@@ -164,13 +164,13 @@ describe("PathField", () => {
       return b;
     });
 
-    m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/home/jt", "/home", ["projects"]) });
+    m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/home/dev", "/home", ["projects"]) });
     fireEvent.click(up);
-    await vi.waitFor(() => expect(m.browseDirectory).toHaveBeenCalledWith("/home/jt"));
+    await vi.waitFor(() => expect(m.browseDirectory).toHaveBeenCalledWith("/home/dev"));
   });
 
   it("disables Up at the filesystem root, where the server reports no parent", async () => {
-    setup(NEXUS);
+    setup(BUILDBOX);
     m.browseDirectory.mockResolvedValue({ status: "ok", data: listing("/", null, ["home"]) });
     fireEvent.click(screen.getByRole("button", { name: "Browse" }));
 
@@ -179,7 +179,7 @@ describe("PathField", () => {
   });
 
   it("does not choose the previous folder when the typed one fails to list", async () => {
-    const { onChange } = setup(NEXUS);
+    const { onChange } = setup(BUILDBOX);
     m.browseDirectory.mockImplementation(async (dir: string | null) =>
       dir === null || dir === "/srv"
         ? { status: "ok", data: listing("/srv", null, ["work"]) }

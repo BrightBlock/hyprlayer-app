@@ -127,7 +127,7 @@ impl WebPreview {
 
     fn open(&mut self, cx: &mut Context<Self>) {
         if let Some(url) = self.url.clone() {
-            cx.open_url(&url);
+            crate::effects::open_link(url.clone(), cx);
             self.opened.push(url);
             cx.notify();
         }
