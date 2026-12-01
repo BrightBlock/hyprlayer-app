@@ -3,12 +3,13 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
-use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_core::repos::RepoPathStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
+use hyprlayer_core::worktree::thoughts_links::LinkStatus;
 use hyprlayer_models::WorktreeMode;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -18,7 +19,16 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use crate::features::workstreams;
 use crate::navigation::{Navigation, Route};
+
+pub mod add;
+pub mod browse;
+pub mod path;
+pub mod remove;
+pub mod settings;
+
+pub use add::Mode;
 
 const RAIL_W: f32 = 48.0;
 const PANEL_W: f32 = 268.0;
@@ -300,7 +310,9 @@ impl Navigation {
                     .cursor_pointer()
                     .text_color(t.ink_dim)
                     .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_project(window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.add_project(Mode::Clone, None, window, cx)
+                    }))
                     .child(icon(Key::Add, Size::Sm)),
             ));
         let mut body = div()
@@ -630,20 +642,47 @@ impl Navigation {
                     }))
                     .child(icon(Key::Add, Size::Sm)),
             ))
-            .context_menu(move |menu, _, _| {
-                let (open, new) = (menu_nav.clone(), menu_nav.clone());
-                let (p1, p2) = (menu_path.clone(), menu_path.clone());
-                menu.item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
-                    open.update(cx, |n, cx| n.go(Route::project(&p1), cx))
-                }))
-                .item(
-                    PopupMenuItem::new("New workstream…").on_click(move |_, window, cx| {
-                        new.update(cx, |n, cx| {
-                            n.go(Route::project(&p2), cx);
-                            n.new_workstream(window, cx)
-                        })
-                    }),
-                )
+            .context_menu(move |menu, window, _| {
+                let (open, new, settings, remove) = (
+                    menu_nav.clone(),
+                    menu_nav.clone(),
+                    menu_nav.clone(),
+                    menu_nav.clone(),
+                );
+                let (p1, p2, p3, p4) = (
+                    menu_path.clone(),
+                    menu_path.clone(),
+                    menu_path.clone(),
+                    menu_path.clone(),
+                );
+                sized_menu(menu, window)
+                    .item(menu_item("menu:open", "Open").on_click(move |_, _, cx| {
+                        open.update(cx, |n, cx| n.go(Route::project(&p1), cx))
+                    }))
+                    .item(
+                        menu_item("menu:new-workstream", "New workstream…").on_click(
+                            move |_, window, cx| {
+                                new.update(cx, |n, cx| {
+                                    n.go(Route::project(&p2), cx);
+                                    n.new_workstream(window, cx)
+                                })
+                            },
+                        ),
+                    )
+                    .item(
+                        menu_item("menu:project-settings", "Project settings…").on_click(
+                            move |_, window, cx| {
+                                settings.update(cx, |n, cx| n.project_settings(&p3, window, cx))
+                            },
+                        ),
+                    )
+                    .item(
+                        danger_menu_item("menu:remove-project", "Remove project…").on_click(
+                            move |_, window, cx| {
+                                remove.update(cx, |n, cx| n.remove_project_dialog(&p4, window, cx))
+                            },
+                        ),
+                    )
             });
         // The project's `mb-0.5` falls after its workstreams.
         let gap = || div().h(zpx(2.0)).into_any_element();
@@ -798,6 +837,7 @@ impl Navigation {
             .context_menu({
                 let id = id.clone();
                 let title = w.item.title.clone();
+                let broken = w.git.exists && w.git.thoughts == LinkStatus::Broken;
                 // `isFolderWorkstream`: a folder has no PR to attach.
                 let (folder, pr) = (
                     w.item.worktree_mode == WorktreeMode::Folder,
@@ -807,7 +847,7 @@ impl Navigation {
                     let (open, pin, rename, archive) =
                         (nav.clone(), nav.clone(), nav.clone(), nav.clone());
                     let (i1, i2, i3, i4) = (id.clone(), id.clone(), id.clone(), id.clone());
-                    let title = title.clone();
+                    let (title, repaired) = (title.clone(), title.clone());
                     let menu = sized_menu(menu, window);
                     menu.item(menu_item("menu:open", "Open").on_click(move |_, _, cx| {
                         open.update(cx, |n, cx| n.open_workstream(&i1, cx))
@@ -829,6 +869,9 @@ impl Navigation {
                         },
                     ))
                     .map(|menu| pr_items(menu, &nav, &id, pr, !folder))
+                    .when(broken, |menu| {
+                        menu.item(workstreams::repair_item(nav.clone(), id.clone(), repaired))
+                    })
                     .item(
                         danger_menu_item("menu:archive", "Archive workstream…").on_click(
                             move |_, window, cx| {
@@ -864,27 +907,6 @@ impl Navigation {
                     && matches!(a.session.state, S::AwaitingPermission | S::AwaitingQuestion)
             })
         })
-    }
-
-    /// `project.open` in "disk" mode: pick a folder and import it.
-    pub fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open Project".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let path = path.display().to_string();
-            let _ = this.update_in(cx, |this, window, cx| this.import_project(path, window, cx));
-        })
-        .detach();
     }
 
     /// A non-git folder imports as a folder project; git setup stays AddProjectDialog's opt-in.

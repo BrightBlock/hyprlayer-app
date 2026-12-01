@@ -7,16 +7,27 @@ use crate::Sandbox;
 // A GitHub-looking remote that never resolves; Fetch only fetches `origin`.
 pub const GITHUB_REMOTE: &str = "https://github.invalid/e2e/demo.git";
 
+/// The signed-in account `api user` answers, and its one organization.
+pub const OWNER: &str = "e2e";
+pub const ORG: &str = "e2e-org";
+
 /// Stages the `fake_gh` bin (`env!("CARGO_BIN_EXE_fake_gh")`) as the sandbox's gh; returns its
 /// state dir. There `<ref>.json` (`set_pr`) answers `api graphql` and `pr view|list|merge|edit`,
 /// `user_repos.json` (`set_repos`) answers `api user/repos`, `calls.log` records each call, and
 /// `FAIL`, `SECONDARY`, `RATE_LIMITED`, `RATE`, `SLOW_REPOS` (seconds) and `SLOW_ONCE` (a branch,
-/// answered 6 s late once) steer it.
+/// answered 6 s late once) steer it. `api user` answers [`OWNER`], `api user/orgs` [`ORG`], and
+/// `repo create <owner>/<name> --source <path>` makes `remotes/<owner>/<name>.git` here, bare, as
+/// the source's `origin`.
 pub fn stage(sandbox: &Sandbox, exe: &str) -> PathBuf {
     let dir = sandbox.root.join("gh-state");
     std::fs::create_dir_all(&dir).expect("create the gh state dir");
     sandbox.stage_binary("gh", Path::new(exe));
     dir
+}
+
+/// The bare repository `repo create <owner>/<name>` makes.
+pub fn remote(dir: &Path, owner: &str, name: &str) -> PathBuf {
+    dir.join("remotes").join(owner).join(format!("{name}.git"))
 }
 
 pub struct FakePr {
