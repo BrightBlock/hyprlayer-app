@@ -91,6 +91,7 @@
           "evidence": {
             "hovered": true,
             "painted": [
+              "account",
               "activity",
               "breadcrumb-agents",
               "breadcrumb-project",
