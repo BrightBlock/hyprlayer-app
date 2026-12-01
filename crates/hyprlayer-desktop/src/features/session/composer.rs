@@ -1725,9 +1725,10 @@ fn doc_chip(
             .flex()
             .items_center()
             .gap(zpx(4.))
+            // `py-1` around a 16.875 line, plus the border.
+            .h(zpx(27.))
             .pl(zpx(6.))
             .pr(zpx(8.))
-            .py(zpx(4.))
             .max_w(zpx(224.))
             .rounded(zpx(6.))
             .border_1()

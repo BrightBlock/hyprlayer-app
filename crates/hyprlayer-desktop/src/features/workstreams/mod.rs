@@ -440,7 +440,7 @@ impl Navigation {
                         })
                     })
                     .map_or_else(
-                        || plan::stem(&path).to_string(),
+                        || plan::chip_label(&path).to_string(),
                         |tab| tab.spec.title.clone(),
                     );
                 (path, title)
