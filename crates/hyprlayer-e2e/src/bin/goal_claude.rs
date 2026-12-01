@@ -227,6 +227,13 @@ impl Session {
                 remote_control(&line);
                 continue;
             }
+            // An empty list keeps the app's fallback models; silence would hold the probe for 20 s.
+            if line.contains(r#""subtype":"list_models""#) {
+                emit(
+                    r#"{"type":"control_response","response":{"subtype":"success","request_id":"hyprlayer-list-models","response":{"models":[]}}}"#,
+                );
+                continue;
+            }
             if !line.contains(r#""type":"user""#) {
                 continue;
             }
