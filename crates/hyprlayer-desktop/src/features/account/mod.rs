@@ -472,20 +472,12 @@ impl AccountButton {
                 this.start_sign_out(cx);
                 this.focus.focus(window, cx);
             }));
-        let error = match &self.sign_out {
-            Op::Failed(e) => {
-                let this = cx.entity().downgrade();
-                let dismiss = click(move |window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.sign_out = Op::Idle;
-                        this.focus.focus(window, cx);
-                        cx.notify();
-                    });
-                });
-                Some(error_note("account:sign-out-error", e, Some(dismiss), cx).into_any_element())
-            }
-            _ => None,
-        };
+        let error = self.failure(
+            "account:sign-out-error",
+            &self.sign_out,
+            |a| a.sign_out = Op::Idle,
+            cx,
+        );
         [
             tracked("account:who", who).into_any_element(),
             // `MenuSeparator`.
@@ -495,6 +487,28 @@ impl AccountButton {
         .into_iter()
         .chain(error)
         .collect()
+    }
+
+    /// A failed mutation's note; Dismiss resets it, as `mutation.reset` does.
+    fn failure(
+        &self,
+        id: &'static str,
+        op: &Op,
+        reset: fn(&mut Self),
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Op::Failed(e) = op else {
+            return None;
+        };
+        let this = cx.entity().downgrade();
+        let dismiss = click(move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                reset(this);
+                this.focus.focus(window, cx);
+                cx.notify();
+            });
+        });
+        Some(error_note(id, e, Some(dismiss), cx).into_any_element())
     }
 
     fn signed_out(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -557,20 +571,7 @@ impl AccountButton {
             )
             .into_any_element(),
         };
-        let error = match &self.sign_in {
-            Op::Failed(e) => {
-                let this = cx.entity().downgrade();
-                let dismiss = click(move |window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.sign_in = Op::Idle;
-                        this.focus.focus(window, cx);
-                        cx.notify();
-                    });
-                });
-                Some(error_note("account:error", e, Some(dismiss), cx).into_any_element())
-            }
-            _ => None,
-        };
+        let error = self.failure("account:error", &self.sign_in, |a| a.sign_in = Op::Idle, cx);
         std::iter::once(action).chain(error).collect()
     }
 
