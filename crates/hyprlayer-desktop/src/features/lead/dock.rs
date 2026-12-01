@@ -668,8 +668,10 @@ impl Navigation {
     }
 
     pub fn copy_remote_link(&mut self, url: String, cx: &mut Context<Self>) {
-        crate::effects::run(crate::effects::Effect::Copy { text: url }, cx);
-        self.note("Remote Control link copied", cx);
+        match crate::effects::try_run(crate::effects::Effect::Copy { text: url }, cx) {
+            Ok(()) => self.note("Remote Control link copied", cx),
+            Err(e) => log::warn!("{e}"),
+        }
     }
 
     fn note_strip(&self, workstream: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
