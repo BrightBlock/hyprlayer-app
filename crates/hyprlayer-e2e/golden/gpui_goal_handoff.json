@@ -1,0 +1,89 @@
+{
+  "scenario": "gpui_goal_handoff",
+  "steps": [
+    {
+      "step": "a met plan goal's card hands off to validation, review and ship",
+      "guards": [
+        {
+          "guard": "the goal is met, and its card says so with the condition and Validate plan, Review changes and Ship",
+          "ok": true,
+          "evidence": {
+            "status": "met",
+            "title": "Goal met",
+            "body": true,
+            "buttons": [
+              "goal-handoff-validate",
+              "goal-handoff-review",
+              "goal-handoff-ship"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Validate plan starts a validate session linked to the goal's session",
+      "guards": [
+        {
+          "guard": "one linked validate session, its tab opens, and the hand-off leaves the card",
+          "ok": true,
+          "evidence": {
+            "validations": 1,
+            "handoff": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "a goal that carried a Validation check offers no Validate plan",
+      "guards": [
+        {
+          "guard": "the card offers Review changes and Ship only",
+          "ok": true,
+          "evidence": {
+            "status": "met",
+            "buttons": [
+              "goal-handoff-review",
+              "goal-handoff-ship"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Ship opens G10's Ship check and Review changes opens the review",
+      "guards": [
+        {
+          "guard": "with work in the worktree both are enabled, Ship opens the check, and Review changes opens the review",
+          "ok": true,
+          "evidence": {
+            "enabled": [
+              "goal-handoff-review",
+              "goal-handoff-ship"
+            ],
+            "shipCheck": true,
+            "review": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the sessions end",
+      "guards": [
+        {
+          "guard": "every session ended",
+          "ok": true,
+          "evidence": {
+            "failures": []
+          }
+        },
+        {
+          "guard": "the server shuts down cleanly",
+          "ok": true,
+          "evidence": {
+            "exit": 0
+          }
+        }
+      ]
+    }
+  ]
+}

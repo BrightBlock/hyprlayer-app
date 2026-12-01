@@ -1,14 +1,28 @@
 //! `ReviewWorkspace`: the branch's changed files, a diff with the comment gutter and threads, and a
 //! submitted round delivered to the implement agent. It takes the place of the panes and the aside.
+//! Also the plan's lifecycle after it is built: validation, review and ship, read by the plan tab
+//! and the transcript; the `Review` global holds what those surfaces share.
 
+pub mod checklist;
 mod deliver;
+pub mod flow;
+pub mod goal_actions;
+pub mod handoff;
+pub mod keys;
+pub mod lifecycle;
 mod model;
+pub mod reads;
+pub mod report;
+pub mod seams;
 mod slots;
+pub mod steps;
 mod submit;
 mod view;
+pub mod widgets;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -33,6 +47,7 @@ use serde_json::{json, Value};
 use crate::connection::Notice;
 use crate::error::UiError;
 use crate::features::session::transcript::harness_label;
+use crate::io::Io;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Query};
 use crate::state::DiffMode;
@@ -58,6 +73,55 @@ pub fn drop_saved_tabs(tabs: &mut BTreeMap<String, WsTabs>) {
             ws.close(id);
         });
     });
+}
+
+#[derive(Clone)]
+pub struct Review {
+    pub services: crate::services::Services,
+    pub steps: Entity<steps::Steps>,
+    pub keys: Entity<keys::PlanKeys>,
+}
+
+impl Global for Review {}
+
+pub fn register_lifecycle(
+    services: crate::services::Services,
+    config_dir: &Path,
+    host: &str,
+    io: &Io,
+    cx: &mut App,
+) {
+    let steps = cx.new(|_| steps::Steps::load(config_dir, host, io));
+    let keys = {
+        let services = services.clone();
+        cx.new(|_| keys::PlanKeys::new(services))
+    };
+    cx.set_global(Review {
+        services,
+        steps,
+        keys,
+    });
+}
+
+pub fn register(cx: &mut App) {
+    seams::register_open_review(
+        Rc::new(|place, file, cx| {
+            let goto = Goto {
+                file,
+                ..Goto::default()
+            };
+            request_open(&place.workstream, goto, cx)
+        }),
+        cx,
+    );
+    seams::register_ship(
+        Rc::new(|place, window, cx| {
+            if let Some((panel, _)) = crate::features::changes::ship_for(&place.workstream, cx) {
+                panel.update(cx, |p, cx| p.ship_check(window, cx));
+            }
+        }),
+        cx,
+    );
 }
 
 /// Whether `workstream` shows its review; a folder workstream has none.
@@ -136,9 +200,13 @@ impl Global for Gotos {}
 
 /// Opens or focuses `workstream`'s review from inside a tab or dialog, then goes to `goto`.
 pub fn request_open_at(workstream: &Workstream, goto: Goto, cx: &mut App) {
+    request_open(&workstream.id, goto, cx);
+}
+
+fn request_open(workstream: &str, goto: Goto, cx: &mut App) {
     cx.default_global::<Gotos>()
         .0
-        .insert(workstream.id.clone(), goto);
+        .insert(workstream.to_string(), goto);
     let nav = cx.global::<Services>().nav.clone();
     // A click inside a view the shell renders: Navigation may be updating.
     cx.defer(move |cx| {

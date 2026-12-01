@@ -20,6 +20,11 @@ use serde_json::{json, Value};
 use crate::connection::Status;
 use crate::navigation::Navigation;
 
+mod cluster;
+pub mod controls;
+
+pub use cluster::ControlsState;
+
 const SESSION_ROW: &str = "session-row";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,7 +292,8 @@ impl Navigation {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(zpx(4.0)),
+                    .gap(zpx(4.0))
+                    .children(self.render_session_controls(cx)),
             ))
             .child(
                 div()
@@ -310,7 +316,9 @@ impl Navigation {
     }
 
     fn panel(t: Tokens) -> gpui::Div {
+        // Over the composer: a row's click must not also press what's under it.
         div()
+            .occlude()
             .absolute()
             .right(zpx(8.0))
             .bottom(zpx(32.0))

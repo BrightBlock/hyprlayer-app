@@ -1,6 +1,10 @@
 //! The workstream page and its dialogs: create (`CreateWorkstreamDialog`), rename and archive.
 //! Each dialog is a thin form over a `Navigation` method the E2E tier calls directly.
 
+mod attach_pr;
+
+pub use attach_pr::attach_pr_dialog;
+
 use std::cell::Cell;
 use std::rc::Rc;
 

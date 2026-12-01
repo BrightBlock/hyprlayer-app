@@ -10,11 +10,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Div,
-    Entity, EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task as GpuiTask, WeakEntity,
-    Window,
+    div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity,
+    EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task as GpuiTask, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
@@ -22,7 +21,6 @@ use gpui_component::input::{
 };
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::Selectable;
 use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
@@ -35,7 +33,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
-use hyprlayer_ui::popover::popover;
+use hyprlayer_ui::popover::{self, popover, trigger as menu_tile};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -58,6 +56,9 @@ use crate::connection::Connection;
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 use crate::format;
 use crate::io::Io;
+
+/// Called while the composer is updated, so it is handed the stage rather than reading it.
+pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
 
 const FILE_LIMIT: u32 = 20;
 const CLIPBOARD_IMAGE: &str = "pasted-image.png";
@@ -94,27 +95,6 @@ pub(crate) fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
         _ => None,
     };
     tone.map_or((t.edge.opacity(0.6), t.ink_dim), |c| (c.opacity(0.1), c))
-}
-
-/// A tile a `Popover` opens from; its open state is the composer's, not the tile's.
-#[derive(IntoElement)]
-struct MenuTile(Stateful<Div>, bool);
-
-impl Selectable for MenuTile {
-    fn selected(mut self, selected: bool) -> Self {
-        self.1 = selected;
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        self.1
-    }
-}
-
-impl RenderOnce for MenuTile {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.0
-    }
 }
 
 /// `OptionMenuList`: the current option is ink with a check, not a highlight.
@@ -325,6 +305,8 @@ pub struct Composer {
     session: Option<Entity<SessionModel>>,
     /// The agent mode a start launches in; fixed once a session runs.
     stage: Stage,
+    /// What the tab's status-bar picks start on, read at the start; with none, Settings.
+    launch: Option<LaunchFor>,
     starting: bool,
     open: Popup,
     connection: Entity<Connection>,
@@ -391,6 +373,7 @@ impl Composer {
         let mut this = Self {
             session: None,
             stage,
+            launch: None,
             starting: false,
             open: Popup::None,
             connection,
@@ -453,11 +436,6 @@ impl Composer {
 
     pub fn set_docs(&mut self, docs: DocSource) {
         self.docs = Some(docs);
-    }
-
-    /// The mode its first send starts in, which its tab's pill badges.
-    pub fn stage(&self) -> Stage {
-        self.stage
     }
 
     /// `WorkstreamDocChips`' docs, less any the composer already stages (`suggestDocToShell`).
@@ -1016,6 +994,14 @@ impl Composer {
         cx.emit(ComposerEvent::Sent);
     }
 
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    pub fn set_launch(&mut self, launch: LaunchFor) {
+        self.launch = Some(launch);
+    }
+
     /// `handleStart`: the text and attachments stay until the start succeeds.
     fn start(
         &mut self,
@@ -1028,11 +1014,20 @@ impl Composer {
             return;
         };
         self.starting = true;
+        let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
         // The chips are the workstream's plans, not the tab's docs, so they stay out until a
         // per-tab doc source exists.
         let docs = self.attachments.iter().map(|a| a.path.clone()).collect();
-        let reply = (self.io).spawn(start(client, workstream, stage, text, docs, prompt_name));
+        let reply = (self.io).spawn(start(
+            client,
+            workstream,
+            stage,
+            launch,
+            text,
+            docs,
+            prompt_name,
+        ));
         cx.spawn_in(window, async move |this, cx| {
             let result = reply
                 .await
@@ -1226,6 +1221,8 @@ impl Composer {
             manual: None,
             spec: None,
             target,
+            findings: Vec::new(),
+            with_validation: false,
         })));
         self.set_text("", 0, window, cx);
     }
@@ -1234,7 +1231,7 @@ impl Composer {
     fn menu_popover(
         &self,
         which: Popup,
-        tile: MenuTile,
+        tile: popover::Trigger,
         anchor: Anchor,
         cx: &mut Context<Self>,
     ) -> Popover {
@@ -1316,7 +1313,7 @@ impl Composer {
             .p(zpx(6.))
             .w(zpx(288.))
             .rounded(zpx(5.))
-            .trigger(MenuTile(chip, false))
+            .trigger(menu_tile(chip))
             .content(move |_, _, cx| {
                 let t = tokens(cx);
                 let items = rows.iter().map(|(task, elapsed)| {
@@ -1833,12 +1830,7 @@ impl Render for Composer {
         let mode = match started {
             true => mode_tile.into_any_element(),
             false => self
-                .menu_popover(
-                    Popup::Mode,
-                    MenuTile(mode_tile, false),
-                    Anchor::BottomLeft,
-                    cx,
-                )
+                .menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx)
                 .into_any_element(),
         };
         let goal = tracked(
@@ -1868,7 +1860,7 @@ impl Render for Composer {
         );
         let attach = self.menu_popover(
             Popup::Attach,
-            MenuTile(attach_tile, false),
+            menu_tile(attach_tile),
             Anchor::BottomRight,
             cx,
         );
@@ -2120,12 +2112,15 @@ async fn start(
     client: Arc<RpcClient>,
     workstream: Workstream,
     stage: Stage,
+    launch: Option<Launch>,
     input: String,
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
 ) -> Result<ActiveSession, WireError> {
-    let settings = client.get_app_settings().await.ok();
-    let launch = Launch::from_settings(settings.as_ref());
+    let launch = match launch {
+        Some(launch) => launch,
+        None => Launch::from_settings(client.get_app_settings().await.ok().as_ref()),
+    };
     let request = StreamRequest::StartStageSession {
         workstream_id: workstream.id.clone(),
         stage,
