@@ -19,7 +19,7 @@ Two desktops attached to one server can both show the same session. Turns anothe
 Preconditions:
 
 - **App A:** a doctor-passed `verify.sh launch isolated` instance with a folder workstream. Start a stub session there from the composer (`bump`); the stub answers `counter is 1`. `BOX` in A's `run.env` is its container.
-- **App B:** a second debug app on A's container, never a second server: `verify.sh launch container <A's BOX>`. Vite and the bridge take the next free ports (1432, 9224). <!-- src: src-tauri/src/supervisor.rs:226 -->
+- **App B:** a second debug app on A's container, never a second server: `verify.sh launch container <A's BOX>`. Read B's `VITE_PORT` and `BRIDGE_PORT` from its `run.env`.
   - Ready is `connected to` in B's `dev.log`, and `announced this client as <device>; transcript sync on`.
   - B's doctor checks that B reached the container and spawned no server of its own. Clean up B with `verify.sh cleanup` on B's run dir first: it leaves A's container running. A's cleanup stops it.
   - Drive each app with `appIdentifier` set to its port.
@@ -27,7 +27,7 @@ Preconditions:
 
 - **Open in B.** Click the workstream, then `button[aria-label="Agent sessions"]`, then the session row's title in the popover. A new tab named after the first prompt opens on A's transcript.
 - **Behind.** With A's composer empty, send `bump` from B. Within ~5s A's composer reads `2 new turns from <device> · just now` with `Load`, and A's transcript doesn't show B's turn yet.
-- **Load.** In A, click `Load` (`//*[@data-pane-content]//button[normalize-space()="Load"]`). B's turn appears under `New from <device>`, and the notice reads `Synced with <device>`.
+- **Load.** In A, click `Load` (`//*[@data-pane-content]//button[normalize-space()="Load"]`). B's turn appears under `New from <device>`, and the notice reads `Synced with <device>`. The divider is styled uppercase, so `innerText` reads `NEW FROM`; match it with `textContent` or `//*[@data-pane-content]//span[starts-with(normalize-space(),"New from ")]`.
 - **Guard.** Type a draft into A's composer without sending, then send `bump` from B. A shows the warning card: `This session moved on from another client`, `<device> added 2 turns while you were drafting.`, `Pull 2 turns`, `Send anyway`. `button[aria-label="Send"]` is `disabled`.
 - **Pull.** Click `Pull 2 turns`. B's turn is in A's transcript, the draft is unchanged, and Send is enabled again.
 - **Read back.** `get_session_log` (`{ sessionId }`) lists each `userMessage` once, in order.

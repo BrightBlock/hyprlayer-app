@@ -4203,6 +4203,7 @@ dependencies = [
  "base64 0.22.1",
  "dunce",
  "ghostty-vt",
+ "git2",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-apple",

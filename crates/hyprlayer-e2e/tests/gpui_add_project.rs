@@ -84,9 +84,7 @@ fn gpui_add_project() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_add_project", &sandbox);
-    let gh = sandbox.root.join("gh-state");
-    std::fs::create_dir_all(&gh).expect("create the gh state dir");
-    sandbox.stage_tool("gh", &fake_gh::script(&gh));
+    let gh = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
 
     let upstream = sandbox.fixture_repo("upstream", &[("README.md", "# upstream\n")]);
     let bare = sandbox.home.join("remotes").join("upstream.git");
