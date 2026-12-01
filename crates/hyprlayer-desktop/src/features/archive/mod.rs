@@ -59,20 +59,30 @@ fn pr_ref(a: &ArchivedWorkstreamView) -> Option<String> {
     }
 }
 
-fn header_meta(count: usize, total: f64) -> String {
-    if total > 0.0 {
-        format!("{count} · {}", size(Some(total)).unwrap_or_default())
-    } else {
-        count.to_string()
-    }
+/// The header's `N · size`, hidden while the archive is empty, as Tauri's is.
+fn header_meta(all: &[ArchivedWorkstreamView]) -> Option<String> {
+    let total: f64 = all.iter().filter_map(|a| a.info.size_bytes).sum();
+    (!all.is_empty()).then(|| format!("{} · {}", all.len(), size(Some(total)).unwrap_or_default()))
 }
 
+/// `formatBytes`: decimal units, and a value that rounds to 1000 of one unit shows as the next.
 fn size(bytes: Option<f64>) -> Option<String> {
+    const UNITS: [(f64, &str, usize); 4] = [
+        (1e12, "TB", 1),
+        (1e9, "GB", 1),
+        (1e6, "MB", 0),
+        (1e3, "KB", 0),
+    ];
     let b = bytes?;
-    Some(match b {
-        b if b >= 1e9 => format!("{:.1} GB", b / 1e9),
-        b if b >= 1e6 => format!("{:.0} MB", b / 1e6),
-        b => format!("{:.0} KB", b / 1e3),
+    let fixed = |(unit, _, digits): (f64, &str, usize)| format!("{:.*}", digits, b / unit);
+    Some(match UNITS.iter().position(|&(unit, ..)| b >= unit) {
+        // `max` also folds NaN and the empty sum's -0.0 into 0.
+        None => format!("{} B", b.max(0.0).round() as u64),
+        Some(at) => {
+            let rolls = at > 0 && fixed(UNITS[at]).parse::<f64>().is_ok_and(|n| n >= 1000.0);
+            let unit = UNITS[if rolls { at - 1 } else { at }];
+            format!("{} {}", fixed(unit), unit.1)
+        }
     })
 }
 
@@ -135,7 +145,6 @@ impl ArchivePanel {
 
     pub fn dump(&self, nav: &Navigation, cx: &App) -> Value {
         let all = nav.archived.read(cx).last().cloned().unwrap_or_default();
-        let total = Self::total_bytes(&all);
         let rows: Vec<Value> = self
             .rows(nav, cx)
             .iter()
@@ -144,15 +153,9 @@ impl ArchivePanel {
         json!({
             "kind": "archive",
             "mergedOnly": self.merged_only,
-            "meta": header_meta(all.len(), total),
+            "meta": header_meta(&all),
             "rows": rows,
         })
-    }
-
-    fn total_bytes(all: &[ArchivedWorkstreamView]) -> f64 {
-        all.iter()
-            .filter_map(|a| a.info.size_bytes)
-            .fold(0.0, |acc, b| acc + b)
     }
 
     fn row(
@@ -313,7 +316,6 @@ impl Render for ArchivePanel {
             .cloned()
             .unwrap_or_default();
         let rows = self.rows(nav.read(cx), cx);
-        let total = Self::total_bytes(&all);
         let mut list = div()
             .id("archive-rows")
             .max_h(zpx(420.0))
@@ -396,12 +398,9 @@ impl Render for ArchivePanel {
                                     .text_color(t.ink)
                                     .child("ARCHIVED WORKTREES"),
                             )
-                            .child(
-                                div()
-                                    .typed(Type::Meta)
-                                    .text_color(t.ink_dim)
-                                    .child(header_meta(all.len(), total)),
-                            ),
+                            .children(header_meta(&all).map(|meta| {
+                                div().typed(Type::Meta).text_color(t.ink_dim).child(meta)
+                            })),
                     )
                     .child(
                         div()
@@ -715,18 +714,5 @@ impl Navigation {
             window,
             cx,
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::header_meta;
-
-    #[test]
-    fn empty_archive_header_omits_negative_zero_size() {
-        let empty: [f64; 0] = [];
-        let total = empty.iter().copied().fold(0.0, |acc, b| acc + b);
-        assert_eq!(header_meta(0, total), "0");
-        assert_eq!(header_meta(2, 1500.0), "2 · 2 KB");
     }
 }

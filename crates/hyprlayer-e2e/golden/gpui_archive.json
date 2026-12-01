@@ -28,7 +28,8 @@
             "rows": [
               "$WS",
               "$WS"
-            ]
+            ],
+            "metaCounted": true
           }
         },
         {
@@ -74,7 +75,7 @@
           "ok": true,
           "evidence": {
             "rows": [],
-            "emptyMeta": "0"
+            "metaHidden": true
           }
         }
       ]
