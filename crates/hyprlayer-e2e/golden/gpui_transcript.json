@@ -127,6 +127,7 @@
               "history:bar:1",
               "open-in",
               "pane:1",
+              "project-avatar-letter:$SANDBOX/home/code/demo",
               "projects",
               "projects-add",
               "projects-new:$SANDBOX/home/code/demo",
