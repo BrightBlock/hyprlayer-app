@@ -228,11 +228,25 @@ fn copies(n: usize) -> &'static str {
     }
 }
 
-fn cli_output(text: String, cx: &App) -> Div {
-    div()
-        .typed(Type::Meta)
-        .text_color(tokens(cx).ink_dim)
-        .child(text)
+/// `CliOutput`: the trimmed output in a bordered box that scrolls past 160; nothing when empty.
+fn cli_output(text: String, cx: &App) -> Option<gpui::Stateful<Div>> {
+    let t = tokens(cx);
+    let text = text.trim().to_string();
+    (!text.is_empty()).then(|| {
+        div()
+            .id("cli-output")
+            .mt(zpx(2.0))
+            .max_h(zpx(160.0))
+            .overflow_y_scroll()
+            .p(zpx(10.0))
+            .rounded(zpx(3.0))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel_2)
+            .typed(Type::Meta)
+            .text_color(t.ink_dim)
+            .child(text)
+    })
 }
 
 fn text(s: impl Into<gpui::SharedString>, color: Hsla) -> Div {
@@ -701,7 +715,7 @@ impl HyprlayerCard {
                 let head = format!("The update failed{}.{run}", exit(r.exit_code));
                 panel(Some(t.bad), cx)
                     .child(text(head, t.bad_ink))
-                    .child(cli_output(cli_failure_text(&r.stdout, &r.stderr), cx))
+                    .children(cli_output(cli_failure_text(&r.stdout, &r.stderr), cx))
             }
         };
         vec![el.into_any_element()]
@@ -851,17 +865,18 @@ impl HyprlayerCard {
                     REPAIR_FAILED,
                     panel(Some(t.bad), cx)
                         .relative()
+                        .mt(zpx(4.0))
                         .child(
                             text(
                                 format!(
                                     "The repair failed{}. The Claude and Codex links were left as they were.",
                                     exit(r.exit_code)
                                 ),
-                                t.bad_ink,
+                                t.bad,
                             )
                             .pr(zpx(20.0)),
                         )
-                        .child(cli_output(cli_failure_text(&r.stdout, &r.stderr), cx))
+                        .children(cli_output(cli_failure_text(&r.stdout, &r.stderr), cx))
                         .child(ui::dismiss_error(
                             format!("{REPAIR_FAILED}:dismiss").into(),
                             dismiss,
@@ -1171,7 +1186,7 @@ fn install_outcome(r: &BundleInstall, unpinned: bool, cx: &App) -> AnyElement {
     };
     panel(tone, cx)
         .child(text(head, ink))
-        .child(cli_output(output, cx))
+        .children(cli_output(output, cx))
         .into_any_element()
 }
 
@@ -1197,7 +1212,7 @@ fn update_outcome(r: &BundleReport, target: &str, cx: &App) -> AnyElement {
     };
     panel(Some(t.warn), cx)
         .child(text(head, t.warn_ink))
-        .child(cli_output(r.stdout.clone(), cx))
+        .children(cli_output(r.stdout.clone(), cx))
         .into_any_element()
 }
 
