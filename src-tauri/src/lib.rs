@@ -512,7 +512,22 @@ pub fn run() {
         );
 
     #[cfg(debug_assertions)]
-    let tauri_builder = tauri_builder.plugin(tauri_plugin_mcp_bridge::init());
+    let tauri_builder = {
+        let verify_port = std::env::var("HYPRLAYER_VERIFY_BRIDGE_PORT")
+            .ok()
+            .and_then(|port| port.parse().ok())
+            .filter(|port| (1024..=65436).contains(port));
+        let bridge = match verify_port {
+            Some(base_port) => {
+                tauri_plugin_mcp_bridge::init_with_config(tauri_plugin_mcp_bridge::Config {
+                    base_port,
+                    ..tauri_plugin_mcp_bridge::Config::localhost_only()
+                })
+            }
+            None => tauri_plugin_mcp_bridge::init(),
+        };
+        tauri_builder.plugin(bridge)
+    };
 
     #[cfg(target_os = "macos")]
     let tauri_builder = tauri_builder.menu(macos_menu);

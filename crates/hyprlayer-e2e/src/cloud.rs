@@ -2,6 +2,7 @@
 //! loopback port, recording every request, plus a browser that follows the sign-in's redirects.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,6 +22,13 @@ pub fn spawn_browse(start: &str, loopback: &str) -> tokio::task::JoinHandle<Walk
     let browser = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
+        .resolve_to_addrs(
+            "localhost",
+            &[
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            ],
+        )
         .build()
         .expect("build the browser");
     let (start, loopback) = (start.to_string(), loopback.to_string());
@@ -85,6 +93,7 @@ async fn browse(browser: &reqwest::Client, start: &str, loopback: &str) -> Walk 
 }
 
 async fn get(browser: &reqwest::Client, url: &str) -> (u16, Option<String>, String) {
+    let url = loopback_url(url).expect("the test browser only fetches loopback HTTP(S) URLs");
     let Ok(response) = browser.get(url).send().await else {
         return (0, None, String::new());
     };
@@ -95,6 +104,39 @@ async fn get(browser: &reqwest::Client, url: &str) -> (u16, Option<String>, Stri
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
     (status, next, response.text().await.unwrap_or_default())
+}
+
+fn loopback_url(input: &str) -> Option<reqwest::Url> {
+    reqwest::Url::parse(input).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some_and(|host| {
+                host == "localhost"
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loopback_url;
+
+    #[test]
+    fn test_browser_accepts_only_loopback_http() {
+        for url in ["http://localhost:1234", "http://127.0.0.1", "https://[::1]"] {
+            assert!(loopback_url(url).is_some(), "{url}");
+        }
+        for url in [
+            "https://example.invalid",
+            "http://localhost@example.invalid",
+            "http://0.0.0.0",
+            "file://localhost/fixture",
+        ] {
+            assert!(loopback_url(url).is_none(), "{url}");
+        }
+    }
 }
 
 #[derive(Clone)]
