@@ -2,6 +2,7 @@
 //! filled, and a destructive one is red (ADR-0006 "Icon buttons", the subtle-chrome rule).
 
 use crate::scale::zpx;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
     Stateful, Styled,
@@ -72,4 +73,32 @@ fn frame(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> 
             .text_color(gpui::white())
             .hover(move |s| s.opacity(0.9)),
     }
+}
+
+/// `IconButton`, the 32px chrome tier; the caller adds the glyph and, unless `disabled`, `on_click`.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    active: bool,
+    disabled: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let base = div()
+        .id(id)
+        .relative()
+        .size(zpx(32.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(zpx(3.0));
+    match (active, disabled) {
+        (true, _) => base.bg(t.panel_2).text_color(t.ink).cursor_pointer(),
+        (false, true) => base.text_color(t.ink_dim),
+        (false, false) => base
+            .text_color(t.ink_dim)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.panel_2).text_color(t.ink)),
+    }
+    .when(disabled, |b| b.opacity(0.5))
 }

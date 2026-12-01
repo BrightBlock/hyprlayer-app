@@ -9,6 +9,7 @@ pub mod editor;
 pub mod fonts;
 pub mod icon;
 pub mod markdown;
+pub mod note;
 pub mod popover;
 pub mod rows;
 pub mod scale;
