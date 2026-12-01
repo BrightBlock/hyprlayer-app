@@ -21,15 +21,8 @@ use super::bundle::HyprlayerCard;
 use super::models;
 use super::store::Settings;
 use super::ui::{self, click, pick};
-use super::{Ctx, Tab};
+use super::{Ctx, Tab, DEFAULT_HARNESSES};
 use crate::query::Query;
-
-const HARNESSES: [(&str, &str); 4] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("opencode", "OpenCode"),
-    ("ollama", "Ollama"),
-];
 
 pub struct General {
     ctx: Ctx,
@@ -228,7 +221,7 @@ fn harness_picker(value: &str, on: ui::Pick, cx: &App) -> impl IntoElement {
     div()
         .flex()
         .gap(zpx(8.0))
-        .children(HARNESSES.iter().map(|(key, label)| {
+        .children(DEFAULT_HARNESSES.iter().map(|(key, label)| {
             let selected = *key == value;
             let (on, key) = (on.clone(), key.to_string());
             let id: SharedString = format!("settings:general:default-harness:{key}").into();
