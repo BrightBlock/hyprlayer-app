@@ -2,7 +2,7 @@
 //! that spawned its session, and who else has the session open.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, svg, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
+use gpui::{div, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
 use hyprlayer_core::models::ClientRef;
 use hyprlayer_models::{SessionOrigin, Stage};
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -18,10 +18,6 @@ use crate::navigation::Navigation;
 use crate::tabs::tree::SESSION;
 
 const MAX_AVATARS: usize = 3;
-const LAPTOP: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../hyprlayer-ui/assets/icons/laptop.svg"
-));
 
 /// The session a pane's active tab shows, and that tab's id.
 fn shown(nav: &Navigation, workstream: &str, pane: u32) -> Option<(String, u32)> {
@@ -135,13 +131,7 @@ fn presence_badge(pane: u32, viewers: &[ClientRef], t: Tokens) -> AnyElement {
             .flex()
             .items_center()
             .gap(zpx(6.))
-            .child(
-                svg()
-                    .data(LAPTOP)
-                    .size(Size::Xs.px())
-                    .flex_none()
-                    .text_color(t.ink_dim),
-            )
+            .child(icon(Key::Device, Size::Xs).text_color(t.ink_dim))
             .child(div().flex().items_center().children(avatars))
             .child(
                 div()

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, svg, Anchor, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
+    div, Anchor, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
@@ -51,8 +51,6 @@ const EFFORTS: [(&str, &str); 5] = [
     ("xhigh", "Extra high"),
     ("max", "Max"),
 ];
-
-const USAGE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21v-6"/><path d="M12 21V9"/><path d="M19 21V3"/></svg>"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
@@ -730,13 +728,7 @@ pub fn controls(nav: &Navigation, cx: &mut App) -> Option<AnyElement> {
             .pl(zpx(4.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink)
-            .child(
-                svg()
-                    .data(USAGE)
-                    .size(Size::Xs.px())
-                    .flex_none()
-                    .text_color(t.ink_dim),
-            )
+            .child(icon(Key::Usage, Size::Xs).text_color(t.ink_dim))
             .child(div().whitespace_nowrap().child(label))
             .child(
                 div()

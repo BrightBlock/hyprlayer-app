@@ -87,6 +87,8 @@ pub enum Key {
     PanelBottom,
     Tool,
     ChevronLeft,
+    Skill,
+    Usage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +143,8 @@ const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
 const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
 const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
 const SMARTPHONE: &[u8] = include_bytes!("../assets/icons/smartphone.svg");
+const SPARKLE: &[u8] = include_bytes!("../assets/icons/sparkle.svg");
+const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -163,7 +167,7 @@ impl Key {
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
-            Self::Device => IconName::User,
+            Self::Device => return Icon::default().data(LAPTOP),
             Self::Doc => return Icon::default().data(FILE),
             Self::Edit => return Icon::default().data(PEN_LINE),
             Self::Folder => IconName::Folder,
@@ -223,6 +227,8 @@ impl Key {
             Self::PanelBottom => return Icon::default().data(PANEL_BOTTOM),
             Self::Tool => return Icon::default().data(WRENCH),
             Self::ChevronLeft => IconName::ChevronLeft,
+            Self::Skill => return Icon::default().data(SPARKLE),
+            Self::Usage => return Icon::default().data(CHART),
         };
         Icon::new(name)
     }

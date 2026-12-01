@@ -6,15 +6,12 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::text::TextViewState;
-use hyprlayer_ui::icon::Size;
+use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-
-/// Lucide's `sparkle`, the registry's `skill`.
-const SPARKLE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/></svg>"#;
 
 /// A transcript row's skill: its row id keys the open state and the parsed body.
 #[derive(IntoElement)]
@@ -53,13 +50,7 @@ impl RenderOnce for SkillChip {
             .typed(Type::Meta)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.ink_2)
-            .child(
-                gpui::svg()
-                    .data(SPARKLE)
-                    .size(Size::Xs.px())
-                    .flex_none()
-                    .text_color(t.ink_2),
-            )
+            .child(icon(Key::Skill, Size::Xs).text_color(t.ink_2))
             .child(div().truncate().child(format!("{} · skill", self.name)));
         let chip = match &self.body {
             Some(_) => chip
