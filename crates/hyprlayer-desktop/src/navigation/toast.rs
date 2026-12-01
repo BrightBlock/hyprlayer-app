@@ -181,6 +181,7 @@ impl Navigation {
             "toast:dismiss",
             div()
                 .id("toast:dismiss")
+                .occlude()
                 .relative()
                 .flex_none()
                 .mt(zpx(8.0))
@@ -215,7 +216,9 @@ impl Navigation {
                     .render(Some(Box::new(move |_, window, cx| run(window, cx))), cx),
             )
         });
+        // Tauri's card swallows clicks; unoccluded, a click also lands on what's beneath.
         let card = div()
+            .occlude()
             .relative()
             .flex()
             .items_start()

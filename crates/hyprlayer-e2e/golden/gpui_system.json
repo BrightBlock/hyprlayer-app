@@ -31,6 +31,14 @@
             },
             "toast": "Full Disk Access needed"
           }
+        },
+        {
+          "guard": "the toast takes the click: the Edit button under its action doesn't start recording",
+          "ok": true,
+          "evidence": {
+            "covered": true,
+            "recording": null
+          }
         }
       ]
     },

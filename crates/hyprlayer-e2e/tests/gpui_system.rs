@@ -14,6 +14,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const PAINT: Duration = Duration::from_secs(10);
@@ -23,6 +24,8 @@ const FDA_BODY: &str = "Add Hyprlayer in Settings and restart to stop the repeat
 const FDA_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 const COPIED: &str = "Diagnostics copied";
 const COPIED_BODY: &str = "Home paths are masked; review it before sharing.";
+/// Under the FDA toast's action at 1180x620.
+const UNDER_ACTION: &str = "settings:keyboard:nav.projectDocs:edit";
 const TEST_TITLE: &str = "Hyprlayer test toast";
 const TEST_BODY: &str = "If you see this, notifications are wired up correctly.";
 
@@ -134,6 +137,14 @@ fn gpui_system() {
     );
 
     j.step("its action opens System Settings and leaves the notice up");
+    // At 1180x620 the action sits over Keyboard's Edit button, which a click must not reach.
+    let keyboard = section(&mut shell, "keyboard");
+    shell.resize(1180., 620.);
+    let covered = shell.cx.read(|cx| {
+        Tracker::find(cx, "toast:action")
+            .zip(Tracker::find(cx, UNDER_ACTION))
+            .is_some_and(|(action, under)| under.contains(&action.center()))
+    });
     shell.click("toast:action");
     let (opened, d) = shell.wait(PAINT, |d| last(d)["op"] == json!("openUrl"));
     j.guard(
@@ -141,6 +152,13 @@ fn gpui_system() {
         opened && last(&d) == json!({ "op": "openUrl", "url": FDA_URL }) && titled(&d, FDA_TITLE),
         json!({ "effect": last(&d), "toast": toast(&d)["message"] }),
     );
+    let recording = &d["shell"]["settings"]["page"]["recording"];
+    j.guard(
+        "the toast takes the click: the Edit button under its action doesn't start recording",
+        keyboard && covered && recording.is_null(),
+        json!({ "covered": covered, "recording": recording }),
+    );
+    shell.resize(1920., 1080.);
 
     j.step("dismissing it saves the flag");
     shell.click("toast:dismiss");
