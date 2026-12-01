@@ -264,12 +264,14 @@ fn gpui_prompts() {
             && s[0].overrides.get(&project).map(String::as_str) == Some(OVERRIDE),
         json!({ "global": s[0].body, "override": s[0].overrides.get(&project) }),
     );
-    let mut seen = Vec::new();
-    for filter in ["overrides", "pinned", "all"] {
-        shell.click(&format!("prompt-filter:{filter}"));
-        let (_, d) = shell.wait(SETTLE, |d| library(d)["filter"] == filter);
-        seen.push(json!({ "filter": filter, "rows": library(&d)["rows"] }));
-    }
+    let seen: Vec<Value> = ["overrides", "pinned", "all"]
+        .into_iter()
+        .map(|filter| {
+            shell.click(&format!("prompt-filter:{filter}"));
+            let (_, d) = shell.wait(SETTLE, |d| library(d)["filter"] == filter);
+            json!({ "filter": filter, "rows": library(&d)["rows"] })
+        })
+        .collect();
     let mine = format!("custom:{id}");
     j.guard(
         "Project overrides and Pinned list only this prompt; All adds the built-ins",
