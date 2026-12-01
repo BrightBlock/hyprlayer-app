@@ -27,12 +27,15 @@ use super::drafts::{self, Drafts};
 use super::kept::Kept;
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
+use super::tasks;
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
 use crate::features::workstreams::footer;
 use crate::io::Io;
-use crate::keymap::{SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionStop, When};
+use crate::keymap::{
+    SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionStop, SessionTogglePlan, When,
+};
 use crate::navigation::Navigation;
 use crate::notify;
 use crate::query::Query;
@@ -525,11 +528,17 @@ impl SessionTab {
     }
 
     pub fn dump(&self, cx: &App) -> Value {
-        match (&self.view, &self.model) {
+        let mut dump = match (&self.view, &self.model) {
             (Some(view), _) => view.read(cx).dump(cx),
             (None, Some(model)) => model.read(cx).dump(),
             (None, None) => Value::Null,
+        };
+        if let (Some(model), Value::Object(fields)) = (&self.model, &mut dump) {
+            if let Value::Object(panel) = tasks::dump(model, cx) {
+                fields.extend(panel);
+            }
         }
+        dump
     }
 }
 
@@ -562,6 +571,7 @@ impl Render for SessionTab {
             })
             .on_action(cx.listener(Self::history_prev))
             .on_action(cx.listener(Self::history_next))
+            .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
             .child(body)
     }
 }

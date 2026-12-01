@@ -14,6 +14,7 @@ mod saved;
 pub mod store;
 pub mod sync;
 pub mod tab;
+pub mod tasks;
 pub mod tools;
 pub mod transcript;
 pub mod view;
