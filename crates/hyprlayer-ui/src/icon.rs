@@ -31,7 +31,10 @@ pub enum Key {
     Copy,
     Delete,
     Device,
+    /// Icon.tsx's `docText`.
     Doc,
+    /// Icon.tsx's `doc`.
+    File,
     Edit,
     Folder,
     Goal,
@@ -156,7 +159,8 @@ impl Key {
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
-            Self::Doc => IconName::File,
+            Self::Doc => IconName::FileText,
+            Self::File => IconName::File,
             Self::Edit => return Icon::default().data(PEN_LINE),
             Self::Folder => IconName::Folder,
             Self::Goal => return Icon::default().data(TARGET),

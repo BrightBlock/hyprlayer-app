@@ -5,7 +5,7 @@
 mod commit;
 pub mod ship;
 
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::ops::Range;
@@ -427,7 +427,7 @@ fn file_type(name: &str, t: &Tokens) -> (Key, Hsla) {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp" | "avif" | "svg" => {
             (Key::Image, t.ok)
         }
-        _ => (Key::Doc, t.ink_dim),
+        _ => (Key::File, t.ink_dim),
     }
 }
 
@@ -511,33 +511,36 @@ fn badge(text: impl Into<SharedString>, bg: Hsla, ink: Hsla) -> Div {
         .child(text.into())
 }
 
+/// `TreeLevel`'s order: folders first, then `localeCompare`, which ignores case first and puts
+/// lowercase before uppercase.
+type TreeKey<'a> = (bool, String, Reverse<&'a str>);
+
+fn tree_key(name: &str, file: bool) -> TreeKey<'_> {
+    (file, name.to_lowercase(), Reverse(name))
+}
+
 /// `buildTree`: a changed file at each leaf.
 #[derive(Default)]
 struct Node<'a> {
     entry: Option<&'a GitFileEntry>,
-    children: BTreeMap<&'a str, Node<'a>>,
+    children: BTreeMap<TreeKey<'a>, Node<'a>>,
 }
 
 fn build_tree(entries: &[GitFileEntry]) -> Node<'_> {
     entries.iter().fold(Node::default(), |mut root, entry| {
         let parts: Vec<&str> = entry.path.split('/').filter(|p| !p.is_empty()).collect();
         if let Some((leaf, dirs)) = parts.split_last() {
-            let parent = dirs
-                .iter()
-                .fold(&mut root, |node, dir| node.children.entry(dir).or_default());
-            parent.children.entry(leaf).or_default().entry = Some(entry);
+            let parent = dirs.iter().fold(&mut root, |node, dir| {
+                node.children.entry(tree_key(dir, false)).or_default()
+            });
+            parent
+                .children
+                .entry(tree_key(leaf, true))
+                .or_default()
+                .entry = Some(entry);
         }
         root
     })
-}
-
-/// `TreeLevel`'s order: folders first, then `localeCompare`, which ignores case first.
-fn tree_order(a: &(&&str, &Node), b: &(&&str, &Node)) -> Ordering {
-    a.1.entry
-        .is_some()
-        .cmp(&b.1.entry.is_some())
-        .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
-        .then_with(|| b.0.cmp(a.0))
 }
 
 /// `QuotaLow`.
@@ -582,6 +585,7 @@ fn spanned(before: &str, part: &str, after: &str) -> (String, Range<usize>) {
     (format!("{before}{part}{after}"), at..at + part.len())
 }
 
+/// A `<span className="font-mono">` inside running text.
 fn mono(before: &str, part: &str, after: &str) -> StyledText {
     let (text, at) = spanned(before, part, after);
     // An override reaches only a run inside its range, so the span gets runs of its own.
@@ -759,12 +763,7 @@ impl ChangesPanel {
             RuntimeEvent::WorktreeChanged { workstream_id }
                 if *workstream_id == self.workstream =>
             {
-                self.refresh(cx);
-                // `invalidateWorktreeGit` re-reads the lists' ahead, behind and dirty counts too.
-                if let Some(nav) = self.services.nav.upgrade() {
-                    let lists = nav.read(cx).workstreams.clone();
-                    lists.update(cx, |q, cx| q.invalidate(cx));
-                }
+                self.reread_git(false, cx)
             }
             RuntimeEvent::PrStatusChanged { workstream_id, .. }
                 if *workstream_id == self.workstream =>
@@ -799,7 +798,8 @@ impl ChangesPanel {
         }
     }
 
-    /// `invalidateWorktreeGit`, and the PR lookup when `pr`.
+    /// `invalidateWorktreeGit`, the lists' ahead, behind and dirty counts included, and the PR
+    /// lookup when `pr`.
     fn reread_git(&mut self, pr: bool, cx: &mut Context<Self>) {
         self.refresh(cx);
         if let Some(nav) = self.services.nav.upgrade() {
@@ -2057,18 +2057,16 @@ impl ChangesPanel {
         let detached = view.git.exists && view.git.branch.is_none();
         let branch = view.git.branch.clone().unwrap_or(item.branch.clone());
         let setting = self.calls.set_base.running();
-        let chip_title = if detached {
-            format!(
+        let chip_title = match (detached, branch == item.branch) {
+            (true, _) => format!(
                 "{} , HEAD is detached (rebase or bisect in progress)",
                 item.branch
-            )
-        } else if branch == item.branch {
-            format!("{branch} → {base_short}")
-        } else {
-            format!(
+            ),
+            (false, true) => format!("{branch} → {base_short}"),
+            (false, false) => format!(
                 "{branch} (workstream branch {}) → {base_short}",
                 item.branch
-            )
+            ),
         };
         let chip = div()
             .id("changes-branch")
@@ -2593,7 +2591,7 @@ impl ChangesPanel {
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.edge.opacity(0.5)))
                             .tooltip(tip(path))
-                            .child(icon(Key::Doc, IconSize::Xs))
+                            .child(icon(Key::File, IconSize::Xs))
                             .child(
                                 div()
                                     .flex_1()
@@ -2709,10 +2707,9 @@ impl ChangesPanel {
         staged: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let mut kids: Vec<(&&str, &Node)> = node.children.iter().collect();
-        kids.sort_by(tree_order);
-        kids.into_iter()
-            .flat_map(|(name, child)| {
+        node.children
+            .iter()
+            .flat_map(|((_, _, Reverse(name)), child)| {
                 let path = match prefix {
                     "" => name.to_string(),
                     prefix => format!("{prefix}/{name}"),
@@ -2902,26 +2899,30 @@ impl ChangesPanel {
             Some((_, Some(e))) => return vec![note_for(&e, cx).into_any_element()],
             Some((Some(memory), None)) => memory,
         };
-        if memory.key_check == MemoryKeyCheck::Mismatch {
-            return vec![Self::card(
+        let body = match memory {
+            m if m.key_check == MemoryKeyCheck::Mismatch => Self::card(
                 "Memory unavailable",
                 t.warn_ink,
                 "This Claude Code version keeps project files somewhere hyprlayer does not compute, so memory is hidden here and codex tabs get none. Claude tabs still read and write it.",
                 &t,
-            )];
-        }
-        if memory.files.is_empty() {
-            return vec![Self::card(
+            ),
+            m if m.files.is_empty() => Self::card(
                 "No memory yet",
                 t.ink,
                 mono(
                     "When auto-memory is on, Claude Code writes notes to ",
-                    &memory.dir,
+                    &m.dir,
                     ", and codex tabs read the index when they start.",
                 ),
                 &t,
-            )];
-        }
+            ),
+            m => self.memory_rows(m, cx),
+        };
+        vec![body]
+    }
+
+    fn memory_rows(&self, memory: ProjectMemory, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
         let rows = memory.files.into_iter().map(|file| {
             let id = format!("changes-memory-file:{}", file.path);
             let spec = TabSpec::keyed(DOC, file.path.clone(), file.name.clone());
@@ -2931,7 +2932,7 @@ impl ChangesPanel {
                     .gap(zpx(8.0))
                     .px(zpx(8.0))
                     .tooltip(tip(file.path))
-                    .child(icon(Key::Doc, IconSize::Xs))
+                    .child(icon(Key::File, IconSize::Xs))
                     .child(
                         div()
                             .flex_1()
@@ -2952,7 +2953,7 @@ impl ChangesPanel {
             )
             .into_any_element()
         });
-        vec![div().children(rows.collect::<Vec<_>>()).into_any_element()]
+        div().children(rows.collect::<Vec<_>>()).into_any_element()
     }
 
     fn render_commits(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
