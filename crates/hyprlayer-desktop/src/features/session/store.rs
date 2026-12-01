@@ -142,6 +142,8 @@ pub struct SessionEntry {
     pub auto_allow: Vec<String>,
     pub live: bool,
     pub link: Link,
+    /// Set only while `Resuming`.
+    pub owed: Option<Owed>,
     pub permission_mode: Option<PermissionMode>,
     /// The harness's own plan mode, layered over `permission_mode`.
     pub planning: bool,
@@ -301,6 +303,22 @@ pub enum Decline {
     Permission(String),
 }
 
+/// What a relaunch runs on; `None` keeps the session's own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Relaunch {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// A status-bar pick made while a stream opened, for the harness it brings up; the mode it picked
+/// is the entry's.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Owed {
+    /// Claude switches modes in place.
+    Mode,
+    Relaunch(Relaunch),
+}
+
 #[derive(Debug, Clone)]
 pub enum Effect {
     ReadLog {
@@ -315,7 +333,15 @@ pub enum Effect {
     Detach,
     /// Relaunch the harness on a fresh stream, then send `resend`.
     Restart {
+        relaunch: Relaunch,
         resend: Option<QueuedMessage>,
+    },
+    /// Claude switches modes in place.
+    SetPermissionMode(PermissionMode),
+    /// With no harness live, the row carries a model pick to the next launch.
+    SetModel {
+        model: String,
+        effort: Option<String>,
     },
     /// Rewind the session to before its `user_turn`th user message, on a fresh stream.
     Rewind {
@@ -561,6 +587,7 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         auto_allow: Vec::new(),
         live: false,
         link: Link::Detached,
+        owed: None,
         permission_mode: meta.permission_mode,
         planning: false,
         queued: meta.unsent.queued,
@@ -660,6 +687,7 @@ pub fn read_failed(
     if let ReadFor::Resume { .. } = purpose {
         entry.link = Link::Detached;
         effects.extend(abandon_resumed(entry));
+        effects.extend(settle_owed(entry));
     }
     effects.push(Effect::Failed(error));
     effects.extend(finish_reload(entry, ctx));
@@ -691,9 +719,18 @@ pub fn attached(
         .into_iter()
         .flat_map(|frame| dispatch(entry, frame, ctx))
         .collect();
-    adopt_running_mode(entry, attach.permission_mode);
+    // A mode picked while it came up is the one to keep.
+    if entry.owed.is_none() {
+        adopt_running_mode(entry, attach.permission_mode);
+    }
     entry.harness = Some(attach.harness);
     effects.extend(settle_folded(entry, ctx));
+    effects.extend(settle_owed(entry));
+    // Relaunching for that pick: the sends wait for the harness that replaces this one.
+    if entry.link == Link::Resuming {
+        stamp(entry, ctx.now);
+        return effects;
+    }
     let delivering = entry.deferred.iter().any(|d| d.until == Until::Resumed);
     // A quiet claude resume emits no init event.
     if !is_terminal(entry.view.state) && !entry.view.streaming {
@@ -728,6 +765,7 @@ pub fn attach_failed(
     entry.view.state = SessionState::Idle;
     stamp(entry, ctx.now);
     let mut effects = abandon_resumed(entry);
+    effects.extend(settle_owed(entry));
     effects.push(Effect::Failed(error));
     effects.extend(finish_reload(entry, ctx));
     effects
@@ -2217,17 +2255,107 @@ pub fn retry_auth(entry: &mut SessionEntry) -> Vec<Effect> {
     }
     let resend = message_stopped_by_auth(&entry.view.items)
         .filter(|m| m.prompt_name.as_deref() != Some(GOAL_PROMPT));
-    let mut effects = Vec::new();
+    restart(entry, Relaunch::default(), resend)
+}
+
+/// `restartSession`: a fresh harness on a fresh stream; `restarted` takes it from there.
+fn restart(
+    entry: &mut SessionEntry,
+    relaunch: Relaunch,
+    resend: Option<QueuedMessage>,
+) -> Vec<Effect> {
     // Its exit would land on the restarted view.
-    if entry.link == Link::Attached {
-        effects.push(Effect::Detach);
-    }
+    let detach = (entry.link == Link::Attached).then_some(Effect::Detach);
     entry.link = Link::Resuming;
     entry.live = true;
     entry.auto_allow.clear();
     entry.view.state = SessionState::Starting;
-    effects.push(Effect::Restart { resend });
-    effects
+    detach
+        .into_iter()
+        .chain([Effect::Restart { relaunch, resend }])
+        .collect()
+}
+
+/// The rest of `restartSession`: the old harness's turn and asks ended with it.
+pub fn restarted(
+    entry: &mut SessionEntry,
+    attach: Attached,
+    replayed: Vec<SessionFrame>,
+    ctx: &Ctx,
+) -> Vec<Effect> {
+    cancel_pending_prompts(&mut entry.view);
+    entry.view.streaming = false;
+    attached(entry, attach, replayed, ctx)
+}
+
+/// `applyPermissionMode`: the entry takes the mode at once; a live claude switches in place and
+/// any other harness relaunches on it.
+pub fn apply_permission_mode(
+    entry: &mut SessionEntry,
+    mode: PermissionMode,
+    in_place: bool,
+) -> Vec<Effect> {
+    if entry.permission_mode == Some(mode) {
+        return Vec::new();
+    }
+    entry.permission_mode = Some(mode);
+    entry.auto_allow.clear();
+    match (entry.link, in_place) {
+        (Link::Attached, true) => vec![Effect::SetPermissionMode(mode)],
+        (Link::Attached, false) => restart(entry, Relaunch::default(), None),
+        (Link::Resuming, true) => owe(entry, Owed::Mode),
+        (Link::Resuming, false) => owe(entry, Owed::Relaunch(Relaunch::default())),
+        (Link::Detached, _) => Vec::new(),
+    }
+}
+
+/// `applyModel`: a live harness relaunches on the model, in `mode`; one coming up, once it is.
+pub fn apply_model(
+    entry: &mut SessionEntry,
+    model: String,
+    effort: Option<String>,
+    mode: Option<PermissionMode>,
+) -> Vec<Effect> {
+    if entry.link == Link::Detached {
+        return vec![Effect::SetModel { model, effort }];
+    }
+    entry.permission_mode = mode;
+    let relaunch = Relaunch {
+        model: Some(model),
+        effort,
+    };
+    match entry.link {
+        Link::Resuming => owe(entry, Owed::Relaunch(relaunch)),
+        _ => restart(entry, relaunch, None),
+    }
+}
+
+/// The opening stream would bring the harness up without the pick: it waits for that stream. A
+/// relaunch carries the entry's mode, so it covers a switch in place.
+fn owe(entry: &mut SessionEntry, owed: Owed) -> Vec<Effect> {
+    entry.owed = match (entry.owed.take(), owed) {
+        (Some(held @ Owed::Relaunch(_)), Owed::Mode) => Some(held),
+        (_, owed) => Some(owed),
+    };
+    Vec::new()
+}
+
+/// The stream landed or failed: the pick goes to the harness now up, or to the next launch, the
+/// row taking a model and the entry keeping its mode.
+fn settle_owed(entry: &mut SessionEntry) -> Vec<Effect> {
+    let up = entry.link == Link::Attached;
+    match entry.owed.take() {
+        Some(Owed::Relaunch(relaunch)) if up => restart(entry, relaunch, None),
+        Some(Owed::Mode) if up => (entry.permission_mode)
+            .map(Effect::SetPermissionMode)
+            .into_iter()
+            .collect(),
+        Some(Owed::Relaunch(Relaunch { model, effort })) => model
+            .map(|model| Effect::SetModel { model, effort })
+            .into_iter()
+            .collect(),
+        Some(Owed::Mode) | None => Vec::new(),
+    }
 }
 
 /// `userTurnOrdinal`: which user message `item_id` is, from 1; 0 when it is none.
@@ -2291,7 +2419,11 @@ pub fn rewound(
         .into_iter()
         .flat_map(|frame| dispatch(entry, frame, ctx))
         .collect();
-    effects.extend(resolve(entry, Until::Resumed, ctx));
+    effects.extend(settle_owed(entry));
+    // As in `attached`: a relaunch for a pick made meanwhile keeps the sends waiting.
+    if entry.link != Link::Resuming {
+        effects.extend(resolve(entry, Until::Resumed, ctx));
+    }
     effects
 }
 
