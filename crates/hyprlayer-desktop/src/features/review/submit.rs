@@ -256,9 +256,6 @@ impl Submit {
             "review-submit-popover",
             div()
                 .id("review-submit-popover")
-                .absolute()
-                .top(zpx(48.))
-                .right(zpx(16.))
                 .w(zpx(380.))
                 .p(zpx(12.))
                 .rounded(zpx(6.))

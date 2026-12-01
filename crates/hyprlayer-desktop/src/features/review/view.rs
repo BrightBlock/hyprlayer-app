@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window,
+    anchored, deferred, div, relative, Anchor, AnyElement, App, Context, Div, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
@@ -125,7 +125,6 @@ impl Render for ReviewTab {
             .child(self.header(&weak, cx))
             .children(query.last().map(|r| files_strip(r.files.files.len(), &t)))
             .child(body)
-            .children(self.submit.as_ref().map(|s| s.render(self, &weak, cx)))
     }
 }
 
@@ -294,7 +293,23 @@ impl ReviewTab {
                     .children(chip.map(|c| div().min_w_0().child(c)))
                     .child(div().flex_1())
                     .children(progress.map(|p| p.flex_none()))
-                    .child(div().flex_none().child(submit))
+                    .child(
+                        div()
+                            .flex_none()
+                            .relative()
+                            .child(submit)
+                            // `Popover align="end"`: under Submit, right edges flush, 4px down.
+                            .children(self.submit.as_ref().map(|s| {
+                                div().absolute().right_0().top_full().child(
+                                    deferred(
+                                        anchored().anchor(Anchor::TopRight).snap_to_window().child(
+                                            div().mt(zpx(4.)).child(s.render(self, weak, cx)),
+                                        ),
+                                    )
+                                    .with_priority(1),
+                                )
+                            })),
+                    )
                     .children(
                         changes::ship_for(&self.ws, cx)
                             .filter(|(_, gate)| !gate.live_pr)
