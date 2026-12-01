@@ -107,21 +107,35 @@ fn spawned_badge(pane: u32, name: String, t: Tokens) -> AnyElement {
 }
 
 fn presence_badge(pane: u32, viewers: &[ClientRef], t: Tokens) -> AnyElement {
+    // Tauri's `ring-2` is a shadow outside the 20pt circle, so the ring sits behind a full-size fill.
     let avatars = viewers.iter().take(MAX_AVATARS).enumerate().map(|(i, v)| {
         div()
+            .relative()
             .size(zpx(20.))
             .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .border_2()
-            .border_color(t.panel)
-            .bg(t.panel_2)
             .when(i > 0, |el| el.ml(zpx(-6.)))
-            .typed(Type::Tag)
-            .text_color(t.ink_2)
-            .child(initials(&v.device))
+            .child(
+                div()
+                    .absolute()
+                    .top(zpx(-2.))
+                    .left(zpx(-2.))
+                    .size(zpx(24.))
+                    .rounded_full()
+                    .bg(t.panel),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(t.panel_2)
+                    .typed(Type::Tag)
+                    .text_color(t.ink_2)
+                    .child(initials(&v.device)),
+            )
     });
     tracked(
         format!("badge-presence:{pane}"),
