@@ -445,6 +445,11 @@ impl Composer {
         self.docs = Some(docs);
     }
 
+    /// The mode its first send starts in, which its tab's pill badges.
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
     pub fn set_harness(&mut self, harness: Harness) {
         self.harness = Some(harness);
     }

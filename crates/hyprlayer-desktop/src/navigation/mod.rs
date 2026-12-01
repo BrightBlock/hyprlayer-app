@@ -668,6 +668,19 @@ impl Navigation {
         self.views.get(&(workstream.to_string(), tab.id)).cloned()
     }
 
+    /// An unstarted agent tab's mode, which its own composer holds, for its pill's badge.
+    pub(crate) fn tab_stage(
+        &self,
+        workstream: &str,
+        tab: &crate::tabs::tree::Tab,
+        cx: &App,
+    ) -> Option<hyprlayer_models::Stage> {
+        (self.views.get(&(workstream.to_string(), tab.id)))
+            .and_then(SessionTab::of)
+            .and_then(|tab| tab.read(cx).composer(cx))
+            .map(|composer| composer.read(cx).stage())
+    }
+
     /// An agent tab's session state and whether it streams, for its tab pill's dot. The tab's own
     /// model carries both; a tab never opened falls back to the sessions list, which has no
     /// streaming flag and lists only live sessions.

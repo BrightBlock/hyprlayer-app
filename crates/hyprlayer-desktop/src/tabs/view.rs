@@ -105,6 +105,7 @@ impl Navigation {
         };
         match spec.kind.as_str() {
             SESSION => {
+                // An unstarted tab's mode is its own composer's, not the workstream's stage.
                 let stage = spec
                     .key
                     .as_deref()
@@ -115,6 +116,7 @@ impl Navigation {
                                 .map(|a| a.session.stage)
                         })
                     })
+                    .or_else(|| self.tab_stage(workstream, tab, cx))
                     .unwrap_or(Stage::General);
                 let (bg, ink) = composer::mode_tone(stage, &t);
                 div()
