@@ -1942,8 +1942,26 @@ fn gpui_session() {
             && draft == "E2E_DRAFT_KEPT",
         json!({ "sent": sent.last(), "draft": draft }),
     );
+    run.press("composer:input");
     run.key(all);
     run.key("backspace");
+    let typed = run.compose("/review-diff the parser");
+    let resolved = run.settle(&s8, |s| {
+        at_rest(s)
+            && s["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("Review diff"))
+                }) && rows.len() > 4
+            })
+    });
+    let sent = user_texts(&resolved.live);
+    j.guard(
+        "a typed /command runs its prompt with the argument filled in",
+        typed && sent.last().map(String::as_str) == Some("Review the diff for the parser"),
+        json!({ "sent": sent.last() }),
+    );
 
     j.step("the sessions button lists the workstream's sessions; Archive, ⌘⇧A and Restore round-trip one");
     let s9 = run.start(&mut j, &ws, Stage::General, "E2E_EXTRAS_OTHER", None);

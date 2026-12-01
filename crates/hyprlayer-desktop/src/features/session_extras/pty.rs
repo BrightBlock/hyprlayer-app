@@ -353,8 +353,11 @@ impl PtyControls {
             .agent
             .as_ref()
             .is_some_and(|a| a.state != PtyAgentState::Starting);
+        // A codex with no id starts on a fresh mint; `resume --last` could pick up another tab's session.
+        let mints = session.is_none() && hyprlayer_core::terminal::engines::mints_via_exec(&engine);
         let resume = io.spawn(async move {
             match session.filter(|_| checks_disk(&engine)) {
+                _ if mints => false,
                 Some(sid) => client
                     .agent_session_exists(ws, engine, sid)
                     .await

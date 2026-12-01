@@ -1559,6 +1559,13 @@
             "sent": "E2E_CHIP_DIRECT run the checks",
             "draft": "E2E_DRAFT_KEPT"
           }
+        },
+        {
+          "guard": "a typed /command runs its prompt with the argument filled in",
+          "ok": true,
+          "evidence": {
+            "sent": "Review the diff for the parser"
+          }
         }
       ]
     },
