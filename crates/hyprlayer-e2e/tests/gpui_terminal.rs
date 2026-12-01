@@ -1335,10 +1335,13 @@ printf '\033[?2004l'; stty sane
             })
         })
     };
-    changes_hidden(&mut cx, false);
+    // With the aside hidden, the dock's chord opens the aside rather than closing the dock.
     let moved = click(&mut cx, any, "scripts-dock:position");
+    chord(&mut cx, any, "terminal.open");
     let (right, _) = wait(&mut cx, &desktop, SETTLE, |d| {
-        scripts(d)["position"] == json!("right") && painted(d, "scripts-aside")
+        scripts(d)["position"] == json!("right")
+            && dock(d)["shown"] == json!("open")
+            && painted(d, "scripts-aside")
     });
     let (column, header) = (
         size_of(&mut cx, "scripts-aside"),
