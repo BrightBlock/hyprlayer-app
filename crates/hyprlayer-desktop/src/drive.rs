@@ -203,6 +203,9 @@ fn answer(
             let Some(path) = text(request, "path").map(str::to_string) else {
                 return Answer::Now(failed("capture needs a path"));
             };
+            if request.get("render").and_then(Value::as_bool) == Some(true) {
+                return render(path, window, cx);
+            }
             return Answer::Later(capture(path, window, cx));
         }
         "notify" => {
@@ -655,6 +658,41 @@ fn fonts(cx: &App) -> Value {
         .filter(|f| f.starts_with("Hyprlayer "))
         .collect();
     json!({ "ok": true, "families": families, "tokens": tokens })
+}
+
+/// The scene drawn offscreen at device scale: no native chrome, and no screen needed.
+#[cfg(feature = "render-capture")]
+fn render(path: String, window: AnyWindowHandle, cx: &mut App) -> Answer {
+    let image = window
+        .update(cx, |_, window, cx| {
+            frame(window, cx);
+            window.render_to_image()
+        })
+        .map_err(|e| e.to_string())
+        .and_then(|image| image.map_err(|e| e.to_string()));
+    match image {
+        Ok(image) => Answer::Later(Box::pin(async move {
+            let (width, height) = image.dimensions();
+            let saved = tokio::task::spawn_blocking({
+                let path = path.clone();
+                move || image.save(&path)
+            })
+            .await;
+            match saved {
+                Ok(Ok(())) => json!({ "ok": true, "path": path, "width": width, "height": height }),
+                Ok(Err(e)) => failed(&e.to_string()),
+                Err(e) => failed(&e.to_string()),
+            }
+        })),
+        Err(e) => Answer::Now(failed(&e)),
+    }
+}
+
+#[cfg(not(feature = "render-capture"))]
+fn render(_path: String, _window: AnyWindowHandle, _cx: &mut App) -> Answer {
+    Answer::Now(failed(
+        "capture with render needs --features render-capture",
+    ))
 }
 
 #[cfg(target_os = "macos")]
