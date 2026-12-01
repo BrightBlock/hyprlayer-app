@@ -148,9 +148,9 @@ impl PromptLibrary {
                 this.select(Selected::Builtin(BuiltinId::Commit), window, cx);
             });
         });
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let go = go.clone();
-            sized(dialog, DialogSize::Md)
+            sized(dialog, DialogSize::Md, window)
                 .close_button(false)
                 .title(title.clone())
                 .footer(

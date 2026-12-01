@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::Focusable as _;
 use gpui::{
-    div, px, AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    div, AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window,
 };
@@ -16,6 +16,7 @@ use hyprlayer_models::{ProjectSource, Stage, WorktreeMode};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -52,7 +53,7 @@ pub(crate) fn footer(
         .w_full()
         .flex()
         .justify_end()
-        .gap(px(8.0))
+        .gap(zpx(8.0))
         .child(
             button("dialog-cancel", "Cancel", Variant::Subtle, cx)
                 .typed(Type::Body)
@@ -95,7 +96,7 @@ impl Navigation {
                     });
                 }
             };
-            sized(dialog, Size::Md)
+            sized(dialog, Size::Md, window)
                 .title(hyprlayer_ui::dialog::title("New workstream"))
                 .child(tracked(
                     "create-title",
@@ -172,7 +173,7 @@ impl Navigation {
                     nav.update(cx, |n, cx| n.rename_workstream(&id, &title, window, cx));
                 }
             };
-            sized(dialog, Size::Md)
+            sized(dialog, Size::Md, window)
                 .title(hyprlayer_ui::dialog::title("Rename workstream"))
                 .child(field(&input))
                 .footer(footer(
@@ -211,7 +212,7 @@ impl Navigation {
             return;
         };
         let (nav, id, title) = (cx.entity(), id.to_string(), view.item.title.clone());
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let confirm = {
                 let (nav, id) = (nav.clone(), id.clone());
                 move |window: &mut Window, cx: &mut gpui::App| {
@@ -219,7 +220,7 @@ impl Navigation {
                     nav.update(cx, |n, cx| n.archive_workstream(&id, false, window, cx));
                 }
             };
-            sized(dialog, Size::Md)
+            sized(dialog, Size::Md, window)
                 .title(hyprlayer_ui::dialog::title(format!("Archive {title}?")))
                 .child(
                     div()
@@ -247,7 +248,7 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) {
         let nav = cx.entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let confirm = {
                 let nav = nav.clone();
                 move |window: &mut Window, cx: &mut gpui::App| {
@@ -255,7 +256,7 @@ impl Navigation {
                     nav.update(cx, |n, cx| n.archive_tab(tab, cx));
                 }
             };
-            sized(dialog, Size::Md)
+            sized(dialog, Size::Md, window)
                 .title("Stop agent?")
                 .child(
                     div()
@@ -315,7 +316,7 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) {
         let (nav, id, message) = (cx.entity(), id.to_string(), message.to_string());
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let skip = {
                 let (nav, id) = (nav.clone(), id.clone());
                 move |window: &mut Window, cx: &mut gpui::App| {
@@ -323,7 +324,7 @@ impl Navigation {
                     nav.update(cx, |n, cx| n.archive_workstream(&id, true, window, cx));
                 }
             };
-            sized(dialog, Size::Md)
+            sized(dialog, Size::Md, window)
                 .title(hyprlayer_ui::dialog::title("The archive script failed"))
                 .child(div().typed(Type::Body).child(message.clone()))
                 .footer(footer(
@@ -420,11 +421,11 @@ impl Navigation {
                         .relative()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
-                        .px(px(6.0))
-                        .h(px(22.0))
-                        .max_w(px(220.0))
-                        .rounded(px(3.0))
+                        .gap(zpx(4.0))
+                        .px(zpx(6.0))
+                        .h(zpx(22.0))
+                        .max_w(zpx(220.0))
+                        .rounded(zpx(3.0))
                         .border_1()
                         .border_color(t.edge)
                         .cursor_pointer()
@@ -463,12 +464,12 @@ impl Navigation {
         let archive_id = id.to_string();
         let chips = self.plan_chips(id, cx);
         let header = div()
-            .h(px(44.0))
-            .px(px(16.0))
+            .h(zpx(44.0))
+            .px(zpx(16.0))
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .border_b_1()
             .border_color(t.edge)
             .child(tracked(
@@ -483,7 +484,7 @@ impl Navigation {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(zpx(4.0))
                     .typed(Type::Meta)
                     .text_color(t.ink_dim)
                     .child(icon(Key::Branch, IconSize::Xs))
@@ -492,9 +493,9 @@ impl Navigation {
             .child(
                 div()
                     .typed(Type::Tag)
-                    .px(px(5.0))
-                    .py(px(2.0))
-                    .rounded(px(3.0))
+                    .px(zpx(5.0))
+                    .py(zpx(2.0))
+                    .rounded(zpx(3.0))
                     .bg(t.panel_2)
                     .text_color(t.ink_dim)
                     .child(

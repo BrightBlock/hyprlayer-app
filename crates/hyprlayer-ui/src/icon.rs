@@ -4,9 +4,11 @@
 
 use std::borrow::Cow;
 
-use gpui::{px, AssetSource, Pixels, SharedString, Styled};
+use gpui::{AssetSource, Rems, SharedString, Styled};
 use gpui_component::Icon;
 use gpui_kit_assets::IconName;
+
+use crate::scale::zpx;
 
 gpui_kit_assets::icon_assets!(
     Extra,
@@ -33,6 +35,7 @@ gpui_kit_assets::icon_assets!(
         Shield,
         Sparkle,
         Target,
+        Trash,
         UnfoldHorizontal,
         Wrench,
         Zap,
@@ -63,6 +66,7 @@ impl AssetSource for Assets {
 pub enum Key {
     Add,
     Agents,
+    Appearance,
     Archive,
     ArrowDown,
     ArrowUp,
@@ -79,6 +83,7 @@ pub enum Key {
     Commit,
     Console,
     Copy,
+    Decrease,
     Delete,
     Device,
     Doc,
@@ -89,10 +94,13 @@ pub enum Key {
     Folder,
     FolderOpen,
     Goal,
+    Hidden,
     Home,
     Image,
     Import,
+    Increase,
     Info,
+    Keyboard,
     Layers,
     Lead,
     Library,
@@ -100,6 +108,7 @@ pub enum Key {
     Lock,
     More,
     Narrow,
+    Notifications,
     Permissions,
     Pin,
     Plugin,
@@ -120,11 +129,15 @@ pub enum Key {
     Ship,
     Sidebar,
     Skill,
+    Sliders,
+    Stepper,
     Stop,
     Sync,
     Tasks,
     Tool,
+    Trash,
     Validate,
+    Visible,
     Warning,
     Widen,
 }
@@ -139,8 +152,8 @@ pub enum Size {
 }
 
 impl Size {
-    pub fn px(self) -> Pixels {
-        px(match self {
+    pub fn px(self) -> Rems {
+        zpx(match self {
             Self::Xs => 12.0,
             Self::Sm => 14.0,
             Self::Md => 16.0,
@@ -155,6 +168,7 @@ impl Key {
         match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
+            Self::Appearance => IconName::Palette,
             Self::Archive => IconName::Inbox,
             Self::ArrowDown => IconName::ArrowDown,
             Self::ArrowUp => IconName::ArrowUp,
@@ -172,6 +186,7 @@ impl Key {
             Self::Commit => IconName::GitCommitHorizontal,
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
+            Self::Decrease => IconName::Minus,
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
             Self::Doc => IconName::FileText,
@@ -183,10 +198,13 @@ impl Key {
             Self::Folder => IconName::Folder,
             Self::FolderOpen => IconName::FolderOpen,
             Self::Goal => IconName::Target,
+            Self::Hidden => IconName::EyeOff,
             Self::Home => IconName::LayoutDashboard,
             Self::Image => IconName::Image,
             Self::Import => IconName::Import,
+            Self::Increase => IconName::Plus,
             Self::Info => IconName::Info,
+            Self::Keyboard => IconName::CaseSensitive,
             Self::Layers => IconName::Layers,
             Self::Lead => IconName::CircleUser,
             Self::Library => IconName::BookOpen,
@@ -194,6 +212,7 @@ impl Key {
             Self::Lock => IconName::Lock,
             Self::More => IconName::EllipsisVertical,
             Self::Narrow => IconName::FoldHorizontal,
+            Self::Notifications => IconName::Bell,
             Self::Permissions => IconName::Shield,
             Self::Pin => IconName::Star,
             Self::Plugin => IconName::Puzzle,
@@ -214,11 +233,15 @@ impl Key {
             Self::Ship => IconName::Rocket,
             Self::Sidebar => IconName::PanelLeft,
             Self::Skill => IconName::Sparkle,
+            Self::Sliders => IconName::Settings2,
+            Self::Stepper => IconName::ChevronsUpDown,
             Self::Stop => IconName::Square,
             Self::Sync => IconName::RotateCw,
             Self::Tasks => IconName::ListChecks,
             Self::Tool => IconName::Wrench,
+            Self::Trash => IconName::Trash,
             Self::Validate => IconName::CircleCheck,
+            Self::Visible => IconName::Eye,
             Self::Warning => IconName::TriangleAlert,
             Self::Widen => IconName::UnfoldHorizontal,
         }

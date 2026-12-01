@@ -1,8 +1,9 @@
 //! Buttons recede into their surface (bordered, panel-2 on hover); only a committing action is
 //! filled, and a destructive one is red (ADR-0006 "Icon buttons", the subtle-chrome rule).
 
+use crate::scale::zpx;
 use gpui::{
-    div, px, App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
+    div, App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
     Stateful, Styled,
 };
 
@@ -27,14 +28,14 @@ pub fn button(
     let base = div()
         .id(id)
         .relative()
-        .h(px(28.0))
-        .px(px(12.0))
+        .h(zpx(28.0))
+        .px(zpx(12.0))
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(px(6.0))
-        .rounded(px(3.0))
+        .gap(zpx(6.0))
+        .rounded(zpx(3.0))
         .typed(Type::Ui)
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()

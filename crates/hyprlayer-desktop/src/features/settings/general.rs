@@ -1,0 +1,290 @@
+//! General (`GeneralSettings.tsx`): the Hyprlayer card, the default harness, tab titles, recaps
+//! and quitting.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+};
+use hyprlayer_core::claude::ClaudeProbe;
+use hyprlayer_core::opencode::catalog::OpencodeCatalog;
+use hyprlayer_core::settings::AppSettings;
+use hyprlayer_ui::brand::{mark, Brand};
+use hyprlayer_ui::icon::Size;
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::bundle::HyprlayerCard;
+use super::models;
+use super::store::Settings;
+use super::ui::{self, click, pick};
+use super::{Ctx, Tab};
+use crate::query::Query;
+
+const HARNESSES: [(&str, &str); 4] = [
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("opencode", "OpenCode"),
+    ("ollama", "Ollama"),
+];
+
+pub struct General {
+    ctx: Ctx,
+    hyprlayer: Entity<HyprlayerCard>,
+    probe: Entity<Query<(), ClaudeProbe>>,
+    catalog: Entity<Query<(), OpencodeCatalog>>,
+}
+
+fn save(settings: &Entity<Settings>, patch: impl Fn(&mut AppSettings) + 'static, cx: &mut App) {
+    settings.update(cx, |s, cx| s.save(patch, cx));
+}
+
+fn default_harness(s: &AppSettings) -> &str {
+    s.providers.default_harness.as_deref().unwrap_or("claude")
+}
+
+impl General {
+    pub fn new(ctx: &Ctx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&ctx.settings, |_, _, cx| cx.notify()).detach();
+        Self {
+            ctx: ctx.clone(),
+            hyprlayer: cx.new(|cx| HyprlayerCard::new(ctx, cx)),
+            probe: models::claude_probe(ctx, cx),
+            catalog: models::opencode_catalog(ctx, cx),
+        }
+    }
+
+    fn title_choices(&self, s: &AppSettings, cx: &App) -> Vec<ui::Choice> {
+        models::title_model_choices(
+            self.probe.read(cx).last(),
+            self.catalog.read(cx).last(),
+            s,
+            s.tab_titles.model.as_deref(),
+        )
+    }
+}
+
+impl Render for General {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = self.ctx.settings.read(cx).view();
+        let error = self.ctx.settings.read(cx).error.clone();
+        let loaded = view.is_some();
+        let s = view.unwrap_or_default();
+        let settings = &self.ctx.settings;
+
+        let harness = default_harness(&s).to_string();
+        let harness_picker = {
+            let (settings, current) = (settings.clone(), harness.clone());
+            harness_picker(
+                &harness,
+                pick(move |v, _, cx| {
+                    if loaded && v != current {
+                        let v = v.to_string();
+                        save(
+                            &settings,
+                            move |a| a.providers.default_harness = Some(v.clone()),
+                            cx,
+                        );
+                    }
+                }),
+                cx,
+            )
+        };
+
+        let titles_on = s.tab_titles.enabled;
+        let titles_switch = {
+            let settings = settings.clone();
+            ui::switch(
+                "settings:general:tab-titles",
+                titles_on,
+                !loaded,
+                click(move |_, cx| save(&settings, move |a| a.tab_titles.enabled = !titles_on, cx)),
+                cx,
+            )
+        };
+        let pinned = s.tab_titles.model.clone();
+        let title_value = models::title_model_value(pinned.as_deref()).to_string();
+        let title_model = {
+            let settings = settings.clone();
+            ui::select(
+                "settings:general:title-model",
+                &title_value,
+                self.title_choices(&s, cx),
+                !loaded || !titles_on,
+                &self.ctx.menus,
+                pick(move |v, _, cx| {
+                    let next = models::title_model_from_value(v);
+                    if next != pinned {
+                        save(&settings, move |a| a.tab_titles.model = next.clone(), cx);
+                    }
+                }),
+                cx,
+            )
+        };
+        let title_copy = if harness == "codex" {
+            "Defaults to GPT-5.4-Mini, matching your default harness. Pick a model to pin it."
+        } else {
+            "Defaults to Claude Haiku, and follows your default harness. Pick a model to pin it."
+        };
+
+        let recaps_on = s.recaps.enabled;
+        let recaps = {
+            let settings = settings.clone();
+            ui::switch(
+                "settings:general:recaps",
+                recaps_on,
+                !loaded,
+                click(move |_, cx| save(&settings, move |a| a.recaps.enabled = !recaps_on, cx)),
+                cx,
+            )
+        };
+
+        let confirm = s.quit.confirm;
+        let quit = {
+            let settings = settings.clone();
+            ui::switch(
+                "settings:general:confirm-quit",
+                confirm,
+                !loaded,
+                click(move |_, cx| save(&settings, move |a| a.quit.confirm = !confirm, cx)),
+                cx,
+            )
+        };
+        let quit_copy = if cfg!(target_os = "macos") {
+            "Ask before ⌘Q or closing the window quits. Agents, terminals, and scripts keep running on the server."
+        } else {
+            "Ask before closing the window quits. Agents, terminals, and scripts keep running on the server."
+        };
+
+        // G13: the Updates card (not on macOS).
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(14.0))
+            .when_some(error, |el, e| el.child(ui::note(e.message, true, cx)))
+            .child(self.hyprlayer.clone())
+            .child(
+                ui::card(cx)
+                    .child(ui::card_head(
+                        "Default harness",
+                        Some("The harness new chats and the Commit & Ship actions start on. Set each harness's model on its own tab under Harnesses."),
+                        cx,
+                    ))
+                    .child(harness_picker),
+            )
+            .child(
+                ui::card(cx)
+                    .child(ui::card_head(
+                        "Tab titles",
+                        Some("Names each agent tab from its first prompt. Manual renames stick."),
+                        cx,
+                    ))
+                    .child(ui::divided(
+                        [
+                            ui::row(
+                                "Auto-generate tab titles",
+                                Some("Off keeps the default “Agent N” name."),
+                                titles_switch,
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Title model",
+                                Some(title_copy),
+                                title_model.w(zpx(190.0)),
+                                cx,
+                            )
+                            .into_any_element(),
+                        ],
+                        tokens(cx).edge_2,
+                    )),
+            )
+            .child(
+                ui::card(cx)
+                    .child(ui::card_head("Recaps", None, cx))
+                    .child(ui::row(
+                        "Recap turns that finish while you're away",
+                        Some("Uses the title model."),
+                        recaps,
+                        cx,
+                    )),
+            )
+            // G11h: the Browser card.
+            .child(
+                ui::card(cx)
+                    .child(ui::card_head("Quitting", None, cx))
+                    .child(ui::row("Confirm before quitting", Some(quit_copy), quit, cx)),
+            )
+        // G11f: the Setup wizard card's "Re-run setup".
+    }
+}
+
+/// `HarnessPicker`'s radio row: four bordered tiles, each `settings:general:default-harness:<key>`.
+fn harness_picker(value: &str, on: ui::Pick, cx: &App) -> impl IntoElement {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .gap(zpx(8.0))
+        .children(HARNESSES.iter().map(|(key, label)| {
+            let selected = *key == value;
+            let (on, key) = (on.clone(), key.to_string());
+            let id: SharedString = format!("settings:general:default-harness:{key}").into();
+            tracked(
+                id.clone(),
+                div()
+                    .id(ElementId::Name(id))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(zpx(38.0))
+                    .px(zpx(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(zpx(8.0))
+                    .rounded(zpx(3.0))
+                    .bg(t.panel)
+                    .typed(Type::Body)
+                    .cursor_pointer()
+                    .map(|el| {
+                        if selected {
+                            // `border-ink` plus `ring-1 ring-inset ring-ink`.
+                            el.border_2()
+                                .border_color(t.ink)
+                                .text_color(t.ink)
+                                .font_weight(gpui::FontWeight::BOLD)
+                        } else {
+                            el.border_1()
+                                .border_color(t.edge)
+                                .text_color(t.ink_2)
+                                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                        }
+                    })
+                    .child(mark(Brand::of_harness(&key), Size::Md))
+                    .child(div().truncate().child(*label))
+                    .on_click(move |_, window, cx| on(&key, window, cx)),
+            )
+        }))
+}
+
+impl Tab for General {
+    fn dump(&self, cx: &App) -> Value {
+        let store = self.ctx.settings.read(cx);
+        let view = store.view();
+        json!({
+            "loaded": view.is_some(),
+            "defaultHarness": view.as_ref().map(default_harness),
+            "tabTitles": view.as_ref().map(|s| &s.tab_titles),
+            "titleModelChoices": view
+                .as_ref()
+                .map(|s| self.title_choices(s, cx).into_iter().map(|c| c.value).collect::<Vec<_>>()),
+            "recaps": view.as_ref().map(|s| s.recaps.enabled),
+            "confirmQuit": view.as_ref().map(|s| s.quit.confirm),
+            "error": store.error.as_ref().map(|e| &e.message),
+            "hyprlayer": self.hyprlayer.read(cx).dump(cx),
+        })
+    }
+}

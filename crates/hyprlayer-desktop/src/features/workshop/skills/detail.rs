@@ -1104,7 +1104,7 @@ fn remove_body(detail: &Entity<SkillDetail>, cx: &App) -> AnyElement {
 }
 
 fn open_remove_dialog(detail: Entity<SkillDetail>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let (name, busy) = {
             let d = detail.read(cx);
             (
@@ -1137,7 +1137,7 @@ fn open_remove_dialog(detail: Entity<SkillDetail>, window: &mut Window, cx: &mut
                 let _ = detail.update(cx, |d, cx| d.remove(window, cx));
             }
         };
-        sized(dialog, Size::Md)
+        sized(dialog, Size::Md, window)
             .close_button(false)
             .title(format!("Remove {name}?"))
             .overlay_closable(!busy)

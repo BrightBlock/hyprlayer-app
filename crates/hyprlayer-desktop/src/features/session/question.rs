@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -14,6 +14,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::session::transcript::PendingQuestion;
 use hyprlayer_core::models::QuestionAnswers;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -157,15 +158,15 @@ impl Render for Question {
         let rid = self.pending.request_id.clone();
         let id = |suffix: &str| format!("question:{rid}:{suffix}");
         let card = div()
-            .mb(px(8.))
+            .mb(zpx(8.))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .rounded(px(10.))
+            .gap(zpx(8.))
+            .rounded(zpx(10.))
             .border_1()
             .border_color(t.warn.opacity(0.4))
             .bg(t.warn.opacity(0.06))
-            .p(px(14.))
+            .p(zpx(14.))
             .typed(Type::Body);
         let total = self.pending.questions.len();
         let Some(q) = self.pending.questions.get(self.step).cloned() else {
@@ -201,8 +202,8 @@ impl Render for Question {
         let last = self.step + 1 == total;
         let mark = |on: bool| {
             let mut m = div()
-                .mt(px(2.))
-                .size(px(16.))
+                .mt(zpx(2.))
+                .size(zpx(16.))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -210,7 +211,7 @@ impl Render for Question {
                 .border_1()
                 .border_color(if on { t.accent } else { t.line_strong });
             m = if q.multi_select {
-                m.rounded(px(4.))
+                m.rounded(zpx(4.))
             } else {
                 m.rounded_full()
             };
@@ -232,8 +233,8 @@ impl Render for Question {
                     .relative()
                     .flex()
                     .items_start()
-                    .gap(px(10.))
-                    .rounded(px(6.))
+                    .gap(zpx(10.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(if selected { t.accent } else { t.edge })
                     .bg(if selected {
@@ -241,8 +242,8 @@ impl Render for Question {
                     } else {
                         t.panel_2
                     })
-                    .px(px(12.))
-                    .py(px(8.))
+                    .px(zpx(12.))
+                    .py(zpx(8.))
                     .cursor_pointer()
                     .when(!self.submitted, |el| {
                         el.on_click(cx.listener(move |this, _, _, cx| this.toggle(&label, cx)))
@@ -273,8 +274,8 @@ impl Render for Question {
                 .relative()
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .rounded(px(6.))
+                .gap(zpx(10.))
+                .rounded(zpx(6.))
                 .border_1()
                 .border_color(if other.is_some() { t.accent } else { t.edge })
                 .bg(if other.is_some() {
@@ -282,8 +283,8 @@ impl Render for Question {
                 } else {
                     t.panel_2
                 })
-                .px(px(12.))
-                .py(px(8.))
+                .px(zpx(12.))
+                .py(zpx(8.))
                 .child(
                     div()
                         .id(SharedString::from(id("other:toggle")))
@@ -312,7 +313,7 @@ impl Render for Question {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .text_color(t.warn)
                 .child(icon(Key::Question, Size::Md))
                 .child(div().text_color(t.ink).child("The agent is asking"))
@@ -347,16 +348,16 @@ impl Render for Question {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(zpx(6.))
                 .children(options)
                 .child(other_row),
         )
         .child(
             div()
-                .mt(px(4.))
+                .mt(zpx(4.))
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(zpx(8.))
                 .when(self.step > 0, |el| {
                     el.child(tracked(
                         back.clone(),

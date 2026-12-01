@@ -4,12 +4,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_client::server_version::MIN_SERVER_VERSION;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -83,7 +84,7 @@ impl Navigation {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(zpx(6.0))
                     .child(icon(Key::Branch, Size::Xs))
                     .child(branch)
                     .when(w.git.additions + w.git.deletions > 0, |el| {
@@ -111,10 +112,10 @@ impl Navigation {
                 .id("status-sessions")
                 .relative()
                 .h_full()
-                .px(px(8.0))
+                .px(zpx(8.0))
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(zpx(4.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.panel_2))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -131,10 +132,10 @@ impl Navigation {
                 .id("status")
                 .relative()
                 .h_full()
-                .px(px(8.0))
+                .px(zpx(8.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.panel_2))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -142,7 +143,7 @@ impl Navigation {
                     this.sessions_open = false;
                     cx.notify();
                 }))
-                .child(div().size(px(6.0)).rounded_full().bg(tone.color(t)))
+                .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t)))
                 .child(icon(Key::Server, Size::Xs))
                 .child(label),
         );
@@ -155,12 +156,12 @@ impl Navigation {
         };
         div()
             .relative()
-            .h(px(28.0))
+            .h(zpx(28.0))
             .flex_none()
             .flex()
             .items_center()
-            .px(px(10.0))
-            .gap(px(8.0))
+            .px(zpx(10.0))
+            .gap(zpx(8.0))
             .border_t_1()
             .border_color(t.edge)
             .bg(t.panel)
@@ -184,18 +185,18 @@ impl Navigation {
     fn panel(t: Tokens) -> gpui::Div {
         div()
             .absolute()
-            .right(px(8.0))
-            .bottom(px(32.0))
-            .w(px(320.0))
-            .p(px(10.0))
-            .rounded(px(5.0))
+            .right(zpx(8.0))
+            .bottom(zpx(32.0))
+            .w(zpx(320.0))
+            .p(zpx(10.0))
+            .rounded(zpx(5.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
             .shadow_md()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(zpx(6.0))
             .typed(Type::Ui)
             .text_color(t.ink)
     }
@@ -228,7 +229,7 @@ impl Navigation {
             div()
                 .flex()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .child(div().text_color(t.ink_dim).child(label))
                 .child(div().typed(Type::Meta).child(value))
         };
@@ -245,8 +246,8 @@ impl Navigation {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(div().size(px(6.0)).rounded_full().bg(if live {
+                        .gap(zpx(6.0))
+                        .child(div().size(zpx(6.0)).rounded_full().bg(if live {
                             t.ok
                         } else {
                             t.warn
@@ -302,7 +303,7 @@ impl Navigation {
                     hyprlayer_ui::rows::Tier::Compact,
                     cx,
                 )
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .group(SESSION_ROW)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // `go` leaves it open when the row's workstream is already shown.
@@ -337,18 +338,18 @@ impl Navigation {
         let card = || {
             div()
                 .absolute()
-                .right(px(12.0))
-                .bottom(px(40.0))
-                .w(px(340.0))
-                .p(px(12.0))
-                .rounded(px(5.0))
+                .right(zpx(12.0))
+                .bottom(zpx(40.0))
+                .w(zpx(340.0))
+                .p(zpx(12.0))
+                .rounded(zpx(5.0))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
                 .shadow_md()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
         };
         let c = self.connection.read(cx);
         if let Status::Lost { error } = c.status() {
@@ -367,7 +368,7 @@ impl Navigation {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(zpx(6.0))
                                 .text_color(t.warn_ink)
                                 .child(icon(Key::Warning, Size::Sm))
                                 .child(tracked(

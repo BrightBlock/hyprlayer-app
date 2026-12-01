@@ -1,0 +1,277 @@
+//! Appearance (`AppearanceSettings.tsx`): the eight themes, zoom, text size and the terminal font
+//! size. Machine-local, so it works without a server. Interface and code fonts wait for bundled
+//! font files (ADR-0013).
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, App, Context, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+};
+use hyprlayer_core::omarchy::OmarchyTheme;
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{rgb_hex, tokens, Named, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::ui::{self, pick};
+use super::{Ctx, Tab};
+use crate::appearance::{
+    zoom_step, Appearance, TextSize, ThemeMode, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX,
+    TERMINAL_FONT_MIN, ZOOM_LEVELS,
+};
+use crate::navigation::Navigation;
+
+pub struct AppearanceTab {
+    nav: WeakEntity<Navigation>,
+}
+
+impl AppearanceTab {
+    pub fn new(ctx: &Ctx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if let Some(nav) = ctx.nav.upgrade() {
+            cx.observe(&nav, |_, _, cx| cx.notify()).detach();
+        }
+        Self {
+            nav: ctx.nav.clone(),
+        }
+    }
+
+    fn state(&self, cx: &App) -> Option<(Appearance, Option<OmarchyTheme>)> {
+        let nav = self.nav.upgrade()?;
+        let nav = nav.read(cx);
+        Some((nav.appearance.clone(), nav.omarchy.clone()))
+    }
+}
+
+fn set(nav: &WeakEntity<Navigation>, change: impl FnOnce(&mut Appearance), cx: &mut App) {
+    if let Some(nav) = nav.upgrade() {
+        nav.update(cx, |n, cx| n.set_appearance(change, cx));
+    }
+}
+
+/// `SWATCHES`: surface, panel-2 and accent.
+fn swatch(mode: ThemeMode, omarchy: Option<&OmarchyTheme>) -> [Hsla; 3] {
+    let t = match mode {
+        ThemeMode::Light => Tokens::light(),
+        ThemeMode::Claude => Tokens::derived(&Named::Claude.palette(), false),
+        ThemeMode::Cobalt => Tokens::derived(&Named::Cobalt.palette(), false),
+        ThemeMode::Matrix => Tokens::derived(&Named::Matrix.palette(), false),
+        ThemeMode::Solarized => Tokens::derived(&Named::Solarized.palette(), false),
+        ThemeMode::Omarchy => omarchy.map_or_else(Tokens::dark, crate::omarchy::tokens),
+        ThemeMode::System | ThemeMode::Dark => Tokens::dark(),
+    };
+    [t.surface, t.panel_2, t.accent]
+}
+
+impl Render for AppearanceTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let Some((a, omarchy)) = self.state(cx) else {
+            return div();
+        };
+        let show_omarchy = omarchy.is_some() || a.theme == ThemeMode::Omarchy;
+        let themes =
+            ThemeMode::ALL
+                .into_iter()
+                .filter(|m| show_omarchy || *m != ThemeMode::Omarchy)
+                .map(|mode| {
+                    let active = a.theme == mode;
+                    let suffix = (mode == ThemeMode::Omarchy).then(|| {
+                        omarchy
+                            .as_ref()
+                            .map_or("not detected".to_string(), |o| o.name.clone())
+                    });
+                    let nav = self.nav.clone();
+                    let id: SharedString = format!("settings:theme:{}", mode.id()).into();
+                    tracked(
+                        id.clone(),
+                        div()
+                            .id(ElementId::Name(id))
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(12.0))
+                            .px(zpx(12.0))
+                            .py(zpx(8.0))
+                            .rounded(zpx(6.0))
+                            .border_1()
+                            .typed(Type::Body)
+                            .cursor_pointer()
+                            .map(|el| {
+                                if active {
+                                    el.border_color(t.accent).bg(t.panel_2).text_color(t.ink)
+                                } else {
+                                    el.border_color(t.edge)
+                                        .text_color(t.ink_dim)
+                                        .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                                }
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .overflow_hidden()
+                                    .rounded(zpx(4.0))
+                                    .border_1()
+                                    .border_color(t.edge)
+                                    .children(
+                                        swatch(mode, omarchy.as_ref())
+                                            .map(|c| div().size(zpx(20.0)).bg(c)),
+                                    ),
+                            )
+                            .child(div().truncate().child(mode.label()).when_some(
+                                suffix,
+                                |el, s| {
+                                    el.child(div().text_color(t.ink_dim).child(format!(" {s}")))
+                                        .flex()
+                                },
+                            ))
+                            .on_click(move |_, _, cx| set(&nav, |a| a.set_theme(mode), cx)),
+                    )
+                });
+        let omarchy_about = if show_omarchy {
+            " “Omarchy” follows your Linux desktop's active theme and updates automatically when it changes."
+        } else {
+            ""
+        };
+        let about = format!("“System” follows your OS light/dark setting.{omarchy_about}");
+
+        let nav = self.nav.clone();
+        let zoom = ui::stepper(
+            "settings:zoom",
+            format!("{}%", (a.zoom_factor() * 100.0).round()),
+            (a.zoom > 0, a.zoom < ZOOM_LEVELS, a.zoom == 0),
+            pick(move |which, _, cx| {
+                set(
+                    &nav,
+                    |a| {
+                        a.zoom = match which {
+                            "inc" => zoom_step(a.zoom, true),
+                            "dec" => zoom_step(a.zoom, false),
+                            _ => 0,
+                        }
+                    },
+                    cx,
+                )
+            }),
+            cx,
+        );
+        let nav = self.nav.clone();
+        let sizes: Vec<(&str, &str)> = TextSize::ALL
+            .iter()
+            .map(|s| (text_size_id(*s), s.label()))
+            .collect();
+        let text_size = ui::segmented(
+            "settings:text-size",
+            &sizes,
+            text_size_id(a.text_size),
+            pick(move |v, _, cx| {
+                if let Some(size) = TextSize::ALL.into_iter().find(|s| text_size_id(*s) == v) {
+                    set(&nav, |a| a.text_size = size, cx);
+                }
+            }),
+            cx,
+        );
+        let nav = self.nav.clone();
+        let size = a.terminal_font_size;
+        let terminal = ui::stepper(
+            "settings:terminal-font",
+            format!("{size}px"),
+            (
+                size > TERMINAL_FONT_MIN,
+                size < TERMINAL_FONT_MAX,
+                size == TERMINAL_FONT_DEFAULT,
+            ),
+            pick(move |which, _, cx| {
+                set(
+                    &nav,
+                    |a| {
+                        a.terminal_font_size = match which {
+                            "inc" => a.terminal_font_size + 1,
+                            "dec" => a.terminal_font_size - 1,
+                            _ => TERMINAL_FONT_DEFAULT,
+                        }
+                    },
+                    cx,
+                )
+            }),
+            cx,
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(zpx(14.0))
+            .child(
+                ui::card(cx)
+                    .child(ui::card_title("Appearance", cx).mb(zpx(12.0)))
+                    .child(ui::card_desc(about, cx))
+                    .child(
+                        div()
+                            .mt(zpx(12.0))
+                            .grid()
+                            .grid_cols(3)
+                            .gap(zpx(8.0))
+                            .children(themes),
+                    ),
+            )
+            .child(
+                ui::card(cx)
+                    .child(ui::card_title("Display", cx))
+                    .child(ui::rows(
+                        [
+                            ui::row(
+                                "Zoom",
+                                Some("Scales everything in the window on this computer."),
+                                zoom,
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Text size",
+                                Some("Text only; spacing and the terminal keep their size."),
+                                text_size,
+                                cx,
+                            )
+                            .into_any_element(),
+                            ui::row(
+                                "Terminal font size",
+                                Some("Separate from zoom and text size."),
+                                terminal,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ],
+                        cx,
+                    )),
+            )
+    }
+}
+
+fn text_size_id(size: TextSize) -> &'static str {
+    match size {
+        TextSize::Small => "small",
+        TextSize::Default => "default",
+        TextSize::Large => "large",
+        TextSize::Larger => "larger",
+    }
+}
+
+impl Tab for AppearanceTab {
+    fn dump(&self, cx: &App) -> Value {
+        let Some((a, omarchy)) = self.state(cx) else {
+            return Value::Null;
+        };
+        json!({
+            "theme": a.theme.id(),
+            "themes": ThemeMode::ALL
+                .into_iter()
+                .filter(|m| omarchy.is_some() || a.theme == ThemeMode::Omarchy || *m != ThemeMode::Omarchy)
+                .map(|m| json!({ "id": m.id(), "swatch": swatch(m, omarchy.as_ref()).map(rgb_hex) }))
+                .collect::<Vec<_>>(),
+            "zoom": a.zoom,
+            "textSize": text_size_id(a.text_size),
+            "terminalFontSize": a.terminal_font_size,
+        })
+    }
+}

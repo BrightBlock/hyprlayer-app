@@ -333,7 +333,7 @@ impl PromptLibrary {
         });
         self.export = Some(state.clone());
         let library = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let s = state.read(cx);
             let count = s.checked.len();
@@ -561,7 +561,7 @@ impl PromptLibrary {
                         ),
                 );
             let library = library.clone();
-            sized(dialog, DialogSize::Lg)
+            sized(dialog, DialogSize::Lg, window)
                 .title(
                     div()
                         .flex()
@@ -671,7 +671,7 @@ impl PromptLibrary {
         let state = cx.new(|_| state);
         self.import = Some(state.clone());
         let library = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let s = state.read(cx);
             let will = will_import_count(&s.rows, &s.decisions);
@@ -919,7 +919,7 @@ impl PromptLibrary {
                         ),
                 );
             let closing = library.clone();
-            sized(dialog, DialogSize::Xl)
+            sized(dialog, DialogSize::Xl, window)
                 .title(
                     div()
                         .flex()

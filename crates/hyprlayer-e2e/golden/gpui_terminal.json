@@ -43,6 +43,19 @@
       ]
     },
     {
+      "step": "a program's copy with no press in its tab stays off the clipboard",
+      "guards": [
+        {
+          "guard": "the copy is dropped",
+          "ok": true,
+          "evidence": {
+            "sent": true,
+            "copies": []
+          }
+        }
+      ]
+    },
+    {
       "step": "typing: j through text input, Enter through ghostty's key encoder",
       "guards": [
         {
@@ -302,6 +315,19 @@
             "reset": true,
             "opened": true,
             "focused": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Appearance's terminal font size refits every terminal's text",
+      "guards": [
+        {
+          "guard": "a larger size grows the tab's cells and refits it; the default restores its size",
+          "ok": true,
+          "evidence": {
+            "grown": true,
+            "restored": true
           }
         }
       ]

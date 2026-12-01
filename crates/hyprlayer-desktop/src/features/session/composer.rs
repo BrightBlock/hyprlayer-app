@@ -8,7 +8,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Div,
+    div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Div,
     Entity, EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, Render, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
@@ -32,6 +32,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::popover::popover;
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -122,12 +123,12 @@ fn menu_rows(
             div()
                 .id(SharedString::from(id))
                 .relative()
-                .h(px(30.))
-                .rounded(px(3.))
+                .h(zpx(30.))
+                .rounded(zpx(3.))
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .px(px(10.))
+                .gap(zpx(8.))
+                .px(zpx(10.))
                 .cursor_pointer()
                 .text_color(if current { t.ink } else { t.ink_dim })
                 .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
@@ -1040,9 +1041,9 @@ impl Composer {
                     cx.notify();
                 });
             })
-            .p(px(4.))
-            .rounded(px(5.))
-            .min_w(px(176.))
+            .p(zpx(4.))
+            .rounded(zpx(5.))
+            .min_w(zpx(176.))
             .trigger(tile)
             .content(move |_, _, cx| {
                 div()
@@ -1096,15 +1097,15 @@ impl Composer {
         };
         let line = || {
             div()
-                .mb(px(8.))
+                .mb(zpx(8.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .px(px(4.))
+                .gap(zpx(6.))
+                .px(zpx(4.))
                 .typed(Type::Meta)
                 .text_color(t.ink_dim)
         };
-        let dot = |c| div().size(px(6.)).rounded_full().bg(c);
+        let dot = |c| div().size(zpx(6.)).rounded_full().bg(c);
         match notice {
             Notice::Behind { count, device } => {
                 let lead = if *count > 0 {
@@ -1119,14 +1120,14 @@ impl Composer {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .rounded_t(px(8.))
+                    .gap(zpx(8.))
+                    .rounded_t(zpx(8.))
                     .border_b_1()
                     .border_color(t.info.opacity(0.3))
                     .bg(t.info.opacity(0.1))
-                    .py(px(6.))
-                    .pl(px(12.))
-                    .pr(px(6.))
+                    .py(zpx(6.))
+                    .pl(zpx(12.))
+                    .pr(zpx(6.))
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .child(dot(t.info))
@@ -1143,7 +1144,7 @@ impl Composer {
                         div()
                             .id("composer:dismiss")
                             .relative()
-                            .size(px(20.))
+                            .size(zpx(20.))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1195,22 +1196,22 @@ impl Composer {
                     "Pull".into()
                 };
                 div()
-                    .mb(px(8.))
+                    .mb(zpx(8.))
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .rounded(px(6.))
+                    .gap(zpx(6.))
+                    .rounded(zpx(6.))
                     .border_1()
                     .border_color(t.warn.opacity(0.4))
                     .bg(t.warn.opacity(0.05))
-                    .px(px(12.))
-                    .py(px(10.))
+                    .px(zpx(12.))
+                    .py(zpx(10.))
                     .typed(Type::Ui)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .text_color(t.ink)
                             .child(dot(t.warn))
                             .child("This session moved on from another client"),
@@ -1222,7 +1223,7 @@ impl Composer {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .child(pull(&label, true, *syncing))
                             .child(tracked(
                                 "composer:send-anyway",
@@ -1314,9 +1315,9 @@ impl Render for Composer {
                         .relative()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .px(px(12.))
-                        .py(px(6.))
+                        .gap(zpx(8.))
+                        .px(zpx(12.))
+                        .py(zpx(6.))
                         .cursor_pointer()
                         .when(i == active, |el| el.bg(t.accent.opacity(0.15)))
                         .hover(move |s| s.bg(t.edge.opacity(0.5)))
@@ -1336,9 +1337,9 @@ impl Render for Composer {
                             el.child(
                                 div()
                                     .ml_auto()
-                                    .rounded(px(4.))
+                                    .rounded(zpx(4.))
                                     .bg(t.edge.opacity(0.6))
-                                    .px(px(4.))
+                                    .px(zpx(4.))
                                     .typed(Type::Label)
                                     .text_color(t.ink_dim)
                                     .child(badge),
@@ -1350,10 +1351,10 @@ impl Render for Composer {
                 .absolute()
                 .bottom_full()
                 .left_0()
-                .mb(px(4.))
+                .mb(zpx(4.))
                 .w_full()
-                .max_w(px(448.))
-                .rounded(px(8.))
+                .max_w(zpx(448.))
+                .rounded(zpx(8.))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
@@ -1363,8 +1364,8 @@ impl Render for Composer {
                     div()
                         .border_b_1()
                         .border_color(t.edge.opacity(0.6))
-                        .px(px(12.))
-                        .py(px(6.))
+                        .px(zpx(12.))
+                        .py(zpx(6.))
                         .typed(Type::Label)
                         .text_color(t.ink_dim)
                         .child(title),
@@ -1372,14 +1373,14 @@ impl Render for Composer {
                 .child(
                     div()
                         .id("composer:menu")
-                        .max_h(px(256.))
+                        .max_h(zpx(256.))
                         .overflow_y_scroll()
-                        .py(px(4.))
+                        .py(zpx(4.))
                         .when(rows.is_empty(), |el| {
                             el.child(
                                 div()
-                                    .px(px(12.))
-                                    .py(px(8.))
+                                    .px(zpx(12.))
+                                    .py(zpx(8.))
                                     .text_color(t.ink_dim)
                                     .child("Searching…"),
                             )
@@ -1408,14 +1409,14 @@ impl Render for Composer {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .px(px(12.))
-                .pt(px(10.))
+                .gap(zpx(6.))
+                .px(zpx(12.))
+                .pt(zpx(10.))
                 .child(attachments(&self.attachments, cx))
                 .child(
                     div()
                         .flex()
-                        .gap(px(4.))
+                        .gap(zpx(4.))
                         .text_color(t.ink_dim)
                         .children(removes),
                 )
@@ -1425,8 +1426,8 @@ impl Render for Composer {
         let input = Textarea::new(&self.input)
             .appearance(false)
             .bordered(false)
-            .text_size(px(13.))
-            .line_height(px(20.))
+            .text_size(zpx(13.))
+            .line_height(zpx(20.))
             .disabled(asking)
             .on_paste(move |item, _, cx| {
                 paste
@@ -1456,12 +1457,12 @@ impl Render for Composer {
             div()
                 .id(id)
                 .relative()
-                .size(px(32.))
+                .size(zpx(32.))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded(zpx(6.))
         };
         let ghost = |id: &'static str| {
             tile(id)
@@ -1564,14 +1565,14 @@ impl Render for Composer {
                     Size::Md,
                 )),
         );
-        div().px(px(16.)).pb(px(16.)).pt(px(8.)).child(
+        div().px(zpx(16.)).pb(zpx(16.)).pt(zpx(8.)).child(
             div()
                 .mx_auto()
                 .w(relative(0.9))
                 .flex()
                 .flex_col()
                 .when_some(self.error.clone(), |el, e| {
-                    el.child(div().mb(px(8.)).typed(Type::Ui).text_color(t.bad).child(e))
+                    el.child(div().mb(zpx(8.)).typed(Type::Ui).text_color(t.bad).child(e))
                 })
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
@@ -1582,7 +1583,7 @@ impl Render for Composer {
                         .relative()
                         .flex()
                         .flex_col()
-                        .rounded(px(8.))
+                        .rounded(zpx(8.))
                         .border_1()
                         .border_color(border)
                         .bg(t.panel_2)
@@ -1635,9 +1636,9 @@ impl Render for Composer {
                             div()
                                 .flex()
                                 .items_end()
-                                .gap(px(4.))
-                                .pr(px(4.))
-                                .child(div().flex_shrink_0().pb(px(4.)).pl(px(4.)).child(mode))
+                                .gap(zpx(4.))
+                                .pr(zpx(4.))
+                                .child(div().flex_shrink_0().pb(zpx(4.)).pl(zpx(4.)).child(mode))
                                 .child(tracked(
                                     "composer:input",
                                     div()
@@ -1645,8 +1646,8 @@ impl Render for Composer {
                                         .flex_1()
                                         .min_w_0()
                                         // The textarea pads 10/8 itself; Tauri's is 12/10.
-                                        .px(px(2.))
-                                        .py(px(2.))
+                                        .px(zpx(2.))
+                                        .py(zpx(2.))
                                         .typed(Type::Body)
                                         .child(input),
                                 ))
@@ -1655,8 +1656,8 @@ impl Render for Composer {
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.))
-                                        .pb(px(4.))
+                                        .gap(zpx(4.))
+                                        .pb(zpx(4.))
                                         .when_some(pending_arg, |el, arg| {
                                             el.child(
                                                 div()

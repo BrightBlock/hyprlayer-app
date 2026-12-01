@@ -15,12 +15,21 @@ fn token(c: Hsla) -> Rgb {
 }
 
 pub fn for_mode(mode: Mode) -> TerminalTheme {
-    let t = Tokens::for_mode(mode);
     // The base CSS aliases magenta to accent, which both v4 modes override.
     let magenta = match mode {
         Mode::Dark => 0xd97757,
         Mode::Light => 0xc25e3d,
     };
+    let t = Tokens::for_mode(mode);
+    from_tokens(&t, hex(magenta), mode == Mode::Dark)
+}
+
+/// A named theme keeps the base's magenta-is-accent alias.
+pub fn for_named(t: &Tokens) -> TerminalTheme {
+    from_tokens(t, token(t.accent), true)
+}
+
+fn from_tokens(t: &Tokens, magenta: Rgb, dark: bool) -> TerminalTheme {
     TerminalTheme {
         foreground: token(t.ink),
         background: token(t.surface),
@@ -31,7 +40,7 @@ pub fn for_mode(mode: Mode) -> TerminalTheme {
             token(t.ok),
             token(t.warn),
             token(t.brand),
-            hex(magenta),
+            magenta,
             token(t.brand_soft),
             token(t.ink),
             token(t.ink_dim),
@@ -43,6 +52,6 @@ pub fn for_mode(mode: Mode) -> TerminalTheme {
             hex(0x34e2e2),
             hex(0xeeeeec),
         ],
-        dark: mode == Mode::Dark,
+        dark,
     }
 }

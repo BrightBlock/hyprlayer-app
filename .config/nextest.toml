@@ -1,5 +1,9 @@
 nextest-version = { required = "0.9.145" }
 
+[profile.default]
+# Shared machines: each E2E test runs a server and a harness, so one run mustn't take every core. -j overrides.
+test-threads = 8
+
 [test-groups]
 # clamp(floor((0.75 × 15.59 GiB − 2818 MiB builder) / 769 MiB per host), 1, 4); the builder bound is the baseline's whole-VM peak.
 docker = { max-threads = 4 }

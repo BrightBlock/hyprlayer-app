@@ -7,9 +7,9 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window,
+    div, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::WindowExt as _;
@@ -17,6 +17,7 @@ use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_server::rpc::ArchivedWorkstreamView;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -175,12 +176,12 @@ impl ArchivePanel {
                 .id(SharedString::from(key))
                 .group(ROW)
                 .relative()
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
+                .px(zpx(10.0))
+                .py(zpx(6.0))
+                .rounded(zpx(6.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .when(pending, |el| el.opacity(0.75))
                 .hover(move |s| s.bg(t.edge.opacity(0.5)))
                 .child(
@@ -193,7 +194,7 @@ impl ArchivePanel {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(zpx(6.0))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -207,9 +208,9 @@ impl ArchivePanel {
                                 .children(status(a).map(|s| {
                                     div()
                                         .typed(Type::Tag)
-                                        .px(px(4.0))
-                                        .py(px(2.0))
-                                        .rounded(px(3.0))
+                                        .px(zpx(4.0))
+                                        .py(zpx(2.0))
+                                        .rounded(zpx(3.0))
                                         .bg(t.panel_2)
                                         .text_color(t.ink_dim)
                                         .child(s)
@@ -294,7 +295,7 @@ impl Render for ArchivePanel {
         let total: f64 = all.iter().filter_map(|a| a.info.size_bytes).sum();
         let mut list = div()
             .id("archive-rows")
-            .max_h(px(420.0))
+            .max_h(zpx(420.0))
             .overflow_y_scroll()
             .flex()
             .flex_col();
@@ -309,7 +310,7 @@ impl Render for ArchivePanel {
             };
             list = list.child(
                 div()
-                    .p(px(12.0))
+                    .p(zpx(12.0))
                     .typed(Type::Ui)
                     .text_color(t.ink_4)
                     .child(empty),
@@ -351,10 +352,10 @@ impl Render for ArchivePanel {
                 div()
                     .id("archive")
                     .absolute()
-                    .top(px(48.0))
-                    .right(px(16.0))
-                    .w(px(440.0))
-                    .rounded(px(5.0))
+                    .top(zpx(48.0))
+                    .right(zpx(16.0))
+                    .w(zpx(440.0))
+                    .rounded(zpx(5.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel)
@@ -364,7 +365,7 @@ impl Render for ArchivePanel {
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .p(px(10.0))
+                            .p(zpx(10.0))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -382,10 +383,10 @@ impl Render for ArchivePanel {
                     )
                     .child(
                         div()
-                            .px(px(10.0))
-                            .pb(px(8.0))
+                            .px(zpx(10.0))
+                            .pb(zpx(8.0))
                             .flex()
-                            .gap(px(6.0))
+                            .gap(zpx(6.0))
                             .child(
                                 div()
                                     .flex_1()
@@ -418,7 +419,7 @@ impl Render for ArchivePanel {
                         let nav = self.nav.clone();
                         el.child(
                             div()
-                                .p(px(10.0))
+                                .p(zpx(10.0))
                                 .border_t_1()
                                 .border_color(t.edge)
                                 .flex()
@@ -452,10 +453,10 @@ fn confirm(
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let on_confirm = Rc::new(on_confirm);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let t = tokens(cx);
         let go = on_confirm.clone();
-        sized(dialog, Size::Md)
+        sized(dialog, Size::Md, window)
             .title(hyprlayer_ui::dialog::title(title.clone()))
             .children(
                 body.clone()
@@ -466,7 +467,7 @@ fn confirm(
                     .w_full()
                     .flex()
                     .justify_end()
-                    .gap(px(8.0))
+                    .gap(zpx(8.0))
                     .child(
                         button("dialog-cancel", "Cancel", Variant::Subtle, cx)
                             .typed(Type::Body)
@@ -561,7 +562,7 @@ impl Navigation {
                 input.read(cx).focus_handle(cx).focus(window, cx);
             }
             let (nav, input, id) = (nav.clone(), input.clone(), id.clone());
-            sized(dialog, Size::Lg)
+            sized(dialog, Size::Lg, window)
                 .title(hyprlayer_ui::dialog::title("Restore to a new path"))
                 .child(Input::new(&input).typed(Type::Meta))
                 .footer(
@@ -569,7 +570,7 @@ impl Navigation {
                         .w_full()
                         .flex()
                         .justify_end()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(
                             button("dialog-cancel", "Cancel", Variant::Subtle, cx)
                                 .typed(Type::Body)

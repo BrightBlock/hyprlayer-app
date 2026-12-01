@@ -1487,7 +1487,7 @@ fn restore_step(_scope: SkillScope, e: &SkillRestoreEntry, cx: &App) -> AnyEleme
 }
 
 fn open_restore_dialog(library: Entity<SkillLibrary>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let done = {
             let library = library.downgrade();
             move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1507,7 +1507,7 @@ fn open_restore_dialog(library: Entity<SkillLibrary>, window: &mut Window, cx: &
                 });
             }
         };
-        sized(dialog, Size::Lg)
+        sized(dialog, Size::Lg, window)
             .close_button(false)
             .title("Restore skills")
             .on_close(closed)

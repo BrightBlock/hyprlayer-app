@@ -3,7 +3,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, relative, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, relative, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -12,6 +12,7 @@ use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::markdown;
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -203,11 +204,11 @@ impl Render for SessionView {
             .entry()
             .map(|e| e.view.state.as_str().replace('_', " "));
         let header = div()
-            .h(px(28.))
-            .px(px(20.))
+            .h(zpx(28.))
+            .px(zpx(20.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(zpx(8.))
             .border_b_1()
             .border_color(t.edge)
             .typed(Type::Ui)
@@ -253,11 +254,11 @@ impl Render for SessionView {
                     .border_color(t.edge)
                     .child(
                         div()
-                            .h(px(28.))
-                            .px(px(12.))
+                            .h(zpx(28.))
+                            .px(zpx(12.))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(zpx(8.))
                             .border_b_1()
                             .border_color(t.edge)
                             .typed(Type::Ui)
@@ -288,7 +289,7 @@ impl Render for SessionView {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .p(px(16.))
+                            .p(zpx(16.))
                             .child(body),
                     ),
             )

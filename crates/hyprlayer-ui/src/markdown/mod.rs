@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use gpui::{px, App, AppContext as _, Entity, StyleRefinement, Styled as _};
+use crate::scale::zpx;
+use gpui::{App, AppContext as _, Entity, StyleRefinement, Styled as _};
 use gpui_component::text::{TextView, TextViewState, TextViewStyle};
 
 use crate::fonts;
@@ -48,15 +49,19 @@ pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
     let code_block = StyleRefinement::default()
         .bg(t.panel)
         .border_color(t.edge)
-        .rounded(px(6.))
+        .rounded(zpx(6.))
         .font_family(fonts::MONO)
         .text_size(Type::Meta.size());
     let style = TextViewStyle::default()
-        .heading_font_size(|level, _| match level {
-            1 => Type::H2.size(),
-            2 => Type::H3.size(),
-            3 => Type::Title.size(),
-            _ => Type::Body.size(),
+        .heading_font_size(|level, rem| {
+            match level {
+                1 => Type::H2,
+                2 => Type::H3,
+                3 => Type::Title,
+                _ => Type::Body,
+            }
+            .size()
+            .to_pixels(rem)
         })
         .code_block(code_block)
         .table_head(StyleRefinement::default().bg(t.panel_2))

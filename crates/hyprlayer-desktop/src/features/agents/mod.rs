@@ -1350,7 +1350,7 @@ impl AgentLibrary {
                     library.update(cx, |this, cx| this.create_folder(name.clone(), cx));
                 }
             };
-            sized(dialog, Size::Md)
+            sized(dialog, Size::Md, window)
                 .close_button(false)
                 .title("New folder")
                 .child(tracked(
@@ -1373,7 +1373,7 @@ impl AgentLibrary {
         let combo =
             cx.new(|cx| FolderCombo::new("agent-move-target", "", folders, px(400.0), window, cx));
         let library = cx.entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let submit = {
                 let (library, combo, agent) = (library.clone(), combo.clone(), agent.clone());
                 move |_: &gpui::ClickEvent, w: &mut Window, cx: &mut App| {
@@ -1384,7 +1384,7 @@ impl AgentLibrary {
                     });
                 }
             };
-            sized(dialog, Size::Md)
+            sized(dialog, Size::Md, window)
                 .close_button(false)
                 .title("Move to folder")
                 .child(combo.clone())
@@ -1400,7 +1400,7 @@ impl AgentLibrary {
     /// The `ConfirmDialog` that deletes the file; Delete closes it and runs, as `archive` does.
     fn delete_dialog(&mut self, agent: AgentFile, window: &mut Window, cx: &mut Context<Self>) {
         let library = cx.entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let t = tokens(cx);
             let confirm = {
                 let (library, agent) = (library.clone(), agent.clone());
@@ -1409,7 +1409,7 @@ impl AgentLibrary {
                     library.update(cx, |this, cx| this.remove(vec![agent.clone()], cx));
                 }
             };
-            sized(dialog, Size::Md).close_button(false)
+            sized(dialog, Size::Md, window).close_button(false)
                 .title("Delete agent")
                 .child(
                     div()

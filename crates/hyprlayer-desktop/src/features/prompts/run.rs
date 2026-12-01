@@ -250,7 +250,7 @@ impl Navigation {
                     ))
             });
             let run = run.clone();
-            sized(dialog, Size::Sm)
+            sized(dialog, Size::Sm, window)
                 .close_button(false)
                 .title(
                     div()

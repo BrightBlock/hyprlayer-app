@@ -432,9 +432,9 @@ fn failure_body(
 
 /// The landed update's dialog, built from the footer's `outcome` each frame.
 fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let Some(outcome) = footer.read(cx).outcome.clone() else {
-            return sized(dialog, Size::Lg).close_button(false);
+            return sized(dialog, Size::Lg, window).close_button(false);
         };
         let closed = {
             let footer = footer.downgrade();
@@ -450,7 +450,7 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
             }
         };
         match outcome {
-            Outcome::Report { report, from, to } => sized(dialog, Size::Lg)
+            Outcome::Report { report, from, to } => sized(dialog, Size::Lg, window)
                 .close_button(false)
                 .title("Agents updated")
                 .on_close(closed)
@@ -489,7 +489,7 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
                         });
                     }
                 };
-                sized(dialog, Size::Lg)
+                sized(dialog, Size::Lg, window)
                     .close_button(false)
                     .title("Agent update failed")
                     .on_close(closed)
