@@ -41,6 +41,7 @@
                 "$SESSION"
               ]
             ],
+            "shown": "$SESSION",
             "sent": "Review parser on $BRANCH",
             "stages": [
               "general"
