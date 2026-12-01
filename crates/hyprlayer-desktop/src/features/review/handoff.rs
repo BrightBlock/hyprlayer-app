@@ -303,7 +303,7 @@ impl GoalCard {
         .collect()
     }
 
-    fn act(&mut self, act: &Act, _: &mut Window, cx: &mut Context<Self>) {
+    fn act(&mut self, act: &Act, window: &mut Window, cx: &mut Context<Self>) {
         let seams = seams::get(cx);
         match act {
             Act::Validate(path) => self.validate(path.clone(), cx),
@@ -314,7 +314,7 @@ impl GoalCard {
             }
             Act::Ship => {
                 if let Some(ship) = seams.ship {
-                    ship(&self.place, cx);
+                    ship(&self.place, window, cx);
                 }
             }
         }
@@ -368,8 +368,10 @@ impl GoalCard {
             return Value::Null;
         };
         let handoff = self.handing_off(cx).then(|| {
+            let buttons = self.buttons(goal, cx);
             json!({
-                "buttons": self.buttons(goal, cx).iter().map(|b| b.id.clone()).collect::<Vec<_>>(),
+                "buttons": buttons.iter().map(|b| b.id.clone()).collect::<Vec<_>>(),
+                "enabled": buttons.iter().filter(|b| b.enabled).map(|b| b.id.clone()).collect::<Vec<_>>(),
                 "validating": self.validating,
             })
         });

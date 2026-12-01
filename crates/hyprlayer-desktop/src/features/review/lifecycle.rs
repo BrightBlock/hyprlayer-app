@@ -618,7 +618,7 @@ impl LifecycleSteps {
         self.model(tracked, cx).map(|m| m.badge)
     }
 
-    pub fn act(&mut self, act: &Act, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn act(&mut self, act: &Act, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.place.clone();
         let flow = self.flow().cloned();
         let on_flow =
@@ -642,7 +642,7 @@ impl LifecycleSteps {
             Act::OpenPr(url) => cx.open_url(url),
             Act::Ship => {
                 if let Some(ship) = seams.ship {
-                    ship(&place, cx);
+                    ship(&place, window, cx);
                 }
             }
             Act::Review(file) => {

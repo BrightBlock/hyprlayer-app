@@ -1,6 +1,7 @@
 //! The met goal card's hand-off (`GoalHandoff`) in a GPUI session tab, against `goal_stub`'s
 //! claude: Validate plan, Review changes and Ship after a plan goal is met, the validation it
-//! starts, and no Validate plan once the goal carried a Validation check. Needs `--features gpui`.
+//! starts, no Validate plan once the goal carried a Validation check, and Ship and Review changes
+//! reaching G10's Ship check and review tab. Needs `--features gpui`.
 #![cfg(unix)] // windows: the goal's checks are POSIX shell
 
 use std::time::{Duration, Instant};
@@ -51,7 +52,11 @@ fn card<'a>(dump: &'a Value, id: &str) -> &'a Value {
 }
 
 fn handoff_buttons(dump: &Value, id: &str) -> Vec<String> {
-    card(dump, id)["handoff"]["buttons"]
+    handoff_list(dump, id, "buttons")
+}
+
+fn handoff_list(dump: &Value, id: &str, key: &str) -> Vec<String> {
+    card(dump, id)["handoff"][key]
         .as_array()
         .into_iter()
         .flatten()
@@ -264,6 +269,33 @@ fn gpui_goal_handoff() {
         json!({
             "status": met.as_ref().map(|m| m.goal.status.as_str()),
             "buttons": handoff_buttons(&d, &validated.session_id),
+        }),
+    );
+
+    j.step("Ship opens G10's Ship check and Review changes opens the review tab");
+    let worktree = std::path::PathBuf::from(text(&created, "/item/worktreePath"));
+    std::fs::write(worktree.join("README.md"), "# demo\n\nShipped.\n").expect("edit the readme");
+    let both = ["goal-handoff-review", "goal-handoff-ship"];
+    let (enabled, _) = shell.wait(SETTLE, |d| {
+        handoff_list(d, &validated.session_id, "enabled") == both
+    });
+    shell.click("goal-handoff-ship");
+    let (checked, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-ship"));
+    shell.click("ship-check-cancel");
+    let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "ship-check"));
+    shell.click("goal-handoff-review");
+    let (reviewing, d) = shell.wait(SETTLE, |d| {
+        tabs(d)
+            .iter()
+            .any(|t| t["kind"] == "review" && t["key"] == ws.as_str())
+    });
+    j.guard(
+        "with work in the worktree both are enabled, Ship opens the check, and Review changes opens the review",
+        enabled && checked && closed && reviewing,
+        json!({
+            "enabled": handoff_list(&d, &validated.session_id, "enabled"),
+            "shipCheck": checked,
+            "reviewTab": reviewing,
         }),
     );
 

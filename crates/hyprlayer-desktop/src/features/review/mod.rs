@@ -90,6 +90,24 @@ pub fn register_lifecycle(
 
 pub fn register(cx: &mut App) {
     kinds::register(KIND, Kind, cx);
+    seams::register_open_review(
+        Rc::new(|place, file, cx| {
+            let goto = Goto {
+                file,
+                ..Goto::default()
+            };
+            request_open(&place.workstream, &place.project, goto, cx)
+        }),
+        cx,
+    );
+    seams::register_ship(
+        Rc::new(|place, window, cx| {
+            if let Some((panel, _)) = crate::features::changes::ship_for(&place.workstream, cx) {
+                panel.update(cx, |p, cx| p.ship_check(window, cx));
+            }
+        }),
+        cx,
+    );
 }
 
 struct Kind;
@@ -143,14 +161,18 @@ impl Global for Gotos {}
 
 /// Opens or focuses `workstream`'s review from inside a tab or dialog, then goes to `goto`.
 pub fn request_open_at(workstream: &Workstream, goto: Goto, cx: &mut App) {
+    request_open(&workstream.id, &workstream.project_path, goto, cx);
+}
+
+fn request_open(workstream: &str, project: &str, goto: Goto, cx: &mut App) {
     cx.default_global::<Gotos>()
         .0
-        .insert(workstream.id.clone(), goto);
+        .insert(workstream.to_string(), goto);
     let place = TabPlace {
-        workstream: workstream.id.clone(),
-        project: workstream.project_path.clone(),
+        workstream: workstream.to_string(),
+        project: project.to_string(),
         tab: 0,
-        spec: spec(&workstream.id),
+        spec: spec(workstream),
     };
     kinds::request(&place, kinds::Change::Open(place.spec.clone()), cx);
 }

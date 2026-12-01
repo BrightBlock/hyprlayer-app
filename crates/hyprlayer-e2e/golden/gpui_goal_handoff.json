@@ -50,6 +50,23 @@
       ]
     },
     {
+      "step": "Ship opens G10's Ship check and Review changes opens the review tab",
+      "guards": [
+        {
+          "guard": "with work in the worktree both are enabled, Ship opens the check, and Review changes opens the review",
+          "ok": true,
+          "evidence": {
+            "enabled": [
+              "goal-handoff-review",
+              "goal-handoff-ship"
+            ],
+            "shipCheck": true,
+            "reviewTab": true
+          }
+        }
+      ]
+    },
+    {
       "step": "the sessions end",
       "guards": [
         {
