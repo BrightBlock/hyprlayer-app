@@ -15,6 +15,7 @@ use crate::navigation::Navigation;
 
 pub mod activity;
 pub mod background;
+pub mod badges;
 pub mod prompts;
 pub mod sessions;
 pub mod skill;
@@ -68,10 +69,12 @@ pub fn dump(desktop: &Desktop, cx: &App) -> Value {
     let model = desktop
         .session_tab(cx)
         .and_then(|tab| tab.read(cx).model().cloned());
+    let nav = desktop.navigation.read(cx);
     json!({
         "activity": model.as_ref().and_then(|m| activity::dump(m, cx)),
         "tasks": model.as_ref().map_or(json!([]), |m| background::dump(m, cx)),
         "chips": extras(cx).map(|e| e.chips.clone()),
         "sessions": sessions::dump(cx),
+        "badges": badges::dump(nav, cx),
     })
 }

@@ -390,6 +390,9 @@ impl Navigation {
                                 .flex()
                                 .items_center()
                                 .gap(zpx(4.0))
+                                .children(crate::features::session_extras::badges::badges(
+                                    self, workstream, pane, cx,
+                                ))
                                 .child(split),
                         ),
                 )

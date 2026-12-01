@@ -311,6 +311,11 @@ impl AgentSessions {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The workstream's sessions, for the tab strip's spawned-by badge.
+    pub(super) fn listed<'a>(&self, workstream: &str, cx: &'a App) -> Option<&'a [Session]> {
+        (self.workstream.as_deref() == Some(workstream)).then(|| self.sessions(cx))
+    }
+
     fn count(&self, cx: &App) -> usize {
         self.sessions(cx)
             .iter()
@@ -592,6 +597,12 @@ pub fn close(cx: &mut App) {
     if let Some(s) = sessions_entity(cx) {
         s.update(cx, |s, cx| s.close(cx));
     }
+}
+
+/// The workstream's sessions, for the tab strip's spawned-by badge.
+pub(super) fn listed(workstream: &str, cx: &App) -> Option<Vec<Session>> {
+    let s = sessions_entity(cx)?;
+    s.read(cx).listed(workstream, cx).map(<[Session]>::to_vec)
 }
 
 fn segmented(

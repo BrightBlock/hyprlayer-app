@@ -1,0 +1,179 @@
+//! `SpawnedByBadge.tsx` and `SessionPresenceBadge.tsx`: beside a pane's split button, the agent
+//! that spawned its session, and who else has the session open.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{div, svg, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
+use hyprlayer_core::models::ClientRef;
+use hyprlayer_models::{SessionOrigin, Stage};
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::sessions;
+use crate::features::session::tab::SessionTab;
+use crate::navigation::Navigation;
+use crate::tabs::tree::SESSION;
+
+const MAX_AVATARS: usize = 3;
+const LAPTOP: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../hyprlayer-ui/assets/icons/laptop.svg"
+));
+
+/// The session a pane's active tab shows, and that tab's id.
+fn shown(nav: &Navigation, workstream: &str, pane: u32) -> Option<(String, u32)> {
+    let tabs = nav.state.tabs.get(workstream)?;
+    let id = *tabs.active.get(&pane)?;
+    let tab = tabs.tabs.iter().find(|t| t.id == id)?;
+    (tab.spec.kind == SESSION)
+        .then(|| tab.spec.key.clone())
+        .flatten()
+        .map(|key| (key, id))
+}
+
+/// "an agent" when the parent is another workstream's.
+fn spawned_by(workstream: &str, session: &str, cx: &App) -> Option<String> {
+    let sessions = sessions::listed(workstream, cx)?;
+    let me = sessions.iter().find(|s| s.id == session)?;
+    (me.origin == SessionOrigin::Agent).then(|| {
+        sessions
+            .iter()
+            .find(|s| Some(&s.id) == me.parent_session_id.as_ref())
+            .map_or_else(
+                || "an agent".to_string(),
+                |p| {
+                    p.title
+                        .clone()
+                        .or_else(|| p.preview.clone())
+                        .unwrap_or_else(|| stage(p.stage).into())
+                },
+            )
+    })
+}
+
+fn stage(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Research => "Research",
+        Stage::Plan => "Plan",
+        Stage::Implement => "Implement",
+        Stage::Validate => "Validate",
+        _ => "General",
+    }
+}
+
+/// Only once a second client is viewing it.
+fn viewers(nav: &Navigation, workstream: &str, tab: u32, cx: &App) -> Option<Vec<ClientRef>> {
+    let view = nav.built_view(workstream, tab)?;
+    let model = SessionTab::of(&view)?.read(cx).model()?.clone();
+    let viewers = model.read(cx).viewers().to_vec();
+    (viewers.len() >= 2).then_some(viewers)
+}
+
+/// `initialsOf`, over a device name's dashes as spaces.
+fn initials(device: &str) -> String {
+    device
+        .replace('-', " ")
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
+}
+
+fn spawned_badge(pane: u32, name: String, t: Tokens) -> AnyElement {
+    tracked(
+        format!("badge-spawned-by:{pane}"),
+        div()
+            .relative()
+            .min_w_0()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(zpx(6.))
+            .child(
+                div()
+                    .text_color(t.ink_dim)
+                    .child(icon(Key::Agents, Size::Xs)),
+            )
+            .child(
+                div()
+                    .max_w(zpx(160.))
+                    .truncate()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(format!("from {name}")),
+            ),
+    )
+    .into_any_element()
+}
+
+fn presence_badge(pane: u32, viewers: &[ClientRef], t: Tokens) -> AnyElement {
+    let avatars = viewers.iter().take(MAX_AVATARS).enumerate().map(|(i, v)| {
+        div()
+            .size(zpx(20.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_2()
+            .border_color(t.panel)
+            .bg(t.panel_2)
+            .when(i > 0, |el| el.ml(zpx(-6.)))
+            .typed(Type::Tag)
+            .text_color(t.ink_2)
+            .child(initials(&v.device))
+    });
+    tracked(
+        format!("badge-presence:{pane}"),
+        div()
+            .relative()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(zpx(6.))
+            .child(
+                svg()
+                    .data(LAPTOP)
+                    .size(Size::Xs.px())
+                    .flex_none()
+                    .text_color(t.ink_dim),
+            )
+            .child(div().flex().items_center().children(avatars))
+            .child(
+                div()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child(format!("{} clients", viewers.len())),
+            ),
+    )
+    .into_any_element()
+}
+
+/// The pane's badges, ahead of its split button.
+pub fn badges(nav: &Navigation, workstream: &str, pane: u32, cx: &App) -> Vec<AnyElement> {
+    let t = tokens(cx);
+    let Some((session, tab)) = shown(nav, workstream, pane) else {
+        return Vec::new();
+    };
+    let spawned = spawned_by(workstream, &session, cx).map(|name| spawned_badge(pane, name, t));
+    let presence = viewers(nav, workstream, tab, cx).map(|v| presence_badge(pane, &v, t));
+    spawned.into_iter().chain(presence).collect()
+}
+
+/// The focused pane's badges.
+pub fn dump(nav: &Navigation, cx: &App) -> Value {
+    let Some((workstream, tabs)) = nav.current_tabs() else {
+        return Value::Null;
+    };
+    let pane = tabs.focused;
+    let shown = shown(nav, workstream, pane);
+    json!({
+        "pane": pane,
+        "spawnedBy": shown.as_ref().and_then(|(s, _)| spawned_by(workstream, s, cx)),
+        "presence": shown.and_then(|(_, tab)| viewers(nav, workstream, tab, cx)).map(|v| v.len()),
+    })
+}
