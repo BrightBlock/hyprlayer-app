@@ -125,9 +125,8 @@ fn lf(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// The save's lifecycle; dirtiness is the buffer against its base, so it lives apart.
-#[derive(Clone, Debug, Default)]
-pub enum Phase {
-    #[default]
+#[derive(Clone, Debug)]
+enum Phase {
     Idle,
     Saving,
     /// The flash after a save, until `SAVED_FLASH` passes or the next save.
