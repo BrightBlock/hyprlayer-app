@@ -113,6 +113,45 @@ impl Navigation {
         });
     }
 
+    /// The globe's web preview, which opens in the system browser (Decision 4).
+    pub fn web_preview_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:3000"));
+        let first = Rc::new(Cell::new(true));
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            let submit = {
+                let input = input.clone();
+                move |window: &mut Window, cx: &mut gpui::App| {
+                    let url = input.read(cx).value().trim().to_string();
+                    if url.is_empty() {
+                        return;
+                    }
+                    window.close_dialog(cx);
+                    match url.contains("://") {
+                        true => cx.open_url(&url),
+                        false => cx.open_url(&format!("http://{url}")),
+                    }
+                }
+            };
+            sized(dialog, Size::Md, window)
+                .title(hyprlayer_ui::dialog::title("Web preview"))
+                .child(tracked(
+                    "preview-url",
+                    div().relative().child(field(&input)),
+                ))
+                .footer(footer(
+                    |w, cx| w.close_dialog(cx),
+                    "preview-open",
+                    "Open",
+                    Variant::Primary,
+                    submit,
+                    cx,
+                ))
+        });
+    }
+
     /// `createWorkstream` on a new branch from the default base (in place for a folder project),
     /// then its tabs are seeded and it opens.
     pub fn create_workstream(

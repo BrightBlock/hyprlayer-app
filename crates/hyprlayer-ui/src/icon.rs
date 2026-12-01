@@ -86,6 +86,15 @@ pub enum Key {
     Hash,
     Braces,
     QuotaLow,
+    Projects,
+    Panels,
+    Globe,
+    Split,
+    MainCheckout,
+    Worktree,
+    Sessions,
+    Terminal,
+    SplitDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,9 +139,21 @@ const BRACES: &[u8] = include_bytes!("../assets/icons/braces.svg");
 const GAUGE: &[u8] = include_bytes!("../assets/icons/gauge.svg");
 const ARROW_DOWN_TO_LINE: &[u8] = include_bytes!("../assets/icons/arrow-down-to-line.svg");
 const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
+const LAMBDA: &[u8] = include_bytes!("../assets/icons/lambda.svg");
+const BOX: &[u8] = include_bytes!("../assets/icons/box.svg");
+const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg");
+const GLOBE: &[u8] = include_bytes!("../assets/icons/globe.svg");
+const COLUMNS_2: &[u8] = include_bytes!("../assets/icons/columns-2.svg");
+const HOUSE: &[u8] = include_bytes!("../assets/icons/house.svg");
+const GIT_FORK: &[u8] = include_bytes!("../assets/icons/git-fork.svg");
+const MESSAGES_SQUARE: &[u8] = include_bytes!("../assets/icons/messages-square.svg");
+const FILE: &[u8] = include_bytes!("../assets/icons/file.svg");
+const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
+const PIN: &[u8] = include_bytes!("../assets/icons/pin.svg");
+const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
+const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
 const ZAP: &[u8] = include_bytes!("../assets/icons/zap.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
-const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -159,12 +180,12 @@ impl Key {
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
-            Self::Doc => IconName::FileText,
-            Self::File => IconName::File,
+            Self::Doc => return Icon::default().data(FILE),
+            Self::File => return Icon::default().data(FILE),
             Self::Edit => return Icon::default().data(PEN_LINE),
             Self::Folder => IconName::Folder,
             Self::Goal => return Icon::default().data(TARGET),
-            Self::Home => IconName::LayoutDashboard,
+            Self::Home => return Icon::default().data(LAMBDA),
             Self::Image => return Icon::default().data(IMAGE),
             Self::Info => IconName::Info,
             Self::Lead => IconName::CircleUser,
@@ -174,7 +195,7 @@ impl Key {
             Self::Trash => return Icon::default().data(TRASH),
             Self::More => IconName::EllipsisVertical,
             Self::Permissions => IconName::CircleAlert,
-            Self::Pin => IconName::Star,
+            Self::Pin => return Icon::default().data(PIN),
             Self::Prompt => return Icon::default().data(ZAP),
             Self::Pull => return Icon::default().data(ARROW_DOWN_TO_LINE),
             Self::PullRequest => return Icon::default().data(GIT_PULL_REQUEST),
@@ -212,6 +233,15 @@ impl Key {
             Self::Hash => return Icon::default().data(HASH),
             Self::Braces => return Icon::default().data(BRACES),
             Self::QuotaLow => return Icon::default().data(GAUGE),
+            Self::Projects => return Icon::default().data(BOX),
+            Self::Panels => return Icon::default().data(PANEL_RIGHT),
+            Self::Globe => return Icon::default().data(GLOBE),
+            Self::Split => return Icon::default().data(COLUMNS_2),
+            Self::MainCheckout => return Icon::default().data(HOUSE),
+            Self::Worktree => return Icon::default().data(GIT_FORK),
+            Self::Sessions => return Icon::default().data(MESSAGES_SQUARE),
+            Self::Terminal => return Icon::default().data(TERMINAL),
+            Self::SplitDown => return Icon::default().data(ROWS_2),
         };
         Icon::new(name)
     }

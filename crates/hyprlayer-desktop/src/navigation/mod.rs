@@ -41,6 +41,8 @@ use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
+mod titlebar;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Home,
@@ -155,6 +157,8 @@ pub struct Navigation {
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     pub sessions_open: bool,
+    /// Each pane's tab scroller and the tab it last scrolled to.
+    pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
     pub toast: Option<Toast>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -293,6 +297,7 @@ impl Navigation {
             overlay: None,
             status_open: false,
             sessions_open: false,
+            tab_scroll: HashMap::new(),
             toast: None,
             lost_at: None,
             pending_stage: None,
@@ -778,7 +783,11 @@ impl Navigation {
         cx.notify();
     }
 
-    fn tab_command(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut WsTabs) -> bool) {
+    pub(crate) fn tab_command(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut WsTabs) -> bool,
+    ) {
         self.with_tabs(cx, |tabs, _| f(tabs));
     }
 
@@ -792,6 +801,11 @@ impl Navigation {
     }
 
     fn on_archive_tab(&mut self, _: &TabArchive, window: &mut Window, cx: &mut Context<Self>) {
+        self.archive_active_tab(window, cx);
+    }
+
+    /// Archives the focused tab, asking first while its agent works.
+    pub fn archive_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self
             .current_tabs()
             .and_then(|(_, t)| t.active_tab())
@@ -833,7 +847,7 @@ impl Navigation {
         });
     }
 
-    fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
+    pub(crate) fn on_split(&mut self, dir: Dir, cx: &mut Context<Self>) {
         let engine = self.new_tab_engine(cx);
         self.tab_command(cx, |t| {
             let title = t.new_agent_title();
@@ -1134,6 +1148,7 @@ impl Render for Navigation {
                         crate::features::review::open(this, cx)
                     }))
             })
+            .child(self.render_title_bar(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1147,10 +1162,10 @@ impl Render for Navigation {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .child(page),
+                            .child(div().flex_1().min_h_0().flex().flex_col().child(page))
+                            .child(self.render_status_bar(window, cx)),
                     ),
             )
-            .child(self.render_status_bar(window, cx))
             .children(self.render_toast(cx))
             .when_some(overlay, |el, overlay| {
                 el.child(tracked(
