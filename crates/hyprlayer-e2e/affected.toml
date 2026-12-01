@@ -4,11 +4,11 @@
 # group line. Never start a glob with `*`: it would catch files the server embeds.
 
 # groups
-"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_transcript"]
-"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_transcript"]
+"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_transcript", "gpui_session_followups"]
+"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_transcript", "gpui_session_followups"]
 "@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams"]
-"@workstream_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_transcript"]
-"@goal_stub" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap", "gpui_transcript"]
+"@workstream_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_transcript", "gpui_session_followups"]
+"@goal_stub" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap", "gpui_transcript", "gpui_session_followups"]
 
 # hyprlayer-desktop: reached by every Shell open
 "crates/hyprlayer-desktop/src/shell.rs" = ["@gpui"]
@@ -44,6 +44,9 @@
 "crates/hyprlayer-desktop/src/features/session/mod.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/session/tab.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/session/drafts.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/features/session/kept.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/features/session/saved.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/features/session/tasks.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/session/model.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/session/store.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/features/session/sync.rs" = ["@window"]
