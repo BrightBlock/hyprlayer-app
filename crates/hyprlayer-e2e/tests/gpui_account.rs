@@ -286,13 +286,13 @@ fn gpui_account() {
     let walk = io.handle().block_on(walk).expect("the browser walk");
     stub.state().deny = false;
     j.guard(
-        "GitHub's refusal shows the note under Sign in, and the browser gets the failure page",
+        "GitHub's refusal shows the note under Sign in, and the browser gets the local page",
         started
             && failed
             && acct(&d)["error"]["code"] == json!("account_sign_in_failed")
-            && walk.page.contains("Sign-in failed")
+            && walk.page.contains("Sign-in was cancelled")
             && signed_out(&d),
-        json!({ "error": acct(&d)["error"], "failurePage": walk.page.contains("Sign-in failed") }),
+        json!({ "error": acct(&d)["error"], "localPage": walk.page.contains("Sign-in was cancelled") }),
     );
     shell.click("account:error:dismiss");
     let (dismissed, d) = shell.wait(PAINT, |d| {
