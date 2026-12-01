@@ -197,6 +197,8 @@ fn gpui_discover() {
     let gh_state = sandbox.root.join("gh-state");
     std::fs::create_dir_all(&gh_state).expect("create the gh state dir");
     sandbox.stage_tool("gh", &fake_gh::script(&gh_state));
+    // With claude missing, the server stops once the desktop's link drops; a stub keeps it up.
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::SESSION_LIFECYCLE);
     set_repos(&gh_state, &repos(true));
     // Upper case, as a hand-typed remote may be: the match ignores it.
     let api = with_origin(&sandbox, "api", "github.com/ACME/api.git");
@@ -524,15 +526,19 @@ fn gpui_discover() {
         d["shell"]["dashboard"]["recents"]["waiting"] == json!(true)
     });
     j.guard(
-        "with the server gone, Refresh waits for it and the list reads Loading",
-        lost && waits && discover(&d)["body"] == json!({ "kind": "loading" }),
-        json!({ "lost": lost, "body": discover(&d)["body"] }),
+        "with the server gone, Refresh waits for it with its spinner and keeps the cached rows",
+        lost && waits && discover(&d)["fetching"] == json!(true) && rows(&d).len() == 5,
+        json!({ "lost": lost, "waiting": waits, "fetching": discover(&d)["fetching"] }),
     );
     shell.link().cut(false);
-    let (read, d) = shell.wait(Duration::from_secs(60), |d| read_landed(d, 4));
+    let (back, _) = shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected"
+    });
+    let (read, d) = shell.wait(SETTLE, |d| read_landed(d, 4));
     j.guard(
-        "the signed-out note, a zero count and Refresh",
-        read && discover(&d)["body"] == json!({ "kind": "empty" })
+        "back on the server, the waiting read lands: the signed-out note, a zero count and Refresh",
+        back && read
+            && discover(&d)["body"] == json!({ "kind": "empty" })
             && painted(&d, "discover:empty")
             && painted(&d, "discover:refresh")
             && discover(&d)["scoped"] == json!(0)

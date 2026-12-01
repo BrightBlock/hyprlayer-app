@@ -311,10 +311,19 @@
       ]
     },
     {
-      "step": "when gh lists nothing, Discover says how to sign in and Refresh stays",
+      "step": "when gh lists nothing, Discover says how to sign in and Refresh stays, after waiting out a lost server",
       "guards": [
         {
-          "guard": "the signed-out note, a zero count and Refresh",
+          "guard": "with the server gone, Refresh waits for it with its spinner and keeps the cached rows",
+          "ok": true,
+          "evidence": {
+            "lost": true,
+            "waiting": true,
+            "fetching": true
+          }
+        },
+        {
+          "guard": "back on the server, the waiting read lands: the signed-out note, a zero count and Refresh",
           "ok": true,
           "evidence": {
             "body": {
