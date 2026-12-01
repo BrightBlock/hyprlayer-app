@@ -9,8 +9,9 @@ pub const GITHUB_REMOTE: &str = "https://github.invalid/e2e/demo.git";
 
 /// Stages the `fake_gh` bin (`env!("CARGO_BIN_EXE_fake_gh")`) as the sandbox's gh; returns its
 /// state dir. There `<ref>.json` (`set_pr`) answers `api graphql` and `pr view|list|merge|edit`,
-/// `calls.log` records each call, and `FAIL`, `SECONDARY`, `RATE_LIMITED`, `RATE` and
-/// `SLOW_ONCE` (a branch, answered 6 s late once) steer it.
+/// `user_repos.json` (`set_repos`) answers `api user/repos`, `calls.log` records each call, and
+/// `FAIL`, `SECONDARY`, `RATE_LIMITED`, `RATE`, `SLOW_REPOS` (seconds) and `SLOW_ONCE` (a branch,
+/// answered 6 s late once) steer it.
 pub fn stage(sandbox: &Sandbox, exe: &str) -> PathBuf {
     let dir = sandbox.root.join("gh-state");
     std::fs::create_dir_all(&dir).expect("create the gh state dir");
@@ -27,6 +28,10 @@ pub struct FakePr {
     pub head_oid: Option<String>,
     pub head_owner: Option<&'static str>,
     pub checks: Vec<Value>,
+    /// `E2E #<number>` when unset.
+    pub title: Option<&'static str>,
+    /// The head branch of a PR keyed by its number, which otherwise has none.
+    pub head: Option<&'static str>,
 }
 
 impl FakePr {
@@ -40,20 +45,24 @@ impl FakePr {
             head_oid: None,
             head_owner: None,
             checks: Vec::new(),
+            title: None,
+            head: None,
         }
     }
 }
 
 pub fn set_pr(dir: &Path, reference: &str, pr: &FakePr) {
-    let head_ref_name = if reference.bytes().all(|b| b.is_ascii_digit()) {
-        ""
-    } else {
-        reference
-    };
+    let head_ref_name = pr
+        .head
+        .unwrap_or(if reference.bytes().all(|b| b.is_ascii_digit()) {
+            ""
+        } else {
+            reference
+        });
     let node = json!({
         "number": pr.number,
         "url": format!("https://github.com/e2e/demo/pull/{}", pr.number),
-        "title": format!("E2E #{}", pr.number),
+        "title": pr.title.map_or_else(|| format!("E2E #{}", pr.number), str::to_string),
         "state": pr.state,
         "reviewDecision": "",
         "isDraft": pr.is_draft,
@@ -78,6 +87,43 @@ pub fn set_pr(dir: &Path, reference: &str, pr: &FakePr) {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, node.to_string()).expect("write the gh state");
     std::fs::rename(&tmp, &path).expect("publish the gh state");
+}
+
+/// One `gh api user/repos` row.
+pub struct FakeRepo {
+    pub full_name: &'static str,
+    pub description: Option<&'static str>,
+    pub private: bool,
+    pub pushed_at: Option<String>,
+}
+
+/// What `gh api user/repos` answers from now on, in GitHub's shape.
+pub fn set_repos(dir: &Path, repos: &[FakeRepo]) {
+    let rows: Vec<Value> = repos
+        .iter()
+        .map(|r| {
+            json!({
+                "full_name": r.full_name,
+                "description": r.description,
+                "html_url": format!("https://github.com/{}", r.full_name),
+                "pushed_at": r.pushed_at,
+                "private": r.private,
+            })
+        })
+        .collect();
+    let path = dir.join("user_repos.json");
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, Value::Array(rows).to_string()).expect("write the repos");
+    std::fs::rename(&tmp, &path).expect("publish the repos");
+}
+
+/// How many times something listed the user's repos.
+pub fn repo_calls(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.starts_with("api user/repos"))
+        .count()
 }
 
 pub fn calls(dir: &Path, reference: &str) -> usize {
