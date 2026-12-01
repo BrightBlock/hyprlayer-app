@@ -1,0 +1,189 @@
+{
+  "scenario": "gpui_session_followups",
+  "steps": [
+    {
+      "step": "two prompts go out from the composer; the second turn tracks tasks",
+      "guards": [
+        {
+          "guard": "both turns end",
+          "ok": true,
+          "evidence": {
+            "first": true,
+            "second": true,
+            "users": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "alt+up recalls the prompts newest first over a stashed draft, alt+down walks back to it",
+      "guards": [
+        {
+          "guard": "E2E_TWO, then E2E_ONE and no further, then back to E2E_TWO and the draft",
+          "ok": true,
+          "evidence": {
+            "walk": [
+              [
+                "E2E_TWO",
+                1
+              ],
+              [
+                "E2E_ONE",
+                0
+              ],
+              [
+                "E2E_ONE",
+                0
+              ],
+              [
+                "E2E_TWO",
+                1
+              ],
+              [
+                "E2E_DRAFT",
+                null
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "typing after a recall keeps the text at the caret's end and ends the walk",
+      "guards": [
+        {
+          "guard": "the typed text follows the recalled prompt, and alt+down then leaves it",
+          "ok": true,
+          "evidence": {
+            "typed": "E2E_TWO more",
+            "after": "E2E_TWO more",
+            "active": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "the history stack: a bar per prompt, a 288px preview on hover, a click recalls",
+      "guards": [
+        {
+          "guard": "two 20x2 bars 13px apart, the preview is 288 wide, the click shows E2E_ONE and the walk returns to the typed text",
+          "ok": true,
+          "evidence": {
+            "bars": [
+              [
+                20.0,
+                2.0
+              ],
+              [
+                20.0,
+                2.0
+              ]
+            ],
+            "gap": 13.0,
+            "preview": 288.0,
+            "recalled": "E2E_ONE",
+            "back": "E2E_TWO more"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a send queued behind a held turn, and a draft typed just before quitting, survive a relaunch",
+      "guards": [
+        {
+          "guard": "the tasks panel draws while the held turn works, its in-progress row a spinner",
+          "ok": true,
+          "evidence": {
+            "rows": 4,
+            "spinner": true,
+            "streaming": true
+          }
+        },
+        {
+          "guard": "the relaunched tab shows the queued send and the unsaved draft, and the held turn has not taken it",
+          "ok": true,
+          "evidence": {
+            "holding": true,
+            "reset": true,
+            "waiting": true,
+            "restored": true,
+            "queued": [
+              "E2E_QUEUED"
+            ],
+            "composer": "E2E_UNSAVED",
+            "lines": [
+              "E2E_ONE",
+              "E2E_TWO",
+              "E2E_TWO more"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the held turn ends and the restored send goes out once; its stored copy is gone",
+      "guards": [
+        {
+          "guard": "the stub reads E2E_QUEUED once, after the held turn, and the store no longer holds the session",
+          "ok": true,
+          "evidence": {
+            "flushed": true,
+            "users": 4,
+            "lines": [
+              "E2E_ONE",
+              "E2E_TWO",
+              "E2E_TWO more",
+              "E2E_QUEUED"
+            ],
+            "cleared": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the tasks panel shows the tracked tasks, and session.togglePlan folds and unfolds it",
+      "guards": [
+        {
+          "guard": "four tasks in order, 2/4 done, a 36px header and a row each",
+          "ok": true,
+          "evidence": {
+            "tasks": [
+              [
+                "Map the flow",
+                "completed"
+              ],
+              [
+                "Write the code",
+                "completed"
+              ],
+              [
+                "Ship it",
+                "in_progress"
+              ],
+              [
+                "Tag the release",
+                "pending"
+              ]
+            ],
+            "count": "2/4",
+            "header": [
+              319.0,
+              36.0
+            ]
+          }
+        },
+        {
+          "guard": "the chord folds the panel to its header, saves the flag, and opens it again",
+          "ok": true,
+          "evidence": {
+            "toggled": true,
+            "folded": true,
+            "collapsed": true,
+            "saved": true,
+            "unfolded": true
+          }
+        }
+      ]
+    }
+  ]
+}

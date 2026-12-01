@@ -272,14 +272,19 @@ pub fn dump(session: &Entity<SessionModel>, cx: &App) -> Value {
 fn glyph(status: &Status, working: bool, cx: &App) -> AnyElement {
     let t = tokens(cx);
     match status {
-        Status::InProgress if working => icon(Key::Loading, Size::Xs)
-            .text_color(t.ink_dim)
-            .with_animation(
-                "tasks:spin",
-                Animation::new(Duration::from_secs(1)).repeat(),
-                |i, delta| i.transform(Transformation::rotate(percentage(delta))),
-            )
-            .into_any_element(),
+        Status::InProgress if working => tracked(
+            "tasks:spinner",
+            div().relative().flex().child(
+                icon(Key::Loading, Size::Xs)
+                    .text_color(t.ink_dim)
+                    .with_animation(
+                        "tasks:spin",
+                        Animation::new(Duration::from_secs(1)).repeat(),
+                        |i, delta| i.transform(Transformation::rotate(percentage(delta))),
+                    ),
+            ),
+        )
+        .into_any_element(),
         Status::InProgress => div()
             .size(zpx(10.))
             .rounded(zpx(3.))

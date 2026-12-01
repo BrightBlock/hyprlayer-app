@@ -286,9 +286,10 @@ fn gpui_session_followups() {
         _ => None,
     };
     let hovered = shell.hover("history:bar:0");
+    // The probe fills the padding box, inside the card's 1px border.
     let preview = shell
         .bounds_of("history:preview")
-        .map(|b| f32::from(b.size.width));
+        .map(|b| f32::from(b.size.width) + 2.0);
     let clicked = shell.click("history:bar:0");
     let recalled = (composer(&shell.dump()), active(&shell.dump()));
     shell.chord("session.historyNext");
@@ -313,6 +314,17 @@ fn gpui_session_followups() {
         users(d) == 3 && d["session"]["streaming"] == true
     });
     let reset = active(&shell.dump()).is_null();
+    // The turn works and "Ship it" is in progress, so the spinner and the icon's pulse animate.
+    let mounted = shell.ask(json!({ "op": "tasks" }))["ok"] == true;
+    let (animating, d) = shell.wait(SETTLE, |d| {
+        rows_painted(d) == 4 && painted(d, "tasks:spinner") && d["session"]["streaming"] == true
+    });
+    let unmounted = shell.ask(json!({ "op": "tasks", "on": false }))["ok"] == true;
+    j.guard(
+        "the tasks panel draws while the held turn works, its in-progress row a spinner",
+        mounted && animating && unmounted,
+        json!({ "rows": rows_painted(&d), "spinner": painted(&d, "tasks:spinner"), "streaming": d["session"]["streaming"] }),
+    );
     shell.type_text("E2E_QUEUED");
     shell.key("enter");
     let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["E2E_QUEUED"]);
