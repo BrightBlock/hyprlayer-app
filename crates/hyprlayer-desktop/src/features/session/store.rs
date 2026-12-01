@@ -289,6 +289,13 @@ pub enum Decline {
     Permission(String),
 }
 
+/// What a relaunch runs on; `None` keeps the session's own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Relaunch {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Effect {
     ReadLog {
@@ -303,7 +310,15 @@ pub enum Effect {
     Detach,
     /// Relaunch the harness on a fresh stream, then send `resend`.
     Restart {
+        relaunch: Relaunch,
         resend: Option<QueuedMessage>,
+    },
+    /// Claude switches modes in place.
+    SetPermissionMode(PermissionMode),
+    /// With no harness live, the row carries a model pick to the next launch.
+    SetModel {
+        model: String,
+        effort: Option<String>,
     },
     Send(Outgoing),
     Cancel {
@@ -2201,17 +2216,74 @@ pub fn retry_auth(entry: &mut SessionEntry) -> Vec<Effect> {
     }
     let resend = message_stopped_by_auth(&entry.view.items)
         .filter(|m| m.prompt_name.as_deref() != Some(GOAL_PROMPT));
-    let mut effects = Vec::new();
+    restart(entry, Relaunch::default(), resend)
+}
+
+/// `restartSession`: a fresh harness on a fresh stream; `restarted` takes it from there.
+fn restart(
+    entry: &mut SessionEntry,
+    relaunch: Relaunch,
+    resend: Option<QueuedMessage>,
+) -> Vec<Effect> {
     // Its exit would land on the restarted view.
-    if entry.link == Link::Attached {
-        effects.push(Effect::Detach);
-    }
+    let detach = (entry.link == Link::Attached).then_some(Effect::Detach);
     entry.link = Link::Resuming;
     entry.live = true;
     entry.auto_allow.clear();
     entry.view.state = SessionState::Starting;
-    effects.push(Effect::Restart { resend });
-    effects
+    detach
+        .into_iter()
+        .chain([Effect::Restart { relaunch, resend }])
+        .collect()
+}
+
+/// The rest of `restartSession`: the old harness's turn and asks ended with it.
+pub fn restarted(
+    entry: &mut SessionEntry,
+    attach: Attached,
+    replayed: Vec<SessionFrame>,
+    ctx: &Ctx,
+) -> Vec<Effect> {
+    cancel_pending_prompts(&mut entry.view);
+    entry.view.streaming = false;
+    attached(entry, attach, replayed, ctx)
+}
+
+/// `applyPermissionMode`: the entry takes the mode at once; a live claude switches in place and
+/// any other harness relaunches on it.
+pub fn apply_permission_mode(
+    entry: &mut SessionEntry,
+    mode: PermissionMode,
+    in_place: bool,
+) -> Vec<Effect> {
+    if entry.permission_mode == Some(mode) {
+        return Vec::new();
+    }
+    entry.permission_mode = Some(mode);
+    entry.auto_allow.clear();
+    match (entry.link, in_place) {
+        (Link::Attached, true) => vec![Effect::SetPermissionMode(mode)],
+        (Link::Attached, false) => restart(entry, Relaunch::default(), None),
+        _ => Vec::new(),
+    }
+}
+
+/// `applyModel`: a live harness relaunches on the model, in `mode`.
+pub fn apply_model(
+    entry: &mut SessionEntry,
+    model: String,
+    effort: Option<String>,
+    mode: Option<PermissionMode>,
+) -> Vec<Effect> {
+    if entry.link != Link::Attached {
+        return vec![Effect::SetModel { model, effort }];
+    }
+    entry.permission_mode = mode;
+    let relaunch = Relaunch {
+        model: Some(model),
+        effort,
+    };
+    restart(entry, relaunch, None)
 }
 
 /// The usable logins a harness's sign-in check found: claude's or codex's one, OpenCode's providers.
