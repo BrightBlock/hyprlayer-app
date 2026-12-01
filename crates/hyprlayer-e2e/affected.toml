@@ -4,10 +4,11 @@
 # group line. Never start a glob with `*`: it would catch files the server embeds.
 
 # groups
-"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_transcript", "gpui_session_followups"]
-"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_transcript", "gpui_session_followups"]
+"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups"]
+"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups"]
 "@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams"]
-"@workstream_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_transcript", "gpui_session_followups"]
+"@workstream_page" = ["gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups"]
+"@editors" = ["gpui_docs", "gpui_review", "gpui_worktree"]
 "@goal_stub" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap", "gpui_transcript", "gpui_session_followups"]
 
 # hyprlayer-desktop: reached by every Shell open
@@ -64,6 +65,10 @@
 "crates/hyprlayer-desktop/src/features/archive/*" = ["gpui_archive"]
 "crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams"]
 "crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_settings"]
+"crates/hyprlayer-desktop/src/features/changes/*" = ["@workstream_page"]
+"crates/hyprlayer-desktop/src/features/files/*" = ["@editors"]
+"crates/hyprlayer-desktop/src/features/library/*" = ["@editors"]
+"crates/hyprlayer-desktop/src/features/review/*" = ["@editors", "gpui_session"]
 # hyprlayer-ui
 "crates/hyprlayer-ui/Cargo.toml" = ["@gpui"]
 "crates/hyprlayer-ui/assets/*" = ["@gpui"]
@@ -103,10 +108,11 @@
 "crates/hyprlayer-e2e/src/bin/goal_claude.rs" = ["@goal_stub"]
 "crates/hyprlayer-e2e/src/link.rs" = ["shared_terminal_screen"]
 "crates/hyprlayer-e2e/src/plans.rs" = ["goal_from_plan", "gpui_goal_start", "gpui_plan"]
-"crates/hyprlayer-e2e/src/proxy.rs" = ["gpui_session", "gpui_skeleton"]
+"crates/hyprlayer-e2e/src/proxy.rs" = ["@window"]
 "crates/hyprlayer-e2e/src/terminal.rs" = ["agent_breadth", "agent_skill_plugin", "agent_spawn_in_cli", "connection_backpressure", "gpui_terminal", "liveness", "outlives_the_client", "pty_ask_cancelled", "pty_hook_signals", "pty_status_bar", "remote_host", "script_lifecycle", "shared_env_overlay", "shared_terminal_screen", "shared_terminal_size", "workstream_lifecycle"]
 "crates/hyprlayer-e2e/src/bin/opencode_stub.rs" = ["opencode_resume", "reload_mid_turn"]
 "crates/hyprlayer-e2e/src/bin/perf_fixture.rs" = []
+"crates/hyprlayer-e2e/src/bin/live_fixture.rs" = []
 "crates/hyprlayer-e2e/xterm/*" = ["shared_terminal_screen"]
 "crates/hyprlayer-e2e/containers/*" = ["remote_host", "remote_provider_auth", "remote_slow_start", "server_memory"]
 # outside the Rust tiers

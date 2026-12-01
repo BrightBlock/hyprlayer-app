@@ -11,7 +11,7 @@
             "pane": [
               316.0,
               84.0,
-              1084.0,
+              664.0,
               742.0
             ],
             "tab": [
@@ -23,17 +23,17 @@
             "transcript": [
               316.0,
               124.0,
-              1084.0,
+              664.0,
               636.0
             ],
             "row": [
-              388.0,
+              367.0,
               144.0,
-              940.0,
+              562.0,
               68.0
             ],
-            "width": 939.5999755859375,
-            "inset": 72.20001220703125
+            "width": 561.5999755859375,
+            "inset": 51.20001220703125
           }
         }
       ]
@@ -95,6 +95,23 @@
               "breadcrumb-agents",
               "breadcrumb-project",
               "breadcrumb-title",
+              "change-toggle:u:counter.txt",
+              "change:u:counter.txt",
+              "changes",
+              "changes-ahead-behind",
+              "changes-base",
+              "changes-commit",
+              "changes-fetch",
+              "changes-memory",
+              "changes-pane:changes",
+              "changes-pane:commits",
+              "changes-pane:files",
+              "changes-refresh",
+              "changes-review",
+              "changes-ship",
+              "changes-stage-all",
+              "changes-view:list",
+              "changes-view:tree",
               "composer:attach",
               "composer:box",
               "composer:clear",
