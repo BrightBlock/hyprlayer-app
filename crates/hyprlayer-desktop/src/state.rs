@@ -61,6 +61,23 @@ pub struct HostState {
     pub tabs: BTreeMap<String, WsTabs>,
 }
 
+/// The quick settings' machine toggles (`serverStatsShown`, `serverAutoUpdate`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Toggles {
+    pub server_stats: bool,
+    pub server_auto_update: bool,
+}
+
+impl Default for Toggles {
+    fn default() -> Self {
+        Self {
+            server_stats: false,
+            server_auto_update: true,
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct File {
     #[serde(default)]
@@ -68,6 +85,11 @@ struct File {
     /// Machine-wide, as the webview keeps theme and zoom out of its per-host keys.
     #[serde(default)]
     appearance: Appearance,
+    #[serde(default)]
+    toggles: Toggles,
+    /// The Browser card's `open_with` (`hyprlayer:browser`); `None` is the system default.
+    #[serde(default)]
+    browser: Option<String>,
 }
 
 pub struct ClientState {
@@ -146,6 +168,28 @@ impl ClientState {
         }
         self.file.appearance = appearance.clone();
         self.write();
+    }
+
+    pub fn toggles(&self) -> Toggles {
+        self.file.toggles
+    }
+
+    pub fn save_toggles(&mut self, toggles: Toggles) {
+        if self.file.toggles != toggles {
+            self.file.toggles = toggles;
+            self.write();
+        }
+    }
+
+    pub fn browser(&self) -> Option<String> {
+        self.file.browser.clone()
+    }
+
+    pub fn save_browser(&mut self, browser: Option<String>) {
+        if self.file.browser != browser {
+            self.file.browser = browser;
+            self.write();
+        }
     }
 
     fn write(&self) {

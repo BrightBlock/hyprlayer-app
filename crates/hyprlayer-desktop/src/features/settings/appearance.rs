@@ -1,11 +1,11 @@
-//! Appearance (`AppearanceSettings.tsx`): the eight themes, zoom, text size and the terminal font
-//! size. Machine-local, so it works without a server. Interface and code fonts wait for bundled
-//! font files (ADR-0013).
+//! Appearance (`AppearanceSettings.tsx`): the eight themes, zoom, text size, the Interface and
+//! Code fonts and the terminal font size. Machine-local, so it works without a server.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Context, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div, App, Context, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window,
 };
 use hyprlayer_core::omarchy::OmarchyTheme;
 use hyprlayer_ui::scale::zpx;
@@ -17,13 +17,14 @@ use serde_json::{json, Value};
 use super::ui::{self, pick};
 use super::{Ctx, Tab};
 use crate::appearance::{
-    zoom_step, Appearance, TextSize, ThemeMode, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX,
-    TERMINAL_FONT_MIN, ZOOM_LEVELS,
+    zoom_step, Appearance, MonoFont, SansFont, TextSize, ThemeMode, TERMINAL_FONT_DEFAULT,
+    TERMINAL_FONT_MAX, TERMINAL_FONT_MIN, ZOOM_LEVELS,
 };
 use crate::navigation::Navigation;
 
 pub struct AppearanceTab {
     nav: WeakEntity<Navigation>,
+    menus: Entity<ui::Menus>,
 }
 
 impl AppearanceTab {
@@ -33,6 +34,7 @@ impl AppearanceTab {
         }
         Self {
             nav: ctx.nav.clone(),
+            menus: ctx.menus.clone(),
         }
     }
 
@@ -173,6 +175,42 @@ impl Render for AppearanceTab {
             cx,
         );
         let nav = self.nav.clone();
+        let interface_font = ui::select(
+            "settings:interface-font",
+            a.sans_font.id(),
+            SansFont::ALL
+                .iter()
+                .map(|f| ui::Choice::new(f.id(), f.face().label))
+                .collect(),
+            false,
+            &self.menus,
+            pick(move |v, _, cx| {
+                if let Some(f) = SansFont::ALL.into_iter().find(|f| f.id() == v) {
+                    set(&nav, |a| a.sans_font = f, cx);
+                }
+            }),
+            cx,
+        )
+        .min_w(zpx(176.0));
+        let nav = self.nav.clone();
+        let code_font = ui::select(
+            "settings:code-font",
+            a.mono_font.id(),
+            MonoFont::ALL
+                .iter()
+                .map(|f| ui::Choice::new(f.id(), f.face().label))
+                .collect(),
+            false,
+            &self.menus,
+            pick(move |v, _, cx| {
+                if let Some(f) = MonoFont::ALL.into_iter().find(|f| f.id() == v) {
+                    set(&nav, |a| a.mono_font = f, cx);
+                }
+            }),
+            cx,
+        )
+        .min_w(zpx(176.0));
+        let nav = self.nav.clone();
         let size = a.terminal_font_size;
         let terminal = ui::stepper(
             "settings:terminal-font",
@@ -234,6 +272,14 @@ impl Render for AppearanceTab {
                                 cx,
                             )
                             .into_any_element(),
+                            ui::row("Interface font", None, interface_font, cx).into_any_element(),
+                            ui::row(
+                                "Code font",
+                                Some("Code, the terminal, and metadata labels."),
+                                code_font,
+                                cx,
+                            )
+                            .into_any_element(),
                             ui::row(
                                 "Terminal font size",
                                 Some("Separate from zoom and text size."),
@@ -271,6 +317,8 @@ impl Tab for AppearanceTab {
                 .collect::<Vec<_>>(),
             "zoom": a.zoom,
             "textSize": text_size_id(a.text_size),
+            "sansFont": a.sans_font.id(),
+            "monoFont": a.mono_font.id(),
             "terminalFontSize": a.terminal_font_size,
         })
     }
