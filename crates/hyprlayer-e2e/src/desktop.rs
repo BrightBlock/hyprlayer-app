@@ -19,33 +19,14 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Navigation;
 use hyprlayer_desktop::shell;
-use hyprlayer_server::socket;
 use hyprlayer_ui::track::Tracker;
 use serde_json::Value;
 
+use crate::proxy::Proxy;
 use crate::Sandbox;
 
 /// The desktop's tour store, in its config dir.
 pub const TOUR_FILE: &str = "native-tour.json";
-
-/// Forwards each desktop connection to the server's socket, so the desktop resolves the
-/// sandbox's server from a profile dir of its own on every platform.
-fn proxy(io: &Io, profile: &Path, upstream: PathBuf) {
-    std::fs::create_dir_all(profile).expect("create the proxy dir");
-    let mut listener = io
-        .handle()
-        .block_on(async { socket::Listener::bind(profile) })
-        .expect("bind the proxy socket");
-    io.handle().spawn(async move {
-        while let Ok(mut down) = listener.accept().await {
-            if let Ok(mut up) = socket::connect(&upstream).await {
-                tokio::spawn(async move {
-                    let _ = tokio::io::copy_bidirectional(&mut down, &mut up).await;
-                });
-            }
-        }
-    });
-}
 
 /// An ssh for the desktop that reaches nothing and asks nothing of the user's `~/.ssh`;
 /// `program` is the test's `CARGO_BIN_EXE_fake-ssh`.
@@ -65,6 +46,8 @@ pub struct Shell {
     pub desktop: Entity<Desktop>,
     pub config_dir: PathBuf,
     gate: bool,
+    /// The desktop's link to the sandbox's server; `None` when `open_as` pointed it elsewhere.
+    proxy: Option<Proxy>,
 }
 
 pub fn mac() -> bool {
@@ -97,14 +80,16 @@ impl Shell {
         proxy_name: &str,
         omarchy: Option<PathBuf>,
     ) -> Self {
-        proxy(io, &sandbox.root.join(proxy_name), sandbox.socket());
-        Self::launch(io, sandbox, proxy_name, omarchy, false, true)
+        let proxy_dir = sandbox.root.join(proxy_name);
+        let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+        Self::launch(io, sandbox, proxy_dir, Some(proxy), omarchy, false, true)
     }
 
     /// A first launch: no tour file, and setup opens on a missing CLI config.
     pub fn open_fresh(io: &Io, sandbox: &Sandbox) -> Self {
-        proxy(io, &sandbox.root.join("proxy"), sandbox.socket());
-        Self::launch(io, sandbox, "proxy", None, true, false)
+        let proxy_dir = sandbox.root.join("proxy");
+        let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+        Self::launch(io, sandbox, proxy_dir, Some(proxy), None, true, false)
     }
 
     /// Quits and starts the desktop again on the same profile, as a relaunch does.
@@ -114,22 +99,36 @@ impl Shell {
 
     /// `reopen`, with `between` run on the config dir while no client is up.
     pub fn reopen_after(self, io: &Io, sandbox: &Sandbox, between: impl FnOnce(&Path)) -> Self {
-        let (gate, config_dir) = (self.gate, self.config_dir.clone());
-        self.quit();
+        let Self {
+            cx,
+            proxy,
+            gate,
+            config_dir,
+            ..
+        } = self;
+        cx.update(|cx| cx.quit());
         between(&config_dir);
-        Self::launch(io, sandbox, "proxy", None, gate, false)
+        Self::launch(
+            io,
+            sandbox,
+            sandbox.root.join("proxy"),
+            proxy,
+            None,
+            gate,
+            false,
+        )
     }
 
     /// `tour` writes the settled tour file first.
     fn launch(
         io: &Io,
         sandbox: &Sandbox,
-        proxy_name: &str,
+        proxy_dir: PathBuf,
+        proxy: Option<Proxy>,
         omarchy: Option<PathBuf>,
         gate: bool,
         tour: bool,
     ) -> Self {
-        let proxy_dir = sandbox.root.join(proxy_name);
         let dir = sandbox.root.join("desktop");
         let paths = AppPaths {
             config: dir.join("config"),
@@ -149,7 +148,7 @@ impl Shell {
             setup_gate: gate,
             ..if tour { settle(config) } else { config }
         };
-        Self::start(io, config)
+        Self::start(io, config, proxy)
     }
 
     /// A desktop on the profile `<root>/<name>`, attached to the sandbox's server unless `setup`
@@ -175,21 +174,20 @@ impl Shell {
             )
             .expect("prepare the desktop's profile"),
         ));
-        if config.target == Target::LocalProfile(proxy_dir.clone()) {
-            proxy(io, &proxy_dir, sandbox.socket());
-        }
-        Self::start(io, config)
+        let proxy = (config.target == Target::LocalProfile(proxy_dir.clone()))
+            .then(|| Proxy::start(io.handle(), &proxy_dir, sandbox.socket()));
+        Self::start(io, config, proxy)
     }
 
-    fn start(io: &Io, config: Config) -> Self {
+    fn start(io: &Io, config: Config, proxy: Option<Proxy>) -> Self {
         let (config_dir, gate) = (config.paths.config.clone(), config.setup_gate);
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);
         let mut desktop = None;
-        let shared = io.clone();
+        let io = io.clone();
         let window = cx.add_window(|window, cx| {
-            let view = cx.new(|cx| Desktop::new(config, shared, window, cx));
+            let view = cx.new(|cx| Desktop::new(config, io, window, cx));
             desktop = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -200,7 +198,15 @@ impl Shell {
             desktop,
             config_dir,
             gate,
+            proxy,
         }
+    }
+
+    /// The link a scenario stalls or cuts.
+    pub fn link(&self) -> &Proxy {
+        self.proxy
+            .as_ref()
+            .expect("a shell on the sandbox's server has a proxy")
     }
 
     pub fn tour_file(&self) -> PathBuf {

@@ -1,11 +1,15 @@
 pub mod archive;
 pub mod board;
+pub mod changes;
+pub mod files;
 pub mod goals;
 pub mod hosts;
 pub mod lead;
+pub mod library;
 pub mod onboarding;
 pub mod plan;
 pub mod projects;
+pub mod review;
 pub mod search;
 pub mod session;
 pub mod settings;

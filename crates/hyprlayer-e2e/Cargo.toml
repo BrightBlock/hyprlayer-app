@@ -124,6 +124,18 @@ name = "gpui_agent_tab"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_docs"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_review"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_worktree"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_hosts"
 required-features = ["gpui"]
 
