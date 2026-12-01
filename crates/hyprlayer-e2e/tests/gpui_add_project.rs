@@ -434,17 +434,13 @@ fn gpui_add_project() {
     let start = format!("{}/", path(&sandbox.home.join("code")));
     let start_text = start.clone();
     let picked = chosen.clone();
-    shell.nav(move |n, window, cx| {
+    shell.nav(move |_, window, cx| {
         let pick: browse::Pick = Rc::new(move |p, _, _| *picked.borrow_mut() = Some(p));
-        browse::open(
-            "Choose where to clone",
-            Some(start),
-            n.connection.clone(),
-            n.io.clone(),
-            pick,
-            window,
-            cx,
-        )
+        // The picker reads Navigation, so it opens once this update is done.
+        let nav = cx.entity();
+        window.defer(cx, move |window, cx| {
+            browse::open("Choose where to clone", Some(start), nav, pick, window, cx)
+        });
     });
     let (listed, _) = shell.wait(SETTLE, |d| {
         painted(d, "browse:demo") && painted(d, "browse:upstream")

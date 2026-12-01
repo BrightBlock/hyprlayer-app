@@ -3,7 +3,9 @@
 
 use std::rc::Rc;
 
-use gpui::{div, App, Div, Entity, ParentElement as _, PathPromptOptions, Styled as _, Window};
+use gpui::{
+    div, App, Div, Entity, ParentElement as _, PathPromptOptions, Styled as _, WeakEntity, Window,
+};
 use gpui_component::input::InputState;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_ui::scale::zpx;
@@ -11,9 +13,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::browse;
-use crate::connection::Connection;
 use crate::features::settings::ui;
-use crate::io::Io;
+use crate::navigation::Navigation;
 
 /// The input is tracked as `id`, Browse as `id-browse`.
 pub fn field(
@@ -21,15 +22,17 @@ pub fn field(
     input: &Entity<InputState>,
     title: &'static str,
     disabled: bool,
-    connection: &Entity<Connection>,
-    io: &Io,
+    nav: &WeakEntity<Navigation>,
     cx: &App,
 ) -> Div {
     let browse = {
-        let (input, connection, io) = (input.clone(), connection.clone(), io.clone());
+        let (input, nav) = (input.clone(), nav.clone());
         ui::click(move |window, cx| {
-            if matches!(connection.read(cx).target(), Target::Remote(_)) {
-                server(title, &input, &connection, &io, window, cx)
+            let Some(nav) = nav.upgrade() else {
+                return;
+            };
+            if matches!(nav.read(cx).connection.read(cx).target(), Target::Remote(_)) {
+                server(title, &input, nav, window, cx)
             } else {
                 native(title, &input, window, cx)
             }
@@ -80,8 +83,7 @@ fn native(title: &'static str, input: &Entity<InputState>, window: &mut Window, 
 fn server(
     title: &'static str,
     input: &Entity<InputState>,
-    connection: &Entity<Connection>,
-    io: &Io,
+    nav: Entity<Navigation>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -89,13 +91,5 @@ fn server(
     let input = input.clone();
     let pick: browse::Pick =
         Rc::new(move |path, window, cx| input.update(cx, |i, cx| i.set_value(path, window, cx)));
-    browse::open(
-        title,
-        start,
-        connection.clone(),
-        io.clone(),
-        pick,
-        window,
-        cx,
-    );
+    browse::open(title, start, nav, pick, window, cx);
 }

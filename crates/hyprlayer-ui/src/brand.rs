@@ -37,6 +37,13 @@ impl Brand {
     }
 }
 
+/// `HyprlayerMark`'s three layers, at Tauri's opacities.
+pub fn hyprlayer_mark(size: gpui::Rems) -> Icon {
+    Icon::default()
+        .data(include_bytes!("../assets/brands/hyprlayer.svg"))
+        .size(size)
+}
+
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn mark(brand: Brand, size: Size) -> Icon {
     Icon::default().data(brand.svg()).size(size.px())

@@ -8,6 +8,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, WeakEntity, Window,
 };
 use gpui_component::input::InputState;
+use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::models::{CreateStep, StepStatus};
 use hyprlayer_core::repos::{
     github_repo_name, is_reserved_repo_name, GithubOwner, GithubOwnerKind, GitignoreTemplate,
@@ -45,6 +46,11 @@ fn rich(parts: &[(&str, Type, Hsla)]) -> StyledText {
         })
         .collect();
     StyledText::new(text).with_runs(runs)
+}
+
+/// `text-ui leading-prose`: 1.65, floored to whole pixels as WebKit lays the line box out.
+fn prose() -> gpui::Rems {
+    zpx((Type::Ui.spec().size * 1.65).floor())
 }
 
 fn spinner(size: IconSize, cx: &App) -> Div {
@@ -126,10 +132,11 @@ fn step_labels(step: CreateStep) -> [&'static str; 3] {
     }
 }
 
-/// `StepRow`.
+/// `StepRow`; `divide-y` draws its rule inside the row's `h-9`, under all but the last.
 fn step_row(
     step: CreateStep,
     state: Option<&(CreateStep, StepStatus, Option<String>)>,
+    last: bool,
     cx: &App,
 ) -> AnyElement {
     let t = tokens(cx);
@@ -161,6 +168,9 @@ fn step_row(
             .relative()
             .h(zpx(36.0))
             .px(zpx(12.0))
+            .when(!last, |el| {
+                el.border_b_1().border_color(t.edge.opacity(0.6))
+            })
             .flex()
             .items_center()
             .gap(zpx(10.0))
@@ -217,9 +227,12 @@ fn input(
     tracked(
         id,
         div().relative().w_full().child(
-            ui::input(state, cx)
-                .when(meta, |i| i.typed(Type::Meta))
-                .disabled(disabled),
+            if meta {
+                ui::meta_input(state, cx)
+            } else {
+                ui::input(state, cx)
+            }
+            .disabled(disabled),
         ),
     )
 }
@@ -354,7 +367,7 @@ impl AddProject {
         disabled: bool,
         cx: &App,
     ) -> Div {
-        path::field(id, input, title, disabled, &self.connection, &self.io, cx)
+        path::field(id, input, title, disabled, &self.nav, cx)
     }
 
     fn render_tabs(&self, pending: bool, cx: &mut Context<Self>) -> Div {
@@ -396,7 +409,6 @@ impl AddProject {
                             }
                         })
                         .child(mode.label())
-                        .when(pending, |el| el.opacity(0.5))
                         .when(!pending, |el| {
                             el.cursor_pointer()
                                 .on_click(move |_, window, cx| pick(window, cx))
@@ -460,6 +472,7 @@ impl AddProject {
                     .justify_center()
                     .rounded(zpx(3.0))
                     .text_color(t.ink_dim)
+                    .tooltip(|window, cx| Tooltip::new("Refresh recent repos").build(window, cx))
                     .map(|el| {
                         if fetching {
                             el.child(spinner(IconSize::Sm, cx))
@@ -788,7 +801,7 @@ impl AddProject {
             div()
                 .mt(zpx(8.0))
                 .typed(Type::Ui)
-                .line_height(gpui::relative(1.65))
+                .line_height(prose())
                 .text_color(t.ink_dim)
                 .child(copy)
         });
@@ -1327,20 +1340,23 @@ impl AddProject {
             _ => return div(),
         };
         let with_github = form.github_target().is_some() || stalled.is_some();
-        let steps = LOCAL_STEPS
+        let steps: Vec<CreateStep> = LOCAL_STEPS
             .into_iter()
             .chain(with_github.then_some(GITHUB_STEPS).into_iter().flatten())
-            .map(|step| step_row(step, progress.iter().find(|(s, ..)| *s == step), cx));
+            .collect();
         let list = div()
             .rounded(zpx(6.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2.opacity(0.4))
-            .child(ui::divided(steps, t.edge.opacity(0.6)));
+            .children(steps.iter().enumerate().map(|(n, step)| {
+                let state = progress.iter().find(|(s, ..)| s == step);
+                step_row(*step, state, n + 1 == steps.len(), cx)
+            }));
         let copy = |text: &'static str| {
             div()
                 .typed(Type::Ui)
-                .line_height(gpui::relative(1.65))
+                .line_height(prose())
                 .text_color(t.ink_dim)
                 .child(text)
         };
@@ -1499,16 +1515,20 @@ impl Render for AddProject {
             });
             ui::error_note("add-error", e, Some(dismiss), cx)
         });
-        div()
-            .id("add-project")
-            .track_focus(&self.focus)
-            .w_full()
-            .pt(zpx(20.0))
-            .flex()
-            .flex_col()
-            .gap(zpx(12.0))
-            .children(body)
-            .children(error)
-            .when(!busy_panel, |el| el.child(self.render_footer(&form, cx)))
+        tracked(
+            "add-project",
+            div()
+                .id("add-project")
+                .relative()
+                .track_focus(&self.focus)
+                .w_full()
+                .pt(zpx(20.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(12.0))
+                .children(body)
+                .children(error)
+                .when(!busy_panel, |el| el.child(self.render_footer(&form, cx))),
+        )
     }
 }
