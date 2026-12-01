@@ -87,7 +87,7 @@ pub fn gate(
 }
 
 /// `prFailureText`.
-fn failure_text(cause: &PrLookupFailure) -> String {
+pub(super) fn failure_text(cause: &PrLookupFailure) -> String {
     match cause {
         PrLookupFailure::GhMissing => "gh is not installed".into(),
         PrLookupFailure::SignedOut => "gh is not signed in".into(),

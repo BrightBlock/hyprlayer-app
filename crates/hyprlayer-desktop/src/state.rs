@@ -54,6 +54,8 @@ pub struct HostState {
     pub diff_mode: DiffMode,
     /// Tauri's `diffHidden`: the workstream page's changes sidebar.
     pub changes_hidden: bool,
+    /// Tauri's `docsCollapsed`: that sidebar's Documents card.
+    pub docs_collapsed: bool,
     pub tabs: BTreeMap<String, WsTabs>,
 }
 
