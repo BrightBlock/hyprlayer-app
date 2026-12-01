@@ -347,7 +347,8 @@ fn shadow(y: f32, blur: f32, alpha: f32, zoom: f32) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: gpui::black().opacity(alpha),
         offset: point(gpui::px(0.0), gpui::px(y * zoom)),
-        blur_radius: gpui::px(blur * zoom),
+        // gpui's shader takes this as sigma; a CSS blur radius is 2σ.
+        blur_radius: gpui::px(blur * zoom / 2.0),
         spread_radius: gpui::px(0.0),
         inset: false,
     }]
