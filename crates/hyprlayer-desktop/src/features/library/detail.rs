@@ -571,7 +571,6 @@ impl DocDetail {
                     b.bg(fill)
                         .border_color(fill)
                         .text_color(fade(t.accent_ink))
-                        .hover(move |s| s.bg(fill))
                         .cursor_default()
                 })
                 .when(dirty && !saving, |b| {
