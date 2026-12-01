@@ -12,9 +12,8 @@ use super::boxdraw;
 use super::snapshot::{line_text, Colors, CursorShape, Run, Snapshot};
 use crate::fonts;
 
-/// Installed monospace families in preference order; the first one present wins.
-const MONO_FAMILIES: [&str; 11] = [
-    fonts::MONO,
+/// Installed monospace families in preference order, should the embedded ones not register.
+const FALLBACK_FAMILIES: [&str; 10] = [
     "JetBrainsMono Nerd Font",
     "JetBrainsMono Nerd Font Mono",
     "SF Mono",
@@ -36,15 +35,22 @@ pub struct Metrics {
 
 impl Metrics {
     pub fn new(font_size: Pixels, window: &Window) -> Self {
-        static FAMILY: OnceLock<String> = OnceLock::new();
-        let family = FAMILY.get_or_init(|| {
+        // `None` once the embedded faces are known to be registered: the Code font is used.
+        static FALLBACK: OnceLock<Option<String>> = OnceLock::new();
+        let fallback = FALLBACK.get_or_init(|| {
             let names = window.text_system().all_font_names();
-            MONO_FAMILIES
-                .iter()
-                .find(|f| names.iter().any(|n| n == *f))
-                .map_or_else(|| "monospace".to_string(), |f| f.to_string())
+            (!names.iter().any(|n| n == fonts::MONO)).then(|| {
+                FALLBACK_FAMILIES
+                    .iter()
+                    .find(|f| names.iter().any(|n| n == *f))
+                    .map_or_else(|| "monospace".to_string(), |f| f.to_string())
+            })
         });
-        let font = font(family.clone());
+        let font = font(
+            fallback
+                .clone()
+                .unwrap_or_else(|| fonts::mono().family.to_string()),
+        );
         let id = window.text_system().resolve_font(&font);
         let width = window
             .text_system()

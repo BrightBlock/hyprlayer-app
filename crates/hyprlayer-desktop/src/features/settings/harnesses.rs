@@ -35,6 +35,7 @@ use super::binaries::BinaryCard;
 use super::store::disconnected;
 use super::ui::{self, Click, Pick, Tone};
 use super::{Ctx, HarnessTab, Section, Tab};
+use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::query::{fetch, Query};
@@ -399,15 +400,61 @@ fn link(
     )
 }
 
+/// An `<a target="_blank">`: the system default browser, not the Browser card's.
 fn docs(id: impl Into<SharedString>, url: &'static str, cx: &App) -> Stateful<Div> {
     link(
         id,
         "Docs",
         Some(Key::External),
         false,
-        ui::click(move |_, cx| cx.open_url(url)),
+        ui::click(move |_, cx| {
+            effects::run(
+                Effect::OpenUrl {
+                    url: url.into(),
+                    browser: None,
+                },
+                cx,
+            )
+        }),
         cx,
     )
+}
+
+/// Runs `effect`; Tauri's `.catch(() => {})` swallows a failure, so it's only logged and kept
+/// for the state dump.
+fn attempt(effect: Effect, cx: &mut App) -> Option<String> {
+    effects::try_run(effect, cx)
+        .err()
+        .inspect(|e| log::warn!("{e}"))
+}
+
+/// "Open in Finder" (on every platform, as Tauri words it): reveals an installed binary.
+fn reveal_binary<T: 'static>(
+    id: impl Into<SharedString>,
+    status: Option<&BinaryStatus>,
+    this: &WeakEntity<T>,
+    failed: fn(&mut T) -> &mut Option<String>,
+    cx: &App,
+) -> Option<Stateful<Div>> {
+    let path = status
+        .filter(|s| installed(Some(s)))
+        .and_then(|s| s.path.clone())?;
+    Some(link(
+        id,
+        "Open in Finder",
+        Some(Key::External),
+        false,
+        on(this, move |t, _, cx| {
+            *failed(t) = attempt(
+                Effect::Reveal {
+                    path: path.clone().into(),
+                },
+                cx,
+            );
+            cx.notify();
+        }),
+        cx,
+    ))
 }
 
 /// The "cx"/"oc"/"ol" header card the Codex, OpenCode and Ollama tabs open with.

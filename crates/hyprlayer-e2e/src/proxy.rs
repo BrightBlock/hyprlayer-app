@@ -61,13 +61,15 @@ async fn pipe(
     let to_client = async {
         let mut buf = vec![0u8; 16 * 1024];
         loop {
-            while stalled.load(Relaxed) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            match up_rd.read(&mut buf).await {
+            unstalled(&stalled).await;
+            let n = match up_rd.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) if down_wr.write_all(&buf[..n]).await.is_err() => break,
-                Ok(_) => {}
+                Ok(n) => n,
+            };
+            // A read already parked when the stall began holds its bytes too.
+            unstalled(&stalled).await;
+            if down_wr.write_all(&buf[..n]).await.is_err() {
+                break;
             }
         }
     };
@@ -78,5 +80,11 @@ async fn pipe(
         () = to_server => {}
         () = to_client => {}
         () = cut => {}
+    }
+}
+
+async fn unstalled(stalled: &AtomicBool) {
+    while stalled.load(Relaxed) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

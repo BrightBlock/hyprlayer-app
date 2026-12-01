@@ -42,9 +42,9 @@ describe("scopedKey", () => {
   });
 
   it("prefixes a destination exactly once", async () => {
-    const { scopedKey } = await load("nexus");
-    expect(scopedKey("hyprlayer:last-route")).toBe("hyprlayer:nexus:last-route");
-    expect(scopedKey("plain")).toBe("hyprlayer:nexus:plain");
+    const { scopedKey } = await load("buildbox");
+    expect(scopedKey("hyprlayer:last-route")).toBe("hyprlayer:buildbox:last-route");
+    expect(scopedKey("plain")).toBe("hyprlayer:buildbox:plain");
   });
 });
 
@@ -53,10 +53,10 @@ describe("adoptUnprefixedKeys", () => {
     seedUnprefixed();
     localStorage.setItem("hyprlayer:theme", "dark");
 
-    const { adoptUnprefixedKeys } = await load("nexus");
+    const { adoptUnprefixedKeys } = await load("buildbox");
 
     SEVEN.forEach((key, i) => {
-      expect(localStorage.getItem(`hyprlayer:nexus:${key.slice("hyprlayer:".length)}`)).toBe(
+      expect(localStorage.getItem(`hyprlayer:buildbox:${key.slice("hyprlayer:".length)}`)).toBe(
         `value-${i}`,
       );
       expect(localStorage.getItem(key)).toBeNull();
@@ -67,7 +67,7 @@ describe("adoptUnprefixedKeys", () => {
     // A second run has a populated namespace and must not touch it.
     localStorage.setItem("hyprlayer:last-route", "later");
     adoptUnprefixedKeys();
-    expect(localStorage.getItem("hyprlayer:nexus:last-route")).toBe("value-0");
+    expect(localStorage.getItem("hyprlayer:buildbox:last-route")).toBe("value-0");
     expect(localStorage.getItem("hyprlayer:last-route")).toBe("later");
   });
 
@@ -86,11 +86,11 @@ describe("adoptUnprefixedKeys", () => {
     seedUnprefixed();
 
     await load("local");
-    await load("nexus");
+    await load("buildbox");
 
     SEVEN.forEach((key, i) => {
       expect(localStorage.getItem(key)).toBe(`value-${i}`);
-      expect(localStorage.getItem(`hyprlayer:nexus:${key.slice("hyprlayer:".length)}`)).toBeNull();
+      expect(localStorage.getItem(`hyprlayer:buildbox:${key.slice("hyprlayer:".length)}`)).toBeNull();
     });
   });
 });

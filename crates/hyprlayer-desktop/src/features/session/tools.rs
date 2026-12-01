@@ -504,6 +504,109 @@ pub fn file_path(name: &str, input: &str) -> Option<String> {
     (!path.is_empty()).then_some(path)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiffKind {
+    Add,
+    Del,
+    Hunk,
+    Context,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EditDiff {
+    pub lines: Vec<DiffLine>,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+const LCS_CELL_LIMIT: usize = 250_000;
+
+/// `diffStrings`: a line LCS; past the cell limit, every old line out and every new line in.
+fn diff_strings(old: &str, new: &str) -> Vec<DiffLine> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.split('\n').collect(), new.split('\n').collect());
+    let (n, m) = (a.len(), b.len());
+    let line = |kind, sign: char, text: &str| DiffLine {
+        kind,
+        text: format!("{sign}{text}"),
+    };
+    if n * m > LCS_CELL_LIMIT {
+        return a
+            .iter()
+            .map(|t| line(DiffKind::Del, '-', t))
+            .chain(b.iter().map(|t| line(DiffKind::Add, '+', t)))
+            .collect();
+    }
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if a[i] == b[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::with_capacity(n + m));
+    while i < n && j < m {
+        if a[i] == b[j] {
+            out.push(line(DiffKind::Context, ' ', a[i]));
+            (i, j) = (i + 1, j + 1);
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(line(DiffKind::Del, '-', a[i]));
+            i += 1;
+        } else {
+            out.push(line(DiffKind::Add, '+', b[j]));
+            j += 1;
+        }
+    }
+    out.extend(a[i..].iter().map(|t| line(DiffKind::Del, '-', t)));
+    out.extend(b[j..].iter().map(|t| line(DiffKind::Add, '+', t)));
+    out
+}
+
+/// `editDiffFromTool`: an Edit's or a MultiEdit's pairs, hunks between pairs.
+pub fn edit_diff(name: &str, input: &str) -> Option<EditDiff> {
+    let obj = parse_input(input)?;
+    let pair = |o: &Map<String, Value>| (field(o, "old_string"), field(o, "new_string"));
+    let pairs: Vec<(String, String)> = match name {
+        "Edit" => vec![pair(&obj)],
+        "MultiEdit" => obj
+            .get("edits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .map(pair)
+            .collect(),
+        _ => return None,
+    };
+    let lines: Vec<DiffLine> = pairs
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (old, new))| {
+            let hunk = (i > 0).then(|| DiffLine {
+                kind: DiffKind::Hunk,
+                text: "@@".into(),
+            });
+            hunk.into_iter().chain(diff_strings(old, new))
+        })
+        .collect();
+    let count = |kind| lines.iter().filter(|l| l.kind == kind).count();
+    let (additions, deletions) = (count(DiffKind::Add), count(DiffKind::Del));
+    (!lines.is_empty()).then_some(EditDiff {
+        lines,
+        additions,
+        deletions,
+    })
+}
+
 pub fn base_name(path: &str) -> &str {
     let trimmed = path.trim_end_matches(['/', '\\']);
     let cut = trimmed.rfind(['/', '\\']).map_or(0, |i| i + 1);
