@@ -142,7 +142,7 @@ pub fn preview_file_row(
         let (color, glyph) = if flagged {
             (t.warn_ink, Key::Warning)
         } else {
-            (t.ink_dim, Key::Doc)
+            (t.ink_dim, Key::File)
         };
         div().text_color(color).child(icon(glyph, Size::Sm))
     });

@@ -724,7 +724,7 @@ impl AgentLibrary {
                         .child(
                             div()
                                 .text_color(t.ink_dim)
-                                .child(icon(Key::Doc, IconSize::Sm)),
+                                .child(icon(Key::File, IconSize::Sm)),
                         )
                         .child(
                             div()

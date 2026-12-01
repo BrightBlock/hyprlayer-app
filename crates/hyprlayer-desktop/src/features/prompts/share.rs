@@ -959,7 +959,7 @@ impl PromptLibrary {
                                 .bg(t.panel_2.opacity(0.4))
                                 .px(zpx(12.0))
                                 .py(zpx(10.0))
-                                .child(div().text_color(t.ink_dim).child(icon(Key::Doc, Size::Sm)))
+                                .child(div().text_color(t.ink_dim).child(icon(Key::File, Size::Sm)))
                                 .child(
                                     div()
                                         .truncate()
