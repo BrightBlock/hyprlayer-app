@@ -500,6 +500,8 @@ pub(crate) struct StreamTx {
     outbound: Outbound,
     stream_id: u64,
     queue: Arc<Credit>,
+    /// Where on the link this stream's last frame ends.
+    ended: Arc<AtomicU64>,
     /// Event bytes the client still has room for.
     credit: Arc<Credit>,
 }
@@ -522,17 +524,16 @@ impl StreamTx {
         (!self.outbound.is_closed()).then_some(Ready { tx: self })
     }
 
-    // Waits for the link to read all but the slack of what it held once this stream's queue
-    // drained, other streams' bytes included but not what they write after, so a busy neighbour
-    // delays a frame without starving it.
+    // Waits for the link to read all but the slack of this stream's last frame, other streams'
+    // bytes ahead of it included but not what they write after, so a busy neighbour delays a
+    // frame without starving it.
     async fn link_read(&self) {
         let read = async {
             self.queue.at_least(STREAM_QUEUE_BYTES).await;
-            if let Some(written) = self.outbound.link_written() {
-                self.outbound
-                    .read_through(written.saturating_sub(FRAME_LINK_SLACK))
-                    .await;
-            }
+            let ended = self.ended.load(Ordering::Relaxed);
+            self.outbound
+                .read_through(ended.saturating_sub(FRAME_LINK_SLACK))
+                .await;
         };
         tokio::select! {
             () = read => {}
@@ -563,7 +564,8 @@ impl Ready<'_> {
         let tx = self.tx;
         tx.credit.take(frame.len() - frame::STREAM_FRAME_HEADER);
         tx.queue.take(frame.len());
-        tx.outbound.push_data(tx.stream_id, frame, tx.queue.clone())
+        tx.outbound
+            .push_data(tx.stream_id, frame, tx.queue.clone(), tx.ended.clone())
     }
 }
 
@@ -1235,6 +1237,7 @@ pub(crate) fn spawn_stream(
         outbound,
         stream_id,
         queue: Arc::new(Credit::new(STREAM_QUEUE_BYTES)),
+        ended: Arc::default(),
         credit: credit.clone(),
     };
     let for_task = registry.clone();
@@ -2152,6 +2155,7 @@ mod tests {
             outbound: outbound.clone(),
             stream_id: 1,
             queue: Arc::new(Credit::new(STREAM_QUEUE_BYTES)),
+            ended: Arc::default(),
             credit: Arc::new(Credit::new(0)),
         };
         let closing = async {

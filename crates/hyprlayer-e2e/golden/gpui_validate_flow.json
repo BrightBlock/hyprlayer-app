@@ -1,0 +1,356 @@
+{
+  "scenario": "gpui_validate_flow",
+  "steps": [
+    {
+      "step": "while the implement turn runs, the plan waits on the build",
+      "guards": [
+        {
+          "guard": "the steps attach to the plan's implement session and show Implement, with no body",
+          "ok": true,
+          "evidence": {
+            "stage": "implement",
+            "phase": "waiting",
+            "badge": {
+              "label": "Implement",
+              "detail": "Phase 1 of 1"
+            },
+            "buttons": []
+          }
+        }
+      ]
+    },
+    {
+      "step": "once the build ends, validation is offered",
+      "guards": [
+        {
+          "guard": "the Validate stage offers a new agent, a subagent, Skip and Implement until validated",
+          "ok": true,
+          "evidence": {
+            "stage": "validate",
+            "badge": {
+              "label": "Validate",
+              "detail": null
+            },
+            "buttons": [
+              "validate-agent",
+              "validate-inline",
+              "validate-skip",
+              "goal-implement-until-validated"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Implement until validated opens the goal sheet with a validation check",
+      "guards": [
+        {
+          "guard": "the sheet starts from the plan with Validation on, in the implement session",
+          "ok": true,
+          "evidence": {
+            "source": "plan",
+            "withValidation": true,
+            "validationRow": true,
+            "runIn": "this"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Validate in new agent starts a linked validate session",
+      "guards": [
+        {
+          "guard": "one validate session links to the implement session, its tab opens, and the steps say it runs in a new agent",
+          "ok": true,
+          "evidence": {
+            "validations": 1,
+            "badge": {
+              "label": "Validate",
+              "detail": "Running in a new agent"
+            },
+            "buttons": [
+              "validate-open"
+            ],
+            "tabOpened": true
+          }
+        },
+        {
+          "guard": "its first turn asks /validate_plan for this plan",
+          "ok": true,
+          "evidence": {
+            "validatePlan": true,
+            "namesPlan": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "while the summary is out, the step holds on Summarizing",
+      "guards": [
+        {
+          "guard": "the report is read, and the badge says Summarizing until the summary lands",
+          "ok": true,
+          "evidence": {
+            "held": true,
+            "badge": {
+              "label": "Validate",
+              "detail": "Summarizing"
+            },
+            "report": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "the summary's issues block, with the first four checks shown",
+      "guards": [
+        {
+          "guard": "two summarized issues, four of six checks and a more line, a note, a manual check",
+          "ok": true,
+          "evidence": {
+            "badge": {
+              "label": "Validate",
+              "detail": "2 issues"
+            },
+            "findings": [
+              "render() ignores the theme",
+              "The theme cache never expires"
+            ],
+            "report": {
+              "judged": true,
+              "gate": "2 issues block the merge",
+              "checks": [
+                {
+                  "text": "test -f counter.txt",
+                  "outcome": "pass",
+                  "fix": false
+                },
+                {
+                  "text": "cargo fmt",
+                  "outcome": "pass",
+                  "fix": false
+                },
+                {
+                  "text": "cargo clippy",
+                  "outcome": "pass",
+                  "fix": false
+                },
+                {
+                  "text": "unit tests",
+                  "outcome": "pass",
+                  "fix": false
+                }
+              ],
+              "shown": 4,
+              "more": "2 more checks",
+              "issues": [
+                {
+                  "text": "render() ignores the theme",
+                  "fix": true
+                },
+                {
+                  "text": "The theme cache never expires",
+                  "fix": true
+                }
+              ],
+              "notes": [
+                "The theme file was already large"
+              ],
+              "manual": [
+                "The theme looks right"
+              ]
+            }
+          }
+        },
+        {
+          "guard": "Full report, Accept, Fix until met and Fix all, a fix per issue and none per passed check",
+          "ok": true,
+          "evidence": {
+            "buttons": [
+              "validation-fix:issue:0",
+              "validation-fix:issue:1",
+              "validation-full-report",
+              "validation-accept",
+              "goal-fix-until-met",
+              "validation-fix-all"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Fix until met opens the goal sheet on the findings",
+      "guards": [
+        {
+          "guard": "the sheet starts from the validation, carrying both findings, in the implement session",
+          "ok": true,
+          "evidence": {
+            "source": "validation",
+            "findings": [
+              "render() ignores the theme",
+              "The theme cache never expires"
+            ],
+            "runIn": "this"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Fix with agent sends one finding to the implement chat",
+      "guards": [
+        {
+          "guard": "the implement session's next turn is the fix prompt with only the second finding",
+          "ok": true,
+          "evidence": {
+            "fixPrompt": true,
+            "second": true,
+            "first": false
+          }
+        },
+        {
+          "guard": "the step turns to fixing, and once that turn ends validation is offered again",
+          "ok": true,
+          "evidence": {
+            "step": {
+              "kind": "fixing",
+              "sentAt": "$TIME",
+              "finished": false
+            },
+            "phase": "choosing"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed summary falls back to the report's own parse",
+      "guards": [
+        {
+          "guard": "the parse's issue and its failed check become the findings, with a fix on the failed check",
+          "ok": true,
+          "evidence": {
+            "findings": [
+              "render() ignores the theme",
+              "Failed check: widget tests"
+            ],
+            "checks": [
+              {
+                "text": "test -f counter.txt",
+                "outcome": "pass",
+                "fix": false
+              },
+              {
+                "text": "widget tests",
+                "outcome": "fail",
+                "fix": true
+              }
+            ],
+            "buttons": [
+              "validation-fix:check:1",
+              "validation-fix:issue:0",
+              "validation-full-report",
+              "validation-accept",
+              "goal-fix-until-met",
+              "validation-fix-all"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Fix all sends every finding, and validation is offered again",
+      "guards": [
+        {
+          "guard": "the fix prompt carries the issue and the failed check, then the choice returns",
+          "ok": true,
+          "evidence": {
+            "fixPrompt": true,
+            "issue": true,
+            "failedCheck": true,
+            "offered": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a clean validation settles, and the plan's promotion reads as passed",
+      "guards": [
+        {
+          "guard": "the Review stage says the plan wasn't promoted, then Validation passed once it is",
+          "ok": true,
+          "evidence": {
+            "before": "Validation finished, plan not promoted",
+            "line": "Validation passed",
+            "badge": {
+              "label": "Review",
+              "detail": "0 / 1 viewed"
+            },
+            "buttons": [
+              "validation-report",
+              "review-changes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "an open PR moves the plan to Ship, and a merged one to Shipped",
+      "guards": [
+        {
+          "guard": "Ship: PR #7 open, with Open PR",
+          "ok": true,
+          "evidence": {
+            "badge": {
+              "label": "Ship",
+              "detail": "PR #7 open"
+            },
+            "rows": [
+              {
+                "label": "PR #7 open",
+                "done": false
+              }
+            ],
+            "buttons": [
+              "validation-report",
+              "lifecycle-open-pr"
+            ]
+          }
+        },
+        {
+          "guard": "Shipped: PR #7 merged, checked",
+          "ok": true,
+          "evidence": {
+            "badge": {
+              "label": "Shipped",
+              "detail": "PR #7 merged"
+            },
+            "rows": [
+              {
+                "label": "PR #7 merged",
+                "done": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the sessions end",
+      "guards": [
+        {
+          "guard": "every session ended",
+          "ok": true,
+          "evidence": {
+            "failures": []
+          }
+        },
+        {
+          "guard": "the server shuts down cleanly",
+          "ok": true,
+          "evidence": {
+            "exit": 0
+          }
+        }
+      ]
+    }
+  ]
+}
