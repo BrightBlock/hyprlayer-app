@@ -32,6 +32,7 @@ const WHEEL_LINE: f32 = 40.0;
 /// `kgf-bg` reaches the surface at 0.42: the ellipse it paints, in stage units.
 const BACKDROP: [f64; 4] = [153.6, 0.0, 960.0, 537.6];
 const BACKDROP_PX: (u32, u32) = (512, 342);
+const BACKDROP_MARGIN: u32 = 2;
 /// The grain rect's filter region (the rect plus 10% each side), in stage units.
 const GRAIN: [f64; 4] = [-384.0, -256.0, 1344.0, 896.0];
 const GRAIN_TILE: u32 = 256;
@@ -513,10 +514,15 @@ impl Frame {
                 g.screen(Point { x: p[2], y: p[3] }),
             )
         };
-        let backdrop = corners(BACKDROP);
+        let [x0, y0, x1, y1] = BACKDROP;
+        let (mx, my) = (
+            (x1 - x0) / f64::from(BACKDROP_PX.0) * f64::from(BACKDROP_MARGIN),
+            (y1 - y0) / f64::from(BACKDROP_PX.1) * f64::from(BACKDROP_MARGIN),
+        );
+        // The margin's texels are surface too; clipping them off hides the sampler's edge bleed.
         let _ = window.paint_image(
-            backdrop,
-            backdrop,
+            corners(BACKDROP),
+            corners([x0 - mx, y0 - my, x1 + mx, y1 + my]),
             Corners::default(),
             self.backdrop.clone(),
             0,
@@ -799,8 +805,11 @@ fn paint_grain(region: Bounds<Pixels>, clip: Bounds<Pixels>, window: &mut Window
     if area.is_empty() {
         return;
     }
-    let tile = px(GRAIN_TILE as f32 / window.scale_factor());
-    let (x0, y0) = (region.origin.x, region.origin.y);
+    // Texel for device pixel, from a pixel-aligned origin, so tile edges sample no padding.
+    let scale = window.scale_factor();
+    let tile = px(GRAIN_TILE as f32 / scale);
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    let (x0, y0) = (snap(region.origin.x), snap(region.origin.y));
     let first = |from: Pixels, at: Pixels| ((at - from) / tile).floor() as i32;
     let last = |from: Pixels, to: Pixels| ((to - from) / tile).ceil() as i32;
     for row in first(y0, area.top())..last(y0, area.bottom()) {
@@ -821,22 +830,23 @@ fn paint_grain(region: Bounds<Pixels>, clip: Bounds<Pixels>, window: &mut Window
     }
 }
 
-/// `kgf-bg` over [`BACKDROP`]: `nebula-bg-0` at the core, `nebula-bg-1` at 0.18, the surface from
-/// 0.42, so its edge meets the page's own surface.
+/// `kgf-bg` over [`BACKDROP`] and its margin: `nebula-bg-0` at the core, `nebula-bg-1` at 0.18,
+/// the surface from 0.42, so its edge meets the page's own surface.
 fn backdrop_image([bg_0, bg_1, surface]: [Hsla; 3]) -> RenderImage {
     let (w, h) = BACKDROP_PX;
+    let m = BACKDROP_MARGIN;
     let rgb = |c: Hsla| {
         let c = c.to_rgb();
         [c.r as f64 * 255.0, c.g as f64 * 255.0, c.b as f64 * 255.0]
     };
     let stops = [(0.0, rgb(bg_0)), (0.18, rgb(bg_1)), (0.42, rgb(surface))];
     let [x0, y0, x1, y1] = BACKDROP;
-    let pixels: Vec<u8> = (0..h)
-        .flat_map(|j| (0..w).map(move |i| (i, j)))
+    let pixels: Vec<u8> = (0..h + 2 * m)
+        .flat_map(|j| (0..w + 2 * m).map(move |i| (i, j)))
         .flat_map(|(i, j)| {
             let p = Point {
-                x: x0 + (f64::from(i) + 0.5) / f64::from(w) * (x1 - x0),
-                y: y0 + (f64::from(j) + 0.5) / f64::from(h) * (y1 - y0),
+                x: x0 + (f64::from(i) - f64::from(m) + 0.5) / f64::from(w) * (x1 - x0),
+                y: y0 + (f64::from(j) - f64::from(m) + 0.5) / f64::from(h) * (y1 - y0),
             };
             let t = graph::nebula_offset(p);
             let c = match stops.windows(2).find(|s| t <= s[1].0) {
@@ -854,7 +864,7 @@ fn backdrop_image([bg_0, bg_1, surface]: [Hsla; 3]) -> RenderImage {
             ]
         })
         .collect();
-    bgra(w, h, pixels)
+    bgra(w + 2 * m, h + 2 * m, pixels)
 }
 
 fn bgra(w: u32, h: u32, pixels: Vec<u8>) -> RenderImage {
