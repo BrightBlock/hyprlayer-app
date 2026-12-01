@@ -12,7 +12,8 @@ fn shadow(y: f32, blur: f32, dark: f32, light: f32, cx: &App) -> Vec<BoxShadow> 
     vec![BoxShadow {
         color: hsla(0., 0., 0., alpha),
         offset: point(px(0.), px(y)),
-        blur_radius: px(blur),
+        // CSS blur is 2 * sigma; GPUI's `blur_radius` is sigma.
+        blur_radius: px(blur * 0.5),
         spread_radius: px(0.),
         inset: false,
     }]
@@ -26,4 +27,21 @@ pub fn card(cx: &App) -> Vec<BoxShadow> {
 /// `shadow-pop`: 0 8px 20px.
 pub fn pop(cx: &App) -> Vec<BoxShadow> {
     shadow(8., 20., 0.6, 0.12, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{install, Mode, Tokens};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn elevation_halves_css_blur_for_gpui_sigma(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Mode::Dark, Tokens::dark(), cx);
+            assert_eq!(card(cx)[0].blur_radius, px(1.5));
+            assert_eq!(pop(cx)[0].blur_radius, px(10.));
+        });
+    }
 }

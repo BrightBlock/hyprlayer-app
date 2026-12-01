@@ -401,8 +401,7 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         colors.button_primary_foreground = t.accent_ink;
         colors.button_primary_hover = t.accent_hover;
         colors.muted = t.panel_2;
-        // Input placeholders paint in it; Tauri's are `text-ink-dim/70` (`ui.tsx:170`).
-        colors.muted_foreground = t.ink_dim.opacity(0.7);
+        colors.muted_foreground = t.ink_dim;
         theme.highlight_theme = code::highlight_theme(mode, &t);
     });
 }

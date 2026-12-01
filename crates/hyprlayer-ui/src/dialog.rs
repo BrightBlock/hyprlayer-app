@@ -58,11 +58,11 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
+    use crate::input::{Input, InputEvent, InputState};
     use gpui::{
         div, px, size, AppContext as _, Context, Focusable as _, IntoElement, Keystroke, Render,
         TestAppContext, VisualTestContext,
     };
-    use gpui_component::input::{Input, InputEvent, InputState};
     use gpui_component::{Root, WindowExt as _};
 
     struct Host;

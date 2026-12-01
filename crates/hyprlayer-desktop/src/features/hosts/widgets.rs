@@ -8,13 +8,13 @@ use gpui::{
     Window,
 };
 use gpui::{Entity, HighlightStyle, StyledText};
-use gpui_component::input::{Input, InputState};
 use gpui_component::spinner::Spinner;
 use gpui_component::FocusableExt as _;
 use gpui_component::Sizable as _;
 use hyprlayer_ui::dialog::Size;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
