@@ -518,6 +518,19 @@
           }
         }
       ]
+    },
+    {
+      "step": "full height on a dock that already shows leaves focus where it was",
+      "guards": [
+        {
+          "guard": "the chord neither moves focus into the dock's shell nor types into it",
+          "ok": true,
+          "evidence": {
+            "shell_shown": true,
+            "focus_stayed": true
+          }
+        }
+      ]
     }
   ]
 }

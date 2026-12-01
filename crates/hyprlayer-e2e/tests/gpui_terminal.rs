@@ -1373,6 +1373,31 @@ printf '\033[?2004l'; stty sane
         json!({ "default": default[1], "header": header[1], "dragged_up": taller[1], "floor": shortest[1], "saved": saved }),
     );
 
+    j.step("full height on a dock that already shows leaves focus where it was");
+    let picked = click(&mut cx, any, "scripts-dock:tab:terminal:1");
+    let (shell_shown, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        dock(d)["body"] == json!("terminal") && dock(d)["view"]["frames"].as_u64().unwrap_or(0) > 0
+    });
+    cx.update_window(any, |_, window, cx| {
+        let focus = nav.read(cx).focus_handle(cx);
+        window.focus(&focus, cx)
+    })
+    .expect("the window");
+    chord(&mut cx, any, "terminal.toggleFullscreen");
+    chord(&mut cx, any, "terminal.toggleFullscreen");
+    for k in [
+        "e", "c", "h", "o", "space", "shift-m", "a", "x", "e", "d", "enter",
+    ] {
+        key(&mut cx, any, k);
+    }
+    let (_, dump) = wait(&mut cx, &desktop, Duration::from_secs(2), |_| false);
+    let stayed = !shows(&dock(&dump)["view"], "Maxed");
+    j.guard(
+        "the chord neither moves focus into the dock's shell nor types into it",
+        picked && shell_shown && stayed,
+        json!({ "shell_shown": picked && shell_shown, "focus_stayed": stayed }),
+    );
+
     cx.update(|cx| cx.quit());
     drop(server);
     j.finish();

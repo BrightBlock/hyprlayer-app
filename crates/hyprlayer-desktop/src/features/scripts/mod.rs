@@ -254,8 +254,13 @@ impl Scripts {
         cx: &mut Context<Self>,
     ) {
         let view = self.view(ws, project, window, cx);
+        let before = self.dock.ws(ws);
+        let hidden = !before.open() || before.folded(self.dock.position);
         self.dock.toggle_maximized(ws);
-        view.update(cx, |v, cx| v.shown(true, window, cx));
+        // Only a dock this opens or unfolds takes focus, as only that remounts in `ScriptDock`.
+        if hidden && self.dock.size == state::Size::Maximized {
+            view.update(cx, |v, cx| v.shown(true, window, cx));
+        }
         cx.notify();
     }
 

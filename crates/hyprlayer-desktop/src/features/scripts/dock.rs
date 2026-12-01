@@ -826,10 +826,8 @@ impl DockView {
                         d.shown = Shown::Closed
                     }
                 });
-                if !right || folding {
-                    this.release_focus(window, cx);
-                }
-                cx.notify();
+                // Hiding or folding unmounts the body in `ScriptDock`; unfolding remounts and focuses it.
+                this.shown(right && !folding, window, cx);
             })),
         );
         let position = tracked(
