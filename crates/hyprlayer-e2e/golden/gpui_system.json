@@ -1,0 +1,205 @@
+{
+  "scenario": "gpui_system",
+  "steps": [
+    {
+      "step": "denied access shows the Full Disk Access notice",
+      "guards": [
+        {
+          "guard": "a sticky warn toast with Tauri's copy and its Open Settings… action",
+          "ok": true,
+          "evidence": {
+            "message": "Full Disk Access needed",
+            "bad": false,
+            "body": "Add Hyprlayer in Settings and restart to stop the repeated “access data from other apps” prompts. If it looks enabled, remove and re-add it.",
+            "tone": "warn",
+            "action": "Open Settings…",
+            "sticky": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "its action opens System Settings and leaves the notice up",
+      "guards": [
+        {
+          "guard": "the recorder holds the Full Disk Access pane's URL and the toast stays",
+          "ok": true,
+          "evidence": {
+            "effect": {
+              "op": "openUrl",
+              "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+            },
+            "toast": "Full Disk Access needed"
+          }
+        }
+      ]
+    },
+    {
+      "step": "dismissing it saves the flag",
+      "guards": [
+        {
+          "guard": "the toast closes and an independent client reads the notice dismissed",
+          "ok": true,
+          "evidence": {
+            "toast": null,
+            "dismissed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Copy diagnostics copies a report with the versions, then toasts",
+      "guards": [
+        {
+          "guard": "the report names the app, the protocol, the bundled and the connected server, and both logs",
+          "ok": true,
+          "evidence": {
+            "app": true,
+            "protocol": true,
+            "ships": true,
+            "server": true,
+            "clientLog": true,
+            "serverLogs": true
+          }
+        },
+        {
+          "guard": "the ok toast says so with Tauri's copy and counts down from 5",
+          "ok": true,
+          "evidence": {
+            "message": "Diagnostics copied",
+            "bad": false,
+            "body": "Home paths are masked; review it before sharing.",
+            "tone": "ok",
+            "action": null,
+            "sticky": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "a plain toast counts down and hides itself",
+      "guards": [
+        {
+          "guard": "it reads 3 on the way and is gone after five seconds",
+          "ok": true,
+          "evidence": {
+            "counted": true,
+            "toast": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "the Help menu's Copy Diagnostics does the same",
+      "guards": [
+        {
+          "guard": "one more copy and the same toast",
+          "ok": true,
+          "evidence": {
+            "registered": true,
+            "toast": {
+              "message": "Diagnostics copied",
+              "bad": false,
+              "body": "Home paths are masked; review it before sharing.",
+              "tone": "ok",
+              "action": null,
+              "sticky": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed copy shows the bad toast",
+      "guards": [
+        {
+          "guard": "it names the failure",
+          "ok": true,
+          "evidence": {
+            "message": "Couldn't copy diagnostics",
+            "bad": true,
+            "body": "the recorder failed this copy",
+            "tone": "bad",
+            "action": null,
+            "sticky": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "Reveal logs reveals the log directory, from the row and the Help menu",
+      "guards": [
+        {
+          "guard": "each records a reveal of the client's log dir, which holds no log file in a test",
+          "ok": true,
+          "evidence": {
+            "row": true,
+            "menu": true,
+            "logDir": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed reveal shows the bad toast",
+      "guards": [
+        {
+          "guard": "it names the failure",
+          "ok": true,
+          "evidence": {
+            "message": "Couldn't reveal the logs",
+            "bad": true,
+            "body": "the recorder failed this reveal",
+            "tone": "bad",
+            "action": null,
+            "sticky": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "Send test posts the test notification",
+      "guards": [
+        {
+          "guard": "the recorder holds Tauri's test copy, the row says it was sent, and macOS plays the sound",
+          "ok": true,
+          "evidence": {
+            "notify": {
+              "op": "notify",
+              "title": "Hyprlayer test toast",
+              "body": "If you see this, notifications are wired up correctly."
+            },
+            "status": "sent",
+            "soundMatchesPlatform": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a failed post says so",
+      "guards": [
+        {
+          "guard": "the row reads failed",
+          "ok": true,
+          "evidence": {
+            "status": "failed"
+          }
+        }
+      ]
+    },
+    {
+      "step": "granted access clears the dismissed flag",
+      "guards": [
+        {
+          "guard": "from dismissed, an independent client reads the flag cleared, and no notice shows",
+          "ok": true,
+          "evidence": {
+            "primed": true,
+            "cleared": true,
+            "toast": null
+          }
+        }
+      ]
+    }
+  ]
+}
