@@ -201,7 +201,7 @@ impl Scripts {
         cx.notify();
     }
 
-    /// `terminal.open` and the bar's button. With no aside here, open always means shown.
+    /// `terminal.open` and the bar's button.
     pub fn toggle(&mut self, ws: &str, project: &str, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.view(ws, project, window, cx);
         self.dock.ws_mut(ws).toggle();
@@ -292,10 +292,22 @@ impl Navigation {
         self.toggle_scripts_dock(window, cx);
     }
 
+    /// `toggleScriptsDock`: a right dock lives in the changes aside, so a hidden aside opens with it.
     fn toggle_scripts_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((ws, project)) = self.dock_target(cx) {
+        let Some((ws, project)) = self.dock_target(cx) else {
+            return;
+        };
+        let (open, right) = {
+            let s = self.scripts.read(cx);
+            (s.dock.ws(&ws).open(), s.dock.position == Position::Right)
+        };
+        let reveal = right && self.state.changes_hidden;
+        if !(open && reveal) {
             self.scripts
                 .update(cx, |s, cx| s.toggle(&ws, &project, window, cx));
+        }
+        if reveal {
+            crate::features::changes::toggle(self, cx);
         }
     }
 

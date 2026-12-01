@@ -80,7 +80,13 @@ pub struct WebPreview {
 
 impl WebPreview {
     fn new(place: TabPlace, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let url = place.spec.key.clone();
+        // A restored key comes from the state file, so it passes the same http(s) check as typed text.
+        let url = place
+            .spec
+            .key
+            .as_deref()
+            .and_then(url::normalize)
+            .map(|u| u.href);
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("localhost:3000")
