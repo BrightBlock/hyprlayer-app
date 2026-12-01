@@ -255,6 +255,7 @@ impl Session {
             std::process::exit(1);
         }
         self.ask(stdin);
+        self.script();
         self.answer();
         self.tick_plan();
         let mut turns = 1;
@@ -392,6 +393,17 @@ impl Session {
             fs::write("counter.txt", format!("{n}\n")).expect("write the counter");
             self.reply(&format!("counter is {n}"));
         }
+    }
+
+    /// Emits each line of `script` as is, with `{sid}` as the session id and `{cwd}` as its dir.
+    fn script(&self) {
+        let cwd = std::env::current_dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        self.setting("script")
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .for_each(|l| emit(&l.replace("{sid}", &self.sid).replace("{cwd}", &cwd)));
     }
 
     /// Ticks every unchecked box in the plan `tick-plan` names, on the turn its second line names.

@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -158,29 +158,6 @@ fn version_choices(versions: Option<&AiVersions>) -> Vec<Choice> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// `formatRelativeTime` for an epoch in seconds.
-fn relative(epoch_secs: f64) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64());
-    let seconds = (now - epoch_secs).max(0.0).floor() as u64;
-    if seconds < 10 {
-        return "just now".into();
-    }
-    let minutes = seconds / 60;
-    let (hours, days) = (minutes / 60, minutes / 1440);
-    let age = match () {
-        _ if seconds < 60 => format!("{seconds}s"),
-        _ if minutes < 60 => format!("{minutes}m"),
-        _ if hours < 24 => format!("{hours}h"),
-        _ if days < 7 => format!("{days}d"),
-        _ if days / 7 < 5 => format!("{}w", days / 7),
-        _ if days < 365 => format!("{}mo", days / 30),
-        _ => format!("{}y", days / 365),
-    };
-    format!("{age} ago")
 }
 
 fn outcome<T: Serialize>(result: &Result<T, UiError>) -> Value {
@@ -956,7 +933,8 @@ impl HyprlayerCard {
             });
         let meta = [
             v.sha.clone(),
-            v.last_checked.map(|at| format!("checked {}", relative(at))),
+            v.last_checked
+                .map(|at| format!("checked {}", crate::format::relative_time(at * 1000.))),
         ]
         .into_iter()
         .flatten()

@@ -1,0 +1,121 @@
+{
+  "scenario": "gpui_docs",
+  "steps": [
+    {
+      "step": "a plan attached to the workstream opens in a doc tab from the changes sidebar",
+      "guards": [
+        {
+          "guard": "the sidebar's Documents card lists the attached plan",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the tab shows the body alone, titled by its frontmatter, clean",
+          "ok": true,
+          "evidence": {
+            "title": "GPUI editor plan",
+            "status": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "typing and the save chord write the body, leaving the frontmatter's bytes alone",
+      "guards": [
+        {
+          "guard": "the typed text lands at the end and the buffer reads unsaved",
+          "ok": true,
+          "evidence": {
+            "status": "Unsaved"
+          }
+        },
+        {
+          "guard": "the chord saves, and the status flashes Saved",
+          "ok": true,
+          "evidence": {
+            "handled": true,
+            "status": "Saved"
+          }
+        },
+        {
+          "guard": "the file and get_doc carry the new body under the same frontmatter bytes",
+          "ok": true,
+          "evidence": {
+            "body": true,
+            "frontmatter": true,
+            "get_doc": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "an outside write to a dirty buffer refuses the save and keeps the buffer",
+      "guards": [
+        {
+          "guard": "the save meets doc_conflict with its remedy and a Reload button",
+          "ok": true,
+          "evidence": {
+            "error": "doc_conflict"
+          }
+        },
+        {
+          "guard": "the buffer keeps its edit and the outside write survives",
+          "ok": true,
+          "evidence": {
+            "dirty": true,
+            "kept": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Reload from disk replaces the buffer with the file",
+      "guards": [
+        {
+          "guard": "the buffer reads the file's body, clean, and the error clears",
+          "ok": true,
+          "evidence": {
+            "error": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "an outside edit to a clean buffer is adopted",
+      "guards": [
+        {
+          "guard": "the index update brings the new body in, still clean",
+          "ok": true,
+          "evidence": {
+            "dirty": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "a dirty buffer outlives its tab",
+      "guards": [
+        {
+          "guard": "reopening the doc restores the unsaved edit over the same base",
+          "ok": true,
+          "evidence": {
+            "status": "Unsaved"
+          }
+        }
+      ]
+    },
+    {
+      "step": "view.toggleMarkdownPreview renders the body beside the editor, then hides it",
+      "guards": [
+        {
+          "guard": "the chord opens the preview next to the editor and closes it again",
+          "ok": true,
+          "evidence": {
+            "open": true,
+            "closed": false
+          }
+        }
+      ]
+    }
+  ]
+}

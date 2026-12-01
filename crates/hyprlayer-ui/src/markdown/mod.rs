@@ -4,14 +4,17 @@
 
 use std::collections::HashMap;
 
-use crate::scale::zpx;
-use gpui::{App, AppContext as _, Entity, StyleRefinement, Styled as _};
+use gpui::{
+    px, App, AppContext as _, Entity, FontWeight, Overflow, Rems, StyleRefinement, Styled as _,
+};
 use gpui_component::text::{TextView, TextViewState, TextViewStyle};
 
 use crate::fonts;
+use crate::scale::{zpx, BASE_REM};
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed as _};
 
+mod fence;
 #[cfg(test)]
 mod tests;
 
@@ -42,18 +45,34 @@ impl Store {
     }
 }
 
-/// `state` as selectable transcript prose whose streamed words fade in. Only web and mail links
-/// stay links: `cx.open_url` hands anything else to the OS opener (`ShellExecuteW` on Windows).
+/// `state` as `MarkdownPreview` renders it: selectable `text-body-lg` prose whose streamed words
+/// fade in. Only web and mail links stay links: `cx.open_url` hands anything else to the OS opener
+/// (`ShellExecuteW` on Windows).
 pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
+    view_typed(state, Type::BodyLg, cx)
+}
+
+/// `view` with body text in `base`; inline code follows it at `0.85em`, as `.md` sizes it.
+pub fn view_typed(state: &Entity<TextViewState>, base: Type, cx: &App) -> TextView {
     let t = tokens(cx);
     let code_block = StyleRefinement::default()
+        .typed(Type::Meta)
         .bg(t.panel)
         .border_color(t.edge)
         .rounded(zpx(6.))
-        .font_family(fonts::mono().family)
-        .text_size(Type::Meta.size());
+        .overflow_hidden()
+        .px(zpx(12.))
+        .pt(zpx(fence::HEIGHT + 8.))
+        .pb(zpx(8.));
+    let mut table = StyleRefinement::default()
+        .typed(Type::Body)
+        .bg(gpui::transparent_black())
+        .rounded(px(0.));
+    table.overflow.x = Some(Overflow::Scroll);
     let style = TextViewStyle::default()
-        .heading_font_size(|level, rem| {
+        // The second argument is the 14px heading base, not the rem size; the compat style takes
+        // only pixels, so headings don't follow zoom.
+        .heading_font_size(|level, _| {
             match level {
                 1 => Type::H2,
                 2 => Type::H3,
@@ -61,25 +80,43 @@ pub fn view(state: &Entity<TextViewState>, cx: &App) -> TextView {
                 _ => Type::Body,
             }
             .size()
-            .to_pixels(rem)
+            .to_pixels(px(BASE_REM))
         })
         .code_block(code_block)
-        .table_head(StyleRefinement::default().bg(t.panel_2))
+        .table(table)
+        .table_head(
+            StyleRefinement::default()
+                .bg(t.panel_2)
+                .text_color(t.ink)
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .table_cell(StyleRefinement::default().px(zpx(8.)).py(zpx(4.)))
         .inline_code(gpui::HighlightStyle {
             background_color: Some(t.panel_2),
             ..Default::default()
         });
     TextView::new(state)
         .style(style)
-        .typed(Type::BodyLg)
+        .typed(base)
         .selectable(true)
         .stream_fade(true)
-        .inline_code_style(StyleRefinement::default().font_family(fonts::mono().family))
+        .inline_code_style(
+            StyleRefinement::default()
+                .font_family(fonts::mono().family)
+                .text_size(Rems(base.size().0 * 0.85))
+                .bg(t.panel_2)
+                .rounded(zpx(4.))
+                .px(zpx(4.))
+                .py(zpx(2.)),
+        )
+        .list_style(StyleRefinement::default().text_color(t.ink))
         .blockquote_style(
             StyleRefinement::default()
                 .border_color(t.edge)
-                .text_color(t.ink_dim),
+                .text_color(t.ink_dim)
+                .pl(zpx(12.)),
         )
+        .code_block_actions(|block, _, _| fence::Header::new(block.lang(), block.code()))
         .link(|link, _| openable(&link.url).then(|| link.clone()))
 }
 

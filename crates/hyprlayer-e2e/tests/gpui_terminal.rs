@@ -292,6 +292,14 @@ fn gpui_terminal() {
     j.guard("the desktop attaches", connected, json!({}));
     // Narrow enough that the link step's URL wraps.
     cx.simulate_window_resize(any, size(px(1400.0), px(900.0)));
+    // The terminal takes the page's width, as before the changes sidebar shared it.
+    cx.update(|cx| {
+        let nav = desktop.read(cx).navigation.clone();
+        nav.update(cx, |n, cx| {
+            n.state.changes_hidden = true;
+            cx.notify();
+        });
+    });
 
     j.step("a tab attaches to the PTY running claude's /effort capture");
     let attach = Kind::Attach {

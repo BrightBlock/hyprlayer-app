@@ -2,32 +2,43 @@
 //! one scrolled container, so a selection spans every mounted row (`markdown/tests.rs`). It follows
 //! the tail while the user hasn't scrolled up, and "Show earlier" grows the window by a page.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, relative, AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollEvent, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, img, px, relative, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity,
+    EventEmitter, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::hover_card::HoverCard;
+use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
 use gpui_component::Sizable as _;
-use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ToolResult};
+use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ItemKind, ToolResult};
 use hyprlayer_core::Harness;
-use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_models::Workstream;
+use hyprlayer_ui::button::{button, sm, web_button, Look, Scale, Variant};
+use hyprlayer_ui::icon::{icon, spinner, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
-use hyprlayer_ui::{code, fonts, markdown};
+use hyprlayer_ui::{elevation, fonts, markdown};
 use serde_json::{json, Value};
+
+use hyprlayer_core::models::session::ExitOutcome;
 
 use super::model::SessionModel;
 use super::ready::{self, Card, Ready};
 use super::rows::{self, Ask, Body, Built, Permission, Plan, Row, Status, Tool, User};
 use super::store::{self, QueuedMessage};
 use super::sync::SyncPhase;
-use super::tools::{base_name, Naming};
+use super::tools::{base_name, DiffKind, DiffLine, EditDiff, Naming};
+use crate::features::{changes, review};
+use crate::format::relative_time;
+use crate::keymap;
 
 /// `RESTICK_PX`: scrolling back within this of the bottom follows the tail again.
 const RESTICK: f32 = 24.0;
@@ -35,6 +46,8 @@ const RESTICK: f32 = 24.0;
 pub enum TranscriptEvent {
     /// A plan card asked for its preview beside the transcript (Decision 4).
     Preview(Plan),
+    /// The sign-in card's "Open {harness} settings".
+    OpenSettings(Option<Harness>),
 }
 
 impl EventEmitter<TranscriptEvent> for Transcript {}
@@ -55,8 +68,15 @@ pub struct Transcript {
     /// Another device's turns are held: a placeholder shows where they will land.
     held: bool,
     stuck: bool,
-    recheck: bool,
+    /// Last frame's scroll offset: a move up from any source (wheel, scrollbar, keys) lets go.
+    last_offset: f32,
+    /// Left the bottom at this `local_rev`, with the divider shown then: `newTurns`.
+    away: Option<(u64, Option<i64>)>,
+    local_rev: u64,
+    divider_seq: Option<i64>,
     open: HashSet<String>,
+    /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
+    sent_at: HashMap<String, f64>,
     /// After "Show earlier", the row that keeps its place on screen.
     anchor: Option<String>,
     /// Bumped per rebuild; `painted` is the one the last frame drew.
@@ -98,8 +118,12 @@ impl Transcript {
             divider: None,
             held: false,
             stuck: true,
-            recheck: false,
+            last_offset: 0.,
+            away: None,
+            local_rev: 0,
+            divider_seq: None,
             open: HashSet::new(),
+            sent_at: HashMap::new(),
             anchor: None,
             built_at: 0,
             painted: 0,
@@ -118,7 +142,8 @@ impl Transcript {
         };
         let ctx = rows::Ctx {
             self_id: Some(model.self_id()),
-            busy: store::is_busy(&entry.view),
+            // `busy={working}`: a pending ask stops the spinners.
+            busy: store::is_working(&entry.view),
             naming: Naming {
                 harness: entry.harness,
                 mcp_servers: &entry.view.mcp_servers,
@@ -136,6 +161,20 @@ impl Transcript {
                 && s.working_device.is_none()
                 && (s.remote_rev > s.local_rev || !s.pending_turns.is_empty())
         });
+        self.sent_at = entry
+            .view
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                ItemKind::User {
+                    created_at: Some(at),
+                    ..
+                } => Some((it.id.clone(), *at)),
+                _ => None,
+            })
+            .collect();
+        self.local_rev = entry.sync.as_ref().map_or(0, |s| s.local_rev);
+        self.divider_seq = entry.divider.as_ref().map(|d| d.seq);
         self.queued = entry.queued.clone();
         self.can_withdraw = entry.harness != Some(Harness::Codex);
         let mounted = rows::mounted_ids(&built.rows);
@@ -164,7 +203,30 @@ impl Transcript {
     /// Follows the tail again, as a send does.
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.stuck = true;
+        self.away = None;
         cx.notify();
+    }
+
+    /// `newTurns`: another device's turns that landed since the user scrolled away.
+    fn new_turns(&self) -> u64 {
+        self.away
+            .filter(|(_, divider)| self.divider_seq.is_some() && self.divider_seq != *divider)
+            .map_or(0, |(rev, _)| self.local_rev.saturating_sub(rev))
+    }
+
+    /// `onScroll`: up more than 1px with a gap over 2px lets go; back within `RESTICK` follows.
+    fn follow(&mut self) {
+        let (offset, max) = (self.scroll.offset().y, self.scroll.max_offset().y);
+        let (offset, gap) = (f32::from(offset), f32::from(max + offset));
+        let moved = offset - self.last_offset;
+        self.last_offset = offset;
+        if self.stuck && moved > 1. && gap > 2. {
+            self.stuck = false;
+            self.away = Some((self.local_rev, self.divider_seq));
+        } else if !self.stuck && moved < 0. && gap < RESTICK {
+            self.stuck = true;
+            self.away = None;
+        }
     }
 
     /// The rows the last frame drew; `None` while newer ones wait for a frame.
@@ -181,6 +243,9 @@ impl Transcript {
                 let mut row = json!({ "kind": r.kind(), "id": r.id, "text": r.summary() });
                 if r.auth_prompt() {
                     row["auth"] = json!(true);
+                }
+                if let Some(running) = r.running() {
+                    row["running"] = json!(running);
                 }
                 row
             }).collect::<Vec<_>>(),
@@ -210,6 +275,7 @@ impl Transcript {
         self.anchor = self.built.rows.first().map(|r| r.id.clone());
         self.built.first = top.get(start).map(|id| id.to_string());
         self.stuck = false;
+        self.away = Some((self.local_rev, self.divider_seq));
         self.rebuild(cx);
     }
 
@@ -240,15 +306,46 @@ impl Transcript {
             .into_any_element()
     }
 
-    fn plain(&mut self, key: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
-        self.md(key, &markdown::plain(text), cx)
-    }
-
-    fn code(&mut self, key: &str, lang: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// Plain text in the transcript's one selection, at `ty` (Tauri's `whitespace-pre-wrap` runs).
+    fn plain(&mut self, key: &str, text: &str, ty: Type, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.store.sync(key, &markdown::plain(text), cx);
         div()
             .w_full()
             .min_w_0()
-            .child(code::block(&mut self.store, key, lang, text, cx))
+            .child(markdown::view(&state, cx).typed(ty))
+            .into_any_element()
+    }
+
+    /// `<pre>` boxes: tool input and output, stderr, raw errors.
+    fn pre(
+        &mut self,
+        key: &str,
+        text: &str,
+        max_h: f32,
+        bad: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let state = self.store.sync(key, &markdown::plain(text), cx);
+        let (bg, ink) = if bad {
+            (t.bad.opacity(0.1), t.bad)
+        } else {
+            (t.surface.opacity(0.6), t.ink_dim)
+        };
+        div()
+            .id(SharedString::from(format!("{key}#pre")))
+            .max_h(zpx(max_h))
+            .overflow_y_scroll()
+            .rounded(zpx(4.))
+            .bg(bg)
+            .p(zpx(8.))
+            .font_family(fonts::MONO)
+            .text_color(ink)
+            .child(
+                markdown::view(&state, cx)
+                    .typed(Type::Meta)
+                    .font_family(fonts::MONO),
+            )
             .into_any_element()
     }
 
@@ -276,14 +373,9 @@ impl Transcript {
                     .into_any_element()
             }
             Body::Thinking { text } => self.thinking(id, text, cx),
-            Body::Skill { name, body } => self.skill(id, name, body.as_deref(), cx),
+            Body::Skill { name, body, .. } => self.skill(id, name, body.as_deref(), cx),
             Body::Tool(tool) => self.tool(id, tool, cx),
-            Body::Group {
-                label,
-                running,
-                failed,
-                members,
-            } => self.group(id, label, *running, *failed, members, cx),
+            Body::Group { .. } => self.group(id, &row.body, cx),
             Body::Subagent {
                 tool,
                 tools,
@@ -294,30 +386,58 @@ impl Transcript {
             Body::Permission(permission) => self.permission(permission, cx),
             Body::Error { detail, raw } => self.error(id, detail, raw, cx),
             Body::Compact { label, summary } => self.compact(id, label, summary.as_deref(), cx),
-            Body::Divider { label } => boundary(label, tokens(cx).ink_dim, cx),
+            Body::Divider { label } => {
+                let t = tokens(cx);
+                boundary(label, t.ink_dim.opacity(0.7), t.edge, cx)
+            }
             Body::QueuedCommand { label, detail } => {
                 let t = tokens(cx);
                 step_static(cx)
-                    .child(div().size(zpx(8.)).rounded_full().bg(t.accent))
+                    .typed(Type::Ui)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(zpx(8.))
+                            .rounded_full()
+                            .bg(t.accent),
+                    )
                     .child(icon(Key::Retry, Size::Xs).text_color(t.ink_dim))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .font_family(fonts::mono().family)
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(t.ink)
                             .child(label.clone()),
                     )
                     .when_some(detail.clone(), |el, d| {
-                        el.child(div().min_w_0().truncate().text_color(t.ink_dim).child(d))
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(fonts::MONO)
+                                .text_color(t.ink_dim)
+                                .child(d),
+                        )
                     })
                     .into_any_element()
             }
             Body::NativeContinuation { lead, reason } => {
                 let t = tokens(cx);
                 step_static(cx)
-                    .child(icon(Key::Retry, Size::Xs).text_color(t.ink_dim))
-                    .child(div().text_color(t.ink).child(lead.clone()))
+                    .typed(Type::Ui)
+                    .child(icon(Key::Repeat, Size::Xs).text_color(t.ink_dim))
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(t.ink)
+                            .child(lead.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_color(t.ink_dim)
@@ -332,20 +452,25 @@ impl Transcript {
                 stderr,
                 auth_prompt,
             } => {
-                let exit = self.exit(id, label, *bad, remedy.as_deref(), stderr.as_deref(), cx);
-                if !auth_prompt {
-                    return exit;
-                }
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(zpx(10.))
-                    .child(exit)
-                    .child(tracked(format!("auth:{id}"), self.auth_actions(id)))
-                    .into_any_element()
+                let auth = auth_prompt.then(|| {
+                    div()
+                        .flex()
+                        .justify_center()
+                        .child(tracked(format!("auth:{id}"), self.auth_actions(id, cx)))
+                });
+                self.exit(
+                    id,
+                    label,
+                    *bad,
+                    remedy.as_deref(),
+                    stderr.as_deref(),
+                    auth,
+                    cx,
+                )
             }
-            Body::Interrupted => notice("Turn interrupted", false, cx).into_any_element(),
+            Body::Interrupted => {
+                notice(rows::exit_label(ExitOutcome::Interrupted), false, cx).into_any_element()
+            }
         }
     }
 
@@ -356,28 +481,38 @@ impl Transcript {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(zpx(6.))
+            .items_start()
             .rounded(zpx(8.))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2)
             .px(zpx(14.))
             .py(zpx(10.));
+        let created_at = self.sent_at.get(id).copied();
         if let Some(device) = &user.from {
+            let when = created_at
+                .map(|at| format!(" · {}", relative_time(at)))
+                .unwrap_or_default();
             bubble = bubble.child(
                 div()
+                    .mb(zpx(4.))
                     .flex()
                     .items_center()
                     .gap(zpx(4.))
+                    .rounded(zpx(3.))
+                    .bg(t.info.opacity(0.1))
+                    .px(zpx(6.))
+                    .py(zpx(2.))
                     .typed(Type::Tag)
                     .text_color(t.info)
                     .child(icon(Key::Device, Size::Xs))
-                    .child(format!("from {device}")),
+                    .child(format!("from {device}{when}")),
             );
         }
         if let Some(stage) = &user.stage {
             bubble = bubble.child(
                 div()
+                    .mb(zpx(4.))
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
                     .child(stage.to_uppercase()),
@@ -392,31 +527,97 @@ impl Transcript {
                     .child(
                         div()
                             .typed(Type::Ui)
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(t.ink)
                             .child(incoming.title.clone()),
                     )
-                    .child(self.plain(id, &incoming.body, cx))
+                    .child(self.plain(id, &incoming.body, Type::Body, cx))
                     .into_any_element()
             } else if let (Some(review), Some(_)) = (&user.review, &user.prompt) {
                 self.review(id, review, cx)
             } else if let Some(name) = &user.prompt {
                 self.prompt_card(id, name, &user.text, cx)
             } else {
-                self.plain(id, &user.text, cx)
+                self.plain(id, &user.text, Type::Body, cx)
             };
-            bubble = bubble.child(body);
+            bubble = bubble.child(div().w_full().child(body));
         }
         if !user.attachments.is_empty() {
-            bubble = bubble.child(attachments(&user.attachments, cx));
+            bubble = bubble.child(
+                div()
+                    .when(!user.text.is_empty(), |el| el.mt(zpx(8.)))
+                    .child(attachments(&user.attachments, cx)),
+            );
         }
+        let group = SharedString::from(format!("user:{id}"));
         div()
+            .group(group.clone())
             .flex()
             .flex_col()
             .items_end()
             .child(bubble)
+            .child(self.user_toolbar(id, &user.text, created_at, group, cx))
             .into_any_element()
     }
 
+    /// `UserMessageToolbar`: copy and rewind show on the message's hover; its time always shows.
+    fn user_toolbar(
+        &self,
+        id: &str,
+        text: &str,
+        created_at: Option<f64>,
+        group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = tokens(cx);
+        let button = |suffix: &str, key: Key| {
+            let tracker = format!("row:{id}:{suffix}");
+            let hover = group.clone();
+            tracked(
+                tracker.clone(),
+                div()
+                    .id(SharedString::from(tracker))
+                    .relative()
+                    .size(zpx(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(zpx(4.))
+                    .cursor_pointer()
+                    .opacity(0.)
+                    .group_hover(hover, |s| s.opacity(1.))
+                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .child(icon(key, Size::Xs)),
+            )
+        };
+        let copied = text.to_string();
+        let (model, item, prompt) = (self.model.clone(), id.to_string(), text.to_string());
+        div()
+            .mt(zpx(4.))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(zpx(4.))
+            .typed(Type::UiSm)
+            .text_color(t.ink_dim)
+            .child(button("copy", Key::Copy).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
+            }))
+            .child(
+                button("rewind", Key::Rewind).on_click(move |_, _, cx| {
+                    model.update(cx, |m, cx| m.rewind(&item, &prompt, cx))
+                }),
+            )
+            .when_some(created_at, |el, at| {
+                let tracker = format!("row:{id}:time");
+                el.child(tracked(
+                    tracker,
+                    div().relative().ml(zpx(4.)).child(relative_time(at)),
+                ))
+            })
+    }
+
+    /// `PromptCard`.
     fn prompt_card(
         &mut self,
         id: &str,
@@ -430,26 +631,34 @@ impl Transcript {
         let lines = body.split('\n').count();
         let header = step(&key, cx)
             .on_click(self.toggler(key.clone(), cx))
-            .child(icon(Key::Send, Size::Xs).text_color(t.accent))
+            .child(icon(Key::Prompt, Size::Xs).text_color(t.accent))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(t.ink)
                     .child(name.to_string()),
             )
-            .child(div().text_color(t.ink_dim).child(format!(
+            .child(div().flex_shrink_0().text_color(t.ink_dim).child(format!(
                 "{lines} {}",
                 if lines == 1 { "line" } else { "lines" }
             )))
-            .child(chevron(open, cx));
+            .child(chevron(open, None, cx));
+        let expanded = open.then(|| {
+            div()
+                .mt(zpx(4.))
+                .border_l_1()
+                .border_color(t.edge)
+                .pl(zpx(12.))
+                .child(self.plain(&format!("{id}#body"), body, Type::Body, cx))
+        });
         div()
             .flex()
             .flex_col()
+            .typed(Type::Ui)
             .child(header)
-            .when(open, |el| {
-                el.child(self.plain(&format!("{id}#body"), body, cx))
-            })
+            .when_some(expanded, |el, body| el.child(body))
             .into_any_element()
     }
 
@@ -473,7 +682,7 @@ impl Transcript {
                 )),
         );
         if let Some(summary) = &review.summary {
-            card = card.child(self.plain(&format!("{id}#summary"), summary, cx));
+            card = card.child(self.plain(&format!("{id}#summary"), summary, Type::Body, cx));
         }
         let items = review.items.iter().map(|item| {
             div()
@@ -506,30 +715,62 @@ impl Transcript {
         .into_any_element()
     }
 
+    /// `GoalIterationDivider`, without the iteration's count, time and spend, which GPUI's
+    /// transcript doesn't hold.
     fn goal_iteration(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
         let key = format!("{id}#goal");
         let open = self.open.contains(&key);
         let t = tokens(cx);
+        let prompt = open.then(|| {
+            let state = self.store.sync(id, &markdown::plain(text), cx);
+            div()
+                .id(SharedString::from(format!("{id}#prompt")))
+                .mt(zpx(8.))
+                .max_h(zpx(384.))
+                .overflow_y_scroll()
+                .rounded(zpx(6.))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel_2)
+                .p(zpx(12.))
+                .text_color(t.ink_dim)
+                .child(markdown::view(&state, cx).typed(Type::Body))
+        });
         div()
             .flex()
             .flex_col()
-            .gap(zpx(8.))
+            .typed(Type::Label)
+            .text_color(t.ink_dim.opacity(0.7))
             .child(
                 div()
-                    .id(SharedString::from(key.clone()))
                     .flex()
                     .items_center()
                     .gap(zpx(8.))
-                    .typed(Type::Label)
-                    .text_color(t.ink_dim)
-                    .cursor_pointer()
-                    .on_click(self.toggler(key.clone(), cx))
                     .child(rule(t.edge))
-                    .child("GOAL ITERATION")
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(6.))
+                            .child(icon(Key::Goal, Size::Xs))
+                            .child("GOAL ITERATION"),
+                    )
                     .child(rule(t.edge))
-                    .child(if open { "HIDE PROMPT" } else { "SHOW PROMPT" }),
+                    .child(
+                        div()
+                            .id(SharedString::from(key.clone()))
+                            .flex_shrink_0()
+                            .rounded(zpx(4.))
+                            .px(zpx(4.))
+                            .py(zpx(2.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                            .on_click(self.toggler(key.clone(), cx))
+                            .child(if open { "HIDE PROMPT" } else { "SHOW PROMPT" }),
+                    ),
             )
-            .when(open, |el| el.child(self.plain(id, text, cx)))
+            .when_some(prompt, |el, p| el.child(p))
             .into_any_element()
     }
 
@@ -554,17 +795,21 @@ impl Transcript {
     fn thinking(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let open = self.open.contains(id);
+        let key = format!("{id}#toggle");
+        let state = self
+            .store
+            .sync(&format!("{id}#text"), &markdown::plain(text), cx);
         div()
             .flex()
             .flex_col()
             .typed(Type::Ui)
             .child(
-                step(&format!("{id}#toggle"), cx)
+                step(&key, cx)
                     .on_click(self.toggler(id.to_string(), cx))
                     .text_color(t.ink_dim)
-                    .child(div().w(zpx(8.)).child("∴"))
+                    .child(div().w(zpx(8.)).flex_shrink_0().text_center().child("∴"))
                     .child(div().italic().child("Thinking"))
-                    .child(chevron(open, cx)),
+                    .child(chevron(open, Some(&key), cx)),
             )
             .when(open, |el| {
                 el.child(
@@ -575,12 +820,18 @@ impl Transcript {
                         .pl(zpx(12.))
                         .italic()
                         .text_color(t.ink_dim)
-                        .child(self.plain(&format!("{id}#text"), text, cx)),
+                        // `leading-prose`
+                        .child(
+                            markdown::view(&state, cx)
+                                .typed(Type::Ui)
+                                .line_height(relative(1.65)),
+                        ),
                 )
             })
             .into_any_element()
     }
 
+    /// `SkillChip`: a chip, not a step row; with instructions it toggles them.
     fn skill(
         &mut self,
         id: &str,
@@ -590,29 +841,41 @@ impl Transcript {
     ) -> AnyElement {
         let t = tokens(cx);
         let open = self.open.contains(id);
-        let mut header = step(&format!("{id}#toggle"), cx)
-            .child(icon(Key::Send, Size::Xs).text_color(t.accent))
-            .child(div().text_color(t.ink).child(name.to_string()));
-        if body.is_some() {
-            header = header
-                .on_click(self.toggler(id.to_string(), cx))
-                .child(chevron(open, cx));
-        }
+        let chip = div()
+            .id(SharedString::from(format!("{id}#toggle")))
+            .max_w_full()
+            .flex()
+            .items_center()
+            .gap(zpx(6.))
+            .rounded(zpx(3.))
+            .bg(t.accent_soft)
+            .px(zpx(10.))
+            .py(zpx(4.))
+            .typed(Type::Meta)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(t.ink_2)
+            .child(icon(Key::Skill, Size::Xs))
+            .child(div().truncate().child(format!("{name} · skill")))
+            .when(body.is_some(), |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(self.toggler(id.to_string(), cx))
+            });
+        let expanded = body.filter(|_| open).map(|body| {
+            div()
+                .mt(zpx(4.))
+                .border_l_1()
+                .border_color(t.edge)
+                .pl(zpx(12.))
+                .child(self.md(&format!("{id}#skill"), body, cx))
+        });
         div()
             .flex()
             .flex_col()
+            .items_start()
             .typed(Type::Ui)
-            .child(header)
-            .when_some(body.filter(|_| open), |el, body| {
-                el.child(
-                    div()
-                        .mt(zpx(4.))
-                        .border_l_1()
-                        .border_color(t.edge)
-                        .pl(zpx(12.))
-                        .child(self.md(&format!("{id}#skill"), body, cx)),
-                )
-            })
+            .child(chip)
+            .when_some(expanded, |el, body| el.child(body))
             .into_any_element()
     }
 
@@ -621,11 +884,14 @@ impl Transcript {
         id: &str,
         tool: &Tool,
         extra: Option<String>,
+        hover_chevron: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let t = tokens(cx);
         let open = self.open.contains(id);
-        step(&format!("{id}#toggle"), cx)
+        let key = format!("{id}#toggle");
+        let file = tool.file.clone();
+        step(&key, cx)
             .on_click(self.toggler(id.to_string(), cx))
             .child(status_dot(tool.status, cx))
             .child(
@@ -634,35 +900,42 @@ impl Transcript {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(zpx(8.))
+                    .when(file.is_some(), |el| el.gap(zpx(8.)))
                     .font_family(fonts::mono().family)
                     .child(
                         div()
+                            .max_w(relative(0.6))
                             .flex_shrink_0()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(t.ink)
                             .child(tool.label.clone()),
                     )
-                    .when_some(tool.file.clone(), |el, file| el.child(file_chip(&file, cx)))
+                    .when_some(file, |el, file| {
+                        el.child(file_card(id, &file, tool.diff.clone(), cx))
+                    })
                     .when(!tool.args.is_empty(), |el| {
                         el.child(
                             div()
+                                .flex()
                                 .min_w_0()
-                                .truncate()
                                 .text_color(t.ink_dim)
-                                .child(format!("({})", tool.args)),
+                                .child("(")
+                                .child(div().min_w_0().truncate().child(tool.args.clone()))
+                                .child(")"),
                         )
                     }),
             )
             .when_some(extra, |el, extra| {
                 el.child(div().flex_shrink_0().text_color(t.ink_dim).child(extra))
             })
-            .child(chevron(open, cx))
+            .child(chevron(open, hover_chevron.then_some(key.as_str()), cx))
     }
 
     fn tool(&mut self, id: &str, tool: &Tool, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let open = self.open.contains(id);
-        let header = self.tool_header(id, tool, None, cx);
+        let header = self.tool_header(id, tool, None, true, cx);
         let mut block = div().flex().flex_col().typed(Type::Ui).child(header);
         if !open {
             if let Some(line) = &tool.line {
@@ -675,18 +948,19 @@ impl Transcript {
                         .font_family(fonts::mono().family)
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
-                        .child(div().text_color(t.ink_4).child("⎿"))
+                        .child(div().text_color(t.ink_dim.opacity(0.5)).child("⎿"))
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .when(failed, |el| el.text_color(t.bad))
+                                .when(failed, |el| el.text_color(t.bad.opacity(0.9)))
                                 .child(line.text.clone()),
                         )
                         .when(line.more > 0, |el| {
                             el.child(
                                 div()
-                                    .text_color(t.ink_4)
+                                    .flex_shrink_0()
+                                    .text_color(t.ink_dim.opacity(0.6))
                                     .child(format!("… +{} lines", line.more)),
                             )
                         }),
@@ -703,17 +977,20 @@ impl Transcript {
             .border_color(t.edge)
             .pl(zpx(12.));
         if !tool.input.is_empty() {
-            body = body.child(self.code(&format!("{id}#input"), "json", &tool.input, cx));
+            body = body.child(self.pre(&format!("{id}#input"), &tool.input, 192., false, cx));
         }
         if let Some(skill) = &tool.skill_body {
-            body = body
-                .child(
-                    div()
-                        .typed(Type::Label)
-                        .text_color(t.ink_dim)
-                        .child("SKILL INSTRUCTIONS"),
-                )
-                .child(self.md(&format!("{id}#skill"), skill, cx));
+            body = body.child(
+                div()
+                    .child(
+                        div()
+                            .mb(zpx(4.))
+                            .typed(Type::Label)
+                            .text_color(t.ink_dim.opacity(0.7))
+                            .child("SKILL INSTRUCTIONS"),
+                    )
+                    .child(self.md(&format!("{id}#skill"), skill, cx)),
+            );
         }
         if let Some(result) = &tool.result {
             body = body.child(self.output(&format!("{id}#result"), result, cx));
@@ -721,8 +998,8 @@ impl Transcript {
         block.child(body).into_any_element()
     }
 
+    /// `ToolResultOutput`.
     fn output(&mut self, key: &str, result: &ToolResult, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
         let text = if !result.content.is_empty() {
             result.content.as_str()
         } else if result.is_error {
@@ -730,37 +1007,50 @@ impl Transcript {
         } else {
             "(no output)"
         };
-        let code = self.code(key, "", text, cx);
-        div()
-            .when(result.is_error, |el| el.text_color(t.bad))
-            .child(code)
-            .into_any_element()
+        self.pre(key, text, 384., result.is_error, cx)
     }
 
-    fn group(
-        &mut self,
-        id: &str,
-        label: &str,
-        running: bool,
-        failed: usize,
-        members: &[Row],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn group(&mut self, id: &str, body: &Body, cx: &mut Context<Self>) -> AnyElement {
+        let Body::Group {
+            label,
+            explored,
+            running,
+            failed,
+            members,
+        } = body
+        else {
+            return div().into_any_element();
+        };
+        let (explored, running, failed) = (*explored, *running, *failed);
         let t = tokens(cx);
         let open = self.open.contains(id);
         let header = step(&format!("{id}#toggle"), cx)
             .on_click(self.toggler(id.to_string(), cx))
             .text_color(t.ink_dim)
             .child(if running {
-                icon(Key::Loading, Size::Xs)
+                spinner(Size::Xs, t.ink_dim).into_any_element()
             } else {
-                icon(Key::Console, Size::Xs)
+                icon(Key::Tool, Size::Xs).into_any_element()
             })
-            .child(div().min_w_0().truncate().child(label.to_string()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(!explored, |el| {
+                        el.font_weight(gpui::FontWeight::MEDIUM).text_color(t.ink)
+                    })
+                    .child(label.to_string()),
+            )
+            .when(running && !explored, |el| el.child("· working…"))
             .when(failed > 0, |el| {
-                el.child(div().text_color(t.bad).child(format!("· {failed} failed")))
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(t.bad.opacity(0.9))
+                        .child(format!("· {failed} failed")),
+                )
             })
-            .child(chevron(open, cx));
+            .child(chevron(open, None, cx));
         let mut block = div().flex().flex_col().typed(Type::Ui).child(header);
         if open {
             let mut list = div()
@@ -797,31 +1087,37 @@ impl Transcript {
                 if running { " · working…" } else { "" }
             )
         });
-        let header = self.tool_header(id, tool, extra, cx);
+        let header = self.tool_header(id, tool, extra, false, cx);
         let mut block = div().flex().flex_col().typed(Type::Ui).child(header);
         if open {
-            let mut list = div()
+            // `space-y-2` between the list and the result; the list keeps its per-kind gaps.
+            let list = children.iter().enumerate().fold(div(), |list, (i, child)| {
+                let above = gap(i.checked_sub(1).map(|p| &children[p]), child);
+                list.child(div().mt(zpx(above)).child(self.row(child, cx)))
+            });
+            let mut body = div()
                 .mt(zpx(4.))
                 .flex()
                 .flex_col()
                 .gap(zpx(8.))
                 .border_l_1()
                 .border_color(t.edge)
-                .pl(zpx(12.));
-            for child in children {
-                list = list.child(self.row(child, cx));
-            }
+                .pl(zpx(12.))
+                .child(list);
             if let Some(result) = &tool.result {
-                list = list
-                    .child(
-                        div()
-                            .typed(Type::Label)
-                            .text_color(t.ink_dim)
-                            .child("RESULT"),
-                    )
-                    .child(self.output(&format!("{id}#result"), result, cx));
+                body = body.child(
+                    div()
+                        .child(
+                            div()
+                                .mb(zpx(4.))
+                                .typed(Type::Label)
+                                .text_color(t.ink_dim.opacity(0.7))
+                                .child("RESULT"),
+                        )
+                        .child(self.output(&format!("{id}#result"), result, cx)),
+                );
             }
-            block = block.child(list);
+            block = block.child(body);
         }
         block.into_any_element()
     }
@@ -844,7 +1140,7 @@ impl Transcript {
                 .flex()
                 .items_center()
                 .gap(zpx(10.))
-                .rounded(zpx(10.))
+                .rounded(zpx(5.))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
@@ -932,35 +1228,15 @@ impl Transcript {
                 .child(p.summary.clone())
                 .into_any_element(),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(zpx(10.))
-            .rounded(zpx(10.))
-            .border_1()
-            .border_color(t.warn.opacity(0.4))
-            .bg(t.warn.opacity(0.06))
-            .p(zpx(14.))
+        q_card(cx)
+            .child(card_title(Key::Permissions, "Permission required", cx))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(8.))
-                    .text_color(t.warn)
-                    .child(icon(Key::Permissions, Size::Sm))
-                    .child(
-                        div()
-                            .typed(Type::Body)
-                            .text_color(t.ink)
-                            .child("Permission required"),
-                    ),
-            )
-            .child(
-                div()
+                    .mt(zpx(8.))
                     .flex()
                     .items_center()
                     .gap(zpx(6.))
-                    .rounded(zpx(6.))
+                    .rounded(zpx(3.))
                     .border_1()
                     .border_color(t.warn.opacity(0.2))
                     .bg(t.surface.opacity(0.4))
@@ -970,6 +1246,7 @@ impl Transcript {
                         div()
                             .flex_shrink_0()
                             .typed(Type::Meta)
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(t.ink)
                             .child(p.label.clone()),
                     )
@@ -977,109 +1254,122 @@ impl Transcript {
             )
             .child(
                 div()
+                    .mt(zpx(10.))
                     .flex()
                     .flex_wrap()
                     .gap(zpx(8.))
                     .child(tracked(
                         button("allow"),
-                        Button::new(SharedString::from(button("allow")))
-                            .relative()
-                            .label("Allow once")
-                            .primary()
-                            .small()
+                        web_button(button("allow"), "Allow once", Look::Primary, Scale::Md, cx)
                             .on_click(move |_, _, cx| {
                                 allow.update(cx, |m, cx| m.respond_permission(&r1, true, None, cx))
                             }),
                     ))
                     .child(tracked(
                         button("session"),
-                        Button::new(SharedString::from(button("session")))
-                            .relative()
-                            .label("Allow for this agent")
-                            .small()
-                            .on_click(move |_, _, cx| {
-                                session.update(cx, |m, cx| m.allow_for_session(&r2, &tool, cx))
-                            }),
+                        web_button(
+                            button("session"),
+                            "Allow for this agent",
+                            Look::Ghost,
+                            Scale::Md,
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            session.update(cx, |m, cx| m.allow_for_session(&r2, &tool, cx))
+                        }),
                     ))
                     .child(tracked(
                         button("deny"),
-                        Button::new(SharedString::from(button("deny")))
-                            .relative()
-                            .label("Deny")
-                            .danger()
-                            .small()
-                            .on_click(move |_, _, cx| {
+                        web_button(button("deny"), "Deny", Look::Danger, Scale::Md, cx).on_click(
+                            move |_, _, cx| {
                                 deny.update(cx, |m, cx| m.respond_permission(&r3, false, None, cx))
-                            }),
+                            },
+                        ),
                     )),
             )
             .into_any_element()
     }
 
-    /// `AuthPromptCard`; GPUI has no harness settings yet, so Retry is its one action.
-    fn auth_card(&self, id: &str, cx: &Context<Self>) -> AnyElement {
-        let t = tokens(cx);
+    /// `AuthPromptCard`.
+    fn auth_card(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let label = self
             .model
             .read(cx)
             .entry()
-            .map(|e| harness_label(e.harness));
+            .map_or("The agent", |e| harness_label(e.harness));
         tracked(
             format!("auth:{id}"),
-            div()
+            q_card(cx)
                 .relative()
-                .flex()
-                .flex_col()
-                .gap(zpx(10.))
-                .rounded(zpx(10.))
-                .border_1()
-                .border_color(t.warn.opacity(0.4))
-                .bg(t.warn.opacity(0.06))
-                .p(zpx(14.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(8.))
-                        .text_color(t.warn)
-                        .child(icon(Key::Lock, Size::Sm))
-                        .child(
-                            div().typed(Type::Body).text_color(t.ink).child(format!(
-                                "{} couldn't sign in",
-                                label.unwrap_or("The agent")
-                            )),
-                        ),
-                )
-                .child(self.auth_actions(id)),
+                .child(card_title(
+                    Key::Lock,
+                    &format!("{label} couldn't sign in"),
+                    cx,
+                ))
+                .child(self.auth_actions(id, cx)),
         )
         .into_any_element()
     }
 
-    fn auth_actions(&self, id: &str) -> gpui::Div {
+    /// `AuthActions`.
+    fn auth_actions(&self, id: &str, cx: &mut Context<Self>) -> gpui::Div {
         let retry = format!("auth:{id}:retry");
+        let settings = format!("auth:{id}:settings");
         let model = self.model.clone();
+        let harness = model.read(cx).entry().and_then(|e| e.harness);
         div()
             .relative()
+            .mt(zpx(10.))
             .flex()
             .flex_wrap()
             .gap(zpx(8.))
             .child(tracked(
+                settings.clone(),
+                web_button(
+                    settings,
+                    format!("Open {} settings", harness_label(harness)),
+                    Look::Primary,
+                    Scale::Md,
+                    cx,
+                )
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(TranscriptEvent::OpenSettings(harness))),
+                ),
+            ))
+            .child(tracked(
                 retry.clone(),
-                Button::new(SharedString::from(retry))
-                    .relative()
-                    .label("Retry")
-                    .primary()
-                    .small()
+                web_button(retry, "Retry", Look::Ghost, Scale::Md, cx)
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry_auth(cx))),
             ))
     }
 
+    /// `ProtocolErrorBlock`.
     fn error(&mut self, id: &str, detail: &str, raw: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let open = self.open.contains(id);
+        let body = open.then(|| {
+            let state = self
+                .store
+                .sync(&format!("{id}#raw"), &markdown::plain(raw), cx);
+            div()
+                .id(SharedString::from(format!("{id}#raw")))
+                .border_t_1()
+                .border_color(t.edge)
+                .max_h(zpx(192.))
+                .overflow_y_scroll()
+                .px(zpx(12.))
+                .py(zpx(8.))
+                .text_color(t.ink_dim)
+                .child(
+                    markdown::view(&state, cx)
+                        .typed(Type::Meta)
+                        .font_family(fonts::MONO),
+                )
+        });
         div()
             .flex()
             .flex_col()
+            .overflow_hidden()
             .rounded(zpx(6.))
             .border_1()
             .border_color(t.edge)
@@ -1093,26 +1383,25 @@ impl Transcript {
                     .px(zpx(12.))
                     .py(zpx(8.))
                     .cursor_pointer()
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim)
+                    .hover(move |s| s.bg(t.edge.opacity(0.4)))
                     .on_click(self.toggler(id.to_string(), cx))
-                    .child(icon(Key::Warning, Size::Xs).text_color(t.warn))
-                    .child(div().flex_1().min_w_0().child(detail.to_string()))
-                    .child(chevron(open, cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(4.))
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .child(icon(Key::Warning, Size::Xs).text_color(t.warn))
+                            .child(detail.to_string()),
+                    )
+                    .child(chevron(open, None, cx)),
             )
-            .when(open, |el| {
-                el.child(
-                    div()
-                        .border_t_1()
-                        .border_color(t.edge)
-                        .px(zpx(12.))
-                        .py(zpx(8.))
-                        .child(self.code(&format!("{id}#raw"), "", raw, cx)),
-                )
-            })
+            .when_some(body, |el, body| el.child(body))
             .into_any_element()
     }
 
+    /// `CompactDivider`.
     fn compact(
         &mut self,
         id: &str,
@@ -1122,40 +1411,60 @@ impl Transcript {
     ) -> AnyElement {
         let t = tokens(cx);
         let open = self.open.contains(id);
-        let mut line = div()
-            .id(SharedString::from(format!("{id}#toggle")))
-            .flex()
-            .items_center()
-            .gap(zpx(8.))
-            .typed(Type::Label)
-            .text_color(t.ink_dim)
-            .child(rule(t.edge))
-            .child(label.to_uppercase());
-        if summary.is_some() {
-            line = line
+        let label = label.to_uppercase();
+        let middle = match summary {
+            Some(_) => div()
+                .id(SharedString::from(format!("{id}#toggle")))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(zpx(4.))
+                .rounded(zpx(4.))
+                .px(zpx(4.))
+                .py(zpx(2.))
                 .cursor_pointer()
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
                 .on_click(self.toggler(id.to_string(), cx))
-                .child(chevron(open, cx));
-        }
+                .child(label)
+                .child(chevron(open, None, cx))
+                .into_any_element(),
+            None => div().flex_shrink_0().child(label).into_any_element(),
+        };
+        let body = summary.filter(|_| open).map(|summary| {
+            let state = self.store.sync(&format!("{id}#summary"), summary, cx);
+            div()
+                .id(SharedString::from(format!("{id}#summary")))
+                .mt(zpx(8.))
+                .max_h(zpx(384.))
+                .overflow_y_scroll()
+                .rounded(zpx(6.))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel_2)
+                .p(zpx(12.))
+                .text_color(t.ink_dim)
+                .child(markdown::view(&state, cx))
+        });
         div()
             .flex()
             .flex_col()
-            .gap(zpx(8.))
-            .child(line.child(rule(t.edge)))
-            .when_some(summary.filter(|_| open), |el, summary| {
-                el.child(
-                    div()
-                        .rounded(zpx(6.))
-                        .border_1()
-                        .border_color(t.edge)
-                        .bg(t.panel_2)
-                        .p(zpx(12.))
-                        .child(self.md(&format!("{id}#summary"), summary, cx)),
-                )
-            })
+            .typed(Type::Label)
+            .text_color(t.ink_dim.opacity(0.7))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.))
+                    .child(rule(t.edge))
+                    .child(middle)
+                    .child(rule(t.edge)),
+            )
+            .when_some(body, |el, b| el.child(b))
             .into_any_element()
     }
 
+    /// `ExitNotice`: stderr shows only when there is no remedy.
+    #[allow(clippy::too_many_arguments)]
     fn exit(
         &mut self,
         id: &str,
@@ -1163,23 +1472,27 @@ impl Transcript {
         bad: bool,
         remedy: Option<&str>,
         stderr: Option<&str>,
+        auth: Option<gpui::Div>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let mut card = notice(label, bad, cx);
-        if let Some(remedy) = remedy {
-            card = card.child(
-                div()
-                    .text_center()
-                    .typed(Type::Ui)
-                    .text_color(t.ink_dim)
-                    .child(remedy.to_string()),
-            );
-        }
-        if let Some(stderr) = stderr {
-            card = card.child(self.code(&format!("{id}#stderr"), "", stderr, cx));
-        }
-        card.into_any_element()
+        let stderr = stderr
+            .filter(|_| bad && remedy.is_none())
+            .map(|s| self.pre(&format!("{id}#stderr"), s, 160., false, cx));
+        notice(label, bad, cx)
+            .when_some(remedy, |el, remedy| {
+                el.child(
+                    div()
+                        .mt(zpx(4.))
+                        .text_center()
+                        .typed(Type::Ui)
+                        .text_color(t.ink_dim)
+                        .child(remedy.to_string()),
+                )
+            })
+            .when_some(auth, |el, auth| el.child(auth))
+            .when_some(stderr, |el, pre| el.child(div().mt(zpx(8.)).child(pre)))
+            .into_any_element()
     }
 
     fn queued_chip(
@@ -1203,7 +1516,7 @@ impl Transcript {
             .prompt_name
             .clone()
             .unwrap_or_else(|| message.text.clone());
-        let body = self.plain(&format!("queued#{index}"), &text, cx);
+        let body = self.plain(&format!("queued#{index}"), &text, Type::Body, cx);
         div()
             .flex()
             .flex_col()
@@ -1259,9 +1572,14 @@ impl Transcript {
     }
 }
 
-/// `ReviewCard`: the diff and notes the review holds; its Review changes and Ship open G10's review
-/// and the ship check, which this client doesn't have yet.
-fn ready_card(card: &Card, cx: &App) -> AnyElement {
+fn ready_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
+    match card.phase {
+        ready::Phase::Review => review_card(card, workstream, cx),
+    }
+}
+
+/// `ReviewCard`: the diff and notes the review holds, `Review changes` and Ship.
+fn review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let stat = |label: &'static str, value: String| {
         div()
@@ -1279,7 +1597,7 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
             .flex()
             .flex_col()
             .gap(zpx(10.))
-            .rounded(zpx(10.))
+            .rounded(zpx(5.))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel)
@@ -1304,10 +1622,15 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
                             .flex()
                             .gap(zpx(4.))
                             .typed(Type::Meta)
-                            .child(div().text_color(t.ok).child(format!("+{}", card.additions)))
+                            .tabular()
                             .child(
                                 div()
-                                    .text_color(t.bad)
+                                    .text_color(t.diff_add)
+                                    .child(format!("+{}", card.additions)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(t.diff_del)
                                     .child(format!("−{}", card.deletions)),
                             ),
                     ),
@@ -1344,6 +1667,40 @@ fn ready_card(card: &Card, cx: &App) -> AnyElement {
                         "Notes",
                         format!("{} · {} unresolved", card.notes, card.unresolved),
                     )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.))
+                    .child(tracked(
+                        "ready-review",
+                        sm(button(
+                            "ready-review",
+                            "Review changes",
+                            Variant::Primary,
+                            cx,
+                        ))
+                        .children(keymap::shown_chord("ws.review", cx).map(|chord| {
+                            div()
+                                .typed(Type::Meta)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .opacity(0.7)
+                                .child(chord)
+                        }))
+                        .on_click({
+                            let workstream = workstream.clone();
+                            move |_, _, cx| {
+                                review::request_open_at(&workstream, Default::default(), cx)
+                            }
+                        }),
+                    ))
+                    .children(changes::ship::ship_button(
+                        "ready-ship",
+                        &workstream.id,
+                        Variant::Subtle,
+                        cx,
+                    )),
             ),
     )
     .into_any_element()
@@ -1354,7 +1711,12 @@ fn gap(prev: Option<&Row>, row: &Row) -> f32 {
     let quiet = |r: &Row| {
         matches!(
             r.body,
-            Body::Tool(_) | Body::Thinking { .. } | Body::Group { .. } | Body::Subagent { .. }
+            Body::Tool(_)
+                | Body::Thinking { .. }
+                | Body::Group { .. }
+                | Body::Subagent { .. }
+                | Body::Plan(_)
+                | Body::Skill { tool: true, .. }
         )
     };
     match prev {
@@ -1372,33 +1734,29 @@ fn gap(prev: Option<&Row>, row: &Row) -> f32 {
     }
 }
 
-/// `STEP_ROW`: a compact clickable step.
+/// `STEP_ROW`: `-ml-1.5` widens it 6px into the gutter, so its content lines up with the prose.
 fn step(id: &str, cx: &App) -> gpui::Stateful<gpui::Div> {
     let edge = tokens(cx).edge;
-    div()
+    step_static(cx)
         .id(SharedString::from(id.to_string()))
-        .flex()
-        .items_center()
-        .gap(zpx(8.))
-        .min_h(zpx(26.))
-        .px(zpx(6.))
-        .rounded(zpx(4.))
+        .group(SharedString::from(id.to_string()))
         .cursor_pointer()
-        .hover(move |s| s.bg(edge.opacity(0.4)))
+        .hover(move |s| s.bg(edge.opacity(0.5)))
 }
 
-fn step_static(cx: &App) -> gpui::Div {
-    let _ = cx;
+fn step_static(_cx: &App) -> gpui::Div {
     div()
+        .ml(zpx(-6.))
         .flex()
         .items_center()
         .gap(zpx(8.))
-        .min_h(zpx(26.))
         .px(zpx(6.))
-        .typed(Type::Ui)
+        .py(zpx(4.))
+        .rounded(zpx(4.))
 }
 
-fn chevron(open: bool, cx: &App) -> impl IntoElement {
+/// `StepChevron`: with `hover_group`, a closed row shows it only while hovered.
+fn chevron(open: bool, hover_group: Option<&str>, cx: &App) -> impl IntoElement {
     let key = if open {
         Key::ChevronDown
     } else {
@@ -1408,6 +1766,10 @@ fn chevron(open: bool, cx: &App) -> impl IntoElement {
         .ml_auto()
         .flex_shrink_0()
         .text_color(tokens(cx).ink_dim)
+        .when_some(hover_group.filter(|_| !open), |el, group| {
+            el.opacity(0.)
+                .group_hover(SharedString::from(group.to_string()), |s| s.opacity(1.))
+        })
         .child(icon(key, Size::Xs))
 }
 
@@ -1422,15 +1784,14 @@ fn status_dot(status: Status, cx: &App) -> AnyElement {
             .into_any_element()
     };
     match status {
-        Status::Running => icon(Key::Loading, Size::Xs)
-            .text_color(t.ink_dim)
-            .into_any_element(),
+        Status::Running => spinner(Size::Xs, t.ink_dim).into_any_element(),
         Status::Done => dot(t.ok),
         Status::Failed => dot(t.bad),
         Status::Pending => dot(t.ink_dim.opacity(0.5)),
     }
 }
 
+/// `FileChip`, as the permission card shows a path.
 fn file_chip(path: &str, cx: &App) -> impl IntoElement {
     let t = tokens(cx);
     div()
@@ -1445,47 +1806,204 @@ fn file_chip(path: &str, cx: &App) -> impl IntoElement {
         .child(base_name(path).to_string())
 }
 
+/// `FileCard`: a file tool's path; an edit's diff opens on hover.
+fn file_card(id: &str, path: &str, diff: Option<EditDiff>, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    let glyph = if diff.is_some() { Key::Edit } else { Key::Doc };
+    let card = div()
+        .max_w(zpx(224.))
+        .flex()
+        .items_center()
+        .gap(zpx(4.))
+        .rounded(zpx(6.))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel_2)
+        .p(zpx(2.))
+        .pr(zpx(4.))
+        .text_color(t.ink)
+        .child(
+            div()
+                .size(zpx(22.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(zpx(4.))
+                .text_color(t.ink_dim)
+                .child(icon(glyph, Size::Xs)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .px(zpx(2.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(base_name(path).to_string()),
+        );
+    let tracker = format!("file:{id}");
+    let Some(diff) = diff else {
+        return tracked(tracker, card.relative()).into_any_element();
+    };
+    let path = path.to_string();
+    let popover_id = format!("diff:{id}");
+    HoverCard::new(SharedString::from(tracker.clone()))
+        .open_delay(Duration::ZERO)
+        .close_delay(Duration::from_millis(120))
+        .appearance(false)
+        .anchor(gpui::Anchor::TopLeft)
+        .trigger(tracked(tracker, card.relative()))
+        .content(move |_, _, cx| tracked(popover_id.clone(), diff_popover(&path, &diff, cx)))
+        .into_any_element()
+}
+
+/// `DiffPopover`: 520 wide, at most 320 tall.
+fn diff_popover(path: &str, diff: &EditDiff, cx: &App) -> gpui::Div {
+    let t = tokens(cx);
+    let line = |l: &DiffLine| {
+        let (bg, ink) = match l.kind {
+            DiffKind::Add => (t.ok.opacity(0.1), t.tints.diff_add),
+            DiffKind::Del => (t.bad.opacity(0.1), t.tints.diff_del),
+            DiffKind::Hunk => (gpui::transparent_black(), t.brand),
+            DiffKind::Context => (gpui::transparent_black(), t.ink_dim),
+        };
+        div()
+            .px(zpx(4.))
+            .bg(bg)
+            .text_color(ink)
+            .whitespace_nowrap()
+            .child(if l.text.is_empty() {
+                " ".to_string()
+            } else {
+                l.text.clone()
+            })
+    };
+    div()
+        .relative()
+        .mt(zpx(6.))
+        .w(zpx(520.))
+        .overflow_hidden()
+        .rounded(zpx(6.))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel)
+        .shadow(elevation::pop(cx))
+        .typed(Type::Meta)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(8.))
+                .border_b_1()
+                .border_color(t.edge)
+                .px(zpx(10.))
+                .py(zpx(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.ink_dim)
+                        .child(path.to_string()),
+                )
+                .when(diff.additions > 0, |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(t.tints.diff_add)
+                            .child(format!("+{}", diff.additions)),
+                    )
+                })
+                .when(diff.deletions > 0, |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(t.tints.diff_del)
+                            .child(format!("-{}", diff.deletions)),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id("diff:lines")
+                .max_h(zpx(320. - 32.))
+                .overflow_scroll()
+                .p(zpx(8.))
+                .font_family(fonts::MONO)
+                .children(diff.lines.iter().map(line)),
+        )
+}
+
 fn rule(color: Hsla) -> impl IntoElement {
     div().h(zpx(1.)).flex_1().bg(color)
 }
 
-fn boundary(label: &str, color: Hsla, cx: &App) -> AnyElement {
-    let t = tokens(cx);
+fn boundary(label: &str, color: Hsla, line: Hsla, _cx: &App) -> AnyElement {
     div()
         .flex()
         .items_center()
         .gap(zpx(8.))
         .typed(Type::Label)
         .text_color(color)
-        .child(rule(t.edge))
-        .child(label.to_uppercase())
-        .child(rule(t.edge))
+        .child(rule(line))
+        .child(div().flex_shrink_0().child(label.to_uppercase()))
+        .child(rule(line))
         .into_any_element()
 }
 
 fn notice(label: &str, bad: bool, cx: &App) -> gpui::Div {
     let t = tokens(cx);
     let (edge, bg, ink) = if bad {
-        (t.bad.opacity(0.4), t.bad.opacity(0.08), t.bad_ink)
+        (t.tints.fail_card_border, t.tints.fail_card_bg, t.bad_ink)
     } else {
         (t.line_strong, t.panel, t.ink_dim)
     };
     div()
         .flex()
         .flex_col()
-        .gap(zpx(4.))
         .rounded(zpx(6.))
         .border_1()
         .border_color(edge)
         .bg(bg)
         .px(zpx(12.))
         .py(zpx(8.))
+        .shadow(elevation::card(cx))
         .child(
             div()
                 .text_center()
                 .typed(Type::Ui)
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(ink)
                 .child(label.to_string()),
+        )
+}
+
+/// `rounded-card border-q-card-border bg-q-card-bg p-3.5 shadow-card`.
+fn q_card(cx: &App) -> gpui::Div {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .flex_col()
+        .rounded(zpx(5.))
+        .border_1()
+        .border_color(t.tints.q_card_border)
+        .bg(t.tints.q_card_bg)
+        .p(zpx(14.))
+        .shadow(elevation::card(cx))
+}
+
+fn card_title(key: Key, title: &str, cx: &App) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(zpx(8.))
+        .text_color(tokens(cx).tints.q_label)
+        .child(icon(key, Size::Sm))
+        .child(
+            div()
+                .typed(Type::Body)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(title.to_string()),
         )
 }
 
@@ -1502,40 +2020,62 @@ fn on_disk(path: &str) -> bool {
     })
 }
 
+/// `AttachmentCards`: inline chips; a local file opens on click.
 pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
     let t = tokens(cx);
     div()
         .flex()
         .flex_wrap()
+        .items_center()
         .gap(zpx(6.))
-        .children(list.iter().map(move |a| {
+        .children(list.iter().enumerate().map(move |(i, a)| {
             let local = on_disk(&a.path);
-            let mut card = div()
+            let thumb = if a.kind == AttachmentKind::Image && local {
+                img(std::path::PathBuf::from(&a.path))
+                    .size(zpx(22.))
+                    .rounded(zpx(4.))
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .into_any_element()
+            } else {
+                div()
+                    .size(zpx(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(t.ink_dim)
+                    .child(icon(Key::Doc, Size::Xs))
+                    .into_any_element()
+            };
+            let path = std::path::PathBuf::from(&a.path);
+            div()
+                .max_w(zpx(224.))
                 .flex()
-                .flex_col()
+                .flex_shrink_0()
+                .items_center()
                 .gap(zpx(4.))
                 .rounded(zpx(6.))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel)
-                .p(zpx(6.));
-            if a.kind == AttachmentKind::Image && local {
-                card = card.child(
-                    img(std::path::PathBuf::from(&a.path))
-                        .max_h(zpx(120.))
-                        .max_w(zpx(200.)),
-                );
-            }
-            card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(4.))
-                    .typed(Type::Meta)
-                    .text_color(t.ink_dim)
-                    .child(icon(Key::Attachment, Size::Xs))
-                    .child(a.name.clone()),
-            )
+                .p(zpx(2.))
+                .pr(zpx(4.))
+                .typed(Type::Ui)
+                .text_color(t.ink)
+                .child(div().flex_shrink_0().child(thumb))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("attachment:{i}:{}", a.path)))
+                        .min_w_0()
+                        .truncate()
+                        .px(zpx(2.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .when(local, |el| {
+                            el.cursor_pointer()
+                                .hover(move |s| s.text_color(t.accent))
+                                .on_click(move |_, _, cx| cx.open_with_system(&path))
+                        })
+                        .child(a.name.clone()),
+                )
         }))
 }
 
@@ -1562,13 +2102,8 @@ impl Render for Transcript {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let older = self.built.start > 0;
-        let (offset, max) = (self.scroll.offset().y, self.scroll.max_offset().y);
-        if self.recheck {
-            self.recheck = false;
-            if f32::from(max + offset) < RESTICK {
-                self.stuck = true;
-            }
-        }
+        self.follow();
+        let overflows = f32::from(self.scroll.max_offset().y) > 0.;
         let rows = std::mem::take(&mut self.built.rows);
         let mut children: Vec<AnyElement> = Vec::with_capacity(rows.len() + 4);
         if older {
@@ -1595,6 +2130,7 @@ impl Render for Transcript {
         let lead = children.len();
         let divider = self.divider.clone();
         let card = self.ready.read(cx).card().cloned();
+        let workstream = self.ready.read(cx).workstream().clone();
         let before = card.as_ref().and(self.ready_before.clone());
         for (i, row) in rows.iter().enumerate() {
             if let Some(card) = card
@@ -1604,7 +2140,7 @@ impl Render for Transcript {
                 children.push(
                     div()
                         .mt(zpx(16.))
-                        .child(ready_card(card, cx))
+                        .child(ready_card(card, &workstream, cx))
                         .into_any_element(),
                 );
             }
@@ -1613,7 +2149,12 @@ impl Render for Transcript {
                 children.push(
                     div()
                         .mt(zpx(if i > 0 { 20. } else { 0. }))
-                        .child(boundary(&format!("New from {device}"), t.info, cx))
+                        .child(boundary(
+                            &format!("New from {device}"),
+                            t.info,
+                            t.info.opacity(0.3),
+                            cx,
+                        ))
                         .into_any_element(),
                 );
             }
@@ -1640,7 +2181,7 @@ impl Render for Transcript {
             children.push(
                 div()
                     .mt(zpx(16.))
-                    .child(ready_card(card, cx))
+                    .child(ready_card(card, &workstream, cx))
                     .into_any_element(),
             );
         }
@@ -1658,25 +2199,74 @@ impl Render for Transcript {
         if self.stuck {
             self.scroll.scroll_to_bottom();
         }
-        div()
+        let fresh = self.new_turns();
+        let scroller = div()
             .id("transcript")
-            .flex_1()
-            .min_h_0()
-            .w_full()
+            .relative()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                let dy = e.delta.pixel_delta(gpui::px(16.)).y;
-                if dy > gpui::px(0.) {
-                    this.stuck = false;
-                } else {
-                    this.recheck = true;
-                }
-                cx.notify();
-            }))
-            .px(zpx(20.))
-            .py(zpx(16.))
+            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
+            .p(zpx(20.))
+            // WebKit's 8px scrollbar takes its width from the content while it shows.
+            .when(overflows, |el| el.pr(zpx(28.)))
             .text_color(t.ink)
-            .children(children)
+            .child(div().mx_auto().w(relative(0.9)).children(children));
+        // Tracked outside the scroller: its probe inside would add the padding to the content.
+        tracked("transcript", div().relative().flex_1().min_h_0().w_full())
+            .child(scroller)
+            .child(
+                Scrollbar::vertical(&self.scroll)
+                    .mode(ScrollbarMode::Always)
+                    .styles(|s| {
+                        // `::-webkit-scrollbar`: 8px, a 2px transparent border round the thumb.
+                        let thumb = |s: ScrollbarThumbStyle, c| {
+                            s.bg(c).width(px(4.)).inset(px(2.)).radius(px(9999.))
+                        };
+                        s.track(|s| s.bg(gpui::transparent_black()).width(px(8.)))
+                            .thumb(|s| thumb(s, t.panel_2))
+                            .thumb_hover(|s| thumb(s, t.edge))
+                            .thumb_active(|s| thumb(s, t.edge))
+                    }),
+            )
+            .when(fresh > 0, |el| el.child(latest_pill(fresh, cx)))
     }
+}
+
+/// The "N new turns" pill over the transcript's foot.
+fn latest_pill(count: u64, cx: &mut Context<Transcript>) -> impl IntoElement {
+    let t = tokens(cx);
+    div()
+        .absolute()
+        .bottom(zpx(12.))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(tracked(
+            "transcript:latest",
+            div()
+                .id("transcript:latest")
+                .relative()
+                .flex()
+                .items_center()
+                .gap(zpx(6.))
+                .rounded_full()
+                .border_1()
+                .border_color(t.info.opacity(0.4))
+                .bg(t.panel)
+                .px(zpx(12.))
+                .py(zpx(4.))
+                .shadow(elevation::pop(cx))
+                .typed(Type::Meta)
+                .text_color(t.info)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.panel_2))
+                .on_click(cx.listener(|this, _, _, cx| this.scroll_to_bottom(cx)))
+                .child(icon(Key::ArrowDown, Size::Xs))
+                .child(format!(
+                    "{count} new {}",
+                    if count == 1 { "turn" } else { "turns" }
+                )),
+        ))
 }
