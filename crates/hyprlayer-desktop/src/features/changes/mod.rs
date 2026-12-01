@@ -177,7 +177,14 @@ pub fn aside(
         let (ws, sessions) = (workstream.to_string(), nav.sessions.clone());
         nav.changes = Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, cx)));
     }
-    if nav.state.changes_hidden {
+    // `review=files` takes the sidebar's place too.
+    let reviewing = nav
+        .state
+        .tabs
+        .get(workstream)
+        .and_then(|t| t.active_tab())
+        .is_some_and(|t| t.spec.kind == crate::features::review::KIND);
+    if nav.state.changes_hidden || reviewing {
         return None;
     }
     let t = tokens(cx);
@@ -218,7 +225,10 @@ fn shown(nav: &Navigation, cx: &App) -> Option<Entity<ChangesPanel>> {
 /// `ws.ship` from the shell.
 pub fn ship(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigation>) {
     if let Some(panel) = shown(nav, cx) {
-        panel.update(cx, |p, cx| p.ship_check(window, cx));
+        // The check reads Navigation, which this action is updating.
+        window.defer(cx, move |window, cx| {
+            panel.update(cx, |p, cx| p.ship_check(window, cx))
+        });
     }
 }
 
@@ -327,19 +337,17 @@ fn indent(depth: usize, base: f32) -> gpui::Rems {
     zpx(base + depth as f32 * 14.)
 }
 
-/// `before + part + after`, and where `part` sits, for an inline span.
 fn spanned(before: &str, part: &str, after: &str) -> (String, Range<usize>) {
     let at = before.len();
     (format!("{before}{part}{after}"), at..at + part.len())
 }
 
-/// A `<span className="font-mono">` inside running text.
 fn mono(before: &str, part: &str, after: &str) -> StyledText {
     let (text, at) = spanned(before, part, after);
     StyledText::new(text).with_font_family_overrides([(at, fonts::MONO.into())])
 }
 
-/// `GitPanel`'s h-9 Commit and Ship buttons; the caller adds `on_click`.
+/// `GitPanel`'s Commit and Ship buttons.
 fn git_button(
     id: &'static str,
     key: Key,
@@ -1671,7 +1679,6 @@ impl ChangesPanel {
             .collect()
     }
 
-    /// An entry's row, then an open folder's contents.
     fn dir_entry(&self, entry: DirEntry, depth: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = tokens(cx);
         if !entry.is_dir {
