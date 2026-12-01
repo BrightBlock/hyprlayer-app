@@ -149,7 +149,7 @@ fn gpui_project_remove() {
     let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "menu:remove-project"));
     j.guard(
         "Escape closes the menu",
-        closed,
+        shown && closed,
         json!({ "closed": closed }),
     );
     shell.right_click(&rows[2]);
@@ -157,7 +157,7 @@ fn gpui_project_remove() {
     let folder_menu = menu_order(&mut shell);
     j.guard(
         "a folder project's menu is the same menu: Tauri hides nothing for folders",
-        folder_menu == git_menu,
+        folder_menu == MENU && folder_menu == git_menu,
         json!({ "items": folder_menu }),
     );
     shell.click("menu:open");
@@ -285,7 +285,7 @@ fn gpui_project_remove() {
     let (closed, _) = shell.wait(SETTLE, |d| remove(d).is_null());
     j.guard(
         "the error dismisses, then Cancel closes the dialog",
-        dismissed && closed && !painted(&d, "remove-project-error"),
+        failed && dismissed && closed && !painted(&d, "remove-project-error"),
         json!({ "dismissed": dismissed, "closed": closed }),
     );
 
