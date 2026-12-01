@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    div, px, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
@@ -336,11 +336,19 @@ impl Navigation {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .border_r_1()
-                .border_color(t.edge)
                 .bg(t.panel)
                 .child(header)
-                .child(body),
+                .child(body)
+                // The aside's `border-r` draws over its content, which keeps the full width.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(1.0))
+                        .bg(t.edge),
+                ),
         )
         .into_any_element()
     }
@@ -512,7 +520,6 @@ impl Navigation {
         let head = div()
             .id(SharedString::from(key.clone()))
             .relative()
-            .mb(zpx(2.0))
             .flex()
             .items_center()
             .overflow_hidden()
@@ -641,8 +648,11 @@ impl Navigation {
                     }),
                 )
             });
+        // The project's `mb-0.5` falls after its workstreams.
+        let gap = || div().h(zpx(2.0)).into_any_element();
         let mut out = vec![tracked(key, head).into_any_element()];
         if collapsed {
+            out.push(gap());
             return out;
         }
         let hidden_parent = |w: &WorkstreamView, state: &crate::state::HostState| {
@@ -669,6 +679,7 @@ impl Navigation {
             }
             out.push(self.render_workstream_row(*depth, w, &rows, nav.clone(), cx));
         }
+        out.push(gap());
         out
     }
 

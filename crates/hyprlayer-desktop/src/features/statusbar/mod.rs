@@ -241,8 +241,8 @@ impl Navigation {
                     .pl(zpx(8.0))
                     .border_l_1()
                     .border_color(t.edge)
-                    .child(sessions)
-                    .child(server),
+                    // `SyncStatus` leads with the sessions button, flush against it.
+                    .child(div().flex().items_center().child(sessions).child(server)),
             )
             .children(popover)
     }
