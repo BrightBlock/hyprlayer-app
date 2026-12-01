@@ -124,6 +124,8 @@ fn answer(
 ) -> Answer {
     let op = text(request, "op").unwrap_or_default();
     let id = text(request, "id").unwrap_or_default();
+    // A driven client never copies onto the user's clipboard; `state` reports what it would have.
+    crate::clipboard::record(cx);
     // A read paints first: a covered macOS window, or a Hyprland one behind a lock screen that
     // still reports visible, draws no frame on its own.
     if matches!(op, "ids" | "find" | "click" | "state") {

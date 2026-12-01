@@ -312,6 +312,7 @@ impl Desktop {
             },
             "session": self.session_tab(cx).map(|tab| tab.read(cx).dump(cx)),
             "watches": self.watch.read(cx).sends(),
+            "clipboard": crate::clipboard::recorded(cx),
             "painted": painted,
             "renders": self.renders,
             "shell": self.navigation.read(cx).dump(cx),

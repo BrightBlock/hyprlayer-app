@@ -142,6 +142,7 @@ impl Shell {
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);
+        cx.update(hyprlayer_desktop::clipboard::record);
         let mut desktop = None;
         let io = io.clone();
         let window = cx.add_window(|window, cx| {
