@@ -15,7 +15,10 @@ java=${JAVA:-java}
 if [ -z "${JAVA:-}" ] && ! "$java" -version >/dev/null 2>&1; then
   java=$(ls -d "${MISE_DATA_DIR:-$HOME/.local/share/mise}"/installs/java/*/bin/java 2>/dev/null | tail -1)
 fi
-workers=${WORKERS:-4}
+# The machine is shared: a quarter of the cores (at least 2) and a fixed heap, so TLC can't swamp or swap it.
+cores=$(getconf _NPROCESSORS_ONLN)
+workers=${TLC_WORKERS:-$(( cores / 4 > 2 ? cores / 4 : 2 ))}
+jvm="-Xmx${TLC_HEAP:-6g} -XX:+UseParallelGC -XX:ParallelGCThreads=$workers"
 out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
 
@@ -29,7 +32,7 @@ for model in StreamCredit EventGaps; do
     mkdir -p "$dir"
     cp "$here/$model.tla" "$dir/$model.tla"
     printf '%s\nSPECIFICATION Spec\nINVARIANT %s\n' "$consts" "$rule" > "$dir/$model.cfg"
-    (cd "$dir" && "$java" -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC \
+    (cd "$dir" && "$java" $jvm -cp "$TLA2TOOLS" tlc2.TLC \
         -workers "$workers" -metadir "$dir/states" "$model.tla" > tlc.out 2>&1) || true
     if grep -q "Invariant $rule is violated" "$dir/tlc.out"; then
       verdict=FAIL

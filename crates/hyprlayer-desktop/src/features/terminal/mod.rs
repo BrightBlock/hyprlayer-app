@@ -3,6 +3,9 @@
 mod kind;
 mod view;
 
+#[cfg(feature = "test-support")]
+pub use view::HOLD_USER_GESTURE;
+
 pub use kind::{
     active, agent_tab, attached_tab, font_size, key, register, set_font_size, TERMINAL,
 };
