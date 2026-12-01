@@ -56,17 +56,21 @@ fn tab_size(language: Option<&str>) -> TabSize {
     }
 }
 
+/// A `Prose` editor has no gutter, as `DocDetail.tsx`'s `lineNumbers: false, foldGutter: false`.
 pub fn code_editor(
     path: Option<&str>,
     text: &str,
+    look: Look,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<EditorState> {
     let language = path.and_then(language_for_path);
     let text = text.to_owned();
+    let gutter = look == Look::Code;
     cx.new(|cx| {
         let state = EditorState::new(window, cx)
-            .line_number(true)
+            .line_number(gutter)
+            .folding(gutter)
             .soft_wrap(true)
             .tab_size(tab_size(language))
             .default_value(text);

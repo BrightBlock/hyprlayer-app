@@ -247,7 +247,13 @@ impl TextEditor {
             .filter(|(edited_from, _)| *edited_from == base.text)
             .map(|(_, text)| text);
         let text = restored.as_deref().unwrap_or(&base.text);
-        let editor = hyprlayer_ui::editor::code_editor(Some(self.source.path()), text, window, cx);
+        let editor = hyprlayer_ui::editor::code_editor(
+            Some(self.source.path()),
+            text,
+            self.source.look(),
+            window,
+            cx,
+        );
         self._edits = Some(cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.edited(cx);

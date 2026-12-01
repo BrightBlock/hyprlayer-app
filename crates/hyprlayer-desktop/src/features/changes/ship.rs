@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, ClickEvent, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Window,
 };
 use gpui_component::dialog::Dialog;
 use gpui_component::WindowExt as _;
@@ -25,7 +26,7 @@ use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
 use super::commit::{self, Started};
 use super::ChangesPanel;
@@ -319,7 +320,7 @@ fn check_dialog(
             .border_t_1()
             .border_color(t.edge.opacity(0.6))
             .p(zpx(16.))
-            .typed(Type::Ui)
+            .typed(Type::Body)
             .text_color(t.bad_ink)
             .child(e.message.clone())
             .into_any_element(),
@@ -332,6 +333,18 @@ fn check_dialog(
             .text_color(t.ink_dim)
             .child(icon(Key::Loading, IconSize::Sm))
             .into_any_element(),
+    };
+    let (intro, base_at) = super::spanned(
+        &format!(
+            "Runs Ship with {harness}: commits, pushes the branch, and opens a pull request against "
+        ),
+        &base,
+        ".",
+    );
+    let bold = HighlightStyle {
+        font_weight: Some(FontWeight::SEMIBOLD),
+        color: Some(t.ink),
+        ..Default::default()
     };
     let close = |_: &ClickEvent, window: &mut Window, cx: &mut App| window.close_dialog(cx);
     let ship = {
@@ -358,66 +371,57 @@ fn check_dialog(
                         .child(format!("Ship {}?", workstream.branch)),
                 ),
         )
-        .child(
-            tracked(
-                "ship-check",
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .px(zpx(16.))
-                            .pb(zpx(14.))
-                            .typed(Type::Ui)
-                            .text_color(t.ink_2)
-                            .child(format!(
-                                "Runs Ship with {harness}: commits, pushes the branch, and opens a pull request against "
-                            ))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.ink)
-                                    .child(format!("{base}.")),
-                            ),
-                    )
-                    .child(body)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(8.))
-                            .border_t_1()
-                            .border_color(t.edge)
-                            .bg(t.panel_2)
-                            .px(zpx(16.))
-                            .py(zpx(12.))
-                            .child(div().flex_1())
-                            .child(tracked(
+        .child(tracked(
+            "ship-check",
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(zpx(16.))
+                        .pb(zpx(14.))
+                        .typed(Type::Ui)
+                        .line_height(Type::Ui.leading(PROSE))
+                        .text_color(t.ink_2)
+                        .child(StyledText::new(intro).with_highlights([(base_at, bold)])),
+                )
+                .child(body)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.))
+                        .border_t_1()
+                        .border_color(t.edge)
+                        .bg(t.panel_2)
+                        .px(zpx(16.))
+                        .py(zpx(12.))
+                        .child(div().flex_1())
+                        .child(tracked(
+                            "ship-check-cancel",
+                            button(
                                 "ship-check-cancel",
-                                button(
-                                    "ship-check-cancel",
-                                    if all_ok { "Cancel" } else { "Keep reviewing" },
-                                    Variant::Subtle,
-                                    cx,
-                                )
-                                .on_click(close),
-                            ))
-                            .child(tracked(
+                                if all_ok { "Cancel" } else { "Keep reviewing" },
+                                Variant::Subtle,
+                                cx,
+                            )
+                            .on_click(close),
+                        ))
+                        .child(tracked(
+                            "ship-check-ship",
+                            with_icon(
                                 "ship-check-ship",
-                                with_icon(
-                                    "ship-check-ship",
-                                    Key::Ship,
-                                    if all_ok { "Ship" } else { "Ship anyway" },
-                                    Variant::Primary,
-                                    cx,
-                                )
-                                .when(working || shipping, |b| b.opacity(0.6))
-                                .when(!working && !shipping, |b| b.on_click(ship)),
-                            )),
-                    ),
-            ),
-        )
+                                Key::Ship,
+                                if all_ok { "Ship" } else { "Ship anyway" },
+                                Variant::Primary,
+                                cx,
+                            )
+                            .when(working || shipping, |b| b.opacity(0.6))
+                            .when(!working && !shipping, |b| b.on_click(ship)),
+                        )),
+                ),
+        ))
 }
 
 fn check_row(
@@ -473,6 +477,7 @@ fn check_row(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink_2)
                     .underline()
+                    .text_decoration_color(t.edge)
                     .hover(|s| s.text_color(t.ink))
                     .child(label)
                     .on_click(move |_, window, cx| {

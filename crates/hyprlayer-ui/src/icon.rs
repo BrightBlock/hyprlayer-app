@@ -24,6 +24,7 @@ pub enum Key {
     Clear,
     Close,
     Code,
+    Commit,
     Console,
     Copy,
     Delete,
@@ -108,6 +109,7 @@ const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
 const ROCKET: &[u8] = include_bytes!("../assets/icons/rocket.svg");
 const GIT_PULL_REQUEST: &[u8] = include_bytes!("../assets/icons/git-pull-request.svg");
+const GIT_COMMIT_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/git-commit-horizontal.svg");
 
 impl Key {
     fn glyph(self) -> Icon {
@@ -127,6 +129,7 @@ impl Key {
             Self::Clear => return Icon::default().data(ERASER),
             Self::Close => IconName::Close,
             Self::Code => return Icon::default().data(CODE),
+            Self::Commit => return Icon::default().data(GIT_COMMIT_HORIZONTAL),
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
             Self::Delete => IconName::Delete,

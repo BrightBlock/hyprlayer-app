@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, App, Context, Div, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window,
+    div, relative, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
@@ -23,7 +23,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{self, basename, dirname, Chip};
-use super::slots::{act, badge, item, Tone};
+use super::slots::{act, badge, item, tag, Tone};
 use super::ReviewTab;
 use crate::features::changes::{self, ship};
 use crate::state::DiffMode;
@@ -41,12 +41,24 @@ fn glyph(change: FileChangeKind, t: &Tokens) -> (&'static str, gpui::Hsla) {
     }
 }
 
+fn glyph_cell(ch: &'static str, color: Hsla) -> Div {
+    div()
+        .w(zpx(12.))
+        .flex_none()
+        .text_center()
+        .typed(Type::Meta)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(ch)
+}
+
 fn counts(file: &ReviewFile, t: &Tokens) -> Div {
     div()
         .flex_none()
         .flex()
         .gap(zpx(4.))
         .typed(Type::Meta)
+        .tabular()
         .child(div().text_color(t.ok).child(format!("+{}", file.additions)))
         .child(
             div()
@@ -55,16 +67,25 @@ fn counts(file: &ReviewFile, t: &Tokens) -> Div {
         )
 }
 
-fn centered(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
+fn centered(text: &'static str, token: Type, color: Hsla) -> AnyElement {
     div()
         .flex_1()
         .flex()
         .items_center()
         .justify_center()
-        .typed(Type::Ui)
-        .text_color(t.ink_dim)
-        .child(text.into())
+        .typed(token)
+        .text_color(color)
+        .child(text)
         .into_any_element()
+}
+
+/// `EmptyState`'s title.
+fn empty(title: &'static str, t: &Tokens) -> AnyElement {
+    centered(title, Type::Title, t.ink)
+}
+
+fn loading(t: &Tokens) -> AnyElement {
+    centered("Loading…", Type::Ui, t.ink_dim)
 }
 
 impl Render for ReviewTab {
@@ -80,13 +101,13 @@ impl Render for ReviewTab {
             None => match query.error() {
                 Some(e) => div()
                     .p(zpx(16.))
-                    .typed(Type::Ui)
+                    .typed(Type::Body)
                     .text_color(t.bad_ink)
                     .child(e.message.clone())
                     .into_any_element(),
-                None => centered("Loading…", &t),
+                None => loading(&t),
             },
-            Some(review) if review.files.files.is_empty() => centered("No changes yet", &t),
+            Some(review) if review.files.files.is_empty() => empty("No changes yet", &t),
             Some(review) => div()
                 .flex_1()
                 .min_h_0()
@@ -173,6 +194,7 @@ impl ReviewTab {
                 .child(
                     div()
                         .typed(Type::Meta)
+                        .tabular()
                         .text_color(t.ink_dim)
                         .child(format!("{seen} / {total} viewed")),
                 )
@@ -230,18 +252,23 @@ impl ReviewTab {
                 ))
             })
             .when_some(review, |d, r| {
-                d.child(sep())
-                    .child(model::plural(total, "file"))
-                    .child(
-                        div()
-                            .text_color(t.ok)
-                            .child(format!("+{}", r.files.additions)),
-                    )
-                    .child(
-                        div()
-                            .text_color(t.bad)
-                            .child(format!("−{}", r.files.deletions)),
-                    )
+                d.child(sep()).child(
+                    div()
+                        .flex()
+                        .gap(zpx(8.))
+                        .tabular()
+                        .child(model::plural(total, "file"))
+                        .child(
+                            div()
+                                .text_color(t.ok)
+                                .child(format!("+{}", r.files.additions)),
+                        )
+                        .child(
+                            div()
+                                .text_color(t.bad)
+                                .child(format!("−{}", r.files.deletions)),
+                        ),
+                )
             });
         div()
             .flex_none()
@@ -310,6 +337,7 @@ impl ReviewTab {
                 .pt(zpx(10.))
                 .pb(zpx(6.))
                 .typed(Type::Ui)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink_2)
                 .child("Changed since your review")
                 .into_any_element();
@@ -365,7 +393,9 @@ impl ReviewTab {
                     .border_color(t.edge_2)
                     .child(tracked(
                         "review-filter",
-                        div().relative().child(Input::new(&self.filter).small()),
+                        div()
+                            .relative()
+                            .child(Input::new(&self.filter).small().typed(Type::Ui)),
                     )),
             )
             .child(
@@ -456,7 +486,7 @@ impl ReviewTab {
                     .rounded(zpx(3.))
                     .typed(Type::Ui)
                     .text_color(if on { ink } else { dim })
-                    .when(on, |d| d.bg(panel))
+                    .when(on, |d| d.bg(panel).font_weight(FontWeight::SEMIBOLD))
                     .when(one_sided, |d| d.opacity(0.5))
                     .when(!one_sided, |d| {
                         d.cursor_pointer()
@@ -495,14 +525,7 @@ impl ReviewTab {
             .px(zpx(16.))
             .border_b_1()
             .border_color(t.edge)
-            .child(
-                div()
-                    .w(zpx(12.))
-                    .flex_none()
-                    .typed(Type::Meta)
-                    .text_color(color)
-                    .child(ch),
-            )
+            .child(glyph_cell(ch, color))
             .child(
                 div()
                     .flex_1()
@@ -513,19 +536,16 @@ impl ReviewTab {
             )
             .when(!file.binary, |d| d.child(counts(file, &t)))
             .when(!open_notes.is_empty(), |d| {
-                d.child(badge(
-                    model::plural(open_notes.len(), "note"),
-                    Tone::Dim,
-                    &t,
-                ))
+                d.child(tag(model::plural(open_notes.len(), "note"), Tone::Dim, &t))
             })
             .when(out_of_scope, |d| {
-                d.child(badge("Outside plan scope", Tone::Accent, &t))
+                d.child(tag("Outside plan scope", Tone::Accent, &t))
             })
             .child(
                 div()
                     .flex_none()
                     .typed(Type::Meta)
+                    .tabular()
                     .text_color(t.ink_4)
                     .child(format!("{} of {total}", index + 1)),
             )
@@ -587,16 +607,16 @@ impl ReviewTab {
                 )
         });
         let content = match (&pane.sides, &pane.diff) {
-            _ if file.binary => centered("Binary file", &t),
+            _ if file.binary => empty("Binary file", &t),
             (Some(Err(e)), _) => div()
                 .p(zpx(16.))
-                .typed(Type::Ui)
+                .typed(Type::Body)
                 .text_color(t.bad_ink)
                 .child(e.message.clone())
                 .into_any_element(),
-            (Some(Ok(s)), _) if s.binary => centered("Binary file", &t),
-            (Some(Ok(s)), _) if s.too_large => centered("File too large to diff", &t),
-            (None, _) | (Some(Ok(_)), None) => centered("Loading…", &t),
+            (Some(Ok(s)), _) if s.binary => empty("Binary file", &t),
+            (Some(Ok(s)), _) if s.too_large => empty("File too large to diff", &t),
+            (None, _) | (Some(Ok(_)), None) => loading(&t),
             (Some(Ok(_)), Some(diff)) => div()
                 .flex_1()
                 .min_h_0()
@@ -723,14 +743,7 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
                     .items_center()
                     .gap(zpx(8.))
                     .when(viewed, |d| d.opacity(0.55))
-                    .child(
-                        div()
-                            .w(zpx(12.))
-                            .flex_none()
-                            .typed(Type::Meta)
-                            .text_color(color)
-                            .child(ch),
-                    )
+                    .child(glyph_cell(ch, color))
                     .child(
                         div()
                             .flex_1()
@@ -743,7 +756,20 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
                     .when(!file.binary, |d| d.child(counts(file, &t))),
             )
             .when(count > 0, |r| {
-                r.child(badge(count.to_string(), Tone::Dim, &t))
+                r.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .px(zpx(6.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(t.edge)
+                        .typed(Type::Meta)
+                        .tabular()
+                        .text_color(t.ink_2)
+                        .child(count.to_string()),
+                )
             })
             .child(ring)
             .on_click(act(ctx.weak, move |tab, _, cx| tab.select(&pick, cx))),

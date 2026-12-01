@@ -6,13 +6,14 @@ mod commit;
 pub mod ship;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FontWeight, Global,
+    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::WindowExt as _;
@@ -26,14 +27,15 @@ use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{FileChangeKind, Session, Stage, WorkstreamDoc, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{button, with_icon, Variant};
+use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use serde_json::{json, Value};
 
 use crate::connection::Notice;
@@ -323,6 +325,52 @@ fn read<K: Clone + Send + 'static, T: Send + 'static>(
 /// `treeIndent(depth, base)`.
 fn indent(depth: usize, base: f32) -> gpui::Rems {
     zpx(base + depth as f32 * 14.)
+}
+
+/// `before + part + after`, and where `part` sits, for an inline span.
+fn spanned(before: &str, part: &str, after: &str) -> (String, Range<usize>) {
+    let at = before.len();
+    (format!("{before}{part}{after}"), at..at + part.len())
+}
+
+/// A `<span className="font-mono">` inside running text.
+fn mono(before: &str, part: &str, after: &str) -> StyledText {
+    let (text, at) = spanned(before, part, after);
+    StyledText::new(text).with_font_family_overrides([(at, fonts::MONO.into())])
+}
+
+/// `GitPanel`'s h-9 Commit and Ship buttons; the caller adds `on_click`.
+fn git_button(
+    id: &'static str,
+    key: Key,
+    label: impl Into<SharedString>,
+    primary: bool,
+    t: &Tokens,
+) -> Stateful<Div> {
+    let (bg, ink, hover) = if primary {
+        (t.accent, t.accent_ink, t.accent_hover)
+    } else {
+        (t.panel_2, t.ink, t.edge.opacity(0.5))
+    };
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .h(zpx(36.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(zpx(8.0))
+        .rounded(zpx(6.0))
+        .when(!primary, |b| b.border_1().border_color(t.edge))
+        .bg(bg)
+        .typed(Type::Body)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(icon(key, IconSize::Md))
+        .child(label.into())
 }
 
 impl ChangesPanel {
@@ -739,20 +787,28 @@ impl ChangesPanel {
                     panel.update(cx, |p, cx| p.discard(path.clone(), window, cx));
                 }
             };
+            let (text, name) = spanned(
+                "Discard working-tree changes to ",
+                basename(&path),
+                "? This cannot be undone.",
+            );
+            let ink = HighlightStyle {
+                color: Some(t.ink),
+                ..Default::default()
+            };
             sized(dialog, Size::Md, window)
                 .title(hyprlayer_ui::dialog::title("Discard changes?"))
                 .child(
-                    div()
-                        .typed(Type::Body)
-                        .text_color(t.ink_dim)
-                        .child("Discard working-tree changes to ")
-                        .child(div().text_color(t.ink).child(basename(&path).to_string()))
-                        .child("? This cannot be undone."),
+                    div().typed(Type::Body).text_color(t.ink_dim).child(
+                        StyledText::new(text)
+                            .with_highlights([(name.clone(), ink)])
+                            .with_font_family_overrides([(name, fonts::MONO.into())]),
+                    ),
                 )
                 .children(error.map(|e| {
                     tracked(
                         "discard-error",
-                        div().relative().typed(Type::Ui).text_color(t.bad_ink),
+                        div().relative().typed(Type::Body).text_color(t.bad_ink),
                     )
                     .child(e.message)
                 }))
@@ -764,17 +820,20 @@ impl ChangesPanel {
                         .gap(zpx(8.0))
                         .child(tracked(
                             "discard-cancel",
-                            button("discard-cancel", "Cancel", Variant::Subtle, cx).on_click(
-                                move |_, window, cx| {
+                            button("discard-cancel", "Cancel", Variant::Subtle, cx)
+                                .typed(Type::Body)
+                                .font_weight(FontWeight::MEDIUM)
+                                .on_click(move |_, window, cx| {
                                     if !busy {
                                         window.close_dialog(cx)
                                     }
-                                },
-                            ),
+                                }),
                         ))
                         .child(tracked(
                             "discard-confirm",
                             button("discard-confirm", "Discard", Variant::Danger, cx)
+                                .typed(Type::Body)
+                                .font_weight(FontWeight::MEDIUM)
                                 .when(busy, |b| b.opacity(0.6))
                                 .when(!busy, |b| b.on_click(discard)),
                         )),
@@ -947,6 +1006,7 @@ impl ChangesPanel {
         let changed = self.changed(cx);
         let count = |n: u32, sign: &str, on: gpui::Hsla| {
             div()
+                .tabular()
                 .text_color(if n > 0 { on } else { t.ink_dim.opacity(0.6) })
                 .child(format!("{sign}{n}"))
         };
@@ -987,33 +1047,26 @@ impl ChangesPanel {
                 let off = !gate.ready || gate.shipping;
                 tracked(
                     "changes-ship",
-                    with_icon(
-                        "changes-ship",
-                        Key::PullRequest,
-                        "Ship",
-                        Variant::Primary,
-                        cx,
-                    )
-                    .flex_1()
-                    .h(zpx(36.0))
-                    .when(off, |b| b.opacity(0.6))
-                    .when(!off, |b| {
-                        b.on_click(cx.listener(|this, _, window, cx| this.ship_check(window, cx)))
-                    }),
+                    git_button("changes-ship", Key::PullRequest, "Ship", true, &t)
+                        .when(off, |b| b.opacity(0.6))
+                        .when(!off, |b| {
+                            b.on_click(
+                                cx.listener(|this, _, window, cx| this.ship_check(window, cx)),
+                            )
+                        }),
                 )
             });
         let commit = (changed > 0).then(|| {
             let busy = committing(&self.workstream, cx).is_some();
             tracked(
                 "changes-commit",
-                button(
+                git_button(
                     "changes-commit",
+                    Key::Commit,
                     format!("Commit · {changed}"),
-                    Variant::Subtle,
-                    cx,
+                    false,
+                    &t,
                 )
-                .flex_1()
-                .h(zpx(36.0))
                 .when(busy, |b| b.opacity(0.6))
                 .when(!busy, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| {
@@ -1105,6 +1158,7 @@ impl ChangesPanel {
                     .py(zpx(4.0))
                     .rounded(zpx(6.0))
                     .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .text_color(if on { t.ink } else { t.ink_dim })
                     .when(on, |el| el.bg(t.panel_2))
@@ -1129,25 +1183,33 @@ impl ChangesPanel {
                         .px(zpx(6.0))
                         .rounded(zpx(3.0))
                         .bg(t.panel_2)
-                        .typed(Type::UiSm)
+                        .typed(Type::Ui)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(t.ink_dim)
                         .child(self.changed(cx).to_string()),
                 )
             })
     }
 
-    fn card(title: &'static str, body: String, t: &Tokens) -> AnyElement {
+    fn card(title: &'static str, body: impl IntoElement, t: &Tokens) -> AnyElement {
         div()
             .rounded(zpx(8.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.panel_2)
             .p(zpx(12.0))
-            .child(div().typed(Type::Body).text_color(t.ink).child(title))
+            .child(
+                div()
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink)
+                    .child(title),
+            )
             .child(
                 div()
                     .mt(zpx(4.0))
                     .typed(Type::Ui)
+                    .line_height(Type::Ui.leading(PROSE))
                     .text_color(t.ink_dim)
                     .child(body),
             )
@@ -1184,7 +1246,7 @@ impl ChangesPanel {
             Some((Some(status), _)) if status.staged.is_empty() && status.unstaged.is_empty() => {
                 vec![Self::card(
                     "No changes yet",
-                    "Edits in this workstream's worktree show up here.".into(),
+                    "Edits in this workstream's worktree show up here.",
                     &t,
                 )]
             }
@@ -1223,6 +1285,7 @@ impl ChangesPanel {
                                 .rounded(zpx(3.0))
                                 .bg(t.panel)
                                 .typed(Type::UiSm)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.ink_dim)
                                 .child(kind),
                         )
@@ -1423,14 +1486,13 @@ impl ChangesPanel {
         let query = query.read(cx);
         let Some(commits) = query.last().cloned() else {
             let note = match query.error() {
-                Some(e) => e.message.clone(),
-                None => "Loading…".into(),
+                Some(e) => div()
+                    .typed(Type::Body)
+                    .text_color(t.bad_ink)
+                    .child(e.message.clone()),
+                None => div().typed(Type::Ui).text_color(t.ink_4).child("Loading…"),
             };
-            return vec![div()
-                .typed(Type::Ui)
-                .text_color(t.ink_4)
-                .child(note)
-                .into_any_element()];
+            return vec![note.into_any_element()];
         };
         let (base, ahead) = self
             .view(cx)
@@ -1440,21 +1502,28 @@ impl ChangesPanel {
             let base = base.unwrap_or_else(|| "its base branch".into());
             return vec![Self::card(
                 "No commits yet",
-                format!("Commits this workstream adds on top of {base} show up here."),
+                mono(
+                    "Commits this workstream adds on top of ",
+                    &base,
+                    " show up here.",
+                ),
                 &t,
             )];
         }
         let more = ahead
             .filter(|&total| commits.len() == LISTED_COMMITS && total > LISTED_COMMITS)
             .map(|total| {
+                let base = base.unwrap_or_else(|| "<base>".into());
                 div()
                     .px(zpx(6.0))
                     .py(zpx(8.0))
                     .typed(Type::Ui)
+                    .line_height(Type::Ui.leading(PROSE))
                     .text_color(t.ink_dim)
-                    .child(format!(
-                        "Showing the newest {LISTED_COMMITS} of {total} commits. git log {}..HEAD lists the rest.",
-                        base.unwrap_or_else(|| "<base>".into())
+                    .child(mono(
+                        &format!("Showing the newest {LISTED_COMMITS} of {total} commits. "),
+                        &format!("git log {base}..HEAD"),
+                        " lists the rest.",
                     ))
                     .into_any_element()
             });
@@ -1559,7 +1628,9 @@ impl ChangesPanel {
                     div()
                         .w(zpx(12.0))
                         .flex_none()
+                        .text_center()
                         .typed(Type::Meta)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color)
                         .child(sign),
                 )
@@ -1584,16 +1655,15 @@ impl ChangesPanel {
         };
         let query = query.read(cx);
         let Some(entries) = query.last().cloned() else {
-            let note = query
-                .error()
-                .map_or("Loading…".to_string(), |e| e.message.clone());
-            return vec![div()
-                .pl(indent(depth, 8.))
-                .py(zpx(4.0))
-                .typed(Type::Ui)
-                .text_color(t.ink_4)
-                .child(note)
-                .into_any_element()];
+            let note = div().pl(indent(depth, 8.)).py(zpx(4.0));
+            let note = match query.error() {
+                Some(e) => note
+                    .typed(Type::Body)
+                    .text_color(t.bad_ink)
+                    .child(e.message.clone()),
+                None => note.typed(Type::Ui).text_color(t.ink_4).child("Loading…"),
+            };
+            return vec![note.into_any_element()];
         };
         entries
             .into_iter()
