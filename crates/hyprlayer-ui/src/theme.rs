@@ -47,6 +47,8 @@ pub struct Tokens {
     pub diff_del: Hsla,
     pub brand: Hsla,
     pub brand_soft: Hsla,
+    pub ship: Hsla,
+    pub commit: Hsla,
     pub stages: Stages,
 }
 
@@ -110,6 +112,8 @@ impl Tokens {
             diff_del: c(0xff7389),
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
+            ship: c(0x34d399),
+            commit: c(0x2dd4bf),
             stages: Stages::dark(),
         }
     }
@@ -140,6 +144,8 @@ impl Tokens {
             diff_del: c(0xc4001f),
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
+            ship: c(0x047857),
+            commit: c(0x0f766e),
             stages: Stages::light(),
         }
     }
@@ -281,11 +287,8 @@ impl Tokens {
             diff_del: rgb3(bad),
             brand: rgb3(p.brand),
             brand_soft: rgb3(p.brand_soft),
-            stages: if light {
-                Stages::light()
-            } else {
-                Stages::dark()
-            },
+            // `--color-ship`, `--color-commit` and the stage tones: a palette sets none of them.
+            ..if light { Self::light() } else { Self::dark() }
         }
     }
 }

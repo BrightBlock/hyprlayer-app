@@ -12,7 +12,12 @@ use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 use hyprlayer_server::rpc::Request;
 
 const SETTLE: Duration = Duration::from_secs(30);
-const MENU: [&str; 3] = ["menu:open", "menu:new-workstream", "menu:remove-project"];
+const MENU: [&str; 4] = [
+    "menu:open",
+    "menu:new-workstream",
+    "menu:project-settings",
+    "menu:remove-project",
+];
 
 fn remove(d: &Value) -> &Value {
     &d["shell"]["removeProject"]
@@ -136,7 +141,7 @@ fn gpui_project_remove() {
         d["connection"]["state"] == json!("connected") && rows.iter().all(|r| painted(d, r))
     });
 
-    j.step("a project's context menu offers Open, New workstream… and Remove project…, in order");
+    j.step("a project's context menu offers Open, New workstream…, Project settings… and Remove project…, in order");
     let opened = shell.right_click(&rows[0]);
     let (shown, _) = shell.wait(SETTLE, |d| MENU.iter().all(|id| painted(d, id)));
     let git_menu = menu_order(&mut shell);
@@ -149,7 +154,7 @@ fn gpui_project_remove() {
     let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "menu:remove-project"));
     j.guard(
         "Escape closes the menu",
-        closed,
+        shown && closed,
         json!({ "closed": closed }),
     );
     shell.right_click(&rows[2]);
@@ -157,7 +162,7 @@ fn gpui_project_remove() {
     let folder_menu = menu_order(&mut shell);
     j.guard(
         "a folder project's menu is the same menu: Tauri hides nothing for folders",
-        folder_menu == git_menu,
+        folder_menu == MENU && folder_menu == git_menu,
         json!({ "items": folder_menu }),
     );
     shell.click("menu:open");
@@ -167,6 +172,22 @@ fn gpui_project_remove() {
         open,
         json!({ "route": shell.dump()["shell"]["route"] }),
     );
+
+    j.step("Project settings… opens that project's settings");
+    shell.right_click(&rows[0]);
+    shell.wait(SETTLE, |d| painted(d, "menu:project-settings"));
+    shell.click("menu:project-settings");
+    let (settings, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["projectSettings"]["title"] == json!("Project settings: alpha")
+            && painted(d, "psettings-title")
+    });
+    j.guard(
+        "the menu item opens the Project settings dialog on the project right-clicked",
+        settings && d["shell"]["projectSettings"]["path"] == json!(a),
+        json!({ "settings": d["shell"]["projectSettings"]["path"], "title": d["shell"]["projectSettings"]["title"] }),
+    );
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["projectSettings"].is_null());
 
     j.step("an empty repository's board is the blank state, with its restore offer");
     shell.click(&rows[1]);
@@ -185,6 +206,24 @@ fn gpui_project_remove() {
         painted(&d, "board-blank-restore")
             && blank(&d)["archived"] == json!("1 archived worktree can be restored"),
         json!({ "restore": painted(&d, "board-blank-restore"), "archived": blank(&d)["archived"] }),
+    );
+    // `BlankArt`: the art spans the blank's width at 1440:940, anchored to its bottom.
+    let art = shell.bounds_of("board-blank-art").map(|b| {
+        let area = shell.bounds_of("board-blank");
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        let bottom = f32::from(b.origin.y) + h;
+        area.map(|a| {
+            (
+                (w - f32::from(a.size.width)).abs() <= 1.0,
+                (h - w * 940.0 / 1440.0).abs() <= 1.0,
+                (bottom - f32::from(a.origin.y) - f32::from(a.size.height)).abs() <= 1.0,
+            )
+        })
+    });
+    j.guard(
+        "the session art fills the blank's width at its 1440:940 ratio, sitting on its bottom",
+        art.flatten() == Some((true, true, true)),
+        json!({ "art": art.flatten().map(|(w, r, b)| json!({ "fullWidth": w, "ratio": r, "bottom": b })) }),
     );
     shell.click("board-blank-restore");
     let (restore, _) = shell.wait(SETTLE, |d| {
@@ -211,7 +250,7 @@ fn gpui_project_remove() {
     shell.click(&rows[2]);
     let (shown, d) = shell.wait(SETTLE, |d| on_board(d, &c) && painted(d, "board-blank-new"));
     j.guard(
-        "the folder copy and New session, with no restore offer for a folder",
+        "the folder copy and New session; nothing archived, so no restore offer",
         shown
             && blank(&d)["title"] == json!("Start the first session.")
             && blank(&d)["action"] == json!("New session")
@@ -285,7 +324,7 @@ fn gpui_project_remove() {
     let (closed, _) = shell.wait(SETTLE, |d| remove(d).is_null());
     j.guard(
         "the error dismisses, then Cancel closes the dialog",
-        dismissed && closed && !painted(&d, "remove-project-error"),
+        failed && dismissed && closed && !painted(&d, "remove-project-error"),
         json!({ "dismissed": dismissed, "closed": closed }),
     );
 

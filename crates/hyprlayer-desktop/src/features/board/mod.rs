@@ -23,6 +23,9 @@ use crate::features::projects::git_chip;
 use crate::navigation::Navigation;
 use crate::state::BoardView;
 
+mod blank;
+mod picker;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Column {
     Planning,
@@ -344,6 +347,9 @@ impl Navigation {
                 )
             };
         let active = self.project_workstreams(project, cx).len();
+        if active == 0 {
+            return self.render_blank(project, window, cx);
+        }
         let header = div()
             .h(zpx(48.0))
             .px(zpx(16.0))
@@ -353,14 +359,7 @@ impl Navigation {
             .gap(zpx(10.0))
             .border_b_1()
             .border_color(t.edge)
-            .child(tracked(
-                "board-title",
-                div()
-                    .relative()
-                    .typed(Type::H2)
-                    .text_color(t.ink)
-                    .child(name),
-            ))
+            .child(self.render_project_picker(project, name, window, cx))
             .children(self.render_lead_chip(project, cx))
             .child(div().flex_1())
             .child(
@@ -392,22 +391,10 @@ impl Navigation {
                     .font_weight(FontWeight::MEDIUM)
                     .on_click(cx.listener(|this, _, window, cx| this.new_workstream(window, cx))),
             ));
-        let body = if active == 0 {
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .typed(Type::Body)
-                .text_color(t.ink_4)
-                .child("No workstreams yet.")
-                .into_any_element()
-        } else {
-            match view {
-                BoardView::Board => self.render_columns(project, cx),
-                BoardView::Triage => self.render_triage(project, cx),
-                BoardView::Table => self.render_table(project, cx),
-            }
+        let body = match view {
+            BoardView::Board => self.render_columns(project, cx),
+            BoardView::Triage => self.render_triage(project, cx),
+            BoardView::Table => self.render_table(project, cx),
         };
         div()
             .size_full()
@@ -639,6 +626,12 @@ impl Navigation {
                 )
             })
             .collect();
-        json!({ "view": self.state.board_view, "columns": columns })
+        let blank = self.project_workstreams(project, cx).is_empty();
+        json!({
+            "view": self.state.board_view,
+            "columns": columns,
+            "blank": blank.then(|| self.blank_dump(project, cx)),
+            "picker": self.picker_dump(project),
+        })
     }
 }

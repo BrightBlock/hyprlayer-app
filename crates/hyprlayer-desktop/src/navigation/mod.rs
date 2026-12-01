@@ -31,6 +31,7 @@ use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::projects::add::{AddProject, Mode as AddMode};
+use crate::features::projects::settings::ProjectSettings;
 use crate::features::search::SearchPalette;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
@@ -138,6 +139,7 @@ pub struct Navigation {
     pub settings_view: Option<Entity<SettingsPage>>,
     /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
     pub settings_store: Entity<Settings>,
+    pub project_settings_dialog: Option<WeakEntity<ProjectSettings>>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
@@ -158,6 +160,9 @@ pub struct Navigation {
     pub rename_form: Option<WeakEntity<crate::features::workstreams::rename::RenameWorkstream>>,
     pub add_dialog: Option<WeakEntity<AddProject>>,
     pub add_reads: Option<crate::features::projects::add::Reads>,
+    pub remove_dialog: Option<WeakEntity<crate::features::projects::remove::RemoveProject>>,
+    /// The board title's Switch project menu is open.
+    pub project_picker: bool,
     focus: FocusHandle,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -277,6 +282,7 @@ impl Navigation {
             omarchy: None,
             settings_view: None,
             settings_store,
+            project_settings_dialog: None,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
@@ -291,6 +297,8 @@ impl Navigation {
             rename_form: None,
             add_dialog: None,
             add_reads: None,
+            remove_dialog: None,
+            project_picker: false,
             focus: cx.focus_handle(),
             shown: None,
             _tick: None,
@@ -411,6 +419,7 @@ impl Navigation {
         let previous = std::mem::replace(&mut self.route, route);
         self.back.push(previous);
         self.overlay = None;
+        self.project_picker = false;
         self.status_open = false;
         self.sessions_open = false;
         self.follow_project(cx);
@@ -731,6 +740,7 @@ impl Navigation {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
+        self.project_picker = false;
         self.status_open = false;
         self.sessions_open = false;
         self.focus.focus(window, cx);
@@ -955,6 +965,7 @@ impl Navigation {
             },
             "board": self.board_dump(cx),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
+            "projectSettings": self.project_settings_dialog.as_ref().and_then(WeakEntity::upgrade).map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
@@ -964,6 +975,7 @@ impl Navigation {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),
             "addProject": self.add_dialog.as_ref().and_then(WeakEntity::upgrade).map(|a| a.read(cx).dump(cx)),
+            "removeProject": self.remove_dialog.as_ref().and_then(WeakEntity::upgrade).map(|r| r.read(cx).dump()),
         })
     }
 }

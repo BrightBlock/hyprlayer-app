@@ -6,7 +6,7 @@ use gpui::{
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Window,
 };
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::menu::ContextMenuExt as _;
 use hyprlayer_core::repos::RepoPathStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::worktree::thoughts_links::LinkStatus;
@@ -25,6 +25,8 @@ use crate::navigation::{Navigation, Route};
 pub mod add;
 pub mod browse;
 pub mod path;
+pub mod remove;
+pub mod settings;
 
 pub use add::Mode;
 
@@ -640,20 +642,47 @@ impl Navigation {
                     }))
                     .child(icon(Key::Add, Size::Sm)),
             ))
-            .context_menu(move |menu, _, _| {
-                let (open, new) = (menu_nav.clone(), menu_nav.clone());
-                let (p1, p2) = (menu_path.clone(), menu_path.clone());
-                menu.item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
-                    open.update(cx, |n, cx| n.go(Route::project(&p1), cx))
-                }))
-                .item(
-                    PopupMenuItem::new("New workstream…").on_click(move |_, window, cx| {
-                        new.update(cx, |n, cx| {
-                            n.go(Route::project(&p2), cx);
-                            n.new_workstream(window, cx)
-                        })
-                    }),
-                )
+            .context_menu(move |menu, window, _| {
+                let (open, new, settings, remove) = (
+                    menu_nav.clone(),
+                    menu_nav.clone(),
+                    menu_nav.clone(),
+                    menu_nav.clone(),
+                );
+                let (p1, p2, p3, p4) = (
+                    menu_path.clone(),
+                    menu_path.clone(),
+                    menu_path.clone(),
+                    menu_path.clone(),
+                );
+                sized_menu(menu, window)
+                    .item(menu_item("menu:open", "Open").on_click(move |_, _, cx| {
+                        open.update(cx, |n, cx| n.go(Route::project(&p1), cx))
+                    }))
+                    .item(
+                        menu_item("menu:new-workstream", "New workstream…").on_click(
+                            move |_, window, cx| {
+                                new.update(cx, |n, cx| {
+                                    n.go(Route::project(&p2), cx);
+                                    n.new_workstream(window, cx)
+                                })
+                            },
+                        ),
+                    )
+                    .item(
+                        menu_item("menu:project-settings", "Project settings…").on_click(
+                            move |_, window, cx| {
+                                settings.update(cx, |n, cx| n.project_settings(&p3, window, cx))
+                            },
+                        ),
+                    )
+                    .item(
+                        danger_menu_item("menu:remove-project", "Remove project…").on_click(
+                            move |_, window, cx| {
+                                remove.update(cx, |n, cx| n.remove_project_dialog(&p4, window, cx))
+                            },
+                        ),
+                    )
             });
         // The project's `mb-0.5` falls after its workstreams.
         let gap = || div().h(zpx(2.0)).into_any_element();

@@ -55,7 +55,7 @@ fn gpui_workstreams() {
     let dump = shell.dump();
     j.guard(
         "a click opens the project's board",
-        clicked && page(&dump) == "board" && painted(&dump, "board-new"),
+        clicked && page(&dump) == "board" && painted(&dump, "board-blank-new"),
         json!({ "route": dump["shell"]["route"] }),
     );
     j.guard(

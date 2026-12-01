@@ -1,0 +1,687 @@
+//! `ProjectSettingsDialog`: one project's storage, worktree files, branch types, scripts and
+//! backend health. Each card is its own read and its own save, as the webview's queries are.
+
+mod script;
+mod view;
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext as _, Context, Entity, FocusHandle, ParentElement as _, ScrollHandle,
+    Styled as _, Subscription, Task, WeakEntity, Window,
+};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::WindowExt as _;
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::error::AppError;
+use hyprlayer_core::branch_prefix::{BranchPrefix, PrefixSource};
+use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_core::runtime::projects::{BackendHealth, ProjectInspection};
+use hyprlayer_core::{CoreError, ScriptKind};
+use hyprlayer_proto::WireError;
+use hyprlayer_server::rpc::ResolvedBranchPrefixes;
+use hyprlayer_ui::dialog::{sized, Size};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use serde_json::{json, Value};
+
+use crate::connection::Connection;
+use crate::error::UiError;
+use crate::features::settings::branch_types::{BranchTypes, Commit, Look, Scope};
+use crate::io::Io;
+use crate::navigation::Navigation;
+
+const AUTOSAVE: Duration = Duration::from_millis(500);
+const KINDS: [ScriptKind; 3] = [ScriptKind::Setup, ScriptKind::Run, ScriptKind::Archive];
+
+/// A card's read.
+pub enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed(UiError),
+}
+
+impl<T> Load<T> {
+    fn ready(&self) -> Option<&T> {
+        match self {
+            Self::Ready(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn error(&self) -> Option<&UiError> {
+        match self {
+            Self::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    fn state(&self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Ready(_) => "ready",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
+impl<T> From<Result<T, UiError>> for Load<T> {
+    fn from(result: Result<T, UiError>) -> Self {
+        result.map_or_else(Self::Failed, Self::Ready)
+    }
+}
+
+/// A card's write, as a react-query mutation reports it.
+#[derive(Default)]
+pub enum Save {
+    #[default]
+    Idle,
+    Pending,
+    Failed(UiError),
+}
+
+impl Save {
+    fn pending(&self) -> bool {
+        matches!(self, Self::Pending)
+    }
+
+    fn error(&self) -> Option<&UiError> {
+        match self {
+            Self::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+struct Files {
+    list: Load<Vec<String>>,
+    save: Save,
+    input: Entity<InputState>,
+    scroll: ScrollHandle,
+}
+
+struct Types {
+    read: Load<ResolvedBranchPrefixes>,
+    save: Save,
+    editor: Entity<BranchTypes>,
+}
+
+struct Scripts {
+    saved: Load<ScriptSettings>,
+    /// Seeded once from the first read; edits land here and save after `AUTOSAVE`.
+    draft: Option<ScriptSettings>,
+    editors: Vec<(ScriptKind, Entity<TextareaState>)>,
+    save: Save,
+    /// Saves sent; only the newest one's outcome sets `save`.
+    sent: u64,
+    /// The draft the armed timer will send; a close sends it at once.
+    pending: Option<ScriptSettings>,
+    timer: Option<Task<()>>,
+}
+
+impl Scripts {
+    fn dirty(&self) -> bool {
+        matches!((&self.draft, self.saved.ready()), (Some(d), Some(s)) if script_differs(d, s))
+    }
+
+    fn status(&self) -> Option<&'static str> {
+        self.draft.as_ref().map(|_| {
+            if self.save.pending() || self.dirty() {
+                "saving"
+            } else {
+                "saved"
+            }
+        })
+    }
+}
+
+struct Health {
+    read: Load<BackendHealth>,
+    checking: bool,
+    runs: u64,
+}
+
+pub struct ProjectSettings {
+    path: String,
+    connection: Entity<Connection>,
+    io: Io,
+    this: WeakEntity<Self>,
+    detail: Load<ProjectInspection>,
+    /// Git-backed projects only, made once the detail lands.
+    files: Option<Files>,
+    types: Option<Types>,
+    scripts: Scripts,
+    health: Health,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+fn script(s: &ScriptSettings, kind: ScriptKind) -> &str {
+    match kind {
+        ScriptKind::Setup => &s.setup,
+        ScriptKind::Run => &s.run,
+        ScriptKind::Archive => &s.archive,
+    }
+}
+
+fn with_script(s: &ScriptSettings, kind: ScriptKind, value: String) -> ScriptSettings {
+    let mut next = s.clone();
+    match kind {
+        ScriptKind::Setup => next.setup = value,
+        ScriptKind::Run => next.run = value,
+        ScriptKind::Archive => next.archive = value,
+    }
+    next
+}
+
+fn script_differs(a: &ScriptSettings, b: &ScriptSettings) -> bool {
+    KINDS.iter().any(|k| script(a, *k) != script(b, *k))
+}
+
+fn is_git(detail: &Load<ProjectInspection>) -> bool {
+    detail.ready().is_some_and(|d| d.project.source.is_git())
+}
+
+impl ProjectSettings {
+    fn new(path: &str, nav: &Navigation, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            path: path.to_string(),
+            connection: nav.connection.clone(),
+            io: nav.io.clone(),
+            this: cx.weak_entity(),
+            detail: Load::Loading,
+            files: None,
+            types: None,
+            scripts: Scripts {
+                saved: Load::Loading,
+                draft: None,
+                editors: Vec::new(),
+                save: Save::Idle,
+                sent: 0,
+                pending: None,
+                timer: None,
+            },
+            health: Health {
+                read: Load::Loading,
+                checking: false,
+                runs: 0,
+            },
+            focus: cx.focus_handle(),
+            _subs: vec![cx.on_release(|this: &mut Self, cx| this.flush(cx))],
+        };
+        this.load_detail(window, cx);
+        this.check(window, cx);
+        this
+    }
+
+    /// Runs `call` on the io thread with the live client, then `done` here.
+    fn call<T, Fut>(
+        &self,
+        call: impl FnOnce(Arc<RpcClient>, String) -> Fut + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, UiError>, &mut Window, &mut Context<Self>) + 'static,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        Fut: Future<Output = Result<T, WireError>> + Send + 'static,
+    {
+        let path = self.path.clone();
+        let landed = self.connection.read(cx).client().map(|c| {
+            self.io
+                .spawn(async move { call(c, path).await.map_err(UiError::from) })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match landed {
+                Some(landed) => landed.await.unwrap_or_else(|_| Err(UiError::cancelled())),
+                None => Err(UiError::disconnected()),
+            };
+            let _ = this.update_in(cx, |this, window, cx| done(this, result, window, cx));
+        })
+        .detach();
+    }
+
+    fn load_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.call(
+            |c, path| async move { c.get_project(path).await },
+            |this, result, window, cx| {
+                let missing = |path: &str| {
+                    UiError::from(AppError::from(CoreError::ProjectNotFound {
+                        path: path.to_string(),
+                    }))
+                };
+                this.detail = result
+                    .and_then(|found| found.ok_or_else(|| missing(&this.path)))
+                    .into();
+                this.mount(window, cx);
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The cards below Storage, as `ProjectSettingsDialog` mounts them once the detail lands.
+    fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detail.ready().is_none() {
+            return;
+        }
+        if is_git(&self.detail) {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder(".env, certs/, config/*.local.json")
+            });
+            self._subs.push(cx.subscribe_in(
+                &input,
+                window,
+                |this, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::PressEnter { .. } => this.add_pattern(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ));
+            self.files = Some(Files {
+                list: Load::Loading,
+                save: Save::Idle,
+                input,
+                scroll: ScrollHandle::new(),
+            });
+            let editor = cx.new(|cx| {
+                BranchTypes::new(
+                    Scope {
+                        id: "psettings-types",
+                        description:
+                            "Customize the branch types for what you're working on in this repo.",
+                        look: Look::Dialog,
+                    },
+                    cx,
+                )
+            });
+            self._subs.push(cx.subscribe_in(
+                &editor,
+                window,
+                |this, _, Commit(next), window, cx| this.save_types(next.clone(), window, cx),
+            ));
+            self.types = Some(Types {
+                read: Load::Loading,
+                save: Save::Idle,
+                editor,
+            });
+            self.load_files(window, cx);
+            self.load_types(window, cx);
+        }
+        self.load_scripts(window, cx);
+    }
+
+    fn load_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.call(
+            |c, path| async move { c.get_worktree_files(path).await },
+            |this, result, _, cx| {
+                if let Some(files) = this.files.as_mut() {
+                    files.list = result.into();
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn add_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(files) = self.files.as_ref() else {
+            return;
+        };
+        let pattern = files.input.read(cx).value().trim().to_string();
+        let list = files.list.ready().cloned().unwrap_or_default();
+        if pattern.is_empty() || list.contains(&pattern) || files.save.pending() {
+            return;
+        }
+        let input = files.input.clone();
+        input.update(cx, |i, cx| i.set_value("", window, cx));
+        self.save_files(list.into_iter().chain([pattern]).collect(), window, cx);
+    }
+
+    fn remove_pattern(&mut self, pattern: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = self.files.as_ref().and_then(|f| f.list.ready()) else {
+            return;
+        };
+        let next = list.iter().filter(|p| *p != pattern).cloned().collect();
+        self.save_files(next, window, cx);
+    }
+
+    fn save_files(&mut self, next: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(files) = self.files.as_mut() else {
+            return;
+        };
+        files.save = Save::Pending;
+        let before = files.list.ready().map_or(0, Vec::len);
+        self.call(
+            move |c, path| async move { c.set_worktree_files(path, next).await },
+            move |this, result, _, cx| {
+                if let Some(files) = this.files.as_mut() {
+                    match result {
+                        Ok(saved) => {
+                            if saved.len() == before + 1 {
+                                files.scroll.scroll_to_bottom();
+                            }
+                            files.list = Load::Ready(saved);
+                            files.save = Save::Idle;
+                        }
+                        Err(error) => files.save = Save::Failed(error),
+                    }
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn load_types(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.call(
+            |c, path| async move { c.get_branch_prefixes(path).await },
+            |this, result, _, cx| {
+                if let Some(types) = this.types.as_mut() {
+                    types.read = result.into();
+                }
+                this.follow_types(cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Pushes the repo's list into the editor; a pending or failed save keeps its draft.
+    fn follow_types(&mut self, cx: &mut Context<Self>) {
+        let Some(types) = self.types.as_ref() else {
+            return;
+        };
+        let read = types.read.ready();
+        let value = read.map(|r| r.repo.clone()).unwrap_or_default();
+        let inherited = match read.map(|r| r.source) {
+            Some(PrefixSource::Global) => "Your global types",
+            _ => "Built-in types",
+        };
+        let reseed = matches!(types.save, Save::Idle);
+        let disabled = types.save.pending();
+        types
+            .editor
+            .update(cx, |e, cx| e.follow(value, reseed, disabled, inherited, cx));
+        cx.notify();
+    }
+
+    fn save_types(&mut self, next: Vec<BranchPrefix>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(types) = self.types.as_mut() else {
+            return;
+        };
+        types.save = Save::Pending;
+        self.follow_types(cx);
+        self.call(
+            move |c, path| async move { c.set_branch_prefixes(path, next).await },
+            |this, result, window, cx| {
+                let saved = result.is_ok();
+                if let Some(types) = this.types.as_mut() {
+                    match result {
+                        // The re-read brings the source; the saved list shows meanwhile.
+                        Ok(repo) => {
+                            if let Load::Ready(read) = &mut types.read {
+                                read.repo = repo;
+                            }
+                            types.save = Save::Idle;
+                        }
+                        Err(error) => types.save = Save::Failed(error),
+                    }
+                }
+                this.follow_types(cx);
+                if saved {
+                    this.load_types(window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn dismiss_types_error(&mut self, cx: &mut Context<Self>) {
+        if let Some(types) = self.types.as_mut() {
+            types.save = Save::Idle;
+        }
+        self.follow_types(cx);
+    }
+
+    fn load_scripts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.call(
+            |c, path| async move { c.get_scripts(path).await },
+            |this, result, window, cx| {
+                this.scripts.saved = result.into();
+                this.seed_scripts(window, cx);
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn seed_scripts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.scripts.saved.ready().cloned() else {
+            return;
+        };
+        if self.scripts.draft.is_some() {
+            return;
+        }
+        let t = tokens(cx);
+        let editors = KINDS
+            .iter()
+            .map(|&kind| {
+                let state = script::state(
+                    script(&saved, kind),
+                    view::placeholder(kind),
+                    &t,
+                    window,
+                    cx,
+                );
+                self._subs.push(cx.subscribe_in(
+                    &state,
+                    window,
+                    move |this, state, e: &InputEvent, _, cx| {
+                        if matches!(e, InputEvent::Change) {
+                            let value = state.read(cx).value().to_string();
+                            let t = tokens(cx);
+                            state.update(cx, |s, cx| script::highlight(s, &t, cx));
+                            this.edit_script(kind, value, cx);
+                        }
+                    },
+                ));
+                (kind, state)
+            })
+            .collect();
+        self.scripts.editors = editors;
+        self.scripts.draft = Some(saved);
+    }
+
+    fn edit_script(&mut self, kind: ScriptKind, value: String, cx: &mut Context<Self>) {
+        let Some(draft) = self.scripts.draft.as_ref() else {
+            return;
+        };
+        if script(draft, kind) == value {
+            return;
+        }
+        let next = with_script(draft, kind, value);
+        self.scripts.draft = Some(next.clone());
+        self.scripts.pending = Some(next);
+        self.scripts.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTOSAVE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.scripts.timer = None;
+                if let Some(next) = this.scripts.pending.take() {
+                    this.save_scripts(next, cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn save_scripts(&mut self, next: ScriptSettings, cx: &mut Context<Self>) {
+        self.scripts.sent += 1;
+        let seq = self.scripts.sent;
+        self.scripts.save = Save::Pending;
+        let Some(client) = self.connection.read(cx).client() else {
+            self.scripts.save = Save::Failed(UiError::disconnected());
+            cx.notify();
+            return;
+        };
+        let path = self.path.clone();
+        let sent = next.clone();
+        let landed = self
+            .io
+            .spawn(async move { client.set_scripts(path, sent).await.map_err(UiError::from) });
+        cx.spawn(async move |this, cx| {
+            let result = landed.await.unwrap_or_else(|_| Err(UiError::cancelled()));
+            let _ = this.update(cx, |this, cx| {
+                let newest = seq == this.scripts.sent;
+                match result {
+                    Ok(()) => {
+                        this.scripts.saved = Load::Ready(next);
+                        if newest {
+                            this.scripts.save = Save::Idle;
+                        }
+                    }
+                    Err(error) if newest => this.scripts.save = Save::Failed(error),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The unmount effect: an armed autosave sends now, even as the dialog goes away.
+    fn flush(&mut self, cx: &mut App) {
+        self.scripts.timer = None;
+        let (Some(next), Some(client)) = (
+            self.scripts.pending.take(),
+            self.connection.read(cx).client(),
+        ) else {
+            return;
+        };
+        let path = self.path.clone();
+        // Detached: the send outlives the dialog.
+        drop(
+            self.io
+                .spawn(async move { client.set_scripts(path, next).await }),
+        );
+    }
+
+    /// `Run checks`: re-reads health, keeping the last answer on screen until it lands.
+    fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.health.checking {
+            return;
+        }
+        self.health.checking = true;
+        self.call(
+            |c, path| async move { c.run_backend_health(path).await },
+            |this, result, _, cx| {
+                this.health.read = result.into();
+                this.health.checking = false;
+                this.health.runs += 1;
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        let error = |e: Option<&UiError>| e.map(|e| e.message.clone());
+        let detail = self.detail.ready();
+        json!({
+            "path": self.path,
+            "title": view::heading(detail),
+            "subtitle": detail.map(|d| &d.project.path),
+            "detail": {
+                "state": self.detail.state(),
+                "error": error(self.detail.error()),
+                "gitBacked": detail.map(|d| d.project.source.is_git()),
+                "storage": detail.map(view::storage_label),
+                "profile": detail.and_then(|d| d.project.profile.clone()),
+                "thoughtsRoot": detail.and_then(|d| d.thoughts_root.clone()),
+            },
+            "files": self.files.as_ref().map(|f| json!({
+                "state": f.list.state(),
+                "error": error(f.list.error()),
+                "patterns": f.list.ready(),
+                "draft": f.input.read(cx).value().to_string(),
+                "saving": f.save.pending(),
+                "saveError": error(f.save.error()),
+            })),
+            "types": self.types.as_ref().map(|t| json!({
+                "state": t.read.state(),
+                "error": error(t.read.error()),
+                "source": t.read.ready().map(|r| r.source),
+                "repo": t.read.ready().map(|r| &r.repo),
+                "saving": t.save.pending(),
+                "saveError": error(t.save.error()),
+                "editor": t.editor.read(cx).dump(cx),
+            })),
+            "scripts": {
+                "state": self.scripts.saved.state(),
+                "error": error(self.scripts.saved.error()),
+                "saved": self.scripts.saved.ready(),
+                "draft": self.scripts.draft,
+                "status": self.scripts.status(),
+                "pending": self.scripts.pending.is_some(),
+                "saveError": error(self.scripts.save.error()),
+            },
+            "health": {
+                "state": self.health.read.state(),
+                "error": error(self.health.read.error()),
+                "checking": self.health.checking,
+                "runs": self.health.runs,
+                "checks": self.health.read.ready().map(|h| h.checks.iter().map(|c| json!({
+                    "id": c.id,
+                    "label": c.label,
+                    "status": view::status_label(c.status),
+                    "detail": c.detail,
+                    "remedy": c.remedy,
+                })).collect::<Vec<_>>()),
+            },
+        })
+    }
+}
+
+impl Navigation {
+    /// `ProjectSettingsDialog` for `path`, one at a time.
+    pub fn project_settings(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .project_settings_dialog
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some()
+        {
+            return;
+        }
+        let settings = cx.new(|cx| ProjectSettings::new(path, self, window, cx));
+        self.project_settings_dialog = Some(settings.downgrade());
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let t = tokens(cx);
+            let flush = settings.downgrade();
+            let content = settings.clone();
+            // `Dialog seams`: the header and body draw their own padding and rule.
+            sized(dialog, Size::X3, window)
+                .centered()
+                .close_button(false)
+                .p_0()
+                .rounded(zpx(5.0))
+                .bg(t.panel)
+                // `Dialog` has no confirm: Enter belongs to the field it was typed in.
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, cx| {
+                    let _ = flush.update(cx, |s, cx| s.flush(cx));
+                })
+                .content(move |c, _, _| c.p_0().min_h_0().child(content.clone()))
+        });
+    }
+}
