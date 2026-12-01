@@ -55,7 +55,9 @@ pub(super) fn chips(
 ) -> Option<impl IntoElement> {
     let shown = pinned(prompts, project);
     let names = shown.iter().map(|p| p.name.clone()).collect();
-    cx.update_global::<Extras, _>(|e, _| e.chips = names);
+    if cx.has_global::<Extras>() {
+        cx.update_global::<Extras, _>(|e, _| e.chips = names);
+    }
     if shown.is_empty() {
         return None;
     }

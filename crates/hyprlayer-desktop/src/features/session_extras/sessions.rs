@@ -185,6 +185,7 @@ pub struct AgentSessions {
     sessions: Option<Sessions>,
     ptys: Option<Ptys>,
     filter: Option<Entity<InputState>>,
+    _filter: Option<Subscription>,
     _follow: Vec<Subscription>,
 }
 
@@ -211,6 +212,7 @@ impl AgentSessions {
             sessions: None,
             ptys: None,
             filter: None,
+            _filter: None,
             _follow: follow,
         }
     }
@@ -566,12 +568,13 @@ impl AgentSessions {
             return filter.clone();
         }
         let filter = cx.new(|cx| InputState::new(window, cx));
-        self._follow
-            .push(cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
+        self._filter = Some(cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        }));
+        // Made on the first open, so it takes the focus `set_open` had nothing to give.
+        filter.read(cx).focus_handle(cx).focus(window, cx);
         self.filter = Some(filter.clone());
         filter
     }
