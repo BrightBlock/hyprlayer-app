@@ -78,6 +78,7 @@ pub enum Key {
     Tool,
     Validate,
     Trash,
+    Usage,
     Warning,
     Appearance,
     Decrease,
@@ -104,6 +105,8 @@ pub enum Key {
     Worktree,
     Sessions,
     SplitDown,
+    Download,
+    ArrowRight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +178,8 @@ const REPEAT: &[u8] = include_bytes!("../assets/icons/repeat.svg");
 const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
 const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
+const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -242,6 +247,7 @@ impl Key {
             Self::Terminal => return Source::Data(TERMINAL),
             Self::Tool => return Source::Data(WRENCH),
             Self::Validate => return Source::Data(CIRCLE_CHECK),
+            Self::Usage => return Source::Data(CHART),
             Self::Warning => IconName::TriangleAlert,
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,
@@ -268,6 +274,8 @@ impl Key {
             Self::Worktree => return Source::Data(GIT_FORK),
             Self::Sessions => return Source::Data(MESSAGES_SQUARE),
             Self::SplitDown => return Source::Data(ROWS_2),
+            Self::Download => return Source::Data(DOWNLOAD),
+            Self::ArrowRight => IconName::ArrowRight,
         };
         Source::Name(name)
     }
