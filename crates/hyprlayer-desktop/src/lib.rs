@@ -10,6 +10,7 @@ pub mod endpoint;
 pub mod error;
 pub mod events;
 pub mod features;
+pub mod format;
 pub mod io;
 pub mod keymap;
 pub mod logging;
