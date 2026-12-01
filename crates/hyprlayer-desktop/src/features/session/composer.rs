@@ -1158,10 +1158,10 @@ impl Composer {
                 .rounded(zpx(4.))
                 .px(zpx(6.))
                 .cursor_pointer()
-                .text_color(t.ink)
+                .text_color(t.tints.background)
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(work_pulse(Key::Terminal, Size::Xs, t.ink))
+                .child(work_pulse(Key::Terminal, Size::Xs, t.tints.background))
                 .child(div().typed(Type::Meta).child(tasks.len().to_string())),
         );
         let rows: Vec<(Task, String)> = tasks

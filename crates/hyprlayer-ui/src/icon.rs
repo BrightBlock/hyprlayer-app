@@ -6,8 +6,8 @@ use crate::scale::zpx;
 use std::time::Duration;
 
 use gpui::{
-    bounce, div, ease_in_out, percentage, point, px, Animation, AnimationExt as _, BoxShadow, Hsla,
-    IntoElement, ParentElement as _, Rems, Styled, Transformation,
+    bounce, div, ease_in_out, percentage, Animation, AnimationExt as _, Hsla, IntoElement,
+    ParentElement as _, Rems, Styled, Transformation,
 };
 use gpui_component::{Icon, IconName};
 
@@ -227,13 +227,7 @@ pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
             .flex_shrink_0()
             .size(size.px())
             .opacity(0.85 + 0.15 * swell)
-            .shadow(vec![BoxShadow {
-                color,
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(2.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            // `box-shadow` on the SVG paints nothing in WebKit; a GPUI shadow would show a box.
             .child(
                 icon(key, size)
                     .text_color(color)

@@ -60,6 +60,8 @@ pub struct Tints {
     pub fail_card_bg: Hsla,
     pub fail_card_border: Hsla,
     pub radio_border: Hsla,
+    /// `--color-background`: background work.
+    pub background: Hsla,
 }
 
 /// `--color-research` and the rest: the agent modes' tones.
@@ -130,6 +132,7 @@ impl Tokens {
                 fail_card_bg: c(0x211315),
                 fail_card_border: c(0x5a2330),
                 radio_border: c(0x48484f),
+                background: c(0xa78bfa),
             },
         }
     }
@@ -267,6 +270,7 @@ impl Tints {
             fail_card_bg: c(0xfff7f8),
             fail_card_border: c(0xf6c9d1),
             radio_border: c(0xc9c9c9),
+            background: c(0x6d28d9),
         }
     }
 
@@ -281,6 +285,7 @@ impl Tints {
             fail_card_bg: rgb3(mix(p.bad, p.panel, 0.06)),
             fail_card_border: rgb3(mix(p.bad, p.panel, 0.28)),
             radio_border: rgb3(p.ink_dim).opacity(0.5),
+            background: c(0xa78bfa),
         }
     }
 }
