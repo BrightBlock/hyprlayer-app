@@ -6,7 +6,7 @@
 // windows: the agent is a `#!/bin/sh` stub.
 #![cfg(unix)]
 
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use hyprlayer_core::index::indexer::ThoughtQuery;
 use hyprlayer_core::{Harness, Stage};
@@ -213,10 +213,16 @@ fn gpui_dashboard() {
     let shared = io
         .handle()
         .block_on(shared_thoughts(&mut j, &client, &project));
-    for (rel, body) in DOCS {
+    // Pinned mtimes fix the docs' order, and with it the graph's layout and which node is uncovered.
+    for (i, (rel, body)) in (0u64..).zip(DOCS) {
         let path = shared.join(rel);
         std::fs::create_dir_all(path.parent().expect("a doc dir")).expect("create the doc dir");
         std::fs::write(&path, body).expect("write a doc");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i * 60)))
+            .expect("pin the doc's mtime");
     }
     let total = io.handle().block_on(async {
         let deadline = tokio::time::Instant::now() + SETTLE;
@@ -422,6 +428,15 @@ fn gpui_dashboard() {
     );
 
     j.step("a node's click opens its doc in the Library, and Home comes back as a fresh mount");
+    // The drag may have carried the first node under the search, so pick an uncovered one again.
+    let free = docs
+        .iter()
+        .find(|id| {
+            shell.hover(&node(id));
+            graph(&shell.dump())["hovered"] == json!(id)
+        })
+        .cloned()
+        .unwrap_or_default();
     shell.click(&node(&free));
     let (library, _) = shell.wait(SETTLE, |d| page(d) == "library");
     shell.chord("nav.back");

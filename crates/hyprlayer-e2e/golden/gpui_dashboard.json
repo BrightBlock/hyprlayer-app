@@ -188,7 +188,7 @@
           "guard": "an uncovered node hovers, and the backdrop clears it",
           "ok": true,
           "evidence": {
-            "hovered": "$RESEARCH_DOC",
+            "hovered": "$PLAN_DOC",
             "cleared": true
           }
         }
