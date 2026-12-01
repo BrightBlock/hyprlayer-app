@@ -41,6 +41,13 @@
           "evidence": {
             "tabs": 1
           }
+        },
+        {
+          "guard": "the adopted tab's pill carries its session's state dot",
+          "ok": true,
+          "evidence": {
+            "tone": "ok"
+          }
         }
       ]
     },
@@ -61,6 +68,13 @@
     {
       "step": "an unstarted tab's mode tile picks the stage its first send starts in, and its goal button opens the goal sheet with the draft",
       "guards": [
+        {
+          "guard": "its pill's mode badge follows the composer",
+          "ok": true,
+          "evidence": {
+            "badge": "research"
+          }
+        },
         {
           "guard": "the goal tab carries the draft and a new research session as its target",
           "ok": true,
@@ -123,6 +137,14 @@
               "terminal",
               "terminal"
             ]
+          }
+        },
+        {
+          "guard": "a PTY agent tab draws its engine's glyph and a state dot",
+          "ok": true,
+          "evidence": {
+            "engine": "claude-code",
+            "tone": "idle"
           }
         }
       ]

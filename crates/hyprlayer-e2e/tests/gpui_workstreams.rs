@@ -304,6 +304,14 @@ fn gpui_workstreams() {
             && d["shell"]["tabs"]["panes"][0]["active"] == active,
         json!({ "active": active, "chevrons": [painted(&d, left), painted(&d, "tab-scroll-right:1")] }),
     );
+    // Back to the four tabs the round-trip guard below expects.
+    let shed = (0..8).all(|_| shell.chord("tab.close").1);
+    let (shrunk, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);
+    j.guard(
+        "closing them leaves the four tabs and no chevrons",
+        shed && shrunk && !painted(&d, left) && !painted(&d, "tab-scroll-right:1"),
+        json!({ "panes": d["shell"]["tabs"]["panes"] }),
+    );
     let (h, d) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");
     let hidden = h && d["shell"]["sidebarCollapsed"] == json!(true) && !painted(&d, "projects");
     let (_, d) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");

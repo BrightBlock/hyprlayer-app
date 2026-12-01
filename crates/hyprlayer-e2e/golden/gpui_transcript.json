@@ -17,7 +17,7 @@
             "tab": [
               337.0,
               46.5,
-              106.0,
+              120.0,
               26.0
             ],
             "transcript": [
@@ -68,7 +68,7 @@
           "guard": "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
           "ok": true,
           "evidence": {
-            "settling": 2,
+            "settling": 4,
             "redraws": 0
           }
         },
@@ -141,6 +141,8 @@
               "row:i22",
               "status",
               "status-sessions",
+              "tab-dot:1:1:ok",
+              "tab-mode:1:general",
               "tab-new:1",
               "tab-preview:1",
               "tab-split:1",

@@ -460,6 +460,18 @@ impl Composer {
         self.stage
     }
 
+    /// `WorkstreamDocChips`' docs: an unstarted tab's, less any the composer already stages, as
+    /// `suggestDocToShell` leaves out a doc that is staged.
+    fn chips(&self, cx: &App) -> Vec<DocChip> {
+        match (&self.session, &self.docs) {
+            (None, Some(source)) => source(cx)
+                .into_iter()
+                .filter(|c| !self.attachments.iter().any(|a| a.path == c.path))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn set_harness(&mut self, harness: Harness) {
         self.harness = Some(harness);
     }
@@ -1019,10 +1031,7 @@ impl Composer {
         self.starting = true;
         let (workstream, stage) = (self.workstream.clone(), self.stage);
         // The tab's docs go first, as `startSession`'s attachment list puts them.
-        let attached = (self.docs.as_ref().map(|source| source(cx)))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|chip| chip.path);
+        let attached = self.chips(cx).into_iter().map(|chip| chip.path);
         let docs = attached
             .chain(self.attachments.iter().map(|a| a.path.clone()))
             .collect();
@@ -1749,10 +1758,7 @@ impl Render for Composer {
                         .children(removes),
                 )
         });
-        let docs = match (&self.session, &self.docs) {
-            (None, Some(source)) => source(cx),
-            _ => Vec::new(),
-        };
+        let docs = self.chips(cx);
         let doc_chips = (!docs.is_empty()).then(|| {
             div()
                 .flex()

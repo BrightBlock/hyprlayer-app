@@ -15,6 +15,25 @@
       ]
     },
     {
+      "step": "the chip's ✕ detaches it from one tab, and only that tab",
+      "guards": [
+        {
+          "guard": "the chip goes from the tab that detached it and stays, while the other keeps its own",
+          "ok": true,
+          "evidence": {
+            "chip": false
+          }
+        },
+        {
+          "guard": "closing the detached tab leaves the first with its chip",
+          "ok": true,
+          "evidence": {
+            "chip": true
+          }
+        }
+      ]
+    },
+    {
       "step": "the chip opens the plan in draft, and opening it writes nothing",
       "guards": [
         {
