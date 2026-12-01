@@ -2,9 +2,12 @@
 //! Tracking lives in each tracked token's face (`fonts`). GPUI has no text transform, so
 //! `label`/`tag` callers uppercase their text.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use gpui::{px, DefiniteLength, FontFeatures, FontWeight, Pixels, Styled};
+use gpui::{DefiniteLength, FontFeatures, FontWeight, Rems, Styled};
+
+use crate::scale::zpx;
 
 use crate::fonts;
 
@@ -71,26 +74,38 @@ impl Type {
         }
     }
 
-    pub fn size(self) -> Pixels {
-        px(self.spec().size)
+    pub fn size(self) -> Rems {
+        zpx(self.spec().size * text_scale())
     }
+}
+
+static TEXT_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// The Text size setting: text only, spacing keeps its size. Process-wide, as `typed` has no `App`.
+pub fn set_text_scale(scale: f32) {
+    TEXT_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+}
+
+fn text_scale() -> f32 {
+    f32::from_bits(TEXT_SCALE.load(Ordering::Relaxed))
 }
 
 /// WebKit truncates a line box to whole pixels; GPUI rounds, so 16.875 would lay out at 17, not 16.
 /// WebView2 keeps the fraction, which rounding matches best.
 fn line_height(css: f32) -> DefiniteLength {
     if cfg!(windows) {
-        px(css.round()).into()
+        zpx(css.round()).into()
     } else {
-        px(css.floor()).into()
+        zpx(css.floor()).into()
     }
 }
 
 pub trait Typed: Styled + Sized {
     fn typed(self, token: Type) -> Self {
         let spec = token.spec();
-        self.text_size(px(spec.size))
-            .line_height(line_height(spec.size * spec.line_height))
+        let scale = text_scale();
+        self.text_size(zpx(spec.size * scale))
+            .line_height(line_height(spec.size * scale * spec.line_height))
             .font_weight(spec.weight)
             .font_family(spec.family)
     }

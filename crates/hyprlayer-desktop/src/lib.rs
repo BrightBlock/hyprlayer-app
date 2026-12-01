@@ -1,5 +1,6 @@
 //! The Hyprlayer GPUI desktop client: `hyprlayer-client` wired into `hyprlayer-ui` views (ADR-0013).
 
+pub mod appearance;
 pub mod config;
 pub mod connection;
 pub mod desktop;

@@ -314,7 +314,7 @@ impl SessionTab {
             return self.reset(window, cx);
         }
         let tab = cx.entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let confirm = {
                 let tab = tab.clone();
                 move |window: &mut Window, cx: &mut App| {
@@ -322,7 +322,7 @@ impl SessionTab {
                     tab.update(cx, |t, cx| t.reset(window, cx));
                 }
             };
-            sized(dialog, DialogSize::Md)
+            sized(dialog, DialogSize::Md, window)
                 .title("Clear context?")
                 .child(
                     div().typed(Type::Body).text_color(tokens(cx).ink_dim).child(

@@ -1,6 +1,7 @@
 //! Two row tiers, never three (ADR-0006 "Row tiers"), with the list-row hover.
 
-use gpui::{div, px, App, Div, InteractiveElement, Pixels, Stateful, Styled};
+use crate::scale::zpx;
+use gpui::{div, App, Div, InteractiveElement, Rems, Stateful, Styled};
 
 use crate::theme::tokens;
 
@@ -11,17 +12,17 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub fn height(self) -> Pixels {
+    pub fn height(self) -> Rems {
         match self {
-            Self::Compact => px(28.0),
-            Self::Standard => px(36.0),
+            Self::Compact => zpx(28.0),
+            Self::Standard => zpx(36.0),
         }
     }
 
-    fn radius(self) -> Pixels {
+    fn radius(self) -> Rems {
         match self {
-            Self::Compact => px(6.0),
-            Self::Standard => px(8.0),
+            Self::Compact => zpx(6.0),
+            Self::Standard => zpx(8.0),
         }
     }
 }
@@ -37,7 +38,7 @@ pub fn row(id: impl Into<gpui::ElementId>, tier: Tier, cx: &App) -> Stateful<Div
         .flex()
         .flex_row()
         .items_center()
-        .px(px(10.0))
+        .px(zpx(10.0))
         .cursor_pointer()
         .hover(move |s| s.bg(edge.opacity(0.5)))
 }

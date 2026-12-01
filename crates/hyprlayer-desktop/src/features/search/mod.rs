@@ -7,14 +7,15 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    div, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
 use hyprlayer_models::SessionState;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -417,7 +418,7 @@ impl Render for SearchPalette {
         let active = self.index.min(hits.len().saturating_sub(1));
         let mut list = div()
             .id("search-results")
-            .max_h(px(320.0))
+            .max_h(zpx(320.0))
             .overflow_y_scroll()
             .flex()
             .flex_col();
@@ -427,9 +428,9 @@ impl Render for SearchPalette {
                 group = Some(hit.group);
                 list = list.child(
                     div()
-                        .px(px(10.0))
-                        .pt(px(8.0))
-                        .pb(px(2.0))
+                        .px(zpx(10.0))
+                        .pt(zpx(8.0))
+                        .pb(zpx(2.0))
                         .typed(Type::Label)
                         .text_color(t.ink_4)
                         .child(hit.group.label().to_uppercase()),
@@ -443,7 +444,7 @@ impl Render for SearchPalette {
                     hyprlayer_ui::rows::Tier::Standard,
                     cx,
                 )
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .typed(Type::Body)
                 .when(i == active, |el| el.bg(t.edge.opacity(0.5)))
                 .on_click(
@@ -474,9 +475,9 @@ impl Render for SearchPalette {
                 .children(hit.tag.clone().map(|tag| {
                     div()
                         .typed(Type::UiSm)
-                        .px(px(5.0))
-                        .py(px(2.0))
-                        .rounded(px(3.0))
+                        .px(zpx(5.0))
+                        .py(zpx(2.0))
+                        .rounded(zpx(3.0))
                         .bg(t.panel_2)
                         .text_color(t.ink_dim)
                         .child(tag)
@@ -486,7 +487,7 @@ impl Render for SearchPalette {
         if hits.is_empty() {
             list = list.child(
                 div()
-                    .p(px(12.0))
+                    .p(zpx(12.0))
                     .typed(Type::Body)
                     .text_color(t.ink_4)
                     .child("Type to search workstreams, documents, and agents"),
@@ -497,7 +498,7 @@ impl Render for SearchPalette {
             .size_full()
             .flex()
             .justify_center()
-            .pt(px(80.0))
+            .pt(zpx(80.0))
             .bg(gpui::black().opacity(0.25))
             .id("search-backdrop")
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
@@ -510,10 +511,10 @@ impl Render for SearchPalette {
                 div()
                     .id("search")
                     .relative()
-                    .w(px(560.0))
+                    .w(zpx(560.0))
                     .h_auto()
-                    .max_h(px(420.0))
-                    .rounded(px(5.0))
+                    .max_h(zpx(420.0))
+                    .rounded(zpx(5.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel)
@@ -524,10 +525,10 @@ impl Render for SearchPalette {
                     .capture_key_down(cx.listener(Self::on_key))
                     .child(
                         div()
-                            .p(px(8.0))
+                            .p(zpx(8.0))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(zpx(6.0))
                             .border_b_1()
                             .border_color(t.edge)
                             .text_color(t.ink_dim)
