@@ -9,9 +9,9 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, ClipboardEntry, ClipboardItem, Entity, Image, ImageFormat, Keystroke,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem,
-    PlatformInput, Window,
+    AnyWindowHandle, App, ClipboardEntry, ClipboardItem, Entity, Global, Image, ImageFormat,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    OperatingSystem, PlatformInput, Window,
 };
 use hyprlayer_ui::theme::Tokens;
 use hyprlayer_ui::track::Tracker;
@@ -41,6 +41,11 @@ enum Answer {
 }
 
 type Ask = (Value, oneshot::Sender<Answer>);
+
+#[derive(Default)]
+struct DriveClipboard(Option<ClipboardItem>);
+
+impl Global for DriveClipboard {}
 
 pub fn serve(
     config: &Config,
@@ -250,6 +255,16 @@ fn answer(
             }
             json!({ "ok": true })
         }
+        "project-settings" => {
+            let path = text(request, "path").unwrap_or_default().to_string();
+            let navigation = desktop.read(cx).navigation.clone();
+            let opened = window
+                .update(cx, |_, window, cx| {
+                    navigation.update(cx, |n, cx| n.project_settings(&path, window, cx))
+                })
+                .is_ok();
+            json!({ "ok": opened && !path.is_empty() })
+        }
         // A PTY running `command`, for a check with no workstream; attach it with terminal-open.
         "terminal-spawn" => {
             let command = text(request, "command").unwrap_or_default().to_string();
@@ -353,8 +368,8 @@ fn answer(
             let Some(composer) = composer(desktop, cx) else {
                 return Answer::Now(failed("no session is open"));
             };
-            let Some(item) = cx.read_from_clipboard() else {
-                return Answer::Now(failed("the clipboard is empty"));
+            let Some(item) = cx.default_global::<DriveClipboard>().0.clone() else {
+                return Answer::Now(failed("the drive clipboard is empty"));
             };
             let attached = composer.update(cx, |c, cx| c.paste(&item, cx));
             if !attached {
@@ -366,8 +381,8 @@ fn answer(
             }
             json!({ "ok": true, "attached": attached })
         }
-        // Overwrites the user's clipboard: a script saves it first and puts it back after.
         "clipboard" => {
+            let clipboard = cx.default_global::<DriveClipboard>();
             if let Some(path) = text(request, "image") {
                 let format = match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
                     Some("jpg" | "jpeg") => ImageFormat::Jpeg,
@@ -378,20 +393,20 @@ fn answer(
                     _ => ImageFormat::Png,
                 };
                 match std::fs::read(path) {
-                    Ok(bytes) => cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes))),
+                    Ok(bytes) => clipboard.0 = Some(ClipboardItem::new_image(&Image::from_bytes(format, bytes))),
                     Err(e) => return Answer::Now(failed(&format!("{path}: {e}"))),
                 }
             } else if let Some(set) = text(request, "text") {
-                cx.write_to_clipboard(ClipboardItem::new_string(set.to_string()));
+                clipboard.0 = Some(ClipboardItem::new_string(set.to_string()));
             }
-            let item = cx.read_from_clipboard();
-            let images = item.as_ref().map_or(0, |i| {
+            let item = clipboard.0.as_ref();
+            let images = item.map_or(0, |i| {
                 i.entries()
                     .iter()
                     .filter(|e| matches!(e, ClipboardEntry::Image(_)))
                     .count()
             });
-            json!({ "ok": true, "text": item.and_then(|i| i.text()), "images": images })
+            json!({ "ok": true, "text": item.and_then(ClipboardItem::text), "images": images })
         }
         "resize" => {
             let n = |key: &str| request.get(key).and_then(Value::as_f64).map(|v| gpui::px(v as f32));

@@ -39,6 +39,8 @@ use crate::features::archive::ArchivePanel;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::open_in::OpenIn;
+use crate::features::projects::add::{AddProject, Mode as AddMode};
+use crate::features::projects::settings::ProjectSettings;
 use crate::features::projects::AVATAR_PX;
 use crate::features::quick_settings::QuickSettings;
 use crate::features::search::SearchPalette;
@@ -201,6 +203,7 @@ pub struct Navigation {
     pub settings_view: Option<Entity<SettingsPage>>,
     /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
     pub settings_store: Entity<Settings>,
+    pub project_settings_dialog: Option<WeakEntity<ProjectSettings>>,
     pub dashboard: Entity<Dashboard>,
     pub quick_settings: Entity<QuickSettings>,
     pub account: Entity<AccountButton>,
@@ -227,6 +230,15 @@ pub struct Navigation {
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
+    pub create_form: Option<WeakEntity<crate::features::workstreams::create::CreateWorkstream>>,
+    /// The create dialog's reads by project, kept across opens.
+    pub create_reads: HashMap<String, crate::features::workstreams::create::Reads>,
+    pub rename_form: Option<WeakEntity<crate::features::workstreams::rename::RenameWorkstream>>,
+    pub add_dialog: Option<WeakEntity<AddProject>>,
+    pub add_reads: Option<crate::features::projects::add::Reads>,
+    pub remove_dialog: Option<WeakEntity<crate::features::projects::remove::RemoveProject>>,
+    /// The board title's Switch project menu is open.
+    pub project_picker: bool,
     pub(crate) focus: FocusHandle,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -423,6 +435,7 @@ impl Navigation {
             omarchy: None,
             settings_view: None,
             settings_store,
+            project_settings_dialog: None,
             dashboard,
             quick_settings,
             account,
@@ -440,6 +453,13 @@ impl Navigation {
             lost_at: None,
             pending_stage: None,
             stage_write: None,
+            create_form: None,
+            create_reads: HashMap::new(),
+            rename_form: None,
+            add_dialog: None,
+            add_reads: None,
+            remove_dialog: None,
+            project_picker: false,
             focus: cx.focus_handle(),
             shown: None,
             _tick: None,
@@ -584,6 +604,7 @@ impl Navigation {
         self.overlay = None;
         self.reviewing = None;
         self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
+        self.project_picker = false;
         self.status_open = false;
         self.sessions_open = false;
         self.follow_project(cx);
@@ -1037,6 +1058,7 @@ impl Navigation {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
+        self.project_picker = false;
         self.status_open = false;
         self.sessions_open = false;
         self.focus.focus(window, cx);
@@ -1281,6 +1303,7 @@ impl Navigation {
             "board": self.board_dump(cx),
             "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump(cx)),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
+            "projectSettings": self.project_settings_dialog.as_ref().and_then(WeakEntity::upgrade).map(|p| p.read(cx).dump(cx)),
             "quickSettings": self.quick_settings.read(cx).dump(cx),
             "account": self.account.read(cx).dump(cx),
             "openIn": self.open_in.read(cx).dump(cx),
@@ -1294,9 +1317,13 @@ impl Navigation {
             "status": self.status_dump(cx),
             "controls": self.controls_dump(cx),
             "toast": self.toast.as_ref().map(toast::Shown::dump),
+            "createWorkstream": self.create_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
+            "renameWorkstream": self.rename_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),
+            "addProject": self.add_dialog.as_ref().and_then(WeakEntity::upgrade).map(|a| a.read(cx).dump(cx)),
+            "removeProject": self.remove_dialog.as_ref().and_then(WeakEntity::upgrade).map(|r| r.read(cx).dump()),
         })
     }
 }
@@ -1385,9 +1412,9 @@ impl Render for Navigation {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_lead_panel))
             .on_action(cx.listener(Self::on_lead_open))
-            .on_action(
-                cx.listener(|this, _: &ProjectOpen, window, cx| this.open_project(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ProjectOpen, window, cx| {
+                this.add_project(AddMode::Disk, None, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
             // `useKeybindings` takes bare Escape before the focused field does, so a drawer

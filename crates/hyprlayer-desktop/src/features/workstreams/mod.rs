@@ -1,5 +1,4 @@
-//! The workstream page and its dialogs: create (`CreateWorkstreamDialog`), rename and archive.
-//! Each dialog is a thin form over a `Navigation` method the E2E tier calls directly.
+//! The workstream page and its dialogs: create (`create`), rename (`rename`) and archive.
 
 mod attach_pr;
 
@@ -15,8 +14,9 @@ use gpui::{
     Window,
 };
 use gpui_component::input::{Input, InputState};
+use gpui_component::menu::PopupMenuItem;
 use gpui_component::WindowExt as _;
-use hyprlayer_models::{ProjectSource, Stage, WorktreeMode};
+use hyprlayer_models::Stage;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::scale::zpx;
@@ -26,8 +26,10 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::plan;
 use crate::features::session::composer::DocChip;
-use crate::navigation::{Navigation, Route};
-use crate::tabs::tree::WsTabs;
+use crate::navigation::{Navigation, Route, Toast, Tone};
+
+pub mod create;
+pub mod rename;
 
 const STAGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -73,49 +75,6 @@ pub(crate) fn footer(
 }
 
 impl Navigation {
-    /// `ws.new`: the create dialog for the shown project.
-    pub fn new_workstream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.route.project_path().map(str::to_string) else {
-            return;
-        };
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("What are you working on?"));
-        let nav = cx.entity();
-        let first = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
-                input.read(cx).focus_handle(cx).focus(window, cx);
-            }
-            let submit = {
-                let (nav, input, project) = (nav.clone(), input.clone(), project.clone());
-                move |window: &mut Window, cx: &mut gpui::App| {
-                    let title = input.read(cx).value().trim().to_string();
-                    if title.is_empty() {
-                        return;
-                    }
-                    window.close_dialog(cx);
-                    nav.update(cx, |n, cx| {
-                        n.create_workstream(&project, &title, window, cx)
-                    });
-                }
-            };
-            sized(dialog, Size::Md, window)
-                .title(hyprlayer_ui::dialog::title("New workstream"))
-                .child(tracked(
-                    "create-title",
-                    div().relative().child(field(&input)),
-                ))
-                .footer(footer(
-                    |w, cx| w.close_dialog(cx),
-                    "create-submit",
-                    "Create",
-                    Variant::Primary,
-                    submit,
-                    cx,
-                ))
-        });
-    }
-
     /// The globe's web preview, which opens in the Browser card's browser (Decision 4).
     pub fn web_preview_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:3000"));
@@ -156,80 +115,6 @@ impl Navigation {
         });
     }
 
-    /// `createWorkstream` on a new branch from the default base (in place for a folder project),
-    /// then its tabs are seeded and it opens.
-    pub fn create_workstream(
-        &mut self,
-        project: &str,
-        title: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // `CreateWorkstreamDialog`: a folder project has no branch to make.
-        let mode = match self.project(project, cx).map(|p| p.source) {
-            Some(ProjectSource::Folder) => WorktreeMode::Folder,
-            _ => WorktreeMode::Isolated,
-        };
-        let (project, title) = (project.to_string(), title.to_string());
-        self.rpc(
-            move |c| async move {
-                c.create_workstream(project, title, None, mode, None, None)
-                    .await
-            },
-            |this, result, _, cx| match result {
-                Ok(view) => {
-                    let id = view.item.id.clone();
-                    this.state.tabs.insert(id.clone(), WsTabs::default());
-                    this.save();
-                    this.workstreams.update(cx, |q, cx| q.invalidate(cx));
-                    this.go(Route::workstream(&view.item.project_path, &id), cx);
-                }
-                Err(e) => this.fail(&e, cx),
-            },
-            window,
-            cx,
-        );
-    }
-
-    pub fn rename_dialog(
-        &mut self,
-        id: &str,
-        title: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(title.to_string()));
-        let (nav, id) = (cx.entity(), id.to_string());
-        let first = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
-                input.read(cx).focus_handle(cx).focus(window, cx);
-            }
-            let submit = {
-                let (nav, input, id) = (nav.clone(), input.clone(), id.clone());
-                move |window: &mut Window, cx: &mut gpui::App| {
-                    let title = input.read(cx).value().trim().to_string();
-                    if title.is_empty() {
-                        return;
-                    }
-                    window.close_dialog(cx);
-                    nav.update(cx, |n, cx| n.rename_workstream(&id, &title, window, cx));
-                }
-            };
-            sized(dialog, Size::Md, window)
-                .title(hyprlayer_ui::dialog::title("Rename workstream"))
-                .child(field(&input))
-                .footer(footer(
-                    |w, cx| w.close_dialog(cx),
-                    "rename-submit",
-                    "Rename",
-                    Variant::Primary,
-                    submit,
-                    cx,
-                ))
-        });
-    }
-
     pub fn rename_workstream(
         &mut self,
         id: &str,
@@ -243,6 +128,33 @@ impl Navigation {
             |this, result, _, cx| match result {
                 Ok(()) => this.workstreams.update(cx, |q, cx| q.invalidate(cx)),
                 Err(e) => this.fail(&e, cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Root.tsx's Repair thoughts links: reprovision, then a toast either way.
+    pub fn reprovision_workstream(
+        &mut self,
+        id: &str,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (target, title) = (id.to_string(), title.to_string());
+        self.rpc(
+            move |c| async move { c.reprovision_workstream(target).await },
+            |this, result, _, cx| {
+                this.workstreams.update(cx, |q, cx| q.invalidate(cx));
+                let toast = match result {
+                    Ok(_) => Toast::new("Thoughts links repaired", Tone::Ok).body(title),
+                    Err(e) => {
+                        log::warn!("{}: {}", e.code, e.message);
+                        Toast::new("Couldn't repair thoughts links", Tone::Bad).body(e.message)
+                    }
+                };
+                this.show_toast(toast, cx);
             },
             window,
             cx,
@@ -493,4 +405,51 @@ impl Navigation {
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
+}
+
+/// The workstream menu's Repair thoughts links, shown while its links are broken.
+pub(crate) fn repair_item(nav: Entity<Navigation>, id: String, title: String) -> PopupMenuItem {
+    hinted_item(
+        "menu:repair-thoughts",
+        "Repair thoughts links",
+        "Symlinks into the thoughts repo are missing or stale.",
+    )
+    .on_click(move |_, window, cx| {
+        nav.update(cx, |n, cx| {
+            n.reprovision_workstream(&id, &title, window, cx)
+        })
+    })
+}
+
+/// `ContextMenuItem` with a `hint`: track.rs's `menu_item` row with a warn-ink line under it.
+fn hinted_item(id: &'static str, label: &'static str, hint: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        let t = tokens(cx);
+        tracked(
+            id,
+            div()
+                .relative()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .mx(zpx(-8.0))
+                .my(zpx(-1.0))
+                .px(zpx(10.0))
+                .py(zpx(6.0))
+                .rounded(zpx(3.0))
+                .typed(Type::Body)
+                .text_color(t.ink)
+                .hover(move |s| s.bg(t.panel_2))
+                .child(label)
+                .child(tracked(
+                    format!("{id}:hint"),
+                    div()
+                        .relative()
+                        .mt(zpx(2.0))
+                        .typed(Type::Ui)
+                        .text_color(t.warn_ink)
+                        .child(hint),
+                )),
+        )
+    })
 }
