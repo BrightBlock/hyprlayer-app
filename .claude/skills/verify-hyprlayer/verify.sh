@@ -121,7 +121,7 @@ cmd_launch() {
     printf '{"hosts":[{"destination":"%s","label":"%s"}],"active":"%s"}\n' "$name" "$name" "$name" > "$(config_dir "$identifier")/hosts.json"
     extra=(HYPRLAYER_SSH="$box/ssh/ssh")
   fi
-  extra+=(HYPRLAYER_VERIFY_BRIDGE_PORT="$bridge")
+  extra+=(HYPRLAYER_VERIFY_BRIDGE_PORT="$bridge" HYPRLAYER_EFFECTS=record)
   conf="$run/tauri.verify.conf.json"
   cat > "$conf" <<EOF
 {
@@ -138,8 +138,9 @@ EOF
   hypr_rule "$id" on
   local evidence="$REPO/target/verify/$id"
   mkdir -p "$evidence"
+  # --no-watch: an edit elsewhere in the tree would rebuild and restart the app mid-recipe.
   # exec, with every fd redirected outside the subshell, so a caller's `| tail` isn't held open.
-  (cd "$REPO" && exec "${CLEAN_ENV[@]}" ${extra[@]+"${extra[@]}"} nohup pnpm exec tauri dev --config "$conf") > "$run/dev.log" 2>&1 < /dev/null &
+  (cd "$REPO" && exec "${CLEAN_ENV[@]}" ${extra[@]+"${extra[@]}"} nohup pnpm exec tauri dev --no-watch --config "$conf") > "$run/dev.log" 2>&1 < /dev/null &
   echo $! > "$run/pid"
   printf 'MODE=%s\nIDENTIFIER=%s\nVITE_PORT=%s\nBRIDGE_PORT=%s\nPID=%s\nEVIDENCE=%s\nSEED=%s\nBOX=%s\nOWNS_BOX=%s\n' \
     "$mode" "$identifier" "$port" "$bridge" "$(cat "$run/pid")" "$evidence" "$seed" "$box" "$owns" > "$run/run.env"

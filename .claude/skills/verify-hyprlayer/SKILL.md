@@ -31,7 +31,7 @@ Recipes write ⌘ chords; read them as Ctrl on Linux. A few defaults differ by p
 
 Every mode's server runs in a container (Decision 27); `verify.sh` never starts one on this machine.
 
-- **isolated** (default): a throwaway Tauri identifier `ai.brightblock.hyprlayer.verify-<id>` and a reserved port pair for Vite and the bridge (1431–1449 and 9231–9249). It starts its own container (`container.sh start ssh` on macOS, `socket` on Linux), seeds `verify-demo` there, writes the identifier's `hosts.json` to reach it, and `cleanup` stops it. Run `container.sh build` once first.
+- **isolated** (default): `tauri dev --no-watch`, so an edit elsewhere in the tree doesn't rebuild the app mid-recipe, with `HYPRLAYER_EFFECTS=record`, so Sign in opens no browser, a throwaway Tauri identifier `ai.brightblock.hyprlayer.verify-<id>` and a reserved port pair for Vite and the bridge (1431–1449 and 9231–9249). It starts its own container (`container.sh start ssh` on macOS, `socket` on Linux), seeds `verify-demo` there, writes the identifier's `hosts.json` to reach it, and `cleanup` stops it. Run `container.sh build` once first.
   ```bash
   .claude/skills/verify-hyprlayer/verify.sh launch isolated
   ```
