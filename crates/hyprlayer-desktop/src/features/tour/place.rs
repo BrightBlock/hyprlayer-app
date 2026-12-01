@@ -1,6 +1,6 @@
 //! `place.ts`: where the coach mark goes beside its anchor.
 
-use gpui::{point, px, size, Bounds, Pixels, Size};
+use gpui::{point, size, Bounds, Pixels, Size};
 
 use super::steps::Side;
 
@@ -133,7 +133,10 @@ pub fn is_visible(b: Bounds<Pixels>, view: Size<Pixels>) -> bool {
 /// `rect` grown by `by` on every side, as the highlight's outline is.
 pub fn grow(b: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
     Bounds::new(
-        point(b.origin.x - px(by), b.origin.y - px(by)),
-        size(b.size.width + px(2.0 * by), b.size.height + px(2.0 * by)),
+        point(b.origin.x - gpui::px(by), b.origin.y - gpui::px(by)),
+        size(
+            b.size.width + gpui::px(2.0 * by),
+            b.size.height + gpui::px(2.0 * by),
+        ),
     )
 }

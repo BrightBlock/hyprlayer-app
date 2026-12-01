@@ -2,9 +2,13 @@
 //! reads against the TypeScript one; `when` becomes the key context a view sets on its element.
 //! A command fires only where a view handles its action, as `runCommand` needs a registered handler.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{actions, Action, App, KeyBinding, KeyBindingContextPredicate};
+use gpui::{actions, Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke};
+
+/// `keybindings.overrides`: a command's chord in place of its defaults; `None` unbinds it.
+pub type Overrides = HashMap<String, Option<String>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -141,16 +145,11 @@ pub fn keystroke(chord: &str, mac: bool) -> String {
     let (key, mods) = parts.split_last().expect("a chord names a key");
     // macOS and Linux report shift+punctuation as the shifted character with shift cleared;
     // Windows' keyboard mapper turns either spelling into that.
-    let shifted = match *key {
-        "backslash" => Some("|"),
-        "bracketleft" => Some("{"),
-        "bracketright" => Some("}"),
-        "equal" => Some("+"),
-        "minus" => Some("_"),
-        "0" => Some(")"),
-        _ => None,
-    }
-    .filter(|_| mods.contains(&"shift"));
+    let shifted = SHIFTED
+        .iter()
+        .find(|(_, base)| base == key)
+        .map(|(c, _)| *c)
+        .filter(|_| mods.contains(&"shift"));
     let key = shifted.unwrap_or(match *key {
         "comma" => ",",
         "period" => ".",
@@ -176,66 +175,6 @@ pub fn keystroke(chord: &str, mac: bool) -> String {
         .chain([key])
         .collect::<Vec<_>>()
         .join("-")
-}
-
-/// `formatChord`: how a chord reads in the UI, glyphs on macOS and labels elsewhere.
-pub fn format_chord(chord: &str, mac: bool) -> String {
-    let parts: Vec<&str> = chord.split('+').collect();
-    let Some((key, mods)) = parts.split_last() else {
-        return String::new();
-    };
-    let key = match (*key, mac) {
-        ("enter", true) => "↩".to_string(),
-        ("escape", true) => "⎋".to_string(),
-        ("tab", true) => "⇥".to_string(),
-        ("backspace", true) => "⌫".to_string(),
-        ("delete", true) => "⌦".to_string(),
-        ("up", true) => "↑".to_string(),
-        ("down", true) => "↓".to_string(),
-        ("left", true) => "←".to_string(),
-        ("right", true) => "→".to_string(),
-        ("pageup", true) => "⇞".to_string(),
-        ("pagedown", true) => "⇟".to_string(),
-        ("enter", false) => "Enter".to_string(),
-        ("escape", false) => "Esc".to_string(),
-        ("tab", false) => "Tab".to_string(),
-        ("backspace", false) => "Backspace".to_string(),
-        ("delete", false) => "Delete".to_string(),
-        ("up", false) => "Up".to_string(),
-        ("down", false) => "Down".to_string(),
-        ("left", false) => "Left".to_string(),
-        ("right", false) => "Right".to_string(),
-        ("pageup", false) => "PgUp".to_string(),
-        ("pagedown", false) => "PgDn".to_string(),
-        ("space", _) => "Space".to_string(),
-        (other, _) => keystroke(other, mac).to_uppercase(),
-    };
-    if mac {
-        let glyphs: String = mods
-            .iter()
-            .map(|m| match *m {
-                "mod" | "meta" => "⌘",
-                "ctrl" => "⌃",
-                "alt" => "⌥",
-                "shift" => "⇧",
-                _ => "",
-            })
-            .collect();
-        format!("{glyphs}{key}")
-    } else {
-        let labels = mods.iter().map(|m| match *m {
-            "mod" | "ctrl" => "Ctrl",
-            "meta" => "Win",
-            "alt" => "Alt",
-            "shift" => "Shift",
-            _ => "",
-        });
-        labels
-            .chain([key.as_str()])
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("+")
-    }
 }
 
 /// A command's default chord as it reads in the UI; empty when it has none.
@@ -268,23 +207,287 @@ pub fn chords(cmd: &Command, mac: bool) -> Vec<&'static str> {
     main.into_iter().chain(alternates.iter().copied()).collect()
 }
 
-pub fn bind(cx: &mut App) {
+/// `chord.ts`' shifted characters and the key each is shift plus.
+const SHIFTED: [(&str, &str); 21] = [
+    ("{", "bracketleft"),
+    ("}", "bracketright"),
+    (":", "semicolon"),
+    ("\"", "quote"),
+    ("~", "backquote"),
+    ("_", "minus"),
+    ("+", "equal"),
+    ("|", "backslash"),
+    ("<", "comma"),
+    (">", "period"),
+    ("?", "slash"),
+    ("!", "1"),
+    ("@", "2"),
+    ("#", "3"),
+    ("$", "4"),
+    ("%", "5"),
+    ("^", "6"),
+    ("&", "7"),
+    ("*", "8"),
+    ("(", "9"),
+    (")", "0"),
+];
+
+const PUNCT: [(&str, &str); 12] = [
+    (",", "comma"),
+    (".", "period"),
+    ("/", "slash"),
+    ("\\", "backslash"),
+    ("[", "bracketleft"),
+    ("]", "bracketright"),
+    (";", "semicolon"),
+    ("'", "quote"),
+    ("`", "backquote"),
+    ("-", "minus"),
+    ("=", "equal"),
+    (" ", "space"),
+];
+
+const MOD_ORDER: [&str; 5] = ["mod", "meta", "ctrl", "alt", "shift"];
+
+/// `normalizeChord`: lower case, modifiers in one order, the last key wins.
+pub fn normalize_chord(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    let parts: Vec<&str> = lower
+        .split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let key = parts.iter().rev().find(|p| !MOD_ORDER.contains(p)).copied();
+    MOD_ORDER
+        .into_iter()
+        .filter(|m| parts.contains(m))
+        .chain(key)
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn has_key(chord: &str) -> bool {
+    chord
+        .split('+')
+        .any(|p| !p.is_empty() && !MOD_ORDER.contains(&p))
+}
+
+/// `eventToChord`: `None` for a bare modifier.
+pub fn chord_from(keystroke: &Keystroke, mac: bool) -> Option<String> {
+    let key = keystroke.key.as_str();
+    if matches!(
+        key,
+        "" | "shift" | "control" | "alt" | "platform" | "function" | "capslock"
+    ) {
+        return None;
+    }
+    let shifted = SHIFTED
+        .iter()
+        .find(|(c, _)| *c == key)
+        .map(|(_, base)| *base);
+    let token = shifted
+        .or_else(|| PUNCT.iter().find(|(c, _)| *c == key).map(|(_, t)| *t))
+        .map_or_else(|| key.to_lowercase(), str::to_string);
+    let m = &keystroke.modifiers;
+    let (primary, other) = if mac {
+        ((m.platform, "mod"), (m.control, "ctrl"))
+    } else {
+        ((m.control, "mod"), (m.platform, "meta"))
+    };
+    let mods = [
+        primary,
+        other,
+        (m.alt, "alt"),
+        (m.shift || shifted.is_some(), "shift"),
+    ];
+    let chord: Vec<&str> = mods
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, name)| *name)
+        .chain([token.as_str()])
+        .collect();
+    Some(normalize_chord(&chord.join("+")))
+}
+
+/// `formatChord`: glyphs on macOS, `Ctrl+Shift+K` elsewhere.
+pub fn format_chord(chord: &str, mac: bool) -> String {
+    let parts: Vec<&str> = chord.split('+').collect();
+    let (key, mods) = parts.split_last().unwrap_or((&"", &[]));
+    let named = |mac_glyph: &'static str, other: &'static str| if mac { mac_glyph } else { other };
+    let key = match *key {
+        "enter" => named("↩", "Enter").to_string(),
+        "escape" => named("⎋", "Esc").to_string(),
+        "tab" => named("⇥", "Tab").to_string(),
+        "backspace" => named("⌫", "Backspace").to_string(),
+        "delete" => named("⌦", "Delete").to_string(),
+        "space" => "Space".to_string(),
+        "up" => named("↑", "Up").to_string(),
+        "down" => named("↓", "Down").to_string(),
+        "left" => named("←", "Left").to_string(),
+        "right" => named("→", "Right").to_string(),
+        "pageup" => named("⇞", "PgUp").to_string(),
+        "pagedown" => named("⇟", "PgDn").to_string(),
+        other => PUNCT
+            .iter()
+            .find(|(_, t)| *t == other)
+            .map_or_else(|| other.to_uppercase(), |(c, _)| c.to_string()),
+    };
+    let mods = mods.iter().map(|m| match (*m, mac) {
+        ("mod" | "meta", true) => "⌘",
+        ("ctrl", true) => "⌃",
+        ("alt", true) => "⌥",
+        ("shift", true) => "⇧",
+        ("mod" | "ctrl", false) => "Ctrl",
+        ("meta", false) => "Win",
+        ("alt", false) => "Alt",
+        ("shift", false) => "Shift",
+        _ => "",
+    });
+    if mac {
+        mods.chain([key.as_str()]).collect()
+    } else {
+        mods.chain([key.as_str()])
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+}
+
+/// `resolveChord`: an override replaces the default, and `None` leaves the command unbound.
+pub fn effective_chord(cmd: &Command, overrides: &Overrides, mac: bool) -> Option<String> {
+    match overrides.get(cmd.id) {
+        Some(chord) => chord.as_deref().map(normalize_chord).filter(|c| has_key(c)),
+        None => (if mac { cmd.mac } else { cmd.other }).map(normalize_chord),
+    }
+}
+
+/// `resolveAlternates`: any override drops them.
+pub fn effective_alternates(cmd: &Command, overrides: &Overrides, mac: bool) -> Vec<String> {
+    if overrides.contains_key(cmd.id) {
+        return Vec::new();
+    }
+    let alternates = if mac {
+        cmd.alternates_mac
+    } else {
+        cmd.alternates_other
+    };
+    alternates.iter().map(|c| normalize_chord(c)).collect()
+}
+
+/// `conflictsFor`: the other commands `chord` already fires.
+pub fn conflicts(
+    chord: &str,
+    self_id: &str,
+    overrides: &Overrides,
+    mac: bool,
+) -> Vec<&'static Command> {
+    let chord = normalize_chord(chord);
+    if chord.is_empty() {
+        return Vec::new();
+    }
+    COMMANDS
+        .iter()
+        .filter(|cmd| {
+            cmd.id != self_id
+                && (effective_chord(cmd, overrides, mac).as_deref() == Some(chord.as_str())
+                    || effective_alternates(cmd, overrides, mac).contains(&chord))
+        })
+        .collect()
+}
+
+/// `reserved.ts`: chords the OS may take first.
+pub fn is_reserved(chord: &str, mac: bool) -> bool {
+    let reserved: &[&str] = if mac {
+        &[
+            "mod+q",
+            "mod+h",
+            "mod+m",
+            "mod+space",
+            "mod+tab",
+            "mod+shift+q",
+            "mod+shift+3",
+            "mod+shift+4",
+        ]
+    } else {
+        &[
+            "mod+tab",
+            "alt+f4",
+            "alt+tab",
+            "ctrl+alt+delete",
+            "mod+shift+escape",
+        ]
+    };
+    let chord = normalize_chord(chord);
+    !chord.is_empty() && reserved.iter().any(|r| normalize_chord(r) == chord)
+}
+
+/// The command bindings, each override in place of its command's defaults.
+fn command_bindings(overrides: &Overrides, cx: &App) -> Vec<KeyBinding> {
     let mac = cfg!(target_os = "macos");
+    COMMANDS
+        .iter()
+        .flat_map(|cmd| {
+            let custom = overrides.contains_key(cmd.id);
+            let chords: Vec<String> = if custom {
+                effective_chord(cmd, overrides, mac).into_iter().collect()
+            } else {
+                chords(cmd, mac).into_iter().map(str::to_string).collect()
+            };
+            chords.into_iter().map(move |chord| (cmd, custom, chord))
+        })
+        .filter_map(|(cmd, custom, chord)| {
+            let ks = keystroke(&chord, mac);
+            let predicate = KeyBindingContextPredicate::parse(&context(cmd, &chord))
+                .map(Rc::new)
+                .ok();
+            match KeyBinding::load(&ks, (cmd.action)(), predicate, false, None, cx) {
+                Ok(binding) => Some(binding),
+                // An override is the user's data, so a bad one is skipped rather than fatal.
+                Err(e) if custom => {
+                    log::warn!("{} skips the override {chord}: {e}", cmd.id);
+                    None
+                }
+                Err(e) => panic!("{} binds {ks}: {e}", cmd.id),
+            }
+        })
+        .collect()
+}
+
+/// The overrides the keymap was last built from.
+#[derive(Default)]
+struct Applied(Overrides);
+
+impl Global for Applied {}
+
+pub fn bind(cx: &mut App) {
+    let commands = command_bindings(&Overrides::new(), cx);
     // The shell's own popovers close on Escape too; a deeper handler (an input, a dialog) wins.
-    let mut bindings = vec![
+    let dismiss = [
         KeyBinding::new("escape", Dismiss, Some("Overlay")),
         KeyBinding::new("escape", Dismiss, Some("Desktop")),
     ];
-    for cmd in COMMANDS {
-        for chord in chords(cmd, mac) {
-            let ks = keystroke(chord, mac);
-            let predicate = KeyBindingContextPredicate::parse(&context(cmd, chord))
-                .map(Rc::new)
-                .ok();
-            let binding = KeyBinding::load(&ks, (cmd.action)(), predicate, false, None, cx)
-                .unwrap_or_else(|e| panic!("{} binds {ks}: {e}", cmd.id));
-            bindings.push(binding);
+    cx.bind_keys(dismiss.into_iter().chain(commands));
+    cx.set_global(Applied::default());
+}
+
+/// Rebuilds the command bindings from `overrides` in their place, keeping every other binding.
+pub fn rebind(overrides: &Overrides, cx: &mut App) {
+    let applied = cx.try_global::<Applied>().map(|a| &a.0);
+    if applied.map_or(overrides.is_empty(), |a| a == overrides) {
+        return;
+    }
+    let ours: HashSet<&str> = COMMANDS.iter().map(|c| (c.action)().name()).collect();
+    let mut rebuilt = Some(command_bindings(overrides, cx));
+    let mut next = Vec::new();
+    for binding in cx.key_bindings().borrow().bindings() {
+        if !ours.contains(binding.action().name()) {
+            next.push(binding.clone());
+        } else if let Some(commands) = rebuilt.take() {
+            next.extend(commands);
         }
     }
-    cx.bind_keys(bindings);
+    next.extend(rebuilt.into_iter().flatten());
+    cx.clear_key_bindings();
+    cx.bind_keys(next);
+    cx.set_global(Applied(overrides.clone()));
 }

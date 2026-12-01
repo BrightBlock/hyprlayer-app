@@ -13,6 +13,9 @@ the server (ADR-0009). Until the cutover the binary is `hyprlayer-native`, a dev
 - `gpui-component =0.11.0` is the component library. It is built against exactly
   `gpui-pre =0.3.14`, and a window also needs `gpui-pre-platform =0.3.14`. The three are pinned
   together with `=`, in `hyprlayer-ui` and `hyprlayer-desktop`, and move together in one PR.
+  The E2E crate's `gpui` feature pins `gpui-pre-platform` and, on macOS, `gpui-pre-apple` to the
+  same version: `gpui_fonts` measures with the real text system, and the Mac platform only builds
+  on the main thread.
 - `cargo tree -d | grep -i gpui` shows one `gpui-pre`. A second `gpui` in the tree is the
   September spike's failure and blocks the PR that adds it.
 - Zed's GPL crates (`editor`, `terminal_view`, `markdown`, `ui`) are reference reading only.
@@ -55,9 +58,10 @@ lost link never presents stale rows.
   `native-window.json`, `native-instance.lock` and the `native.sock` single-instance socket,
   which sits beside `drive.sock`. On Windows both are named pipes,
   `hl-native-<profile hash>-native` and `-drive`, apart from the server's `hyprlayer-<hash>`.
-- The window class is `Hyprlayer` for the release identifier, `Hyprlayer-Dev` for `.dev`, and
-  `Hyprlayer-Debug` for any other identifier, so a verify profile's window matches the verify
-  skill's Hyprland rule and never the user's.
+- The window class is `Hyprlayer` for the release identifier, `Hyprlayer-Dev` for `.dev`,
+  `Hyprlayer-Debug-<suffix>` for `ai.brightblock.hyprlayer.<suffix>`, and `Hyprlayer-Debug` for
+  any other identifier. A verify run's Hyprland rule matches its own window, never the user's or
+  another run's.
 
 ### Coexistence
 
@@ -83,12 +87,15 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw a frame in place when the window isn't visible |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
 | `click {id}` | mouse move, down and up at its centre, dispatched in-app |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
-| `state` | `Desktop::dump` (connection state, lists, fetch counts, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
+| `type {text}` | text typed into the open session's composer, which it focuses |
+| `paste` | the composer's paste with the clipboard's contents: an image or a copied file attaches, text is typed |
+| `clipboard {image?, text?}` | puts an image file or text on the clipboard, overwriting it, and answers what it holds |
+| `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`), the window's `bounds` and whether it is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `notify {title, body}` | one notification through the client's notifier |
 | `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
@@ -97,6 +104,8 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `drag {from, to, shift?}` and `scroll {from, lines, shift?}` | pointer events in window coordinates |
 | `resize {width, height}` | the window's size, for a check of resizing itself; never to force a frame, since the user sees the window jump |
 | `clipboard {text?}` | writes the text if given, answers the clipboard's |
+| `fonts` | each type token's family, weight, size, `H` advance in font units, and whether the running text system fell back |
+| `specimen {on?}` | shows every type token in place of the page, for a parity capture beside Tauri; answers the rows |
 | `quit` | quits after answering |
 
 A terminal tab's `view` in `state.shell.tabs.panes[].tabs[]` puts the grid's painted text
@@ -135,7 +144,7 @@ shell keeps the label an AUMID's first toast showed, so the key must exist befor
 
 `scripts/release.sh` runs nextest with `--exclude hyprlayer-ui --exclude hyprlayer-desktop`,
 so a broken GPUI crate cannot fail a server release. The GPUI E2E tier is
-`cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton`. The `gpui` feature makes
+`cargo test -p hyprlayer-e2e --features gpui --test gpui_skeleton --test gpui_session`. The `gpui` feature makes
 `hyprlayer-desktop` an optional dependency of the E2E crate, so no default build pulls GPUI in.
 `scripts/check-server-compat.mjs` reads both GPUI crates, so their RPC calls meet
 `MIN_SERVER_VERSION`.
@@ -166,17 +175,32 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
 
 - Adding the GPUI crates grew `Cargo.lock` and patch-bumped crates the server shares. Review
   such bumps in the PR that causes them.
-- `@fontsource` ships only woff and woff2, which neither Core Text nor fontdb loads. The client
-  registers no fonts yet, and an uninstalled Inter or JetBrains Mono falls back to the system's.
+- `@fontsource` ships only woff and woff2, which neither Core Text nor fontdb loads, and cosmic
+  loads a variable face at its default weight only. `scripts/gpui-fonts.py` builds static TTFs
+  from the same upstream files into `hyprlayer-ui/assets/fonts`, and `fonts::register` embeds them
+  on every OS under `Hyprlayer …` family names, so an installed face of the same name can't win.
+- GPUI has no letter spacing, so each tracked token has its own face with the tracking in its
+  advances. GPUI rounds line boxes where WebKit truncates them, so `typed()` sets the truncated
+  pixel height outside Windows. `gpui_fonts` checks every token's face.
 - A window AppKit reports occluded (covered, minimised, hidden or on another Space) stops its
-  display link and draws nothing on its own. A read (`ids`, `find`, `click`, `state`) draws a
-  frame in place first, so `painted` is current; the screen shows it only once the window does.
-- The client follows Omarchy as the Tauri app's default `system` mode does. It has no theme
-  picker, so a parsed palette always wins over the OS appearance, a palette that fails to parse
-  keeps the last one, and removing `theme.name` falls back to the OS. It polls `theme.name` and
-  `theme/colors.toml` every 2 s on the io thread, as the Tauri shell does, and re-sends the
-  terminal theme and `COLORFGBG` on a change. Only Linux honours `XDG_STATE_HOME`; macOS and
-  Windows read `omarchy/current` under the config dir.
+  display link and draws nothing on its own, and on Hyprland a locked session holds the window's
+  frames while `visible` stays true. So every read (`ids`, `find`, `click`, `state`) draws one
+  frame in place first, and `painted` is current; the screen shows it only once the window does.
+- Settings > Appearance offers the webview's eight theme modes. Until the user picks one, a
+  parsed Omarchy palette moves `system` to `omarchy` and an uninstall moves it back
+  (`refreshOmarchyTheme`); after a pick it stays. A palette that fails to parse keeps the last
+  one. The client polls `theme.name` and `theme/colors.toml` every 2 s on the io thread, as the
+  Tauri shell does, and re-sends the terminal theme and `COLORFGBG` on a change. Only Linux
+  honours `XDG_STATE_HOME`; macOS and Windows read `omarchy/current` under the config dir.
+- The theme, zoom, text size and terminal font size are machine-wide: `appearance` sits beside
+  `hosts` in `native-client-state.json`, as the webview keeps them out of its per-host keys.
+- Zoom is `Window::set_rem_size` at 16px × 1.2^level, levels 0–8. GPUI's `px` doesn't follow the
+  rem, so the crates size with `hyprlayer_ui::scale::zpx`, a rem length. After merging a branch
+  that adds `px(..)` lengths, run `node scripts/zoomable-px.mjs`; a site that needs real
+  `Pixels` stays `gpui::px`, and the codemod skips it: window geometry, the drive bridge's
+  points, `Popover::offset`, the terminal's cell paint (its size is the terminal font size, a
+  setting of its own) and the markdown tests' hit points. Text size scales the type tokens only.
+  The macOS traffic lights don't move with the zoom.
 
 ### Terminal
 
@@ -209,5 +233,7 @@ ctrl+_ for zoom. `terminal.open` opens a shell tab and `scripts.run` starts or s
 - Notifications need a bundle: G4's live check posted a banner from an ad-hoc-signed `.app`
   after the user clicked Allow. On Linux the D-Bus `Notify` call reached the daemon. On Windows
   toasts read "Windows PowerShell" until G13's installer registers the AUMID.
-- On Wayland, `visible` stays true while the output is off, so `painted` can be stale.
-- The fonts above. The terminal uses the first installed monospace family from a fixed list.
+- On Wayland, `visible` stays true while the output is off.
+- Tauri's Appearance alternates (Geist, Geist Mono, IBM Plex Sans, Fira Code) are not embedded.
+- On macOS a volatile `AppleFontSmoothing = 0` stops GPUI's glyph dilation, but CoreGraphics' own
+  smoothing stays on, so light text draws a little heavier than Tauri's `antialiased`.

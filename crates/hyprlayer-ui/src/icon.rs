@@ -1,9 +1,10 @@
 //! Semantic icon keys and size tiers (ADR-0006 "Icons"); keys and glyphs follow `Icon.tsx`.
-//! A glyph gpui-component's bundled Lucide subset lacks is an SVG in `assets/glyph/`, copied
-//! from Tauri's lucide-react or `BrandMark.tsx` and served by `art::Assets`.
+//! Only gpui-component's bundled Lucide subset is embedded; other Lucide glyphs are vendored in
+//! `assets/icons`.
 
-use gpui::{px, Pixels, SharedString, Styled};
-use gpui_component::{Icon, IconName, IconNamed};
+use crate::scale::zpx;
+use gpui::{Rems, Styled};
+use gpui_component::{Icon, IconName};
 
 pub use gpui_kit_assets::Assets;
 
@@ -16,17 +17,20 @@ pub enum Key {
     ArrowLeft,
     ArrowRight,
     ArrowUp,
+    Attachment,
     Branch,
+    Chat,
     Check,
     ChevronDown,
     ChevronRight,
     CirclePlus,
-    /// Vendor mark from `BrandMark.tsx`, filled.
-    Claude,
+    Clear,
     Close,
+    Code,
     Console,
     Copy,
     Delete,
+    Device,
     Doc,
     Edit,
     Folder,
@@ -34,24 +38,45 @@ pub enum Key {
     Goal,
     History,
     Home,
+    Image,
     Info,
     Lead,
     Library,
     Loading,
+    Lock,
     More,
-    /// Vendor mark from `BrandMark.tsx` (Codex), stroked.
-    OpenAi,
+    Permissions,
     Pin,
+    Pull,
+    Question,
+    Queued,
     Restore,
     Retry,
+    Review,
+    Rewind,
     Run,
     Search,
+    Send,
     Server,
     Settings,
     Sidebar,
     Stop,
+    Tasks,
     Tool,
+    Validate,
+    Trash,
     Warning,
+    Appearance,
+    Decrease,
+    External,
+    Increase,
+    Keyboard,
+    Notifications,
+    Plugin,
+    Sliders,
+    Hidden,
+    Visible,
+    Stepper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,8 +89,8 @@ pub enum Size {
 }
 
 impl Size {
-    pub fn px(self) -> Pixels {
-        px(match self {
+    pub fn px(self) -> Rems {
+        zpx(match self {
             Self::Xs => 12.0,
             Self::Sm => 14.0,
             Self::Md => 16.0,
@@ -75,87 +100,99 @@ impl Size {
     }
 }
 
-const LAMBDA: &str = "glyph/lambda.svg";
-const HISTORY: &str = "glyph/history.svg";
-const WRENCH: &str = "glyph/wrench.svg";
-const CIRCLE_PLUS: &str = "glyph/circle-plus.svg";
-const CLAUDE: &str = "glyph/claude.svg";
-const OPENAI: &str = "glyph/openai.svg";
-
-pub(crate) const GLYPHS: &[(&str, &[u8])] = &[
-    (LAMBDA, include_bytes!("../assets/glyph/lambda.svg")),
-    (HISTORY, include_bytes!("../assets/glyph/history.svg")),
-    (WRENCH, include_bytes!("../assets/glyph/wrench.svg")),
-    (
-        CIRCLE_PLUS,
-        include_bytes!("../assets/glyph/circle-plus.svg"),
-    ),
-    (CLAUDE, include_bytes!("../assets/glyph/claude.svg")),
-    (OPENAI, include_bytes!("../assets/glyph/openai.svg")),
-];
-
-enum Glyph {
-    Kit(IconName),
-    Asset(&'static str),
-}
+/// Lucide glyphs the embedded subset lacks.
+const TRASH: &[u8] = include_bytes!("../assets/icons/trash.svg");
+const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
+const TARGET: &[u8] = include_bytes!("../assets/icons/target.svg");
+const MESSAGE_SQUARE: &[u8] = include_bytes!("../assets/icons/message-square.svg");
+const LIST_CHECKS: &[u8] = include_bytes!("../assets/icons/list-checks.svg");
+const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
+const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
+const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
+const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const LAMBDA: &[u8] = include_bytes!("../assets/icons/lambda.svg");
+const HISTORY: &[u8] = include_bytes!("../assets/icons/history.svg");
+const WRENCH: &[u8] = include_bytes!("../assets/icons/wrench.svg");
+const CIRCLE_PLUS: &[u8] = include_bytes!("../assets/icons/circle-plus.svg");
 
 impl Key {
-    fn glyph(self) -> Glyph {
-        use Glyph::{Asset, Kit};
-        match self {
-            Self::Add => Kit(IconName::Plus),
-            Self::Agents => Kit(IconName::Bot),
-            Self::Archive => Kit(IconName::Inbox),
-            Self::ArrowDown => Kit(IconName::ArrowDown),
-            Self::ArrowLeft => Kit(IconName::ArrowLeft),
-            Self::ArrowRight => Kit(IconName::ArrowRight),
-            Self::ArrowUp => Kit(IconName::ArrowUp),
-            Self::Branch => Kit(IconName::Network),
-            Self::Check => Kit(IconName::Check),
-            Self::ChevronDown => Kit(IconName::ChevronDown),
-            Self::ChevronRight => Kit(IconName::ChevronRight),
-            Self::CirclePlus => Asset(CIRCLE_PLUS),
-            Self::Claude => Asset(CLAUDE),
-            Self::Close => Kit(IconName::Close),
-            Self::Console => Kit(IconName::SquareTerminal),
-            Self::Copy => Kit(IconName::Copy),
-            Self::Delete => Kit(IconName::Delete),
-            Self::Doc => Kit(IconName::FileText),
+    fn glyph(self) -> Icon {
+        let name = match self {
+            Self::Add => IconName::Plus,
+            Self::Agents => IconName::Bot,
+            Self::Archive => IconName::Inbox,
+            Self::ArrowDown => IconName::ArrowDown,
+            Self::ArrowLeft => IconName::ArrowLeft,
+            Self::ArrowRight => IconName::ArrowRight,
+            Self::ArrowUp => IconName::ArrowUp,
+            // Lucide's Paperclip isn't in the embedded subset.
+            Self::Attachment => IconName::File,
+            Self::Branch => IconName::Network,
+            Self::Chat => return Icon::default().data(MESSAGE_SQUARE),
+            Self::Check => IconName::Check,
+            Self::ChevronDown => IconName::ChevronDown,
+            Self::ChevronRight => IconName::ChevronRight,
+            Self::CirclePlus => return Icon::default().data(CIRCLE_PLUS),
+            Self::Clear => return Icon::default().data(ERASER),
+            Self::Close => IconName::Close,
+            Self::Code => return Icon::default().data(CODE),
+            Self::Console => IconName::SquareTerminal,
+            Self::Copy => IconName::Copy,
+            Self::Delete => IconName::Delete,
+            Self::Device => IconName::User,
+            Self::Doc => IconName::FileText,
             // The bundled subset has no pen; `edit` opens a check's settings.
-            Self::Edit => Kit(IconName::Settings2),
-            Self::Folder => Kit(IconName::Folder),
-            Self::Github => Kit(IconName::Github),
-            // No target glyph either; a goal loops until its checks pass.
-            Self::Goal => Kit(IconName::RefreshCw),
-            Self::History => Asset(HISTORY),
-            Self::Home => Kit(IconName::LayoutDashboard),
-            Self::Info => Kit(IconName::Info),
-            Self::Lead => Asset(LAMBDA),
-            Self::Library => Kit(IconName::BookOpen),
-            Self::Loading => Kit(IconName::LoaderCircle),
-            Self::More => Kit(IconName::Ellipsis),
-            Self::OpenAi => Asset(OPENAI),
-            Self::Pin => Kit(IconName::Star),
-            Self::Restore => Kit(IconName::Undo2),
-            Self::Retry => Kit(IconName::RotateCw),
-            Self::Run => Kit(IconName::Play),
-            Self::Search => Kit(IconName::Search),
-            Self::Server => Kit(IconName::HardDrive),
-            Self::Settings => Kit(IconName::Settings),
-            Self::Sidebar => Kit(IconName::PanelLeft),
-            Self::Stop => Kit(IconName::Square),
-            Self::Tool => Asset(WRENCH),
-            Self::Warning => Kit(IconName::TriangleAlert),
-        }
+            Self::Edit => IconName::Settings2,
+            Self::Folder => IconName::Folder,
+            Self::Github => IconName::Github,
+            Self::Goal => return Icon::default().data(TARGET),
+            Self::History => return Icon::default().data(HISTORY),
+            Self::Home => IconName::LayoutDashboard,
+            Self::Image => return Icon::default().data(IMAGE),
+            Self::Info => IconName::Info,
+            Self::Lead => return Icon::default().data(LAMBDA),
+            Self::Library => IconName::BookOpen,
+            Self::Loading => IconName::LoaderCircle,
+            Self::Lock => return Icon::default().data(LOCK),
+            Self::Trash => return Icon::default().data(TRASH),
+            Self::More => IconName::Ellipsis,
+            Self::Permissions => IconName::CircleAlert,
+            Self::Pin => IconName::Star,
+            Self::Pull => IconName::ArrowDown,
+            Self::Question => IconName::CircleAlert,
+            Self::Queued => IconName::Inbox,
+            Self::Restore => IconName::Undo2,
+            Self::Retry => IconName::RotateCw,
+            Self::Review => IconName::Eye,
+            Self::Rewind => IconName::Undo2,
+            Self::Run => IconName::Play,
+            Self::Search => IconName::Search,
+            Self::Send => IconName::ArrowRight,
+            Self::Server => IconName::HardDrive,
+            Self::Settings => IconName::Settings,
+            Self::Sidebar => IconName::PanelLeft,
+            Self::Stop => IconName::Square,
+            Self::Tasks => return Icon::default().data(LIST_CHECKS),
+            Self::Tool => return Icon::default().data(WRENCH),
+            Self::Validate => return Icon::default().data(CIRCLE_CHECK),
+            Self::Warning => IconName::TriangleAlert,
+            Self::Appearance => IconName::Palette,
+            Self::Decrease => IconName::Minus,
+            Self::External => IconName::ExternalLink,
+            Self::Increase => IconName::Plus,
+            Self::Keyboard => IconName::CaseSensitive,
+            Self::Notifications => IconName::Bell,
+            Self::Plugin => IconName::Cpu,
+            Self::Sliders => IconName::Settings2,
+            Self::Hidden => IconName::EyeOff,
+            Self::Visible => IconName::Eye,
+            Self::Stepper => IconName::ChevronsUpDown,
+        };
+        Icon::new(name)
     }
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
-    Icon::default()
-        .path(match key.glyph() {
-            Glyph::Kit(name) => name.path(),
-            Glyph::Asset(path) => SharedString::from(path),
-        })
-        .size(size.px())
+    key.glyph().size(size.px())
 }

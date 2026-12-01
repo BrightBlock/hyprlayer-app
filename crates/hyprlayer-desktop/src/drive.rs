@@ -1,17 +1,21 @@
 //! The debug-only drive bridge: newline JSON over a Unix socket or a named pipe so a script can
-//! find, click and key tracked elements, read the state dump, capture the window and post a
-//! notification. Each line is `{"op": …}`; each answer is one line with `"ok"`. Ops are listed in
-//! `answer`. Release builds have it only with the `drive-bridge` feature.
+//! find, click and key tracked elements, type into and paste into the composer, read the state
+//! dump, capture the window and post a notification. Each line is `{"op": …}`; each answer is one
+//! line with `"ok"`. Ops are listed in `answer`. Release builds have it only with the
+//! `drive-bridge` feature.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Window,
+    AnyWindowHandle, App, ClipboardEntry, ClipboardItem, Entity, Image, ImageFormat, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem,
+    PlatformInput, Window,
 };
+use hyprlayer_ui::theme::Tokens;
 use hyprlayer_ui::track::Tracker;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -120,13 +124,10 @@ fn answer(
 ) -> Answer {
     let op = text(request, "op").unwrap_or_default();
     let id = text(request, "id").unwrap_or_default();
-    // A covered window draws nothing, so a read paints first rather than report a stale frame.
+    // A read paints first: a covered macOS window, or a Hyprland one behind a lock screen that
+    // still reports visible, draws no frame on its own.
     if matches!(op, "ids" | "find" | "click" | "state") {
-        let _ = window.update(cx, |_, window, cx| {
-            if !window.is_visible() {
-                frame(window, cx);
-            }
-        });
+        let _ = window.update(cx, |_, window, cx| frame(window, cx));
     }
     Answer::Now(match op {
         "ids" => {
@@ -135,6 +136,15 @@ fn answer(
                 .map(|(id, b)| json!({ "id": id, "bounds": bounds(b) }))
                 .collect();
             json!({ "ok": true, "ids": ids })
+        }
+        "fonts" => fonts(cx),
+        "specimen" => {
+            let on = request.get("on").and_then(Value::as_bool).unwrap_or(true);
+            desktop.update(cx, |d, cx| {
+                d.specimen = on;
+                cx.notify();
+            });
+            json!({ "ok": true, "on": on, "rows": specimen_rows() })
         }
         "find" => match Tracker::find(cx, id) {
             Some(b) => json!({ "ok": true, "id": id, "bounds": bounds(b) }),
@@ -283,6 +293,65 @@ fn answer(
                 .is_ok();
             json!({ "ok": done })
         }
+        "type" => {
+            let text = text(request, "text").unwrap_or_default().to_string();
+            match composer(desktop, cx) {
+                Some(composer) => {
+                    let typed = window
+                        .update(cx, |_, window, cx| {
+                            composer.update(cx, |c, cx| c.type_text(&text, window, cx))
+                        })
+                        .is_ok();
+                    json!({ "ok": typed })
+                }
+                None => failed("no session is open"),
+            }
+        }
+        // What cmd/ctrl-V does in the composer: images and files attach, text is typed.
+        "paste" => {
+            let Some(composer) = composer(desktop, cx) else {
+                return Answer::Now(failed("no session is open"));
+            };
+            let Some(item) = cx.read_from_clipboard() else {
+                return Answer::Now(failed("the clipboard is empty"));
+            };
+            let attached = composer.update(cx, |c, cx| c.paste(&item, cx));
+            if !attached {
+                if let Some(text) = item.text() {
+                    let _ = window.update(cx, |_, window, cx| {
+                        composer.update(cx, |c, cx| c.type_text(&text, window, cx))
+                    });
+                }
+            }
+            json!({ "ok": true, "attached": attached })
+        }
+        // Overwrites the user's clipboard: a script saves it first and puts it back after.
+        "clipboard" => {
+            if let Some(path) = text(request, "image") {
+                let format = match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+                    Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+                    Some("tif" | "tiff") => ImageFormat::Tiff,
+                    Some("gif") => ImageFormat::Gif,
+                    Some("bmp") => ImageFormat::Bmp,
+                    Some("webp") => ImageFormat::Webp,
+                    _ => ImageFormat::Png,
+                };
+                match std::fs::read(path) {
+                    Ok(bytes) => cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes))),
+                    Err(e) => return Answer::Now(failed(&format!("{path}: {e}"))),
+                }
+            } else if let Some(set) = text(request, "text") {
+                cx.write_to_clipboard(ClipboardItem::new_string(set.to_string()));
+            }
+            let item = cx.read_from_clipboard();
+            let images = item.as_ref().map_or(0, |i| {
+                i.entries()
+                    .iter()
+                    .filter(|e| matches!(e, ClipboardEntry::Image(_)))
+                    .count()
+            });
+            json!({ "ok": true, "text": item.and_then(|i| i.text()), "images": images })
+        }
         "resize" => {
             let n = |key: &str| request.get(key).and_then(Value::as_f64).map(|v| gpui::px(v as f32));
             let (Some(w), Some(h)) = (n("width"), n("height")) else {
@@ -292,12 +361,6 @@ fn answer(
                 .update(cx, |_, window, _| window.resize(gpui::size(w, h)))
                 .is_ok();
             json!({ "ok": done })
-        }
-        "clipboard" => {
-            if let Some(text) = text(request, "text") {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
-            }
-            json!({ "ok": true, "text": cx.read_from_clipboard().and_then(|c| c.text()) })
         }
         // Answers first: quitting now would close the socket before the reply is written.
         "quit" => {
@@ -311,7 +374,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, quit"
+            "unknown op {other:?}; ops: ids, find, click, key, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, quit"
         )),
     })
 }
@@ -464,6 +527,116 @@ async fn run(program: &str, args: &[String]) -> Value {
         }),
         Err(e) => failed(&format!("{program}: {e}")),
     }
+}
+
+/// Every token, and each weight and feature the sweep pairs with one; a Tauri page renders the same rows.
+const SPECIMEN: [(Type, Option<f32>, bool, &str); 21] = [
+    (Type::Display, None, false, "Your name"),
+    (Type::H1, None, false, "Good afternoon, Jt"),
+    (Type::H2, None, false, "verify-demo"),
+    (Type::H3, None, false, "Ready for review"),
+    (Type::Title, None, false, "Projects"),
+    (
+        Type::BodyLg,
+        None,
+        false,
+        "A plan body sets at body-lg, 0123456789.",
+    ),
+    (
+        Type::Body,
+        None,
+        false,
+        "Fix greeting letter spacing 0123456789",
+    ),
+    (Type::Body, Some(500.0), false, "New session"),
+    (
+        Type::Body,
+        Some(600.0),
+        false,
+        "Embed the Tauri fonts in the GPUI client",
+    ),
+    (Type::Body, Some(700.0), false, "Lost the connection"),
+    (
+        Type::Ui,
+        None,
+        false,
+        "Search 663 documents, workstreams, agents...",
+    ),
+    (Type::Ui, None, true, "1,024 tokens 11:11"),
+    (
+        Type::Ui,
+        Some(500.0),
+        false,
+        "Ready for review: type scale parity",
+    ),
+    (Type::Ui, Some(600.0), false, "Planning"),
+    (Type::UiSm, None, false, "Resume tour 1/9"),
+    (Type::UiSm, Some(600.0), false, "Approve & build"),
+    (Type::Meta, None, false, "folder · verify-demo · 29s"),
+    (Type::Meta, Some(500.0), false, "+12 -3"),
+    (Type::Meta, Some(600.0), false, "General"),
+    (Type::Label, None, false, "LATEST ACTIVITY"),
+    (Type::Tag, None, false, "READY FOR REVIEW"),
+];
+
+fn specimen_rows() -> Value {
+    SPECIMEN
+        .iter()
+        .map(|(token, weight, tabular, text)| {
+            json!({ "token": format!("{token:?}"), "weight": weight, "tabular": tabular, "text": text })
+        })
+        .collect()
+}
+
+pub fn specimen(t: Tokens) -> gpui::AnyElement {
+    use gpui::prelude::FluentBuilder as _;
+    use gpui::{IntoElement as _, ParentElement as _, Styled as _};
+    gpui::div()
+        .size_full()
+        .p(gpui::px(24.0))
+        .bg(t.surface)
+        .text_color(t.ink)
+        .children(SPECIMEN.iter().map(|&(token, weight, tabular, text)| {
+            gpui::div()
+                .whitespace_nowrap()
+                .typed(token)
+                .when_some(weight, |row, w| row.font_weight(gpui::FontWeight(w)))
+                .when(tabular, |row| row.tabular())
+                .child(text)
+        }))
+        .into_any_element()
+}
+
+/// Each type token's face as this OS's text system resolved it; a fallback means a missing font.
+fn fonts(cx: &App) -> Value {
+    let ts = cx.text_system();
+    let fallback = ts.resolve_font(&gpui::font("Hyprlayer No Such Family"));
+    let tokens: Vec<Value> = Type::ALL
+        .iter()
+        .map(|&token| {
+            let spec = token.spec();
+            let id = ts.resolve_font(&gpui::Font {
+                weight: spec.weight,
+                ..gpui::font(spec.family)
+            });
+            let upm = gpui::px(ts.units_per_em(id) as f32);
+            let advance = ts.advance(id, upm, 'H').map(|s| f32::from(s.width).round());
+            json!({
+                "token": format!("{token:?}"),
+                "family": spec.family,
+                "weight": spec.weight.0,
+                "size": spec.size,
+                "fallback": id == fallback,
+                "advance_h": advance.ok(),
+            })
+        })
+        .collect();
+    let families: Vec<String> = ts
+        .all_font_names()
+        .into_iter()
+        .filter(|f| f.starts_with("Hyprlayer "))
+        .collect();
+    json!({ "ok": true, "families": families, "tokens": tokens })
 }
 
 #[cfg(target_os = "macos")]
@@ -636,4 +809,11 @@ async fn compositor_key(keystroke: String, focus: bool) -> Value {
     done["dispatched"] = json!(lua);
     done["focus"] = focused;
     done
+}
+
+fn composer(
+    desktop: &Entity<Desktop>,
+    cx: &App,
+) -> Option<Entity<crate::features::session::composer::Composer>> {
+    desktop.read(cx).session_tab(cx)?.read(cx).composer(cx)
 }

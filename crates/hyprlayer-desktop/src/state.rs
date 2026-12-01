@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::appearance::Appearance;
 use crate::io::Io;
 use crate::persist::{self, Writer};
 use crate::tabs::tree::WsTabs;
@@ -39,6 +40,9 @@ pub struct HostState {
 struct File {
     #[serde(default)]
     hosts: BTreeMap<String, HostState>,
+    /// Machine-wide, as the webview keeps theme and zoom out of its per-host keys.
+    #[serde(default)]
+    appearance: Appearance,
 }
 
 pub struct ClientState {
@@ -72,6 +76,18 @@ impl ClientState {
             return;
         }
         self.file.hosts.insert(self.host.clone(), state.clone());
+        self.writer.save(&self.file);
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.file.appearance.clone().normalized()
+    }
+
+    pub fn save_appearance(&mut self, appearance: &Appearance) {
+        if &self.file.appearance == appearance {
+            return;
+        }
+        self.file.appearance = appearance.clone();
         self.writer.save(&self.file);
     }
 }

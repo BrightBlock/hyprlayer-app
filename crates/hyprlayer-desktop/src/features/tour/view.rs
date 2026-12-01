@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, px, relative, svg, AnyElement, App, Bounds, Context, Div, ElementId, Entity,
+    canvas, div, relative, svg, AnyElement, App, Bounds, Context, Div, ElementId, Entity,
     Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, StyledText, Window,
@@ -10,6 +10,7 @@ use gpui::{
 use hyprlayer_ui::art;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{scrim, shadow_pop, tokens, Tokens};
 use hyprlayer_ui::track::{tracked, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -89,13 +90,13 @@ fn sm_button(id: impl Into<ElementId>, primary: bool, enabled: bool, t: Tokens) 
     let el = div()
         .id(id)
         .relative()
-        .h(px(24.0))
-        .px(px(8.0))
+        .h(zpx(24.0))
+        .px(zpx(8.0))
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.0))
-        .rounded(px(3.0))
+        .gap(zpx(6.0))
+        .rounded(zpx(3.0))
         .border_1()
         .typed(Type::Ui)
         .font_weight(FontWeight::MEDIUM);
@@ -120,12 +121,12 @@ fn text_button(id: impl Into<ElementId>, height: f32, t: Tokens) -> Stateful<Div
     div()
         .id(id)
         .relative()
-        .h(px(height))
-        .px(px(8.0))
+        .h(zpx(height))
+        .px(zpx(8.0))
         .flex()
         .flex_none()
         .items_center()
-        .rounded(px(3.0))
+        .rounded(zpx(3.0))
         .typed(Type::Ui)
         .text_color(t.ink_dim)
         .cursor_pointer()
@@ -136,12 +137,12 @@ fn close_button(id: &'static str, t: Tokens) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
-        .size(px(24.0))
+        .size(zpx(24.0))
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(3.0))
+        .rounded(zpx(3.0))
         .text_color(t.ink_dim)
         .cursor_pointer()
         .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
@@ -150,7 +151,7 @@ fn close_button(id: &'static str, t: Tokens) -> Stateful<Div> {
 
 fn card_frame(t: Tokens, cx: &App) -> Div {
     div()
-        .rounded(px(5.0))
+        .rounded(zpx(5.0))
         .border_1()
         .border_color(t.edge)
         .bg(t.panel)
@@ -159,13 +160,13 @@ fn card_frame(t: Tokens, cx: &App) -> Div {
 
 /// The edge facing the anchor gets the caret: a 9px square turned 45°.
 fn caret(side: Side, offset: f32, t: Tokens) -> Div {
-    let at = px(offset - 2.0);
+    let at = zpx(offset - 2.0);
     let el = caret_glyph(side, t);
     match side {
-        Side::Top => el.bottom(px(-7.0)).left(at),
-        Side::Bottom => el.top(px(-7.0)).left(at),
-        Side::Left => el.right(px(-7.0)).top(at),
-        Side::Right => el.left(px(-7.0)).top(at),
+        Side::Top => el.bottom(zpx(-7.0)).left(at),
+        Side::Bottom => el.top(zpx(-7.0)).left(at),
+        Side::Left => el.right(zpx(-7.0)).top(at),
+        Side::Right => el.left(zpx(-7.0)).top(at),
     }
 }
 
@@ -179,7 +180,7 @@ fn caret_glyph(side: Side, t: Tokens) -> Div {
     };
     div()
         .absolute()
-        .size(px(13.0))
+        .size(zpx(13.0))
         .child(
             svg()
                 .absolute()
@@ -206,13 +207,13 @@ fn points(step: &Step, t: Tokens) -> Option<Div> {
     let rows = step.points.iter().enumerate().map(|(i, p)| {
         div()
             .flex()
-            .gap(px(10.0))
-            .px(px(14.0))
-            .py(px(10.0))
+            .gap(zpx(10.0))
+            .px(zpx(14.0))
+            .py(zpx(10.0))
             .when(i > 0, |el| el.border_t_1().border_color(t.edge_2))
             .child(
                 div()
-                    .size(px(22.0))
+                    .size(zpx(22.0))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -242,8 +243,8 @@ fn points(step: &Step, t: Tokens) -> Option<Div> {
     });
     (!step.points.is_empty()).then(|| {
         div()
-            .mt(px(4.0))
-            .rounded(px(5.0))
+            .mt(zpx(4.0))
+            .rounded(zpx(5.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.surface)
@@ -283,7 +284,7 @@ impl Tour {
             .zip(project)
             .filter(|_| !done)
             .map(|(prompt, project)| {
-                div().flex().px(px(12.0)).pt(px(10.0)).child(tracked(
+                div().flex().px(zpx(12.0)).pt(zpx(10.0)).child(tracked(
                     "tour-use-prompt",
                     sm_button("tour-use-prompt", false, true, t)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -299,9 +300,9 @@ impl Tour {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .py(px(10.0))
+                .gap(zpx(8.0))
+                .px(zpx(12.0))
+                .py(zpx(10.0))
                 .child(div().text_color(t.ok).child(icon(Key::Check, IconSize::Xs)))
                 .child(
                     div()
@@ -314,12 +315,12 @@ impl Tour {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .py(px(10.0))
+                .gap(zpx(8.0))
+                .px(zpx(12.0))
+                .py(zpx(10.0))
                 .child(
                     div()
-                        .size(px(11.0))
+                        .size(zpx(11.0))
                         .flex_none()
                         .rounded_full()
                         .border_1()
@@ -350,21 +351,21 @@ impl Tour {
                 ))
         };
         div()
-            .mt(px(12.0))
-            .rounded(px(5.0))
+            .mt(zpx(12.0))
+            .rounded(zpx(5.0))
             .border_1()
             .border_color(t.edge)
             .bg(t.surface)
             .flex()
             .flex_col()
             .child(
-                div().px(px(12.0)).pt(px(10.0)).flex().child(
+                div().px(zpx(12.0)).pt(zpx(10.0)).flex().child(
                     div()
-                        .h(px(16.0))
-                        .px(px(6.0))
+                        .h(zpx(16.0))
+                        .px(zpx(6.0))
                         .flex()
                         .items_center()
-                        .rounded(px(3.0))
+                        .rounded(zpx(3.0))
                         .border_1()
                         .border_color(t.edge)
                         .typed(Type::Tag)
@@ -374,8 +375,8 @@ impl Tour {
             )
             .children(try_it.prompt.map(|p| {
                 div()
-                    .px(px(12.0))
-                    .pt(px(8.0))
+                    .px(zpx(12.0))
+                    .pt(zpx(8.0))
                     .typed(Type::Body)
                     .text_color(t.ink)
                     .child(p)
@@ -504,9 +505,9 @@ impl Tour {
         let total = tour.steps.len();
         let segments = (0..total).map(|i| {
             div()
-                .h(px(3.0))
-                .w(px(if total > 6 { 11.0 } else { 18.0 }))
-                .rounded(px(1.0))
+                .h(zpx(3.0))
+                .w(zpx(if total > 6 { 11.0 } else { 18.0 }))
+                .rounded(zpx(1.0))
                 .bg(match i.cmp(&tour.index) {
                     std::cmp::Ordering::Less => t.ok,
                     std::cmp::Ordering::Equal => t.accent,
@@ -516,10 +517,10 @@ impl Tour {
         let header = div()
             .flex()
             .items_center()
-            .gap(px(10.0))
-            .pt(px(12.0))
-            .pr(px(8.0))
-            .pl(px(16.0))
+            .gap(zpx(10.0))
+            .pt(zpx(12.0))
+            .pr(zpx(8.0))
+            .pl(zpx(16.0))
             .child(
                 div()
                     .typed(Type::Label)
@@ -527,7 +528,7 @@ impl Tour {
                     .whitespace_nowrap()
                     .child(label(tour.path, tour.index, total)),
             )
-            .child(div().flex().gap(px(3.0)).children(segments))
+            .child(div().flex().gap(zpx(3.0)).children(segments))
             .child(div().flex_1())
             .child(tracked(
                 "tour-pause",
@@ -535,10 +536,10 @@ impl Tour {
                     .on_click(cx.listener(|this, _, _, cx| this.pause(cx))),
             ));
         let body = div()
-            .mt(px(6.0))
+            .mt(zpx(6.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .text_color(t.ink_2)
             .typed(if intro { Type::BodyLg } else { Type::Body })
             .children(
@@ -553,10 +554,10 @@ impl Tour {
             );
         let fix_row = fix.map(|fix| {
             div()
-                .mt(px(12.0))
+                .mt(zpx(12.0))
                 .flex()
                 .flex_wrap()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .child(tracked(
                     "tour-fix",
                     sm_button("tour-fix", false, true, t)
@@ -565,8 +566,8 @@ impl Tour {
                 ))
         });
         let content = div()
-            .when(intro, |el| el.px(px(20.0)).pt(px(12.0)))
-            .when(!intro, |el| el.px(px(16.0)).pt(px(8.0)))
+            .when(intro, |el| el.px(zpx(20.0)).pt(zpx(12.0)))
+            .when(!intro, |el| el.px(zpx(16.0)).pt(zpx(8.0)))
             .child(
                 div()
                     .typed(if intro { Type::H3 } else { Type::Title })
@@ -576,13 +577,13 @@ impl Tour {
             .child(body)
             .children(notice.clone().map(|n| {
                 div()
-                    .mt(px(12.0))
-                    .rounded(px(5.0))
+                    .mt(zpx(12.0))
+                    .rounded(zpx(5.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.surface)
-                    .px(px(12.0))
-                    .py(px(10.0))
+                    .px(zpx(12.0))
+                    .py(zpx(10.0))
                     .typed(Type::Meta)
                     .text_color(t.ink_2)
                     .child(n)
@@ -597,11 +598,11 @@ impl Tour {
         let footer = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .pt(px(14.0))
-            .pr(px(12.0))
-            .pb(px(12.0))
-            .pl(px(8.0))
+            .gap(zpx(6.0))
+            .pt(zpx(14.0))
+            .pr(zpx(12.0))
+            .pb(zpx(12.0))
+            .pl(zpx(8.0))
             .child(tracked(
                 "tour-skip-tour",
                 text_button("tour-skip-tour", 28.0, t)
@@ -643,9 +644,9 @@ impl Tour {
                 .id("tour-coach")
                 .occlude()
                 .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(width))
+                .left(zpx(left))
+                .top(zpx(top))
+                .w(zpx(width))
                 .flex()
                 .flex_col()
                 .child(panel_probe)
@@ -669,16 +670,16 @@ impl Tour {
                     .absolute()
                     .left(l)
                     .top(tp)
-                    .w(wd.max(px(0.0)))
-                    .h(ht.max(px(0.0)))
+                    .w(wd.max(gpui::px(0.0)))
+                    .h(ht.max(gpui::px(0.0)))
                     .bg(dim)
             };
             div()
                 .absolute()
                 .inset_0()
-                .child(shade(px(0.0), px(0.0), w, y0))
-                .child(shade(px(0.0), y1, w, h - y1))
-                .child(shade(px(0.0), y0, x0, y1 - y0))
+                .child(shade(gpui::px(0.0), gpui::px(0.0), w, y0))
+                .child(shade(gpui::px(0.0), y1, w, h - y1))
+                .child(shade(gpui::px(0.0), y0, x0, y1 - y0))
                 .child(shade(x1, y0, w - x1, y1 - y0))
                 .child(tracked(
                     "tour-highlight",
@@ -693,7 +694,7 @@ impl Tour {
                             div()
                                 .absolute()
                                 .inset_0()
-                                .rounded(px(5.0))
+                                .rounded(zpx(5.0))
                                 .border_1()
                                 .border_color(t.accent),
                         ),
@@ -705,7 +706,7 @@ impl Tour {
             .map(|(rect, also)| {
                 let above = f32::from(rect.origin.y) > 32.0;
                 let outline = grow(rect, 2.0);
-                let right = (viewport.width - (rect.origin.x + rect.size.width)).max(px(8.0));
+                let right = (viewport.width - (rect.origin.x + rect.size.width)).max(gpui::px(8.0));
                 div()
                     .absolute()
                     .inset_0()
@@ -716,7 +717,7 @@ impl Tour {
                             .top(outline.origin.y)
                             .w(outline.size.width)
                             .h(outline.size.height)
-                            .rounded(px(5.0))
+                            .rounded(zpx(5.0))
                             .border_1()
                             .border_dashed()
                             .border_color(t.ink_dim),
@@ -725,13 +726,13 @@ impl Tour {
                         div()
                             .absolute()
                             .right(right)
-                            .when(above, |el| el.top(rect.origin.y - px(28.0)))
+                            .when(above, |el| el.top(rect.origin.y - gpui::px(28.0)))
                             .when(!above, |el| {
-                                el.top(rect.origin.y + rect.size.height + px(6.0))
+                                el.top(rect.origin.y + rect.size.height + gpui::px(6.0))
                             })
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(3.0))
+                            .px(zpx(6.0))
+                            .py(zpx(2.0))
+                            .rounded(zpx(3.0))
                             .border_1()
                             .border_color(t.edge)
                             .bg(t.panel)
@@ -769,10 +770,10 @@ impl Tour {
         let header = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .pt(px(12.0))
-            .pr(px(8.0))
-            .pl(px(16.0))
+            .gap(zpx(8.0))
+            .pt(zpx(12.0))
+            .pr(zpx(8.0))
+            .pl(zpx(16.0))
             .child(
                 div()
                     .typed(Type::Label)
@@ -790,18 +791,18 @@ impl Tour {
             Some(intro) => {
                 let shown = shown.clone();
                 div()
-                    .px(px(16.0))
-                    .pt(px(8.0))
+                    .px(zpx(16.0))
+                    .pt(zpx(8.0))
                     .flex()
                     .flex_col()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(zpx(10.0))
                             .child(
                                 div()
-                                    .size(px(28.0))
+                                    .size(zpx(28.0))
                                     .flex_none()
                                     .flex()
                                     .items_center()
@@ -822,18 +823,18 @@ impl Tour {
                     )
                     .child(
                         div()
-                            .mt(px(10.0))
+                            .mt(zpx(10.0))
                             .typed(Type::Body)
                             .text_color(t.ink_2)
                             .child(intro.body),
                     )
                     .child(
-                        div().mt(px(14.0)).child(tracked(
+                        div().mt(zpx(14.0)).child(tracked(
                             "whats-new-walkthrough",
                             sm_button("whats-new-walkthrough", true, true, t)
-                                .h(px(32.0))
-                                .px(px(12.0))
-                                .gap(px(8.0))
+                                .h(zpx(32.0))
+                                .px(zpx(12.0))
+                                .gap(zpx(8.0))
                                 .justify_center()
                                 .typed(Type::Body)
                                 .font_weight(FontWeight::MEDIUM)
@@ -847,7 +848,7 @@ impl Tour {
                     )
                     .child(
                         div()
-                            .mt(px(6.0))
+                            .mt(zpx(6.0))
                             .text_center()
                             .typed(Type::Meta)
                             .text_color(t.ink_dim)
@@ -855,16 +856,16 @@ impl Tour {
                     )
                     .child(
                         div()
-                            .mt(px(14.0))
+                            .mt(zpx(14.0))
                             .typed(Type::Label)
                             .text_color(t.ink_dim)
                             .child("ALSO NEW"),
                     )
             }
             None => div()
-                .px(px(16.0))
-                .pt(px(6.0))
-                .pb(px(4.0))
+                .px(zpx(16.0))
+                .pt(zpx(6.0))
+                .pb(zpx(4.0))
                 .typed(Type::Title)
                 .text_color(t.ink)
                 .child("New in this version"),
@@ -881,13 +882,13 @@ impl Tour {
             div()
                 .flex()
                 .items_start()
-                .gap(px(10.0))
+                .gap(zpx(10.0))
                 .border_t_1()
                 .border_color(t.edge_2)
-                .py(px(10.0))
+                .py(zpx(10.0))
                 .child(
                     div()
-                        .mt(px(1.0))
+                        .mt(zpx(1.0))
                         .text_color(t.ink_dim)
                         .child(icon(glyph, IconSize::Sm)),
                 )
@@ -904,7 +905,7 @@ impl Tour {
                         )
                         .child(
                             div()
-                                .mt(px(2.0))
+                                .mt(zpx(2.0))
                                 .typed(Type::Meta)
                                 .text_color(t.ink_dim)
                                 .child(steps::card_line(id).unwrap_or_default()),
@@ -915,12 +916,12 @@ impl Tour {
                     div()
                         .id(SharedString::from(key))
                         .relative()
-                        .h(px(24.0))
-                        .px(px(8.0))
+                        .h(zpx(24.0))
+                        .px(zpx(8.0))
                         .flex()
                         .flex_none()
                         .items_center()
-                        .rounded(px(3.0))
+                        .rounded(zpx(3.0))
                         .typed(Type::Ui)
                         .text_color(t.ink_2)
                         .cursor_pointer()
@@ -935,11 +936,11 @@ impl Tour {
         let footer = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .pt(px(12.0))
-            .pr(px(12.0))
-            .pb(px(12.0))
-            .pl(px(8.0))
+            .gap(zpx(6.0))
+            .pt(zpx(12.0))
+            .pr(zpx(12.0))
+            .pb(zpx(12.0))
+            .pl(zpx(8.0))
             .child(tracked("whats-new-later", {
                 let shown = shown.clone();
                 text_button("whats-new-later", 28.0, t)
@@ -970,9 +971,9 @@ impl Tour {
                     .track_focus(&self.card_focus)
                     .occlude()
                     .absolute()
-                    .right(px(16.0))
-                    .bottom(px(STATUS_BAR + 12.0))
-                    .w(px(CARD_WIDTH))
+                    .right(zpx(16.0))
+                    .bottom(zpx(STATUS_BAR + 12.0))
+                    .w(zpx(CARD_WIDTH))
                     .flex()
                     .flex_col()
                     .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
@@ -985,8 +986,8 @@ impl Tour {
                     .child(lead_in)
                     .child(
                         div()
-                            .pr(px(12.0))
-                            .pl(px(16.0))
+                            .pr(zpx(12.0))
+                            .pl(zpx(16.0))
                             .flex()
                             .flex_col()
                             .children(rows),
@@ -995,8 +996,8 @@ impl Tour {
                         div()
                             .border_t_1()
                             .border_color(t.edge_2)
-                            .px(px(16.0))
-                            .pt(px(8.0))
+                            .px(zpx(16.0))
+                            .pt(zpx(8.0))
                             .typed(Type::Meta)
                             .text_color(t.ink_dim)
                             .child(format!("Also: {a}"))
@@ -1022,13 +1023,13 @@ impl Tour {
             div()
                 .id("tour-resume")
                 .relative()
-                .h(px(RESUME_HEIGHT))
-                .px(px(8.0))
+                .h(zpx(RESUME_HEIGHT))
+                .px(zpx(8.0))
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(6.0))
-                .rounded(px(3.0))
+                .gap(zpx(6.0))
+                .rounded(zpx(3.0))
                 .bg(t.panel_2)
                 .typed(Type::Meta)
                 .text_color(t.ink)
@@ -1056,10 +1057,10 @@ impl Tour {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .rounded(px(3.0))
-                .px(px(12.0))
-                .py(px(8.0))
+                .gap(zpx(10.0))
+                .rounded(zpx(3.0))
+                .px(zpx(12.0))
+                .py(zpx(8.0))
                 .typed(Type::Ui)
                 .text_color(if strong { t.ink } else { t.ink_2 })
                 .when(strong, |el| {
@@ -1077,25 +1078,25 @@ impl Tour {
                 .id("tour-resume-popover")
                 .occlude()
                 .absolute()
-                .left(px(0.0))
-                .bottom(px(RESUME_HEIGHT + RESUME_GAP))
-                .w(px(300.0))
-                .p(px(6.0))
+                .left(zpx(0.0))
+                .bottom(zpx(RESUME_HEIGHT + RESUME_GAP))
+                .w(zpx(300.0))
+                .p(zpx(6.0))
                 .flex()
                 .flex_col()
                 .child(
                     div()
-                        .px(px(12.0))
-                        .pt(px(6.0))
-                        .pb(px(4.0))
+                        .px(zpx(12.0))
+                        .pt(zpx(6.0))
+                        .pb(zpx(4.0))
                         .typed(Type::Label)
                         .text_color(t.ink_dim)
                         .child(label(path, paused.index, total)),
                 )
                 .child(
                     div()
-                        .px(px(12.0))
-                        .pb(px(8.0))
+                        .px(zpx(12.0))
+                        .pb(zpx(8.0))
                         .typed(Type::Ui)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.ink)
@@ -1132,8 +1133,8 @@ impl Tour {
                 .children(this.resume_open.then(|| {
                     caret_glyph(Side::Top, t)
                         .left(relative(0.5))
-                        .ml(px(-6.5))
-                        .bottom(px(RESUME_HEIGHT + RESUME_GAP - 6.0))
+                        .ml(zpx(-6.5))
+                        .bottom(zpx(RESUME_HEIGHT + RESUME_GAP - 6.0))
                 }))
                 .into_any_element(),
         )

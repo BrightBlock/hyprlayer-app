@@ -51,8 +51,6 @@ pub struct Shell {
     pub window: WindowHandle<Root>,
     pub desktop: Entity<Desktop>,
     pub config_dir: PathBuf,
-    io: Io,
-    proxy_dir: PathBuf,
     gate: bool,
 }
 
@@ -75,51 +73,65 @@ pub fn settle(config: Config) -> Config {
 impl Shell {
     /// A profile whose tour is settled, with setup's gate off.
     pub fn open(io: &Io, sandbox: &Sandbox) -> Self {
-        Self::launch(io, sandbox, false, true)
+        Self::open_with(io, sandbox, "proxy", None)
+    }
+
+    /// Another launch on the same desktop dirs takes a fresh `proxy` name; `omarchy` is the
+    /// Omarchy state dir it follows.
+    pub fn open_with(
+        io: &Io,
+        sandbox: &Sandbox,
+        proxy_name: &str,
+        omarchy: Option<PathBuf>,
+    ) -> Self {
+        proxy(io, &sandbox.root.join(proxy_name), sandbox.socket());
+        Self::launch(io, sandbox, proxy_name, omarchy, false, true)
     }
 
     /// A first launch: no tour file, and setup opens on a missing CLI config.
     pub fn open_fresh(io: &Io, sandbox: &Sandbox) -> Self {
-        Self::launch(io, sandbox, true, false)
+        proxy(io, &sandbox.root.join("proxy"), sandbox.socket());
+        Self::launch(io, sandbox, "proxy", None, true, false)
     }
 
-    fn launch(io: &Io, sandbox: &Sandbox, gate: bool, tour: bool) -> Self {
-        let proxy_dir = sandbox.root.join("proxy");
-        proxy(io, &proxy_dir, sandbox.socket());
-        Self::start(io, sandbox.root.join("desktop"), proxy_dir, gate, tour)
-    }
-
-    /// Quits and launches again on the same profile, as a relaunch would.
-    pub fn reopen(self) -> Self {
-        self.reopen_after(|_| {})
+    /// Quits and starts the desktop again on the same profile, as a relaunch does.
+    pub fn reopen(self, io: &Io, sandbox: &Sandbox) -> Self {
+        self.reopen_after(io, sandbox, |_| {})
     }
 
     /// `reopen`, with `between` run on the config dir while no client is up.
-    pub fn reopen_after(self, between: impl FnOnce(&Path)) -> Self {
-        let (io, proxy_dir, gate) = (self.io.clone(), self.proxy_dir.clone(), self.gate);
-        let dir = self
-            .config_dir
-            .parent()
-            .expect("the desktop dir")
-            .to_path_buf();
+    pub fn reopen_after(self, io: &Io, sandbox: &Sandbox, between: impl FnOnce(&Path)) -> Self {
+        let (gate, config_dir) = (self.gate, self.config_dir.clone());
         self.quit();
-        between(&dir.join("config"));
-        Self::start(&io, dir, proxy_dir, gate, false)
+        between(&config_dir);
+        Self::launch(io, sandbox, "proxy", None, gate, false)
     }
 
     /// `tour` writes the settled tour file first.
-    fn start(io: &Io, dir: PathBuf, proxy_dir: PathBuf, gate: bool, tour: bool) -> Self {
+    fn launch(
+        io: &Io,
+        sandbox: &Sandbox,
+        proxy_name: &str,
+        omarchy: Option<PathBuf>,
+        gate: bool,
+        tour: bool,
+    ) -> Self {
+        let proxy_dir = sandbox.root.join(proxy_name);
+        let dir = sandbox.root.join("desktop");
         let paths = AppPaths {
             config: dir.join("config"),
             data: dir.join("data"),
             log: dir.join("logs"),
         };
-        let config = Config::new(
-            "ai.brightblock.hyprlayer.e2e".into(),
-            paths,
-            Some(Target::LocalProfile(proxy_dir.clone())),
-        )
-        .expect("prepare the desktop's profile");
+        let config = Config {
+            omarchy,
+            ..Config::new(
+                "ai.brightblock.hyprlayer.e2e".into(),
+                paths,
+                Some(Target::LocalProfile(proxy_dir)),
+            )
+            .expect("prepare the desktop's profile")
+        };
         let config = Config {
             setup_gate: gate,
             ..if tour { settle(config) } else { config }
@@ -141,8 +153,6 @@ impl Shell {
             window,
             desktop,
             config_dir,
-            io: io.clone(),
-            proxy_dir,
             gate,
         }
     }
@@ -177,15 +187,7 @@ impl Shell {
 
     /// A keystroke in GPUI's syntax; whether a binding handled it.
     pub fn key(&mut self, keystroke: &str) -> bool {
-        let key = Keystroke::parse_with_os(
-            keystroke,
-            if mac() {
-                gpui::OperatingSystem::Mac
-            } else {
-                gpui::OperatingSystem::Linux
-            },
-        )
-        .expect("a keystroke");
+        let key = parse(keystroke);
         let handled = self
             .cx
             .update_window(self.window.into(), |_, window, cx| {
@@ -198,14 +200,21 @@ impl Shell {
 
     /// A `commands.ts` command's default chord on this platform.
     pub fn chord(&mut self, id: &str) -> (String, bool) {
-        let cmd = keymap::command(id).expect("a command id");
-        let chord = keymap::chords(cmd, mac())
-            .first()
-            .copied()
-            .expect("a default chord");
-        let keystroke = keymap::keystroke(chord, mac());
+        let keystroke = default_chord(id);
         let handled = self.key(&keystroke);
         (keystroke, handled)
+    }
+
+    /// A taller window paints a long page whole, so every row is clickable without scrolling.
+    pub fn resize(&mut self, width: f32, height: f32) {
+        let vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
+        vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        self.cx.run_until_parked();
+    }
+
+    pub fn bounds_of(&mut self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.cx.run_until_parked();
+        self.cx.read(|cx| Tracker::find(cx, id))
     }
 
     pub fn click(&mut self, id: &str) -> bool {
@@ -265,6 +274,23 @@ impl Shell {
         let (window, desktop) = (self.window.into(), self.desktop.clone());
         self.cx
             .update(|cx| drive::ask(&request, window, &desktop, cx))
+    }
+
+    /// A chord and a bridge op in one update, since test mode draws dirty windows only when the
+    /// outermost update returns; the dump just before the op, and its answer.
+    pub fn ask_after_chord(&mut self, id: &str, request: Value) -> (Value, Value) {
+        let key = parse(&default_chord(id));
+        let (window, desktop): (gpui::AnyWindowHandle, _) =
+            (self.window.into(), self.desktop.clone());
+        let read = self.cx.update(|cx| {
+            window
+                .update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))
+                .expect("the window is open");
+            let before = desktop.read(cx).dump(cx);
+            (before, drive::ask(&request, window, &desktop, cx))
+        });
+        self.cx.run_until_parked();
+        read
     }
 
     pub fn set_visible(&mut self, visible: bool) {
@@ -351,4 +377,23 @@ pub fn active_title(dump: &Value) -> Option<String> {
         .find(|t| t["id"].as_u64() == Some(active))?["title"]
         .as_str()
         .map(str::to_string)
+}
+
+fn parse(keystroke: &str) -> Keystroke {
+    let os = if mac() {
+        gpui::OperatingSystem::Mac
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    Keystroke::parse_with_os(keystroke, os).expect("a keystroke")
+}
+
+/// A `commands.ts` command's default chord on this platform, as a GPUI keystroke.
+fn default_chord(id: &str) -> String {
+    let cmd = keymap::command(id).expect("a command id");
+    let chord = keymap::chords(cmd, mac())
+        .first()
+        .copied()
+        .expect("a default chord");
+    keymap::keystroke(chord, mac())
 }

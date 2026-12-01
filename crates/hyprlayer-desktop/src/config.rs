@@ -85,7 +85,10 @@ impl Config {
             std::fs::create_dir_all(dir)?;
         }
         Ok(Self {
-            identity: client_identity::load_or_create(&paths.config),
+            identity: client_identity::load_or_create(
+                &paths.config,
+                client_identity::NATIVE_CLIENT_ID,
+            ),
             target: target.unwrap_or_else(|| hosts::target(&paths.config)),
             ssh: Ssh::new(SshSetup::for_app(&paths.data)).batch(),
             omarchy: None,

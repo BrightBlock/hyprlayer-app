@@ -23,7 +23,7 @@ Preconditions:
 - **Isolated** instance with Multiplexer mode on and the `Stub` engine added (do [terminal-engine-tab.md](./terminal-engine-tab.md) `engine-enable` and `engine-add-cli` first). `verify-demo` is seeded.
 - A custom prompt, seeded once and followed by a reload (no event refreshes the bootstrap cache):
   `const s = await window.__TAURI__.core.invoke('get_app_settings'); await window.__TAURI__.core.invoke('set_app_settings', { settings: { ...s, prompts: { ...s.prompts, custom: [...(s.prompts?.custom ?? []), { id: 'verify-echo', name: 'Verify echo', body: 'hl-action-proof' }] } } }); location.reload();` <!-- src: src/features/prompts/prompts.ts:121 -->
-- Cost: none with the stub. A stage action needs `claude-code` as default and spends a real model turn, because the server submits the prompt.
+- Cost: none with the stub engine. A stage action needs `claude-code` as default and a real claude TUI, because the server submits the prompt into it. The container's claude is a stream-json stub, so that needs a real model and runs only on shared, in the live tests repo (Gotchas).
 
 - **Pick the default.** In Settings > Advanced:
   - Click `button[aria-label="Default engine"]`, then the `[role="option"]` `Stub`. <!-- src: src/features/settings/AdvancedSettings.tsx:163 --> <!-- src: src/components/ui.tsx:422 -->
@@ -42,7 +42,7 @@ Preconditions:
 
 ## Gotchas
 
-- Default engine `Claude Code` plus any stage action submits a real prompt in the user's claude account. Never run Commit or Ship this way outside the live test repo (ADR-0012).
+- On shared, default engine `Claude Code` plus any stage action submits a real prompt in the user's claude account. Never run Commit or Ship this way outside the live test repo (ADR-0012).
 - Built-in Commit and Ship rows are hidden in folder workstreams, so only custom prompts show in `verify-demo`'s palette. <!-- src: src/features/prompts/PromptPalette.tsx:64 -->
 - A prompt aimed at a tab with a live native session goes into that chat instead. Run it with a PTY or empty tab focused. <!-- src: src/features/session/sessionStore.ts:2073 -->
 - The server waits up to 60s for the TUI. A stub that keeps printing never goes quiet, so the prompt is dropped and only logged (`its first prompt was dropped`). <!-- src: crates/hyprlayer-core/src/runtime/agent_control/spawn.rs:36 -->

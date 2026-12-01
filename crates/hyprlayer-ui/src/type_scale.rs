@@ -1,7 +1,13 @@
 //! The twelve v4 type tokens (ADR-0006 "v4 type scale"). Callers name a token, never a size.
-//! GPUI has no letter spacing or text transform, so `label`/`tag` callers uppercase their text.
+//! Tracking lives in each tracked token's face (`fonts`). GPUI has no text transform, so
+//! `label`/`tag` callers uppercase their text.
 
-use gpui::{px, relative, FontWeight, Pixels, Styled};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use gpui::{DefiniteLength, FontFeatures, FontWeight, Rems, Styled};
+
+use crate::scale::zpx;
 
 use crate::fonts;
 
@@ -30,20 +36,35 @@ pub struct Spec {
 }
 
 impl Type {
+    pub const ALL: [Type; 12] = [
+        Self::Display,
+        Self::H1,
+        Self::H2,
+        Self::H3,
+        Self::Title,
+        Self::BodyLg,
+        Self::Body,
+        Self::Ui,
+        Self::UiSm,
+        Self::Meta,
+        Self::Label,
+        Self::Tag,
+    ];
+
     pub fn spec(self) -> Spec {
         let (size, line_height, weight, family) = match self {
-            Self::Display => (80.0, 1.02, FontWeight::NORMAL, fonts::SERIF),
-            Self::H1 => (32.0, 1.15, FontWeight::BOLD, fonts::SANS),
-            Self::H2 => (22.0, 1.2, FontWeight::BOLD, fonts::SANS),
-            Self::H3 => (19.0, 1.25, FontWeight::BOLD, fonts::SANS),
-            Self::Title => (15.0, 1.3, FontWeight::BOLD, fonts::SANS),
+            Self::Display => (80.0, 1.02, FontWeight::NORMAL, fonts::SERIF_M15),
+            Self::H1 => (32.0, 1.15, FontWeight::BOLD, fonts::SANS_M20),
+            Self::H2 => (22.0, 1.2, FontWeight::BOLD, fonts::SANS_M10),
+            Self::H3 => (19.0, 1.25, FontWeight::BOLD, fonts::SANS_M10),
+            Self::Title => (15.0, 1.3, FontWeight::BOLD, fonts::SANS_M10),
             Self::BodyLg => (14.5, 1.65, FontWeight::NORMAL, fonts::SANS),
             Self::Body => (13.0, 1.4, FontWeight::NORMAL, fonts::SANS),
             Self::Ui => (12.5, 1.35, FontWeight::NORMAL, fonts::SANS),
             Self::UiSm => (11.5, 1.35, FontWeight::NORMAL, fonts::SANS),
             Self::Meta => (11.0, 1.4, FontWeight::NORMAL, fonts::MONO),
-            Self::Label => (10.0, 1.2, FontWeight::SEMIBOLD, fonts::MONO),
-            Self::Tag => (9.5, 1.0, FontWeight::SEMIBOLD, fonts::MONO),
+            Self::Label => (10.0, 1.2, FontWeight::SEMIBOLD, fonts::MONO_P70),
+            Self::Tag => (9.5, 1.0, FontWeight::SEMIBOLD, fonts::MONO_P20),
         };
         Spec {
             size,
@@ -53,18 +74,45 @@ impl Type {
         }
     }
 
-    pub fn size(self) -> Pixels {
-        px(self.spec().size)
+    pub fn size(self) -> Rems {
+        zpx(self.spec().size * text_scale())
+    }
+}
+
+static TEXT_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// The Text size setting: text only, spacing keeps its size. Process-wide, as `typed` has no `App`.
+pub fn set_text_scale(scale: f32) {
+    TEXT_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+}
+
+fn text_scale() -> f32 {
+    f32::from_bits(TEXT_SCALE.load(Ordering::Relaxed))
+}
+
+/// WebKit truncates a line box to whole pixels; GPUI rounds, so 16.875 would lay out at 17, not 16.
+/// WebView2 keeps the fraction, which rounding matches best.
+fn line_height(css: f32) -> DefiniteLength {
+    if cfg!(windows) {
+        zpx(css.round()).into()
+    } else {
+        zpx(css.floor()).into()
     }
 }
 
 pub trait Typed: Styled + Sized {
     fn typed(self, token: Type) -> Self {
         let spec = token.spec();
-        self.text_size(px(spec.size))
-            .line_height(relative(spec.line_height))
+        let scale = text_scale();
+        self.text_size(zpx(spec.size * scale))
+            .line_height(line_height(spec.size * scale * spec.line_height))
             .font_weight(spec.weight)
             .font_family(spec.family)
+    }
+
+    /// `tabular-nums`.
+    fn tabular(self) -> Self {
+        self.font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
     }
 }
 

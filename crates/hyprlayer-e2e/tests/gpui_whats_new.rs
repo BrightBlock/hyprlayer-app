@@ -137,7 +137,7 @@ fn gpui_whats_new() {
     );
 
     j.step("a relaunch shows no card");
-    let mut shell = shell.reopen();
+    let mut shell = shell.reopen(&io, &sandbox);
     let (decided, d) = shell.wait(SETTLE, |d| {
         connected(d) && tour(d)["decided"] == json!(true)
     });
@@ -151,7 +151,7 @@ fn gpui_whats_new() {
 
     j.step("a store set back to the release before brings the card back, once");
     let file = shell.tour_file();
-    let mut shell = shell.reopen_after(|_| {
+    let mut shell = shell.reopen_after(&io, &sandbox, |_| {
         let mut stored = on_disk_at(&file, |v| v["lastSeenVersion"] == json!(APP_VERSION));
         stored["lastSeenVersion"] = json!("0.8.24");
         std::fs::write(&file, stored.to_string()).expect("set the store back");

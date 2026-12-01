@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ghostty_vt::{ActiveScreen, FocusEvent};
 use gpui::{
-    div, px, App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
+    div, App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
     ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UTF16Selection, Window,
@@ -19,6 +19,7 @@ use hyprlayer_client::terminal::FrameScreen;
 use hyprlayer_core::models::TerminalEvent;
 use hyprlayer_models::{PtyLaunchSession, ScriptKind, TerminalTheme};
 use hyprlayer_server::client::{RpcClient, TerminalStream};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::terminal::{
     grid, keys, select, Colors, Highlight, Metrics, PaintLog, Point, Snapshot,
 };
@@ -629,16 +630,19 @@ impl TerminalView {
         let (bounds, m) = (self.bounds?, self.metrics.as_ref()?);
         let scale = window.scale_factor();
         let local = position - bounds.origin;
-        let px = |p: Pixels| (f32::from(p) * scale).max(0.0);
+        let device = |p: Pixels| (f32::from(p) * scale).max(0.0);
         keys::encode_mouse(
             self.screen.terminal(),
             action,
             button,
             wheel,
             modifiers,
-            (px(local.x), px(local.y)),
-            (px(bounds.size.width) as u32, px(bounds.size.height) as u32),
-            (px(m.cell.width) as u32, px(m.cell.height) as u32),
+            (device(local.x), device(local.y)),
+            (
+                device(bounds.size.width) as u32,
+                device(bounds.size.height) as u32,
+            ),
+            (device(m.cell.width) as u32, device(m.cell.height) as u32),
         )
     }
 
@@ -1290,7 +1294,7 @@ impl Render for TerminalView {
         let font = super::font_size(cx);
         if self.font != font {
             self.font = font;
-            self.metrics = Some(Metrics::new(px(font), window));
+            self.metrics = Some(Metrics::new(gpui::px(font), window));
         }
         let metrics = self.metrics.clone().expect("measured above");
         let theme = self.connection.read(cx).terminal_theme();
@@ -1324,15 +1328,16 @@ impl Render for TerminalView {
                 div()
                     .id("terminal-take-size")
                     .absolute()
-                    .top(px(8.0))
-                    .right(px(12.0))
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
+                    .top(zpx(8.0))
+                    .right(zpx(12.0))
+                    .px(zpx(10.0))
+                    .py(zpx(4.0))
+                    .rounded(zpx(6.0))
                     .border_1()
                     .border_color(t.edge)
                     .bg(t.panel)
                     .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .on_click(move |_, _, cx| view.read(cx).take_size(cx))
                     .child("Use this window's size"),
@@ -1341,8 +1346,8 @@ impl Render for TerminalView {
         let status = self.error.clone().map(|error| {
             div()
                 .absolute()
-                .bottom(px(8.0))
-                .left(px(12.0))
+                .bottom(zpx(8.0))
+                .left(zpx(12.0))
                 .typed(Type::Meta)
                 .text_color(t.bad)
                 .child(error)

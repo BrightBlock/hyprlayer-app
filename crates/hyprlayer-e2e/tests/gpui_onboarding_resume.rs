@@ -66,7 +66,7 @@ fn gpui_onboarding_resume() {
     );
 
     j.step("a relaunch on a config still missing opens setup again");
-    let mut shell = shell.reopen();
+    let mut shell = shell.reopen(&io, &sandbox);
     let (again, d) = shell.wait(SETTLE, |d| {
         step(d) == 1 && setup(d)["config"] == json!("missing")
     });

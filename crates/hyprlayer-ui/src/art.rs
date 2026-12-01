@@ -43,11 +43,7 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        match FILES
-            .iter()
-            .chain(crate::icon::GLYPHS)
-            .find(|(p, _)| *p == path)
-        {
+        match FILES.iter().find(|(p, _)| *p == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
             None => crate::icon::Assets.load(path),
         }
@@ -56,7 +52,6 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let ours = FILES
             .iter()
-            .chain(crate::icon::GLYPHS)
             .filter(|(p, _)| p.starts_with(path))
             .map(|(p, _)| SharedString::from(*p));
         Ok(crate::icon::Assets

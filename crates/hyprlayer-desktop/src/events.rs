@@ -11,12 +11,15 @@ pub enum Topic {
     LeadQueue,
     Docs,
     Goals,
+    /// Detected binaries, and the probes and CLI state that follow them.
+    Binaries,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
     use RuntimeEvent as E;
     match event {
-        E::ConfigChanged | E::BinariesChanged | E::ProjectsChanged => &[Topic::Bootstrap],
+        E::ConfigChanged | E::ProjectsChanged => &[Topic::Bootstrap],
+        E::BinariesChanged => &[Topic::Bootstrap, Topic::Binaries],
         E::WorkstreamsChanged { .. } | E::WorkstreamBranchChanged { .. } => &[Topic::Workstreams],
         // CI churn would recompute git status for every worktree; only an observed change re-reads the lists.
         E::PrStatusChanged {

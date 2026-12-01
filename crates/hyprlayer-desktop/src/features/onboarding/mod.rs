@@ -511,6 +511,7 @@ impl Onboarding {
                 kind: TERMINAL.into(),
                 key: None,
                 title: "Setup".into(),
+                adopted: false,
             },
         };
         let (connection, io) = (self.services.connection.clone(), self.services.io.clone());

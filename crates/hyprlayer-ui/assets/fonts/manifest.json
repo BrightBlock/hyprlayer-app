@@ -1,0 +1,268 @@
+[
+  {
+    "file": "HyprlayerInter-Regular.ttf",
+    "family": "Hyprlayer Inter",
+    "weight": 400,
+    "italic": false,
+    "tracking": 0,
+    "upm": 2048,
+    "version": "Version 4.001;git-66647c0bb",
+    "advance": {
+      "H": 1522,
+      "m": 1794,
+      "o": 1228,
+      "0": 1292
+    },
+    "o_box": [
+      1020,
+      1156
+    ]
+  },
+  {
+    "file": "HyprlayerInter-Medium.ttf",
+    "family": "Hyprlayer Inter",
+    "weight": 500,
+    "italic": false,
+    "tracking": 0,
+    "upm": 2048,
+    "version": "Version 4.001;git-66647c0bb",
+    "advance": {
+      "H": 1525,
+      "m": 1819,
+      "o": 1237,
+      "0": 1322
+    },
+    "o_box": [
+      1045,
+      1155
+    ]
+  },
+  {
+    "file": "HyprlayerInter-SemiBold.ttf",
+    "family": "Hyprlayer Inter",
+    "weight": 600,
+    "italic": false,
+    "tracking": 0,
+    "upm": 2048,
+    "version": "Version 4.001;git-66647c0bb",
+    "advance": {
+      "H": 1527,
+      "m": 1844,
+      "o": 1247,
+      "0": 1351
+    },
+    "o_box": [
+      1069,
+      1155
+    ]
+  },
+  {
+    "file": "HyprlayerInter-Bold.ttf",
+    "family": "Hyprlayer Inter",
+    "weight": 700,
+    "italic": false,
+    "tracking": 0,
+    "upm": 2048,
+    "version": "Version 4.001;git-66647c0bb",
+    "advance": {
+      "H": 1530,
+      "m": 1869,
+      "o": 1256,
+      "0": 1381
+    },
+    "o_box": [
+      1094,
+      1154
+    ]
+  },
+  {
+    "file": "HyprlayerInterM20-Bold.ttf",
+    "family": "Hyprlayer Inter -20",
+    "weight": 700,
+    "italic": false,
+    "tracking": -20,
+    "upm": 2048,
+    "version": "Version 4.001;git-66647c0bb",
+    "advance": {
+      "H": 1489,
+      "m": 1828,
+      "o": 1215,
+      "0": 1340
+    },
+    "o_box": [
+      1094,
+      1154
+    ]
+  },
+  {
+    "file": "HyprlayerInterM10-Bold.ttf",
+    "family": "Hyprlayer Inter -10",
+    "weight": 700,
+    "italic": false,
+    "tracking": -10,
+    "upm": 2048,
+    "version": "Version 4.001;git-66647c0bb",
+    "advance": {
+      "H": 1510,
+      "m": 1849,
+      "o": 1236,
+      "0": 1361
+    },
+    "o_box": [
+      1094,
+      1154
+    ]
+  },
+  {
+    "file": "HyprlayerJetBrainsMono-Regular.ttf",
+    "family": "Hyprlayer JetBrains Mono",
+    "weight": 400,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 2.211",
+    "advance": {
+      "H": 600,
+      "m": 600,
+      "o": 600,
+      "0": 600
+    },
+    "o_box": [
+      430,
+      566
+    ]
+  },
+  {
+    "file": "HyprlayerJetBrainsMono-Medium.ttf",
+    "family": "Hyprlayer JetBrains Mono",
+    "weight": 500,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 2.211",
+    "advance": {
+      "H": 600,
+      "m": 600,
+      "o": 600,
+      "0": 600
+    },
+    "o_box": [
+      444,
+      568
+    ]
+  },
+  {
+    "file": "HyprlayerJetBrainsMono-SemiBold.ttf",
+    "family": "Hyprlayer JetBrains Mono",
+    "weight": 600,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 2.211",
+    "advance": {
+      "H": 600,
+      "m": 600,
+      "o": 600,
+      "0": 600
+    },
+    "o_box": [
+      452,
+      568
+    ]
+  },
+  {
+    "file": "HyprlayerJetBrainsMonoP70-SemiBold.ttf",
+    "family": "Hyprlayer JetBrains Mono +70",
+    "weight": 600,
+    "italic": false,
+    "tracking": 70,
+    "upm": 1000,
+    "version": "Version 2.211",
+    "advance": {
+      "H": 670,
+      "m": 670,
+      "o": 670,
+      "0": 670
+    },
+    "o_box": [
+      452,
+      568
+    ]
+  },
+  {
+    "file": "HyprlayerJetBrainsMonoP20-SemiBold.ttf",
+    "family": "Hyprlayer JetBrains Mono +20",
+    "weight": 600,
+    "italic": false,
+    "tracking": 20,
+    "upm": 1000,
+    "version": "Version 2.211",
+    "advance": {
+      "H": 620,
+      "m": 620,
+      "o": 620,
+      "0": 620
+    },
+    "o_box": [
+      452,
+      568
+    ]
+  },
+  {
+    "file": "HyprlayerInstrumentSerif-Regular.ttf",
+    "family": "Hyprlayer Instrument Serif",
+    "weight": 400,
+    "italic": false,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 1.000; ttfautohint (v1.8.4.7-5d5b);gftools[0.9.27]",
+    "advance": {
+      "H": 546,
+      "m": 704,
+      "o": 408,
+      "0": 460
+    },
+    "o_box": [
+      360,
+      525
+    ]
+  },
+  {
+    "file": "HyprlayerInstrumentSerif-Italic.ttf",
+    "family": "Hyprlayer Instrument Serif",
+    "weight": 400,
+    "italic": true,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 1.000; ttfautohint (v1.8.4.7-5d5b);gftools[0.9.27]",
+    "advance": {
+      "H": 545,
+      "m": 745,
+      "o": 414,
+      "0": 461
+    },
+    "o_box": [
+      373,
+      525
+    ]
+  },
+  {
+    "file": "HyprlayerInstrumentSerifM15-Regular.ttf",
+    "family": "Hyprlayer Instrument Serif -15",
+    "weight": 400,
+    "italic": false,
+    "tracking": -15,
+    "upm": 1000,
+    "version": "Version 1.000; ttfautohint (v1.8.4.7-5d5b);gftools[0.9.27]",
+    "advance": {
+      "H": 531,
+      "m": 689,
+      "o": 393,
+      "0": 445
+    },
+    "o_box": [
+      360,
+      525
+    ]
+  }
+]

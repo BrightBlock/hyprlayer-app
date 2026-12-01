@@ -6,6 +6,8 @@ pub mod onboarding;
 pub mod plan;
 pub mod projects;
 pub mod search;
+pub mod session;
+pub mod settings;
 pub mod statusbar;
 pub mod terminal;
 pub mod tour;

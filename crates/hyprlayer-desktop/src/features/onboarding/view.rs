@@ -2,10 +2,10 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, font, linear_color_stop, linear_gradient, px, relative, size, svg, AnyElement, App,
-    Context, Div, ElementId, Entity, Font, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Rgba, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Transformation, Window,
+    div, font, linear_color_stop, linear_gradient, relative, size, svg, AnyElement, App, Context,
+    Div, ElementId, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Rems, Render, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Transformation, Window,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::spinner::Spinner;
@@ -13,8 +13,10 @@ use gpui_component::Sizable as _;
 use hyprlayer_core::process::binaries::BinaryState;
 use hyprlayer_core::runtime::settings_service::CliInstallMethod;
 use hyprlayer_ui::art;
+use hyprlayer_ui::brand::{mark, Brand};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -64,7 +66,8 @@ fn plural(n: u32, word: &str) -> String {
     }
 }
 
-fn text_width(text: &str, token: Type, weight: FontWeight, cx: &App) -> Pixels {
+/// In CSS pixels at zoom 1; callers size with `zpx`, so a width follows zoom as the text does.
+fn text_width(text: &str, token: Type, weight: FontWeight, cx: &App) -> f32 {
     let spec = token.spec();
     let system = cx.text_system();
     let id = system.resolve_font(&Font {
@@ -72,16 +75,17 @@ fn text_width(text: &str, token: Type, weight: FontWeight, cx: &App) -> Pixels {
         ..font(spec.family)
     });
     text.chars()
-        .map(|c| system.layout_width(id, px(spec.size), c))
+        .map(|c| f32::from(system.layout_width(id, gpui::px(spec.size), c)))
         .sum()
 }
 
 /// The webview's min-content width: its widest run between spaces and after hyphens. GPUI
 /// takes a text's whole line as its minimum, so without this the flex row sizes differently.
-fn min_content(text: &str, token: Type, weight: FontWeight, cx: &App) -> Pixels {
-    text.split_inclusive(|c: char| c == '-' || c.is_whitespace())
+fn min_content(text: &str, token: Type, weight: FontWeight, cx: &App) -> Rems {
+    zpx(text
+        .split_inclusive(|c: char| c == '-' || c.is_whitespace())
         .map(|run| text_width(run.trim_end(), token, weight, cx).ceil())
-        .fold(px(0.0), |a, b| if b > a { b } else { a })
+        .fold(0.0, f32::max))
 }
 
 /// Text that wraps as the webview's does: GPUI's wrapper counts a line's trailing space
@@ -89,7 +93,7 @@ fn min_content(text: &str, token: Type, weight: FontWeight, cx: &App) -> Pixels 
 fn hung(text: String, token: Type, weight: FontWeight, cx: &App) -> Div {
     let space = text_width(" ", token, weight, cx);
     div()
-        .mr(-space)
+        .mr(zpx(-space))
         .min_w(min_content(&text, token, weight, cx))
         .typed(token)
         .font_weight(weight)
@@ -168,19 +172,19 @@ fn blank_art(step: Step, t: Tokens) -> Div {
 /// `Card` with `CARD_CLASS`.
 fn card(t: Tokens) -> Div {
     div()
-        .rounded(px(5.0))
+        .rounded(zpx(5.0))
         .border_1()
         .border_color(t.edge)
         .bg(t.panel.opacity(0.9))
-        .px(px(20.0))
-        .py(px(18.0))
+        .px(zpx(20.0))
+        .py(zpx(18.0))
         .flex()
         .flex_col()
 }
 
 fn check_dot(t: Tokens) -> Div {
     div()
-        .size(px(18.0))
+        .size(zpx(18.0))
         .flex_none()
         .flex()
         .items_center()
@@ -203,10 +207,10 @@ fn button(id: impl Into<ElementId>, primary: bool, enabled: bool, t: Tokens) -> 
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(8.0))
-        .px(px(12.0))
-        .py(px(6.0))
-        .rounded(px(3.0))
+        .gap(zpx(8.0))
+        .px(zpx(12.0))
+        .py(zpx(6.0))
+        .rounded(zpx(3.0))
         .border_1()
         .typed(Type::Body)
         .font_weight(FontWeight::MEDIUM);
@@ -226,8 +230,8 @@ fn button(id: impl Into<ElementId>, primary: bool, enabled: bool, t: Tokens) -> 
 /// `BLANK_CTA`: the wizard's 38px primary.
 fn cta(id: &'static str, enabled: bool, t: Tokens) -> Stateful<Div> {
     button(id, true, enabled, t)
-        .h(px(38.0))
-        .px(px(16.0))
+        .h(zpx(38.0))
+        .px(zpx(16.0))
         .py_0()
         .font_weight(FontWeight::SEMIBOLD)
 }
@@ -235,7 +239,7 @@ fn cta(id: &'static str, enabled: bool, t: Tokens) -> Stateful<Div> {
 fn field(label: &'static str, t: Tokens) -> Div {
     div().flex().flex_col().child(
         div()
-            .mb(px(4.0))
+            .mb(zpx(4.0))
             .typed(Type::Ui)
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink_dim)
@@ -247,43 +251,43 @@ fn error_note(error: &UiError, dismiss: Option<Stateful<Div>>, t: Tokens) -> Div
     let dismissable = dismiss.is_some();
     div()
         .relative()
-        .rounded(px(3.0))
+        .rounded(zpx(3.0))
         .border_1()
         .border_color(t.bad.opacity(0.3))
         .bg(t.bad.opacity(0.1))
-        .p(px(12.0))
+        .p(zpx(12.0))
         .typed(Type::Body)
         .children(dismiss)
         .child(
             div()
                 .text_color(t.bad)
-                .when(dismissable, |el| el.pr(px(20.0)))
+                .when(dismissable, |el| el.pr(zpx(20.0)))
                 .child(error.message.clone()),
         )
         .children(
             error
                 .remedy
                 .clone()
-                .map(|r| div().mt(px(4.0)).text_color(t.ink_dim).child(r)),
+                .map(|r| div().mt(zpx(4.0)).text_color(t.ink_dim).child(r)),
         )
 }
 
 fn terminal_box(view: &Entity<TerminalView>, height: f32, t: Tokens) -> Div {
     div()
         .relative()
-        .h(px(height))
+        .h(zpx(height))
         .overflow_hidden()
-        .rounded(px(8.0))
+        .rounded(zpx(8.0))
         .border_1()
         .border_color(t.edge)
         .bg(t.surface)
         .child(
             div()
                 .absolute()
-                .top(px(8.0))
-                .bottom(px(8.0))
-                .left(px(8.0))
-                .right(px(8.0))
+                .top(zpx(8.0))
+                .bottom(zpx(8.0))
+                .left(zpx(8.0))
+                .right(zpx(8.0))
                 .overflow_hidden()
                 .child(view.clone()),
         )
@@ -308,7 +312,7 @@ impl Onboarding {
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(zpx(4.0))
                 .when(n < at, |el| {
                     el.text_color(t.ink_dim)
                         .child(icon(Key::Check, IconSize::Xs))
@@ -321,11 +325,11 @@ impl Onboarding {
         });
         div()
             .relative()
-            .h(px(40.0))
+            .h(zpx(40.0))
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(12.0))
+            .pl(zpx(12.0))
             .border_b_1()
             .border_color(t.edge)
             .bg(t.panel)
@@ -336,7 +340,7 @@ impl Onboarding {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(px(22.0))
+                    .gap(zpx(22.0))
                     .typed(Type::UiSm)
                     .children(progress),
             )
@@ -345,8 +349,8 @@ impl Onboarding {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(svg().size(px(20.0)).path(art::MARK).text_color(t.accent))
+                    .gap(zpx(8.0))
+                    .child(svg().size(zpx(20.0)).path(art::MARK).text_color(t.accent))
                     .child(
                         div()
                             .typed(Type::Ui)
@@ -363,7 +367,7 @@ impl Onboarding {
                     .id("setup-exit")
                     .relative()
                     .h_full()
-                    .px(px(12.0))
+                    .px(zpx(12.0))
                     .flex()
                     .items_center()
                     .typed(Type::Ui)
@@ -400,15 +404,15 @@ impl Onboarding {
             .flex_col()
             .child(
                 div()
-                    .mb(px(16.0))
+                    .mb(zpx(16.0))
                     .typed(Type::Display)
                     .text_color(t.ink)
                     .child(shell.title),
             )
             .children(shell.lede.map(|lede| {
                 div()
-                    .mb(px(24.0))
-                    .max_w(px(520.0))
+                    .mb(zpx(24.0))
+                    .max_w(zpx(520.0))
                     .typed(Type::BodyLg)
                     .text_color(t.ink_dim)
                     .child(lede)
@@ -416,21 +420,21 @@ impl Onboarding {
             .child(shell.body)
             .child(
                 div()
-                    .mt(px(26.0))
+                    .mt(zpx(26.0))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(zpx(10.0))
                     .when(shell.back, |el| {
                         el.child(tracked(
                             "setup-back",
                             div()
                                 .id("setup-back")
                                 .relative()
-                                .h(px(38.0))
-                                .px(px(10.0))
+                                .h(zpx(38.0))
+                                .px(zpx(10.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(zpx(8.0))
                                 .typed(Type::Body)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.ink_dim)
@@ -448,17 +452,17 @@ impl Onboarding {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(zpx(6.0))
                                 .typed(Type::UiSm)
                                 .text_color(t.ink_4)
                                 .child(
                                     div()
-                                        .rounded(px(3.0))
+                                        .rounded(zpx(3.0))
                                         .border_1()
                                         .border_color(t.edge)
                                         .bg(t.panel.opacity(0.7))
-                                        .px(px(6.0))
-                                        .py(px(2.0))
+                                        .px(zpx(6.0))
+                                        .py(zpx(2.0))
                                         .typed(Type::Meta)
                                         .text_color(t.ink_dim)
                                         .child("↵"),
@@ -477,7 +481,7 @@ impl Onboarding {
             title: "Your name",
             lede: None,
             body: card(t)
-                .child(field("Name", t).child(div().w(px(320.0)).child(Input::new(&self.name))))
+                .child(field("Name", t).child(div().w(zpx(320.0)).child(Input::new(&self.name))))
                 .into_any_element(),
             back: false,
             next: Some(enabled),
@@ -500,16 +504,16 @@ impl Onboarding {
             (false, _) => card(t)
                 .items_center()
                 .justify_center()
-                .py(px(48.0))
+                .py(zpx(48.0))
                 .child(spinner(t))
                 .into_any_element(),
             (true, Some(hl)) => card(t)
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .child(check_dot(t))
                         .child(
                             div()
@@ -563,7 +567,7 @@ impl Onboarding {
         let missing_after = (cli.installed || cli.terminal_exited) && !fetching && !cli.redetecting;
         let warn = missing_after.then(|| {
             card(t)
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .border_color(t.warn.opacity(0.4))
                 .child(div().typed(Type::Body).text_color(t.ink).child(inline(&[
                     ("The installer finished, but ", false),
@@ -574,7 +578,7 @@ impl Onboarding {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .child(tracked(
                             "setup-redetect",
                             button("setup-redetect", false, !cli.redetecting, t)
@@ -596,7 +600,7 @@ impl Onboarding {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(zpx(8.0))
                 .child(div().typed(Type::Body).text_color(t.ink_dim).child(format!(
                     "Installing with {}. Enter your password if it asks for one.",
                     method.label
@@ -618,7 +622,7 @@ impl Onboarding {
                 .flex()
                 .items_center()
                 .justify_center()
-                .py(px(24.0))
+                .py(zpx(24.0))
                 .child(spinner(t))
         }
             (None, Some(_), Some(id)) => {
@@ -630,8 +634,8 @@ impl Onboarding {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .py(px(8.0))
+                .gap(zpx(8.0))
+                .py(zpx(8.0))
                 .typed(Type::Body)
                 .text_color(t.ink_dim)
                 .child(spinner(t))
@@ -649,7 +653,7 @@ impl Onboarding {
                 tracked(
                     key.clone(),
                     button(SharedString::from(key), true, true, t)
-                        .h(px(34.0))
+                        .h(zpx(34.0))
                         .py_0()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.install(method.clone(), window, cx)
@@ -662,7 +666,7 @@ impl Onboarding {
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(
                     div()
                         .min_w_0()
@@ -677,7 +681,7 @@ impl Onboarding {
                         )
                         .child(
                             div()
-                                .mt(px(2.0))
+                                .mt(zpx(2.0))
                                 .typed(Type::UiSm)
                                 .text_color(t.ink_dim)
                                 .child(format!("{labels} found on this {}.", machine())),
@@ -688,7 +692,7 @@ impl Onboarding {
                         .flex()
                         .flex_wrap()
                         .justify_end()
-                        .gap(px(8.0))
+                        .gap(zpx(8.0))
                         .children(buttons),
                 )
         }
@@ -696,7 +700,7 @@ impl Onboarding {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(
                     div()
                         .typed(Type::Body)
@@ -717,12 +721,12 @@ impl Onboarding {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
-                .rounded(px(6.0))
+                .gap(zpx(12.0))
+                .rounded(zpx(6.0))
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel_2)
-                .p(px(8.0))
+                .p(zpx(8.0))
                 .child(
                     div()
                         .min_w_0()
@@ -732,7 +736,7 @@ impl Onboarding {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(zpx(8.0))
                                 .child(
                                     div()
                                         .typed(Type::Ui)
@@ -743,9 +747,9 @@ impl Onboarding {
                                 .when(!m.available, |el| {
                                     el.child(
                                         div()
-                                            .rounded(px(3.0))
-                                            .px(px(6.0))
-                                            .py(px(2.0))
+                                            .rounded(zpx(3.0))
+                                            .px(zpx(6.0))
+                                            .py(zpx(2.0))
                                             .bg(t.warn.opacity(0.15))
                                             .typed(Type::Ui)
                                             .font_weight(FontWeight::MEDIUM)
@@ -756,7 +760,7 @@ impl Onboarding {
                         )
                         .child(
                             div()
-                                .mt(px(2.0))
+                                .mt(zpx(2.0))
                                 .typed(Type::Meta)
                                 .text_color(t.ink_dim)
                                 .truncate()
@@ -775,11 +779,11 @@ impl Onboarding {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(zpx(12.0))
             .children(warn)
             .child(
                 card(t)
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .child(installer)
                     .children(cli.install_error.clone().map(|e| {
                         div()
@@ -790,7 +794,7 @@ impl Onboarding {
             )
             .child(
                 card(t)
-                    .gap(px(12.0))
+                    .gap(zpx(12.0))
                     .child(
                         div()
                             .typed(Type::Body)
@@ -799,13 +803,13 @@ impl Onboarding {
                             .child("Or set it up yourself"),
                     )
                     .when(!all.is_empty(), |el| {
-                        el.child(div().flex().flex_col().gap(px(8.0)).children(rows))
+                        el.child(div().flex().flex_col().gap(zpx(8.0)).children(rows))
                     })
                     .child(div().typed(Type::Ui).text_color(t.ink_dim).child(
                         "Run one in a terminal, then come back to this window: Hyprlayer finds the CLI on its own.",
                     ))
                     .child(
-                        div().pt(px(4.0)).flex().child(tracked(
+                        div().pt(zpx(4.0)).flex().child(tracked(
                             "setup-locate",
                             button("setup-locate", false, !cli.locating, t)
                                 .on_click(cx.listener(|this, _, window, cx| this.locate(window, cx)))
@@ -834,8 +838,8 @@ impl Onboarding {
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(8.0))
-                .py(px(48.0))
+                .gap(zpx(8.0))
+                .py(zpx(48.0))
                 .typed(Type::Body)
                 .text_color(t.ink_dim)
                 .child(spinner(t))
@@ -857,7 +861,7 @@ impl Onboarding {
             (Some(_), Phase::Running(view)) => div()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(card(t).child(
                     div().typed(Type::Body).text_color(t.ink_dim).child(
                         "Repairing the shared Claude Code and Codex agent installation.",
@@ -872,11 +876,7 @@ impl Onboarding {
                         .counts
                         .as_ref()
                         .and_then(|c| c.iter().find(|c| c.platform_id == p.id));
-                    let brand = if p.id == "codex" {
-                        Key::OpenAi
-                    } else {
-                        Key::Claude
-                    };
+                    let brand = Brand::of_harness(&p.id);
                     let path = p
                         .location
                         .as_ref()
@@ -891,14 +891,14 @@ impl Onboarding {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .border_t_1()
                         .border_color(t.edge_2)
-                        .py(px(10.0))
-                        .child(div().text_color(t.ink).child(icon(brand, IconSize::Sm)))
+                        .py(zpx(10.0))
+                        .child(div().text_color(t.ink).child(mark(brand, IconSize::Sm)))
                         .child(
                             hung(p.name.clone(), Type::Body, FontWeight::SEMIBOLD, cx)
-                                .w(px(104.0))
+                                .w(zpx(104.0))
                                 .text_color(t.ink),
                         )
                         .children(path.map(|path| {
@@ -922,7 +922,7 @@ impl Onboarding {
                     div()
                         .border_t_1()
                         .border_color(t.edge_2)
-                        .py(px(10.0))
+                        .py(zpx(10.0))
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
                         .child(format!(
@@ -935,8 +935,8 @@ impl Onboarding {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
-                            .pb(px(14.0))
+                            .gap(zpx(12.0))
+                            .pb(zpx(14.0))
                             .child(check_dot(t))
                             .child(
                                 div()
@@ -953,14 +953,14 @@ impl Onboarding {
                         div()
                             .border_t_1()
                             .border_color(t.edge_2)
-                            .pt(px(14.0))
+                            .pt(zpx(14.0))
                             .flex()
                             .child(repair(false, "Repair installation", cx)),
                     )
                     .into_any_element()
             }
             (Some(status), _) => card(t)
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .child(div().typed(Type::Body).text_color(t.ink_dim).child(
                     "Automatic setup did not finish. Repair the shared installation to link Hyprlayer's agents into both Claude Code and Codex.",
                 ))
@@ -991,7 +991,7 @@ impl Onboarding {
         let target = input.clone();
         div()
             .flex()
-            .gap(px(8.0))
+            .gap(zpx(8.0))
             .child(
                 div().flex_1().child(
                     Input::new(input)
@@ -1026,8 +1026,8 @@ impl Onboarding {
                 // Tauri's `align-[-2px]` puts the inline icon 1px below the first line's top.
                 .child(
                     div()
-                        .mt(px(1.0))
-                        .mr(px(4.0))
+                        .mt(zpx(1.0))
+                        .mr(zpx(4.0))
                         .child(icon(Key::Check, IconSize::Sm)),
                 )
                 .child(div().flex_1().min_w_0().child(text))
@@ -1051,7 +1051,7 @@ impl Onboarding {
             None => div()
                 .flex()
                 .justify_center()
-                .py(px(24.0))
+                .py(zpx(24.0))
                 .child(spinner(t))
                 .into_any_element(),
             Some(mode) => {
@@ -1091,11 +1091,11 @@ impl Onboarding {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
-                            .rounded(px(5.0))
-                            .p(px(12.0))
+                            .gap(zpx(6.0))
+                            .rounded(zpx(5.0))
+                            .p(zpx(12.0))
                             .when(selected, |el| {
-                                el.border_2().border_color(t.ink).bg(t.panel).p(px(11.0))
+                                el.border_2().border_color(t.ink).bg(t.panel).p(zpx(11.0))
                             })
                             .when(!selected, |el| {
                                 el.border_1()
@@ -1113,7 +1113,7 @@ impl Onboarding {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(zpx(8.0))
                                     .typed(Type::Body)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.ink)
@@ -1141,7 +1141,7 @@ impl Onboarding {
                     Mode::Clone => div()
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(zpx(12.0))
                         .child(field("Repository URL", t).child(Input::new(&th.url)))
                         .child(field("Location", t).child(self.path_field(
                             &th.location,
@@ -1162,8 +1162,8 @@ impl Onboarding {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .child(div().flex().gap(px(8.0)).children(cards))
+                    .gap(zpx(12.0))
+                    .child(div().flex().gap(zpx(8.0)).children(cards))
                     .child(fields)
                     .into_any_element()
             }
@@ -1174,13 +1174,13 @@ impl Onboarding {
                 div()
                     .id("setup-error-dismiss")
                     .absolute()
-                    .right(px(6.0))
-                    .top(px(6.0))
-                    .size(px(24.0))
+                    .right(zpx(6.0))
+                    .top(zpx(6.0))
+                    .size(zpx(24.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(3.0))
+                    .rounded(zpx(3.0))
                     .text_color(t.bad.opacity(0.7))
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
@@ -1196,12 +1196,12 @@ impl Onboarding {
         let footer = div()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(zpx(10.0))
             .child(tracked(
                 "setup-skip",
                 button("setup-skip", false, !th.busy, t)
-                    .h(px(38.0))
-                    .px(px(15.0))
+                    .h(zpx(38.0))
+                    .px(zpx(15.0))
                     .py_0()
                     .font_weight(FontWeight::SEMIBOLD)
                     .bg(t.panel.opacity(0.7))
@@ -1234,7 +1234,7 @@ impl Onboarding {
             body: div()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(zpx(12.0))
                 .children(note)
                 .child(picker)
                 .children(error)
@@ -1296,10 +1296,10 @@ impl Render for Onboarding {
                                 .relative()
                                 .flex_none()
                                 .my_auto()
-                                .w(px(760.0))
+                                .w(zpx(760.0))
                                 .max_w_full()
-                                .px(px(96.0))
-                                .py(px(40.0))
+                                .px(zpx(96.0))
+                                .py(zpx(40.0))
                                 .child(content),
                         ),
                 ),

@@ -1,8 +1,12 @@
-// Raw RPC over the server's pipe or socket. argv: path cmd [args.json]. cmd 'start' starts a claude session (args: ws, input).
-const fs = require("fs"), net = require("net");
+// Raw RPC over the server's pipe or socket, or a JSON argv such as ["ssh", host, "<server> relay"]. argv: path cmd [args.json]. cmd 'start' starts a claude session (args: ws, input).
+const fs = require("fs"), net = require("net"), cp = require("child_process");
 const [path, cmd, raw] = process.argv.slice(2);
 const args = raw ? JSON.parse(fs.readFileSync(raw, "utf8")) : {};
-const sock = net.connect(path);
+const sock = path.startsWith("[") ? relay(JSON.parse(path)) : net.connect(path);
+function relay(argv) {
+  const child = cp.spawn(argv[0], argv.slice(1), { stdio: ["pipe", "pipe", "inherit"] });
+  return { on: (_, f) => child.stdout.on("data", f), write: (d) => child.stdin.write(d), end: () => child.stdin.end() };
+}
 let buf = Buffer.alloc(0), waiters = [], rid = 0;
 sock.on("data", (d) => { buf = Buffer.concat([buf, d]); pump(); });
 function pump() {
