@@ -156,7 +156,7 @@ export function OllamaHarnessTab({
           </div>
         </Field>
         <p className="mt-1 text-ui text-ink-dim">
-          Default <span className="font-mono">{DEFAULT_ENDPOINT}</span>. Point at any reachable host (e.g. <span className="font-mono">http://nexus:11434</span>).
+          Default <span className="font-mono">{DEFAULT_ENDPOINT}</span>. Point at any reachable host (e.g. <span className="font-mono">http://buildbox:11434</span>).
         </p>
 
         <div className="mt-3 flex flex-wrap items-center gap-3">

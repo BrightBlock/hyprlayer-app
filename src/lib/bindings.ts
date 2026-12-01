@@ -1284,7 +1284,7 @@ export type HealthReport = {
 };
 
 export type Host = {
-	/**  The `ssh` destination, e.g. `nexus` or `jt@nexus.local`. */
+	/**  The `ssh` destination, e.g. `buildbox` or `dev@buildbox.local`. */
 	destination: string,
 	label: string,
 };

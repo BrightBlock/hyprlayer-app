@@ -1,8 +1,8 @@
 # Sourced by each verify-*/check.sh. `tlc_run FN [args]` runs FN (the script's TLC loop, which writes $out)
-# on nexus-dev by default and fetches $out back; TLC_HOST=local runs it here, TLC_HOST=<host> elsewhere.
+# on the Linux test host (HL_LINUX_HOST) by default and fetches $out back; TLC_HOST=local runs it here, TLC_HOST=<host> elsewhere.
 # The caller sets $here and $out first and compares $out/result.txt with expected.txt itself.
 
-tlc_ssh="ssh -o UserKnownHostsFile=$HOME/.cache/hyprlayer/nexus-dev-known-hosts -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 -p ${TLC_SSH_PORT:-22}"
+tlc_ssh="ssh -o UserKnownHostsFile=$HOME/.cache/hyprlayer/linux-test-host-known-hosts -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 -p ${TLC_SSH_PORT:-22}"
 
 tlc_setup() {
   tlc_pin='http:tla2tools[url=https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar,checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88]@1.7.4'
@@ -28,9 +28,15 @@ tlc_quote() {
 tlc_run() {
   fn=$1
   shift
-  case ${TLC_HOST:-nexus-dev.tail576ed2.ts.net} in
+  # The remote copy runs with TLC_HOST=local and has no hosts.sh beside it.
+  if [ -z "${TLC_HOST:-}" ]; then
+    . "$here/../../../scripts/hosts.sh"
+    hl_need HL_LINUX_HOST || { echo "or run on this machine with TLC_HOST=local" >&2; exit 2; }
+    TLC_HOST=${HL_LINUX_USER:+$HL_LINUX_USER@}$HL_LINUX_HOST
+  fi
+  case $TLC_HOST in
     local) tlc_setup; "$fn" "$@" ;;
-    *) tlc_remote "${TLC_HOST:-nexus-dev.tail576ed2.ts.net}" "$@" ;;
+    *) tlc_remote "$TLC_HOST" "$@" ;;
   esac
   # The remote side of tlc_remote: the Mac compares.
   [ -z "${TLC_LOOP_ONLY:-}" ] || exit 0
@@ -69,14 +75,17 @@ tlc_remote() {
     args="$args$(tlc_quote "$arg")"
   done
   # A relative path on the remote resolves against its $HOME.
-  $tlc_ssh "$host" "cd && TLC_HOST=local TLC_LOOP_ONLY=1 TLC_WORKERS=${TLC_WORKERS:-16} TLC_HEAP=${TLC_HEAP:-24g} \
-    OUT=\$HOME/$run/out $env sh $run/$skill/check.sh $args" || true
+  # Its own process group, recorded, so tlc_clean can stop the TLC runs if this side is interrupted.
+  $tlc_ssh "$host" "cd && exec setsid --wait sh -c 'echo \$\$ > $run/pgid && exec \"\$@\"' sh env TLC_HOST=local TLC_LOOP_ONLY=1 \
+    TLC_WORKERS=${TLC_WORKERS:-16} TLC_HEAP=${TLC_HEAP:-24g} OUT=\$HOME/$run/out $env sh $run/$skill/check.sh $args" &
+  # sh runs a trap only once its foreground child exits; a background ssh lets a TERM stop this run at once.
+  wait $! || true
   rsync -a --exclude states/ -e "$tlc_ssh" "$host:$run/out/" "$out/"
 }
 
 tlc_clean() {
   case $name in
     *[!A-Za-z0-9._-]*) ;;
-    verify-*.??????) $tlc_ssh "$host" "rm -rf -- \"\${HOME:?}/tlc/$name\"" ;;
+    verify-*.??????) $tlc_ssh "$host" "d=\${HOME:?}/tlc/$name; [ ! -s \$d/pgid ] || kill -- -\$(cat \$d/pgid) 2>/dev/null; rm -rf -- \"\$d\"" ;;
   esac
 }

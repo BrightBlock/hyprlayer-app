@@ -1,7 +1,7 @@
 //! The app around the root view: the window and its saved bounds, the macOS menu, the window
 //! class, and quitting.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui::{
     actions, point, px, size, App, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem,
@@ -20,21 +20,13 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::config::Config;
 use crate::desktop::Desktop;
+use crate::features::system::{CopyDiagnostics, Quit, RevealLogs};
 use crate::io::Io;
 use crate::single_instance::Guard;
 
 actions!(
     hyprlayer,
-    [
-        Quit,
-        Hide,
-        HideOthers,
-        ShowAll,
-        Minimize,
-        Zoom,
-        ToggleFullScreen,
-        RevealLogs
-    ]
+    [Hide, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen]
 );
 
 /// Not the window-state plugin's `.window-state.json`: the Tauri app owns that one.
@@ -63,6 +55,7 @@ pub fn init(cx: &mut App) {
     }
     gpui_component::init(cx);
     crate::keymap::bind(cx);
+    crate::features::register(cx);
 }
 
 /// Tauri's `antialiased` turns off font smoothing. A volatile `AppleFontSmoothing = 0` stops GPUI's
@@ -95,10 +88,11 @@ pub fn run(config: Config, io: Io, instance: Guard, relaunch_args: Vec<String>) 
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             init(cx);
+            crate::effects::install(&config.identifier, cx);
             cx.set_global(crate::relaunch::Relaunch {
                 args: relaunch_args.clone(),
             });
-            bind(config.paths.log.clone(), cx);
+            bind(cx);
             let (window, desktop) = match open(config.clone(), io.clone(), cx) {
                 Ok(opened) => opened,
                 Err(e) => {
@@ -137,15 +131,9 @@ pub fn open(
         ..TitleBar::window_options()
     };
     let mut desktop = None;
-    let saved = state.clone();
     let window = cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| Desktop::new(config, io, window, cx));
         desktop = Some(view.clone());
-        window.on_window_should_close(cx, move |window, cx| {
-            save(&saved, window);
-            cx.quit();
-            false
-        });
         cx.new(|cx| Root::new(view, window, cx))
     })?;
     // `cx.quit()` runs quit observers but no destructors, so `kill_on_drop` never ends a relay.
@@ -254,31 +242,28 @@ fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     }
 }
 
-/// The Tauri menu's items that have a feature behind them yet; Settings, Save, Check for
-/// Updates and Copy Diagnostics arrive with their features.
-fn bind(log_dir: PathBuf, cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
+/// The Tauri menu's items that have a feature behind them yet; Save and Check for Updates arrive
+/// with theirs. Quit and the logs' items are `features::system`'s, which binds the quit chord.
+fn bind(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Minimize, cx| with_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_active_window(cx, |w| w.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| with_active_window(cx, |w| w.toggle_fullscreen()));
-    cx.on_action(move |_: &RevealLogs, cx| cx.reveal_path(&log_dir));
     if cfg!(target_os = "macos") {
         cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-h", Hide, None),
             KeyBinding::new("alt-cmd-h", HideOthers, None),
             KeyBinding::new("cmd-m", Minimize, None),
             KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         ]);
-    } else {
-        cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
     }
     use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     cx.set_menus([
         Menu::new("Hyprlayer").items([
+            MenuItem::action("Settings", crate::keymap::NavSettings),
+            MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Hide Hyprlayer", Hide),
@@ -301,7 +286,10 @@ fn bind(log_dir: PathBuf, cx: &mut App) {
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
         ]),
-        Menu::new("Help").items([MenuItem::action("Reveal Logs", RevealLogs)]),
+        Menu::new("Help").items([
+            MenuItem::action("Reveal Logs", RevealLogs),
+            MenuItem::action("Copy Diagnostics", CopyDiagnostics),
+        ]),
     ]);
 }
 

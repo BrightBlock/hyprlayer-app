@@ -41,6 +41,7 @@ pub enum Key {
     File,
     Edit,
     Folder,
+    FolderOpen,
     Goal,
     Home,
     Image,
@@ -89,6 +90,7 @@ pub enum Key {
     Hidden,
     Visible,
     Stepper,
+    Workshop,
     Sync,
     Tip,
     Hash,
@@ -135,6 +137,10 @@ const CODE: &[u8] = include_bytes!("../assets/icons/code.svg");
 const CIRCLE_CHECK: &[u8] = include_bytes!("../assets/icons/circle-check.svg");
 const IMAGE: &[u8] = include_bytes!("../assets/icons/image.svg");
 const ERASER: &[u8] = include_bytes!("../assets/icons/eraser.svg");
+const ARCHIVE: &[u8] = include_bytes!("../assets/icons/archive.svg");
+const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
+const HAMMER: &[u8] = include_bytes!("../assets/icons/hammer.svg");
+const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
 /// `Icon.tsx`'s `FILLED`: stop is a solid square.
 const SQUARE_FILLED: &[u8] = include_bytes!("../assets/icons/square-filled.svg");
 const CIRCLE_FILLED: &[u8] = include_bytes!("../assets/icons/circle-filled.svg");
@@ -159,7 +165,6 @@ const HOUSE: &[u8] = include_bytes!("../assets/icons/house.svg");
 const GIT_FORK: &[u8] = include_bytes!("../assets/icons/git-fork.svg");
 const MESSAGES_SQUARE: &[u8] = include_bytes!("../assets/icons/messages-square.svg");
 const FILE: &[u8] = include_bytes!("../assets/icons/file.svg");
-const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
 const PIN: &[u8] = include_bytes!("../assets/icons/pin.svg");
 const TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.svg");
 const ROWS_2: &[u8] = include_bytes!("../assets/icons/rows-2.svg");
@@ -177,7 +182,7 @@ impl Key {
         let name = match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
-            Self::Archive => IconName::Inbox,
+            Self::Archive => return Source::Data(ARCHIVE),
             Self::ArrowDown => IconName::ArrowDown,
             Self::ArrowUp => IconName::ArrowUp,
             // Lucide's Paperclip isn't in the embedded subset.
@@ -201,6 +206,7 @@ impl Key {
             Self::File => return Source::Data(FILE),
             Self::Edit => return Source::Data(PEN_LINE),
             Self::Folder => IconName::Folder,
+            Self::FolderOpen => IconName::FolderOpen,
             Self::Goal => return Source::Data(TARGET),
             Self::Home => return Source::Data(LAMBDA),
             Self::Image => return Source::Data(IMAGE),
@@ -242,13 +248,14 @@ impl Key {
             Self::Decrease => IconName::Minus,
             Self::External => return Source::Data(ARROW_UP_RIGHT),
             Self::Increase => IconName::Plus,
-            Self::Keyboard => IconName::CaseSensitive,
+            Self::Keyboard => return Source::Data(KEYBOARD),
             Self::Notifications => IconName::Bell,
             Self::Plugin => IconName::Cpu,
             Self::Sliders => IconName::Settings2,
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
             Self::Stepper => IconName::ChevronsUpDown,
+            Self::Workshop => return Source::Data(HAMMER),
             Self::Sync => IconName::RotateCw,
             Self::Tip => return Source::Data(LIGHTBULB),
             Self::Hash => return Source::Data(HASH),

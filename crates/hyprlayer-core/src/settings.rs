@@ -1173,11 +1173,11 @@ mod tests {
             DEFAULT_OLLAMA_ENDPOINT
         );
 
-        let raw = r#"{"providers":{"ollama":{"endpoint":"http://nexus:11434/","selectedModels":["qwen2.5-coder:7b"],"defaultModel":"ollama/qwen2.5-coder:7b"}}}"#;
+        let raw = r#"{"providers":{"ollama":{"endpoint":"http://buildbox:11434/","selectedModels":["qwen2.5-coder:7b"],"defaultModel":"ollama/qwen2.5-coder:7b"}}}"#;
         let s: AppSettings = serde_json::from_str(raw).unwrap();
         assert_eq!(
             s.providers.ollama.effective_endpoint(),
-            "http://nexus:11434"
+            "http://buildbox:11434"
         );
         assert_eq!(s.providers.ollama.selected_models, vec!["qwen2.5-coder:7b"]);
         assert_eq!(
@@ -1311,7 +1311,7 @@ mod tests {
         );
         assert_eq!(
             s.worktree_root.as_deref(),
-            Some("/Users/jt/hyprlayer/worktrees")
+            Some("/Users/dev/hyprlayer/worktrees")
         );
         assert_eq!(s.git.branch_prefix.as_deref(), Some("jt/"));
         assert_eq!(s.git.prefixes.as_ref().map(Vec::len), Some(2));
