@@ -21,7 +21,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use crate::navigation::{Navigation, Route};
 
 const RAIL_W: f32 = 48.0;
-const PANEL_W: f32 = 268.0;
 
 /// `WorkstreamGitChip`: unreadable, then the diff, then dirty, then unpushed; only the diff is meta.
 pub fn git_chip_typed(view: &WorkstreamView) -> Option<(String, Type)> {
@@ -229,9 +228,7 @@ impl Navigation {
                     move |_, cx| {
                         nav.update(cx, |n, cx| {
                             if n.route.project_path().is_some() {
-                                n.state.sidebar_collapsed = !n.state.sidebar_collapsed;
-                                n.save();
-                                cx.notify();
+                                n.toggle_project_sidebar(cx);
                             } else {
                                 n.state.sidebar_collapsed = false;
                                 let first =
@@ -257,13 +254,11 @@ impl Navigation {
                     })
                 }
             }));
-        let panel = (!self.state.sidebar_collapsed
-            && !matches!(self.route, Route::Library | Route::Settings))
-        .then(|| self.render_panel(cx));
+        let panel = self.sidebar_width().map(|w| self.render_panel(w, cx));
         div().flex_none().flex().child(rail).children(panel)
     }
 
-    fn render_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_panel(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let nav = cx.entity();
         let projects = self.projects.read(cx).last().cloned();
@@ -329,7 +324,7 @@ impl Navigation {
             div()
                 .id("projects")
                 .relative()
-                .w(zpx(PANEL_W))
+                .w(zpx(width))
                 .flex_none()
                 .flex()
                 .flex_col()

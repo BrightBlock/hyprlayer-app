@@ -59,9 +59,7 @@ impl Navigation {
             control("titlebar-sidebar", t)
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.route != Route::Settings {
-                        this.state.sidebar_collapsed = !this.state.sidebar_collapsed;
-                        this.save();
-                        cx.notify();
+                        this.toggle_project_sidebar(cx);
                     }
                 }))
                 .child(icon(Key::Sidebar, Size::Md)),

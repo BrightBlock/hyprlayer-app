@@ -1,0 +1,167 @@
+//! A narrow window's drawers (`narrowDrawer`): below 900 CSS px the changes aside slides over the
+//! page from the right, and below 640 the projects sidebar slides out from the rail. A scrim
+//! behind the open one closes it.
+
+use gpui::{
+    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window,
+};
+use hyprlayer_ui::scale::{zpx, BASE_REM};
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+
+use super::{Navigation, Route};
+
+/// `NARROW_WIDTH` and `COMPACT_WIDTH`, in CSS px.
+const NARROW: f32 = 900.;
+const COMPACT: f32 = 640.;
+/// `DRAWER_PEEK`: how much of the page a drawer leaves showing.
+const PEEK: f32 = 72.;
+pub const RAIL: f32 = 48.;
+pub const SIDEBAR: f32 = 268.;
+/// `PROJECT_SIDEBAR_MIN`: the sidebar's width when narrow, and the project drawer's.
+const SIDEBAR_NARROW: f32 = 180.;
+const STATUS_BAR: f32 = 34.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawer {
+    Project,
+    Diff,
+}
+
+impl Drawer {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Diff => "diff",
+        }
+    }
+}
+
+/// `useViewport`'s width: the window's width in CSS px at the current zoom.
+fn viewport(window: &Window) -> f32 {
+    f32::from(window.viewport_size().width) / f32::from(window.rem_size()) * BASE_REM
+}
+
+/// `drawerWidth`: the preferred width, leaving the page's peek.
+fn drawer_width(preferred: f32, available: f32) -> f32 {
+    preferred.min((available - PEEK).max(0.))
+}
+
+impl Route {
+    /// `projectDrawerRoutable` and `diffDrawerRoutable`: a route that leaves keeps no drawer.
+    pub fn shows_drawer(&self, drawer: Drawer) -> bool {
+        match drawer {
+            Drawer::Project => !matches!(self, Self::Library | Self::Settings),
+            Drawer::Diff => self.project_path().is_some(),
+        }
+    }
+}
+
+impl Navigation {
+    /// Takes the window's width for this frame; growing past a breakpoint closes what it opened.
+    pub(crate) fn follow_viewport(&mut self, window: &Window) {
+        let width = viewport(window);
+        let (narrow, compact) = (width < NARROW, width < COMPACT);
+        self.drawer = match self.drawer {
+            Some(_) if !narrow => None,
+            Some(Drawer::Project) if !compact => None,
+            open => open,
+        };
+        self.viewport = (width, narrow, compact);
+    }
+
+    pub fn narrow(&self) -> bool {
+        self.viewport.1
+    }
+
+    pub fn compact(&self) -> bool {
+        self.viewport.2
+    }
+
+    /// `toggleSidebar` on a project page: the drawer when compact, else the docked sidebar.
+    pub fn toggle_project_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.compact() {
+            self.toggle_drawer(Drawer::Project);
+        } else {
+            self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
+            self.save();
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_drawer(&mut self, drawer: Drawer) {
+        self.drawer = (self.drawer != Some(drawer)).then_some(drawer);
+    }
+
+    /// The docked sidebar's width: `projectSidebarWidth`, none when it isn't docked.
+    pub fn sidebar_width(&self) -> Option<f32> {
+        let shown = !self.compact()
+            && !self.state.sidebar_collapsed
+            && !matches!(self.route, Route::Library | Route::Settings);
+        shown.then(|| match self.narrow() {
+            true => SIDEBAR_NARROW,
+            false => SIDEBAR,
+        })
+    }
+
+    /// The scrim and the open drawer, over the body row; the scrim sits right of the sidebar.
+    pub(crate) fn render_drawers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(open) = self.drawer else {
+            return Vec::new();
+        };
+        let t = tokens(cx);
+        let left = RAIL + self.sidebar_width().unwrap_or(0.);
+        let scrim = tracked(
+            "drawer-scrim",
+            div()
+                .id("drawer-scrim")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .left(zpx(left))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.drawer = None;
+                    cx.notify();
+                })),
+        )
+        .into_any_element();
+        let panel = match open {
+            Drawer::Project if self.route.project_path().is_some() => Some(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(zpx(RAIL))
+                    .w(zpx(drawer_width(SIDEBAR_NARROW, self.viewport.0 - RAIL)))
+                    .shadow_lg()
+                    .child(self.render_panel(SIDEBAR_NARROW, cx)),
+            ),
+            Drawer::Diff => {
+                let page = self.viewport.0 - left;
+                let width = drawer_width(self.state.diff_width.get(), page);
+                (self.route.item().is_some() && !crate::features::review::shown(self))
+                    .then(|| self.changes.clone())
+                    .flatten()
+                    .map(|panel| {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .bottom(zpx(STATUS_BAR))
+                            .w(zpx(width))
+                            .border_l_1()
+                            .border_color(t.edge)
+                            .bg(t.panel)
+                            .shadow_lg()
+                            .child(panel)
+                    })
+            }
+            Drawer::Project => None,
+        };
+        std::iter::once(scrim)
+            .chain(panel.map(|p| tracked(format!("drawer:{}", open.name()), p).into_any_element()))
+            .collect()
+    }
+}

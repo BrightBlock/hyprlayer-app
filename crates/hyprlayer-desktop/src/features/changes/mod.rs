@@ -59,8 +59,6 @@ use crate::query::{fetch, Fetch, Query};
 use crate::state::AsideWidth;
 use crate::tabs::tree::TabSpec;
 
-/// `NARROW_WIDTH`, in CSS px.
-const NARROW: f32 = 900.;
 /// `list_workstream_commits` stops here.
 const LISTED_COMMITS: usize = 200;
 
@@ -255,7 +253,6 @@ pub struct ChangesPanel {
 pub fn aside(
     nav: &mut Navigation,
     workstream: &str,
-    window: &Window,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
     let view = nav.workstream(workstream, cx)?;
@@ -269,7 +266,7 @@ pub fn aside(
         let (ws, sessions) = (workstream.to_string(), nav.sessions.clone());
         nav.changes = Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, cx)));
     }
-    if !shows(nav, window) {
+    if !shows(nav) {
         return None;
     }
     let t = tokens(cx);
@@ -307,9 +304,8 @@ pub fn aside(
 pub struct Resize;
 
 /// Whether the aside shows: `!diffHidden`, and not `isNarrow`, where Tauri moves it into a drawer.
-pub fn shows(nav: &Navigation, window: &Window) -> bool {
-    !nav.state.changes_hidden
-        && window.viewport_size().width >= zpx(NARROW).to_pixels(window.rem_size())
+pub fn shows(nav: &Navigation) -> bool {
+    !nav.state.changes_hidden && !nav.narrow()
 }
 
 /// The aside's right edge is the window's, so its width is what lies right of the pointer.
@@ -334,8 +330,12 @@ pub fn toggle(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     if nav.route.item().is_none() {
         return;
     }
-    nav.state.changes_hidden = !nav.state.changes_hidden;
-    nav.save();
+    if nav.narrow() {
+        nav.toggle_drawer(crate::navigation::Drawer::Diff);
+    } else {
+        nav.state.changes_hidden = !nav.state.changes_hidden;
+        nav.save();
+    }
     cx.notify();
 }
 

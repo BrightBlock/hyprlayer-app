@@ -464,7 +464,7 @@ impl Navigation {
         if std::mem::take(&mut self.refocus) {
             cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
         }
-        let aside = crate::features::changes::aside(self, id, window, cx);
+        let aside = crate::features::changes::aside(self, id, cx);
         let body = match crate::features::review::workspace(self, id, window, cx) {
             Some(review) => div().size_full().child(review),
             None => div()

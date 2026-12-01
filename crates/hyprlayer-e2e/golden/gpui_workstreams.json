@@ -94,6 +94,23 @@
       ]
     },
     {
+      "step": "zoomed below 900px the aside is a drawer over the page, and below 640 so is the sidebar",
+      "guards": [
+        {
+          "guard": "the aside toggle opens a drawer and the scrim closes it; compact, the sidebar toggle opens the projects drawer; zoom 1 docks both again",
+          "ok": true,
+          "evidence": {
+            "narrow": true,
+            "diff": true,
+            "dismissed": true,
+            "compact": true,
+            "project": true,
+            "docked": true
+          }
+        }
+      ]
+    },
+    {
       "step": "every tab chord acts on the focused pane",
       "guards": [
         {

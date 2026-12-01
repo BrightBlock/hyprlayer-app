@@ -41,7 +41,10 @@ use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
+mod drawer;
 mod titlebar;
+
+pub use drawer::Drawer;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -145,6 +148,10 @@ pub struct Navigation {
     pub review: Option<Entity<crate::features::review::ReviewTab>>,
     /// Set when the review opens or closes: the next render focuses the page.
     pub refocus: bool,
+    /// `narrowDrawer`, open only while the window is narrow.
+    pub drawer: Option<Drawer>,
+    /// This frame's width in CSS px, and whether it is narrow and compact.
+    viewport: (f32, bool, bool),
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
@@ -293,6 +300,8 @@ impl Navigation {
             reviewing: None,
             review: None,
             refocus: false,
+            drawer: None,
+            viewport: (f32::MAX, false, false),
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -431,6 +440,7 @@ impl Navigation {
         self.back.push(previous);
         self.overlay = None;
         self.reviewing = None;
+        self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
         self.status_open = false;
         self.sessions_open = false;
         self.follow_project(cx);
@@ -895,9 +905,7 @@ impl Navigation {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
-        self.save();
-        cx.notify();
+        self.toggle_project_sidebar(cx);
     }
 
     fn on_toggle_lead_panel(
@@ -961,6 +969,9 @@ impl Navigation {
             "route": self.route.dump(),
             "back": self.back.len(),
             "sidebarCollapsed": self.state.sidebar_collapsed,
+            "drawer": self.drawer.map(Drawer::name),
+            "narrow": self.narrow(),
+            "compact": self.compact(),
             "pins": self.state.pins,
             "tabs": tabs,
             "workstream": self.route.item().and_then(|id| self.workstream(id, cx)).map(|w| json!({
@@ -1030,6 +1041,7 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_viewport(window);
         self.apply_tab_changes(cx);
         // Leaving the tabs' page hides the focused tab, whose focus no chord would reach.
         if self.route.item().is_none() && self.shown.take().is_some() {
@@ -1167,6 +1179,7 @@ impl Render for Navigation {
             .child(self.render_title_bar(window, cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -1180,7 +1193,8 @@ impl Render for Navigation {
                             .flex_col()
                             .child(div().flex_1().min_h_0().flex().flex_col().child(page))
                             .child(self.render_status_bar(window, cx)),
-                    ),
+                    )
+                    .children(self.render_drawers(cx)),
             )
             .children(self.render_toast(cx))
             .when_some(overlay, |el, overlay| {

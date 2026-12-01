@@ -119,6 +119,44 @@ fn gpui_workstreams() {
         json!({ "wider": wider, "floor": floor }),
     );
 
+    j.step(
+        "zoomed below 900px the aside is a drawer over the page, and below 640 so is the sidebar",
+    );
+    let drawer = |d: &Value| d["shell"]["drawer"].as_str().map(str::to_string);
+    shell.chord("view.zoomIn");
+    shell.chord("view.zoomIn");
+    let (narrow, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["narrow"] == true && !painted(d, "changes") && painted(d, "projects")
+    });
+    shell.click("titlebar-changes");
+    let (diff, _) = shell.wait(SETTLE, |d| {
+        drawer(d).as_deref() == Some("diff")
+            && painted(d, "drawer:diff")
+            && painted(d, "drawer-scrim")
+    });
+    shell.click("drawer-scrim");
+    let (dismissed, _) = shell.wait(SETTLE, |d| {
+        drawer(d).is_none() && !painted(d, "drawer:diff")
+    });
+    shell.chord("view.zoomIn");
+    shell.chord("view.zoomIn");
+    let (compact, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["compact"] == true && !painted(d, "projects")
+    });
+    shell.click("titlebar-sidebar");
+    let (project, _) = shell.wait(SETTLE, |d| {
+        drawer(d).as_deref() == Some("project") && painted(d, "drawer:project")
+    });
+    shell.chord("view.zoomReset");
+    let (docked, _) = shell.wait(SETTLE, |d| {
+        drawer(d).is_none() && painted(d, "projects") && painted(d, "changes")
+    });
+    j.guard(
+        "the aside toggle opens a drawer and the scrim closes it; compact, the sidebar toggle opens the projects drawer; zoom 1 docks both again",
+        narrow && diff && dismissed && compact && project && docked,
+        json!({ "narrow": narrow, "diff": diff, "dismissed": dismissed, "compact": compact, "project": project, "docked": docked }),
+    );
+
     j.step("every tab chord acts on the focused pane");
     let mut chords = serde_json::Map::new();
     let (_, dump) = press(&mut shell, &mut chords, "tab.new");
