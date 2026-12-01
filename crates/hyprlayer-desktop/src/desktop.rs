@@ -10,6 +10,7 @@ use hyprlayer_core::omarchy::OmarchyStatus;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
 use hyprlayer_ui::track::Tracker;
 use hyprlayer_ui::type_scale::{set_text_scale, Type, Typed as _};
@@ -366,12 +367,24 @@ impl Render for Desktop {
             .text_color(t.ink)
             .typed(Type::Body)
             .child(
-                TitleBar::new().on_close_window(|_, _, cx| cx.quit()).child(
-                    div()
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child("Hyprlayer"),
-                ),
+                TitleBar::new()
+                    .on_close_window(|_, _, cx| cx.quit())
+                    .child(
+                        div()
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .child("Hyprlayer"),
+                    )
+                    // Root.tsx's right cluster: `gap-2`, then the header's `pr-3`.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(zpx(8.0))
+                            .pr(zpx(12.0))
+                            .child(self.navigation.read(cx).quick_settings.clone()),
+                    ),
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
     }
