@@ -125,22 +125,23 @@ exit: 1
   Raise MIN_SERVER_VERSION in crates/hyprlayer-client/src/server_version.rs to 0.10.0, the crates/hyprlayer-server version.
 
 ## table_drift_without_bump
-exit: 1
-✗ the command table changed since server-v0.10.0, but crates/hyprlayer-server is still 0.10.0:
-  new_thing:
-    server-v0.10.0: (absent)
-    now: NewThing() -> Thing
-  Bump the version in crates/hyprlayer-server/Cargo.toml.
+exit: 0
+✓ server compat: app RPCs match server 0.9.0 (MIN_SERVER_VERSION); server 0.10.0
 
 ## table_drift_without_bump_app_calls_old_min
 exit: 1
-✗ the command table changed since server-v0.10.0, but crates/hyprlayer-server is still 0.10.0:
-  new_thing:
-    server-v0.10.0: (absent)
-    now: NewThing() -> Thing
-  Bump the version in crates/hyprlayer-server/Cargo.toml.
 ✗ the app calls commands that server 0.9.0 (MIN_SERVER_VERSION) lacks or has with another signature:
   new_thing (called in src-tauri/src/commands/new.rs): not in server-v0.9.0
+  Bump the version in crates/hyprlayer-server/Cargo.toml, then raise MIN_SERVER_VERSION in crates/hyprlayer-client/src/server_version.rs to it.
+
+## min_equals_tagged_server_new_command_server_only
+exit: 0
+✓ server compat: app RPCs match server 0.10.0 (MIN_SERVER_VERSION); server 0.10.0
+
+## min_equals_tagged_server_new_command_app_calls
+exit: 1
+✗ the app calls commands that server 0.10.0 (MIN_SERVER_VERSION) lacks or has with another signature:
+  new_thing (called in src-tauri/src/commands/new.rs): not in server-v0.10.0
   Bump the version in crates/hyprlayer-server/Cargo.toml, then raise MIN_SERVER_VERSION in crates/hyprlayer-client/src/server_version.rs to it.
 
 ## gated_call_on_a_feature_min_lacks
