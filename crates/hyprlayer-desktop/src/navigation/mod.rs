@@ -28,6 +28,7 @@ use crate::appearance::{self, Appearance};
 use crate::connection::{Connection, Notice, Status};
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::account::AccountButton;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::quick_settings::QuickSettings;
@@ -137,6 +138,7 @@ pub struct Navigation {
     /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
     pub settings_store: Entity<Settings>,
     pub quick_settings: Entity<QuickSettings>,
+    pub account: Entity<AccountButton>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
@@ -200,6 +202,10 @@ impl Navigation {
                 io.clone(),
             );
             cx.new(|cx| QuickSettings::new(nav, connection, store, io, cx))
+        };
+        let account = {
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| AccountButton::new(connection, io, cx))
         };
         let archived = list(
             &[Topic::Workstreams],
@@ -278,6 +284,7 @@ impl Navigation {
             settings_view: None,
             settings_store,
             quick_settings,
+            account,
             views: HashMap::new(),
             overlay: None,
             status_open: false,
@@ -953,6 +960,7 @@ impl Navigation {
             "board": self.board_dump(cx),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "quickSettings": self.quick_settings.read(cx).dump(cx),
+            "account": self.account.read(cx).dump(cx),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),

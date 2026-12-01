@@ -62,6 +62,7 @@
 "crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams"]
 "crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_quick_settings", "gpui_settings"]
 "crates/hyprlayer-desktop/src/features/quick_settings/*" = ["gpui_quick_settings", "gpui_settings"]
+"crates/hyprlayer-desktop/src/features/account/*" = ["gpui_account"]
 # hyprlayer-ui
 "crates/hyprlayer-ui/Cargo.toml" = ["@gpui"]
 "crates/hyprlayer-ui/assets/*" = ["@gpui"]
