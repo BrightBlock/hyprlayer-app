@@ -74,6 +74,8 @@ pub struct KnowledgeGraph {
     pulse_frozen: Option<f64>,
     /// Frames the pulse asked for, so a test can tell them from the slow clock's.
     pulses: u64,
+    /// What the last frame did with the pulse: `running`, `paused` or `still`.
+    pulse_state: &'static str,
     opened: Option<String>,
     backdrop: Option<([Hsla; 3], Arc<RenderImage>)>,
     _layout: Task<()>,
@@ -95,6 +97,7 @@ impl KnowledgeGraph {
             pulse_origin: cx.background_executor().now(),
             pulse_frozen: None,
             pulses: 0,
+            pulse_state: "paused",
             opened: None,
             backdrop: None,
             _layout: Task::ready(()),
@@ -243,16 +246,10 @@ impl KnowledgeGraph {
         let _ = self.nav.update(cx, |nav, cx| super::open_doc(nav, &id, cx));
     }
 
-    /// Tauri drops a drag on blur, and `data-window-blurred` pauses `kg-pulse` where it stands.
+    /// Tauri drops a drag on blur; the next frame pauses or resumes the pulse.
     fn activation(&mut self, active: bool, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        if active {
-            if let Some(phase) = self.pulse_frozen.take() {
-                self.pulse_origin = now - PULSE.mul_f64(phase);
-            }
-        } else {
+        if !active {
             self.gesture = Gesture::Idle;
-            self.pulse_frozen = Some(self.phase(now));
         }
         cx.notify();
     }
@@ -266,13 +263,25 @@ impl KnowledgeGraph {
         })
     }
 
-    /// The hub ring this frame, scheduling the pulse's next frame while it runs.
+    /// The hub ring this frame, scheduling the pulse's next frame while it runs. An inactive
+    /// window pauses it where it stands, as `data-window-blurred` pauses `kg-pulse`.
     fn ring(&mut self, window: &Window, now: Instant, cx: &mut Context<Self>) -> Option<Ring> {
         self.layout.as_ref()?.hub?;
         if cx.reduce_motion() {
+            self.pulse_state = "still";
             return Some(Ring::Still);
         }
-        if self.pulse_frozen.is_none() && window.is_window_active() && self._pulse.is_none() {
+        let active = window.is_window_active();
+        match (active, self.pulse_frozen) {
+            (false, None) => self.pulse_frozen = Some(self.phase(now)),
+            (true, Some(phase)) => {
+                self.pulse_origin = now - PULSE.mul_f64(phase);
+                self.pulse_frozen = None;
+            }
+            _ => {}
+        }
+        self.pulse_state = if active { "running" } else { "paused" };
+        if active && self._pulse.is_none() {
             self._pulse = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_secs_f32(1.0 / PULSE_FPS))
@@ -314,7 +323,7 @@ impl KnowledgeGraph {
             "hovered": id(self.hovered),
             "dragged": self.overrides.len(),
             "view": { "scale": self.view.scale, "tx": self.view.tx, "ty": self.view.ty },
-            "pulse": layout.and_then(|l| l.hub).map(|_| if self.pulse_frozen.is_some() { "paused" } else { "running" }),
+            "pulse": layout.and_then(|l| l.hub).map(|_| self.pulse_state),
             "pulses": self.pulses,
             "opened": self.opened,
         })

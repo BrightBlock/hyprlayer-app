@@ -17,6 +17,14 @@
           }
         },
         {
+          "guard": "the graph behind it lies empty",
+          "ok": true,
+          "evidence": {
+            "nodes": 0,
+            "hub": null
+          }
+        },
+        {
           "guard": "Get set up reaches the onboarding seam",
           "ok": true,
           "evidence": {
@@ -152,13 +160,100 @@
       ]
     },
     {
-      "step": "the idle Home draws no frames but its slow clock's",
+      "step": "the knowledge graph lays out the three linked docs behind Home",
       "guards": [
         {
-          "guard": "every frame drawn is a tick's",
+          "guard": "its three nodes and two links paint, the twice-linked research doc as the hub, and none glows",
           "ok": true,
           "evidence": {
+            "nodes": 3,
+            "edges": 2,
+            "hub": "$RESEARCH_DOC",
+            "glow": 0
+          }
+        },
+        {
+          "guard": "the hub pulses while the window is active",
+          "ok": true,
+          "evidence": {
+            "pulse": "running"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a node under the pointer is hovered, and the empty backdrop clears it",
+      "guards": [
+        {
+          "guard": "an uncovered node hovers, and the backdrop clears it",
+          "ok": true,
+          "evidence": {
+            "hovered": "$RESEARCH_DOC",
+            "cleared": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "dragging moves a node without opening it, the backdrop pans, the wheel zooms and a double-click resets",
+      "guards": [
+        {
+          "guard": "the node moves and Home stays",
+          "ok": true,
+          "evidence": {
+            "dragged": 1,
+            "page": "home"
+          }
+        },
+        {
+          "guard": "the pan moves the view across, the wheel zooms in, and a double-click puts the view back but not the node",
+          "ok": true,
+          "evidence": {
+            "panned": true,
+            "zoomed": true,
+            "reset": true,
+            "dragged": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "a node's click opens its doc in the Library, and Home comes back as a fresh mount",
+      "guards": [
+        {
+          "guard": "the Library shows, and back Home the graph has no drags, pan or zoom",
+          "ok": true,
+          "evidence": {
+            "library": true,
+            "opened": "$RESEARCH_DOC",
+            "dragged": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the window inactive the idle Home draws no frames but its slow clock's",
+      "guards": [
+        {
+          "guard": "the hub's pulse pauses, and every frame drawn is a tick's",
+          "ok": true,
+          "evidence": {
+            "pulse": "paused",
             "untickedFrames": 0
+          }
+        }
+      ]
+    },
+    {
+      "step": "active again, the hub pulses at no more than 30 frames a second",
+      "guards": [
+        {
+          "guard": "the pulse draws its own frames, capped, and nothing else draws",
+          "ok": true,
+          "evidence": {
+            "pulses": true,
+            "capped": true,
+            "unaccounted": 0
           }
         }
       ]

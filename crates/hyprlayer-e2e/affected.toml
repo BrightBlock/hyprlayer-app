@@ -118,6 +118,7 @@
 "scripts/builders/*" = []
 "scripts/transcript-diff/*" = []
 "scripts/release-notes.mjs" = []
+"scripts/graph-fixture.mjs" = []
 "scripts/extract-blank-art.mjs" = []
 "scripts/zoomable-px.mjs" = []
 "scripts/vendor-lucide.mjs" = []
