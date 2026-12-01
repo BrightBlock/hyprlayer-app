@@ -4,8 +4,8 @@
 # group line. Never start a glob with `*`: it would catch files the server embeds.
 
 # groups
-"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams"]
-"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams"]
+"@gpui" = ["gpui_agent_tab", "gpui_archive", "gpui_fonts", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_quick_settings", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams"]
+"@window" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_quick_settings", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams"]
 "@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams"]
 "@workstream_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams"]
 "@goal_stub" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap"]
@@ -29,7 +29,6 @@
 "crates/hyprlayer-desktop/src/appearance.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/terminal_theme.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/omarchy.rs" = ["@window"]
-"crates/hyprlayer-desktop/src/recovery.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/drive.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/endpoint.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/notify.rs" = ["@window"]
@@ -60,7 +59,8 @@
 "crates/hyprlayer-desktop/src/features/goals/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan"]
 "crates/hyprlayer-desktop/src/features/archive/*" = ["gpui_archive"]
 "crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams"]
-"crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_settings"]
+"crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_quick_settings", "gpui_settings"]
+"crates/hyprlayer-desktop/src/features/quick_settings/*" = ["gpui_quick_settings", "gpui_settings"]
 # hyprlayer-ui
 "crates/hyprlayer-ui/Cargo.toml" = ["@gpui"]
 "crates/hyprlayer-ui/assets/*" = ["@gpui"]
