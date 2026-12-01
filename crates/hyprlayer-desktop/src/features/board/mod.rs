@@ -7,8 +7,10 @@ use gpui::{
     div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
+use hyprlayer_client::error::AppError;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
+use hyprlayer_core::CoreError;
 use hyprlayer_models::workstream::PrState;
 use hyprlayer_models::{SessionState, Stage, WorkstreamStatus};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
@@ -19,7 +21,9 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use crate::error::UiError;
 use crate::features::projects::git_chip;
+use crate::features::settings::ui;
 use crate::navigation::Navigation;
 use crate::state::BoardView;
 
@@ -310,6 +314,14 @@ impl Navigation {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let known = self
+            .projects
+            .read(cx)
+            .last()
+            .map(|list| list.iter().any(|p| p.path == project));
+        if known == Some(false) {
+            return not_found(project, cx);
+        }
         let t = tokens(cx);
         let name = self
             .project(project, cx)
@@ -634,4 +646,15 @@ impl Navigation {
             "picker": self.picker_dump(project),
         })
     }
+}
+
+/// `PageError` with `project_not_found`: a route to a project the server no longer maps.
+fn not_found(project: &str, cx: &App) -> AnyElement {
+    let error = UiError::from(AppError::from(CoreError::ProjectNotFound {
+        path: project.to_string(),
+    }));
+    div()
+        .p(zpx(32.0))
+        .child(ui::error_note("page-error", &error, None, cx))
+        .into_any_element()
 }
