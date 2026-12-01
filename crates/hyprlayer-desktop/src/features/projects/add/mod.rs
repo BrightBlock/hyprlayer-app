@@ -1314,17 +1314,20 @@ impl AddProject {
         self.call(
             move |c| async move { c.create_thoughts_profile(name, repo).await },
             |this, result, _, cx| {
+                // `createProfile.reset()`: Back or a re-pick drops the reply.
+                let waiting = this.new_profile.as_ref().is_some_and(|op| op.busy);
                 match result {
-                    Ok(created) => {
+                    Ok(created) if waiting => {
                         this.profile = created.name;
                         this.new_profile = None;
                     }
-                    Err(e) => {
-                        if let Some(op) = this.new_profile.as_mut() {
-                            op.busy = false;
-                            op.error = Some(e);
-                        }
+                    Err(e) if waiting => {
+                        this.new_profile = Some(Op {
+                            busy: false,
+                            error: Some(e),
+                        });
                     }
+                    _ => {}
                 }
                 this.profiles.update(cx, |q, cx| q.invalidate(cx));
                 this.bootstrap.update(cx, |q, cx| q.invalidate(cx));
