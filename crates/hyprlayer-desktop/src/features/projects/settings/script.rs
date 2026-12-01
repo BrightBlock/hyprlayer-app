@@ -121,11 +121,11 @@ pub fn editor(id: String, state: &Entity<TextareaState>, cx: &App) -> Div {
         .flex_col()
         .items_end()
         .children((1..=rows).map(|n| div().h(zpx(LINE_PX)).child(n.to_string())));
+    // The editor insets its text by Medium's 10/8 itself: with these 2, Tauri's `px-3 py-2`.
     let field = Textarea::new(state)
         .appearance(false)
         .bordered(false)
-        .px(zpx(12.0))
-        .py(zpx(PAD_Y))
+        .px(zpx(2.0))
         .typed(Type::Meta)
         .line_height(zpx(LINE_PX))
         .text_color(t.ink)
