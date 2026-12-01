@@ -1576,6 +1576,11 @@ impl Render for Composer {
                 })
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
+                .child(crate::features::session_extras::above_composer(
+                    self.session.as_ref(),
+                    self.starting,
+                    cx,
+                ))
                 .child(tracked(
                     "composer:box",
                     div()
@@ -1666,6 +1671,12 @@ impl Render for Composer {
                                                     .child(format!("‹{arg}›")),
                                             )
                                         })
+                                        .children(
+                                            crate::features::session_extras::background_tasks(
+                                                self.session.as_ref(),
+                                                cx,
+                                            ),
+                                        )
                                         .child(goal)
                                         .when_some(clear, |el, c| el.child(c))
                                         .child(attach)

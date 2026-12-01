@@ -58,6 +58,8 @@
 "crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask"]
 "crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal"]
 "crates/hyprlayer-desktop/src/features/web/mod.rs" = ["@window"]
+# the composer, status bar and tab strip extras; `state.extras` dumps in every window
+"crates/hyprlayer-desktop/src/features/session_extras/*" = ["@window"]
 "crates/hyprlayer-desktop/src/features/web/*" = ["gpui_workstreams"]
 # every workstream page mounts the dock, and the status bar its button
 "crates/hyprlayer-desktop/src/features/scripts/*" = ["@window"]

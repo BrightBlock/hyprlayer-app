@@ -8,6 +8,7 @@ pub mod projects;
 pub mod scripts;
 pub mod search;
 pub mod session;
+pub mod session_extras;
 pub mod settings;
 pub mod statusbar;
 pub mod terminal;
