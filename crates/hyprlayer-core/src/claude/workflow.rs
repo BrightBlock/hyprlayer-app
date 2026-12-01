@@ -471,7 +471,7 @@ fn truncate_label(s: &str) -> String {
 mod tests {
     use super::*;
 
-    const REAL_LAUNCH_RESULT: &str = "Workflow launched in background. Task ID: whjv5o0xq\nSummary: Map how hyprlayer-app drives spec-driven dev stages, and what each transition actually writes\nTranscript dir: /home/jt/.claude/projects/slug/session/subagents/workflows/wf_89a9bc27-4f1\nScript file: /home/jt/.claude/projects/slug/session/workflows/scripts/map-stage-driving-wf_89a9bc27-4f1.js\n(Edit this file with Write/Edit and re-invoke Workflow with {scriptPath: \"…\"} to iterate without resending the script.)\nRun ID: wf_89a9bc27-4f1\nTo resume after editing the script: Workflow({scriptPath: \"…\", resumeFromRunId: \"wf_89a9bc27-4f1\"}) — completed agents return cached results (…).\n\nYou will be notified when it completes. Use /workflows to watch live progress.";
+    const REAL_LAUNCH_RESULT: &str = "Workflow launched in background. Task ID: whjv5o0xq\nSummary: Map how hyprlayer-app drives spec-driven dev stages, and what each transition actually writes\nTranscript dir: /home/dev/.claude/projects/slug/session/subagents/workflows/wf_89a9bc27-4f1\nScript file: /home/dev/.claude/projects/slug/session/workflows/scripts/map-stage-driving-wf_89a9bc27-4f1.js\n(Edit this file with Write/Edit and re-invoke Workflow with {scriptPath: \"…\"} to iterate without resending the script.)\nRun ID: wf_89a9bc27-4f1\nTo resume after editing the script: Workflow({scriptPath: \"…\", resumeFromRunId: \"wf_89a9bc27-4f1\"}) — completed agents return cached results (…).\n\nYou will be notified when it completes. Use /workflows to watch live progress.";
 
     const PROMPT_LINE: &str = r#"{"parentUuid":null,"isSidechain":true,"agentId":"a1","type":"user","message":{"role":"user","content":"Repo root: /repo/checkout. Read-only.\n\nMap what happens when the app launches an agent session."},"uuid":"u1"}"#;
     const TOOL_USE_LINE: &str = r#"{"parentUuid":"u1","type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}"#;
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(
             launch.run_dir,
             PathBuf::from(
-                "/home/jt/.claude/projects/slug/session/subagents/workflows/wf_89a9bc27-4f1"
+                "/home/dev/.claude/projects/slug/session/subagents/workflows/wf_89a9bc27-4f1"
             )
         );
         assert_eq!(launch.run_id, "wf_89a9bc27-4f1");

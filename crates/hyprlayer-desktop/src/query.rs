@@ -117,6 +117,15 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         self.fetches
     }
 
+    /// `setQueryData`: a mutation's answer stands in until the next read; dropped while offline.
+    pub fn set(&mut self, value: T, cx: &mut Context<Self>) {
+        if let Some(generation) = self.connection.read(cx).live_generation() {
+            self.value = Some((generation, value));
+            self.error = None;
+            cx.notify();
+        }
+    }
+
     pub fn invalidate(&mut self, cx: &mut Context<Self>) {
         self.read = match self.read {
             Read::InFlight { .. } => Read::InFlight { again: true },

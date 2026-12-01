@@ -4,6 +4,6 @@ One change, `vendor/patches/gpui-pre-windows/build.rs.patch`: on a non-Windows h
 
 Why: upstream compiles its HLSL with `fxc.exe` only on a Windows host, so the cargo-xwin container could not build a Windows release (ADR-0013).
 
-`prebuilt/shaders_bytes.rs` is fxc 10.0.26100.7705's output on `nexus-win`, SHA-256 `8724ed494ac93171bcb81a3e6be21b348c055c3d203aeef68fc8d12d3a4edb32`. On a `gpui-pre` bump, replace this copy with the new crate, reapply the patch and build. If the guard fails, run `scripts/regen-shaders.sh vendor/gpui-pre-windows`.
+`prebuilt/shaders_bytes.rs` is fxc 10.0.26100.7705's output on the Windows test host, SHA-256 `8724ed494ac93171bcb81a3e6be21b348c055c3d203aeef68fc8d12d3a4edb32`. On a `gpui-pre` bump, replace this copy with the new crate, reapply the patch and build. If the guard fails, run `scripts/regen-shaders.sh vendor/gpui-pre-windows`.
 
 Drop this copy once upstream builds a Windows release on a non-Windows host.

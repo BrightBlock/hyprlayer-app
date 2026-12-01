@@ -8,7 +8,7 @@ mod list;
 pub mod menu;
 mod servers;
 mod update;
-mod widgets;
+pub(crate) mod widgets;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

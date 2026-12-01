@@ -1,8 +1,24 @@
 //! Desktop notifications behind one blocking `send`: `UNUserNotificationCenter` on macOS,
 //! notify-rust elsewhere. Call it off the foreground; the reply can take seconds.
 
+/// Why a notification was not posted; `Denied` is Tauri's `permission_denied`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    Denied,
+    Failed(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Denied => f.write_str("notifications are not allowed for this app"),
+            Self::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
 /// `identifier` names the app on Windows (its AUMID); macOS uses the bundle's.
-pub fn send(identifier: &str, title: &str, body: &str) -> Result<(), String> {
+pub fn send(identifier: &str, title: &str, body: &str) -> Result<(), Refused> {
     imp::send(identifier, title, body)
 }
 
@@ -56,18 +72,26 @@ mod imp {
         }
     }
 
+    use super::Refused;
+
     fn describe(error: *mut NSError) -> String {
         // SAFETY: the center passes null or a live NSError for the handler's duration.
         match unsafe { error.as_ref() } {
             Some(error) => error.localizedDescription().to_string(),
-            None => "notifications are not allowed for this app".to_string(),
+            None => "the notification center refused the request".to_string(),
         }
     }
 
-    pub fn send(_identifier: &str, title: &str, body: &str) -> Result<(), String> {
+    fn failed(e: impl Into<String>) -> Refused {
+        Refused::Failed(e.into())
+    }
+
+    pub fn send(_identifier: &str, title: &str, body: &str) -> Result<(), Refused> {
         // An unbundled binary has no identity, and the center raises when one asks for it.
         if NSBundle::mainBundle().bundleIdentifier().is_none() {
-            return Err("this process has no bundle identifier; run it inside an .app".into());
+            return Err(failed(
+                "this process has no bundle identifier; run it inside an .app",
+            ));
         }
         let center = UNUserNotificationCenter::currentNotificationCenter();
         static DELEGATE: Once = Once::new();
@@ -79,11 +103,11 @@ mod imp {
         });
 
         let (tx, rx) = mpsc::channel();
-        let answered = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+        let answered = RcBlock::new(move |granted: Bool, _: *mut NSError| {
             let _ = tx.send(if granted.as_bool() {
                 Ok(())
             } else {
-                Err(describe(error))
+                Err(Refused::Denied)
             });
         });
         center.requestAuthorizationWithOptions_completionHandler(
@@ -91,7 +115,7 @@ mod imp {
             &answered,
         );
         rx.recv_timeout(REPLY)
-            .map_err(|_| "no answer to the authorization request".to_string())??;
+            .map_err(|_| failed("no answer to the authorization request"))??;
 
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
@@ -108,18 +132,20 @@ mod imp {
             let _ = tx.send(if error.is_null() {
                 Ok(())
             } else {
-                Err(describe(error))
+                Err(failed(describe(error)))
             });
         });
         center.addNotificationRequest_withCompletionHandler(&request, Some(&added));
         rx.recv_timeout(REPLY)
-            .map_err(|_| "the notification center did not answer".to_string())?
+            .map_err(|_| failed("the notification center did not answer"))?
     }
 }
 
 #[cfg(windows)]
 mod imp {
-    pub fn send(identifier: &str, title: &str, body: &str) -> Result<(), String> {
+    use super::Refused;
+
+    pub fn send(identifier: &str, title: &str, body: &str) -> Result<(), Refused> {
         let mut toast = notify_rust::Notification::new();
         toast.summary(title).body(body);
         // Windows drops a toast whose AUMID nothing registered, so until G13's installer
@@ -130,19 +156,24 @@ mod imp {
         if registered {
             toast.app_id(identifier);
         }
-        toast.show().map(|_| ()).map_err(|e| e.to_string())
+        toast
+            .show()
+            .map(|_| ())
+            .map_err(|e| Refused::Failed(e.to_string()))
     }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
-    pub fn send(_identifier: &str, title: &str, body: &str) -> Result<(), String> {
+    use super::Refused;
+
+    pub fn send(_identifier: &str, title: &str, body: &str) -> Result<(), Refused> {
         notify_rust::Notification::new()
             .appname("Hyprlayer")
             .summary(title)
             .body(body)
             .show()
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| Refused::Failed(e.to_string()))
     }
 }

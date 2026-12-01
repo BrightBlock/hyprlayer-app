@@ -134,6 +134,7 @@ pub fn tokens(theme: &OmarchyTheme) -> Tokens {
             plan: tone("plan"),
             implement: tone("implement"),
             validate: tone("validate"),
+            handoff: tone("handoff"),
             commit: tone("commit"),
             ship: tone("ship"),
             revise: tone("revise"),
