@@ -1367,7 +1367,7 @@ fn gpui_session() {
     );
     compare(&mut j, "ready.built", &built);
 
-    j.step("the card's Ship waits on the PR lookup, and its Review changes opens the review tab");
+    j.step("the card's Ship is ready once the PR lookup settles, and its Review changes opens the review tab");
     let (gated, dump) = run.wait(SETTLE, |d| {
         painted(d, "ready-ship") && !d["shell"]["changes"]["ship"].is_null()
     });
@@ -1380,8 +1380,8 @@ fn gpui_session() {
             && painted(d, "review-submit")
     });
     j.guard(
-        "Ship shows held while gh can't answer, and the review opens on its tab",
-        gated && ship["ready"] == false && pressed && reviewing,
+        "with work and no GitHub remote Ship is ready, and the review opens on its tab",
+        gated && ship["ready"] == true && ship["livePr"] == false && pressed && reviewing,
         json!({ "ship": ship, "tabs": panes(&dump).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>() }),
     );
 
