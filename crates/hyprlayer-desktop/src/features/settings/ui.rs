@@ -442,13 +442,25 @@ pub fn switch(
 
 /// `SegmentedControl`'s default variant: one tracked `id:value` per option.
 pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: &App) -> Div {
+    let options: Vec<(&str, &str, bool)> = options.iter().map(|(v, l)| (*v, *l, false)).collect();
+    segmented_with(id, &options, value, on, cx)
+}
+
+/// `segmented` whose `(value, label, disabled)` options may be disabled: dimmed and deaf to clicks.
+pub fn segmented_with(
+    id: &str,
+    options: &[(&str, &str, bool)],
+    value: &str,
+    on: Pick,
+    cx: &App,
+) -> Div {
     let t = tokens(cx);
     div()
         .flex()
         .p(zpx(2.0))
         .rounded(zpx(3.0))
         .bg(t.panel_2)
-        .children(options.iter().map(|(v, label)| {
+        .children(options.iter().map(|(v, label, disabled)| {
             let selected = *v == value;
             let (on, v) = (on.clone(), v.to_string());
             let key: SharedString = format!("{id}:{v}").into();
@@ -461,18 +473,21 @@ pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: 
                     .py(zpx(2.0))
                     .rounded(zpx(2.0))
                     .typed(Type::Ui)
-                    .cursor_pointer()
                     .when(selected, |el| {
                         el.bg(t.panel)
                             .shadow_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.ink)
                     })
-                    .when(!selected, |el| {
-                        el.text_color(t.ink_2).hover(move |s| s.text_color(t.ink))
-                    })
+                    .when(!selected, |el| el.text_color(t.ink_2))
                     .child(label.to_string())
-                    .on_click(move |_, window, cx| on(&v, window, cx)),
+                    .map(|el| match disabled {
+                        true => el.opacity(0.5),
+                        false => el
+                            .cursor_pointer()
+                            .when(!selected, |el| el.hover(move |s| s.text_color(t.ink)))
+                            .on_click(move |_, window, cx| on(&v, window, cx)),
+                    }),
             )
         }))
 }
