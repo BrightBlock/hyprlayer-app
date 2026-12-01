@@ -265,6 +265,16 @@ fn answer(
             }
             json!({ "ok": true })
         }
+        "project-settings" => {
+            let path = text(request, "path").unwrap_or_default().to_string();
+            let navigation = desktop.read(cx).navigation.clone();
+            let opened = window
+                .update(cx, |_, window, cx| {
+                    navigation.update(cx, |n, cx| n.project_settings(&path, window, cx))
+                })
+                .is_ok();
+            json!({ "ok": opened && !path.is_empty() })
+        }
         // A PTY running `command`, for a check with no workstream; attach it with terminal-open.
         "terminal-spawn" => {
             let command = text(request, "command").unwrap_or_default().to_string();

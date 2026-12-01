@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use hyprlayer_e2e::fake_gh::{ORG, OWNER};
 use serde_json::Value;
 
 const DEFAULT_RATE: &str = r#"{"limit":5000,"remaining":5000,"resetAt":"2099-01-01T00:00:00Z"}"#;
@@ -77,7 +78,12 @@ fn answer(dir: &Path, args: &[String]) -> Reply {
             }
             ok(read(&dir.join("user_repos.json")).unwrap_or_else(|| "[]\n".into()))
         }
+        ("api", "user") => ok(format!("{{\"login\":\"{OWNER}\"}}\n")),
+        ("api", orgs) if orgs.starts_with("user/orgs") => {
+            ok(format!("[{{\"login\":\"{ORG}\"}}]\n"))
+        }
         ("api", "graphql") => graphql(dir, args),
+        ("repo", "create") => create_repo(dir, arg(2), flag(args, "--source").unwrap_or("")),
         ("pr", "merge") => {
             let number = arg(2).rsplit('/').next().unwrap_or("");
             rewrite_prs(dir, number, |node| {
@@ -108,6 +114,39 @@ fn answer(dir: &Path, args: &[String]) -> Reply {
             "",
             &format!("e2e gh stub: unsupported: {}\n", args.join(" ")),
         ),
+    }
+}
+
+/// A bare repository in the state dir becomes the source's `origin`, so the push that follows lands locally.
+fn create_repo(dir: &Path, name: &str, source: &str) -> Reply {
+    let remote = dir.join("remotes").join(format!("{name}.git"));
+    let git = |args: &[&std::ffi::OsStr]| {
+        std::process::Command::new("git")
+            .args(args)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let made = remote
+        .parent()
+        .is_some_and(|p| std::fs::create_dir_all(p).is_ok())
+        && git(&[
+            "init".as_ref(),
+            "--quiet".as_ref(),
+            "--bare".as_ref(),
+            remote.as_os_str(),
+        ])
+        && git(&[
+            "-C".as_ref(),
+            source.as_ref(),
+            "remote".as_ref(),
+            "add".as_ref(),
+            "origin".as_ref(),
+            remote.as_os_str(),
+        ]);
+    if made {
+        ok(format!("https://github.com/{name}\n"))
+    } else {
+        fail("", &format!("e2e gh stub: repo create {name} failed\n"))
     }
 }
 
