@@ -31,6 +31,7 @@ use super::store::{self, Unsent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
+use crate::features::plan;
 use crate::features::workstreams::footer;
 use crate::io::Io;
 use crate::keymap::{SessionClear, SessionStop, When};
@@ -292,6 +293,17 @@ impl SessionTab {
     }
 
     fn follow(&mut self, composer: &Entity<Composer>, window: &mut Window, cx: &mut Context<Self>) {
+        let (nav, ws) = (
+            self.shared.navigation.clone(),
+            self.place.workstream.clone(),
+        );
+        composer.update(cx, |c, _| {
+            c.set_docs(Rc::new(move |cx: &App| {
+                (nav.upgrade())
+                    .map(|n| n.read(cx).plan_chips(&ws, cx))
+                    .unwrap_or_default()
+            }))
+        });
         self._composer = Some(
             cx.subscribe_in(composer, window, |this, _, event, window, cx| match event {
                 ComposerEvent::Started(row) => this.started(row, window, cx),
@@ -300,6 +312,9 @@ impl SessionTab {
                     kinds::request(&this.place, Change::Open(spec), cx);
                 }
                 ComposerEvent::Clear => this.clear(window, cx),
+                ComposerEvent::OpenDoc(path) => {
+                    kinds::request(&this.place, Change::Open(plan::tab(path)), cx)
+                }
                 ComposerEvent::Sent => {}
             }),
         );

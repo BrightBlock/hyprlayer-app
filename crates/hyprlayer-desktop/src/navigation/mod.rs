@@ -125,7 +125,7 @@ pub struct Navigation {
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
-    /// The shown workstream's docs, for its header's plan chips.
+    /// The shown workstream's docs, for its unstarted composer's plan chips.
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     pub route: Route,
     back: Vec<Route>,

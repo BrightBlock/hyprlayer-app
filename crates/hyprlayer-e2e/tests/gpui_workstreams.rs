@@ -1,6 +1,7 @@
 //! `workstream_lifecycle` and `workstream_mutations` through the GPUI shell: create from the
 //! dialog, drive every tab and pane chord, rename, cycle the stage, and archive from the
-//! header, asserting the sidebar, the board and the tab tree the user sees. Needs `--features gpui`.
+//! sidebar's menu, asserting the sidebar, the board and the tab tree the user sees. Needs
+//! `--features gpui`.
 
 use std::time::Duration;
 
@@ -85,8 +86,8 @@ fn gpui_workstreams() {
     let (listed, dump) = shell.wait(SETTLE, |d| painted(d, &row));
     j.guard("its sidebar row is painted", listed, json!({ "row": row }));
     j.guard(
-        "the header names it",
-        painted(&dump, "workstream-title") && painted(&dump, "workstream-archive"),
+        "the breadcrumb names it",
+        painted(&dump, "breadcrumb-title"),
         json!({}),
     );
 
@@ -354,8 +355,8 @@ fn gpui_workstreams() {
         json!({ "label": label_of(&d, &ws) }),
     );
 
-    j.step("archive it from the header");
-    shell.click("workstream-archive");
+    j.step("archive it from the sidebar's menu");
+    shell.nav(|n, window, cx| n.archive_dialog(&ws, window, cx));
     let (asked, _) = shell.wait(SETTLE, |d| painted(d, "archive-confirm"));
     shell.click("archive-confirm");
     let row = format!("workstreams:{ws}");

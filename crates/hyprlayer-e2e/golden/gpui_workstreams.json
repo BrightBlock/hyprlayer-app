@@ -74,7 +74,7 @@
           }
         },
         {
-          "guard": "the header names it",
+          "guard": "the breadcrumb names it",
           "ok": true,
           "evidence": {}
         }
@@ -487,7 +487,7 @@
       ]
     },
     {
-      "step": "archive it from the header",
+      "step": "archive it from the sidebar's menu",
       "guards": [
         {
           "guard": "the confirm archives it, back to the board, and it leaves the sidebar",
