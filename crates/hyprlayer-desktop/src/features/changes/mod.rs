@@ -273,11 +273,7 @@ pub fn aside(
         return None;
     }
     let t = tokens(cx);
-    let switcher = switcher(nav, cx);
-    let panel = match aside_view(nav, cx) {
-        AsideView::Plan => plan_panel(nav, workstream, cx)?,
-        _ => column(nav, cx)?.into_any_element(),
-    };
+    let panel = panel(nav, workstream, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
     let handle = div()
         .id("changes-resize")
@@ -300,13 +296,31 @@ pub fn aside(
                 .border_l_1()
                 .border_color(t.edge)
                 .bg(t.panel)
-                .flex()
-                .flex_col()
-                .children(switcher)
-                .child(div().flex_1().min_h_0().child(panel))
+                .child(panel)
                 .child(tracked("changes-resize", handle)),
         )
         .into_any_element(),
+    )
+}
+
+/// The switcher row over the panel it picks: what the aside shows, and the narrow Diff drawer.
+pub fn panel(
+    nav: &mut Navigation,
+    workstream: &str,
+    cx: &mut Context<Navigation>,
+) -> Option<gpui::Div> {
+    let switcher = switcher(nav, cx);
+    let picked = match aside_view(nav, cx) {
+        AsideView::Plan => plan_panel(nav, workstream, cx)?,
+        _ => column(nav, cx)?.into_any_element(),
+    };
+    Some(
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(switcher)
+            .child(div().flex_1().min_h_0().child(picked)),
     )
 }
 

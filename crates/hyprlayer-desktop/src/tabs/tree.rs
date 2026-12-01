@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use hyprlayer_models::SessionOrigin;
 use serde::{Deserialize, Serialize};
 
 /// What a tab holds; a registered `TabKind` turns it into a view (`tabs::kinds`).
@@ -14,6 +15,10 @@ pub struct TabSpec {
     /// Running before this client opened it, so closing it detaches, as `endOrDetach` does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adopted: bool,
+    /// Who started the session it holds, learned when its row lists, as `agentTabsSeen` is kept.
+    /// A tab saved before this field names none, and closing it only detaches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SessionOrigin>,
     /// `dismissedSuggestions`: docs detached from this tab, which stay detached from it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_docs: Vec<String>,

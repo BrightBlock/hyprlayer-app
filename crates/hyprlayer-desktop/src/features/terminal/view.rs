@@ -386,7 +386,7 @@ impl TerminalView {
                         &self.place,
                         TabUpdate {
                             key: Some(key),
-                            title: None,
+                            ..Default::default()
                         },
                         cx,
                     );

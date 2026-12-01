@@ -70,6 +70,8 @@ pub struct TabUpdate {
     /// The session or terminal it started, so `select_agent_tab` finds it and a relaunch reopens it.
     pub key: Option<String>,
     pub title: Option<String>,
+    /// Its session's origin, once its row lists one.
+    pub origin: Option<hyprlayer_models::SessionOrigin>,
 }
 
 /// What a kind's view asks of the tabs; applied in order on the shell's next render.

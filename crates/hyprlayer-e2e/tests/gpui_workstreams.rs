@@ -143,7 +143,10 @@ fn gpui_workstreams() {
             && painted(d, "drawer:diff")
             && painted(d, "drawer-scrim")
     });
-    shell.click("drawer-scrim");
+    // Left of the panel, which now occludes: the scrim's own centre lies under the drawer.
+    let scrim = shell.bounds_of("drawer-scrim").expect("the scrim");
+    let (x, y) = (f32::from(scrim.left()) + 8.0, f32::from(scrim.center().y));
+    shell.ask(json!({ "op": "drag", "from": { "x": x, "y": y }, "to": { "x": x, "y": y } }));
     let (dismissed, _) = shell.wait(SETTLE, |d| {
         drawer(d).is_none() && !painted(d, "drawer:diff")
     });
@@ -165,6 +168,96 @@ fn gpui_workstreams() {
         narrow && diff && dismissed && compact && project && docked,
         json!({ "narrow": narrow, "diff": diff, "dismissed": dismissed, "compact": compact, "project": project, "docked": docked }),
     );
+
+    j.step("the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page");
+    // Narrow first: the Diff drawer's scrim lies over the tab strip, so a click there would
+    // reach a pill but for `.occlude()`, as Tauri's own element stops it.
+    shell.chord("view.zoomIn");
+    shell.chord("view.zoomIn");
+    shell.chord("tab.new");
+    let (two, before) = shell.wait(SETTLE, |d| tab_counts(d) == [2]);
+    let held = active_title(&before);
+    shell.click("titlebar-changes");
+    let (over_strip, _) = shell.wait(SETTLE, |d| {
+        painted(d, "drawer-scrim") && painted(d, "drawer:diff") && painted(d, "tab:1:1")
+    });
+    let through = shell.click("tab:1:1");
+    let (shut, d) = shell.wait(SETTLE, |d| drawer(d).is_none());
+    let occluded = active_title(&d) == held;
+    shell.chord("tab.selectLast");
+    shell.chord("tab.close");
+    let (one, _) = shell.wait(SETTLE, |d| tab_counts(d) == [1]);
+    for _ in 0..2 {
+        shell.chord("view.zoomIn");
+    }
+    let (compact, _) = shell.wait(SETTLE, |d| d["shell"]["compact"] == true);
+    shell.click("titlebar-sidebar");
+    let (opened, _) = shell.wait(SETTLE, |d| {
+        drawer(d).as_deref() == Some("project")
+            && painted(d, "drawer:project")
+            && painted(d, "drawer-scrim")
+    });
+    shell.key("escape");
+    let (escaped, _) = shell.wait(SETTLE, |d| {
+        drawer(d).is_none() && !painted(d, "drawer-scrim") && !painted(d, "drawer:project")
+    });
+    // `projectDrawerRoutable`: every page but Library and Settings keeps it, Home included.
+    shell.click("titlebar-sidebar");
+    shell.chord("nav.dashboard");
+    let (home, _) = shell.wait(SETTLE, |d| {
+        page(d) == "home" && drawer(d).as_deref() == Some("project") && painted(d, "drawer:project")
+    });
+    shell.chord("nav.library");
+    let (library, _) = shell.wait(SETTLE, |d| page(d) == "library" && drawer(d).is_none());
+    // `toggleSidebar` on Library is the library drawer's, never the projects panel's.
+    shell.chord("view.toggleProjectSidebar");
+    let (not_on_library, _) = shell.wait(SETTLE, |d| {
+        drawer(d).is_none() && !painted(d, "drawer:project") && !painted(d, "drawer-scrim")
+    });
+    shell.click("rail-projects");
+    let (railed, _) = shell.wait(SETTLE, |d| {
+        page(d) == "board"
+            && drawer(d).as_deref() == Some("project")
+            && painted(d, "drawer:project")
+    });
+    shell.chord("nav.back");
+    let (dropped, _) = shell.wait(SETTLE, |d| page(d) == "library" && drawer(d).is_none());
+    j.guard(
+        "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library keeps none, the rail opens it, and going back drops it",
+        two
+            && over_strip
+            && through
+            && shut
+            && occluded
+            && one
+            && compact
+            && opened
+            && escaped
+            && home
+            && library
+            && not_on_library
+            && railed
+            && dropped,
+        json!({
+            "occluded": occluded,
+            "held": held,
+            "escaped": escaped,
+            "onHome": home,
+            "onLibrary": library,
+            "notOnLibrary": not_on_library,
+            "fromRail": railed,
+            "wentBack": dropped,
+        }),
+    );
+    shell.chord("view.zoomReset");
+    // Library draws no sidebar, so the page goes back through the shell, not a row.
+    let back_to = ws.clone();
+    shell.nav(move |n, _, cx| n.open_workstream(&back_to, cx));
+    shell.wait(SETTLE, |d| {
+        page(d) == "workstream"
+            && route_ws(d).as_deref() == Some(ws.as_str())
+            && painted(d, "pane:1")
+    });
 
     j.step("every tab chord acts on the focused pane");
     let mut chords = serde_json::Map::new();
@@ -384,6 +477,7 @@ fn gpui_workstreams() {
     let update = TabUpdate {
         key: Some("session-g9".into()),
         title: Some("Planning".into()),
+        ..Default::default()
     };
     shell.cx.update(|cx| kinds::update(&place, update, cx));
     let d = shell.dump();

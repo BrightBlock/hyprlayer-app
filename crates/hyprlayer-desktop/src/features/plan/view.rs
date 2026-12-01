@@ -356,8 +356,8 @@ impl PlanView {
             if self.titled.as_deref() != Some(plan.title.as_str()) {
                 self.titled = Some(plan.title.clone());
                 let update = TabUpdate {
-                    key: None,
                     title: Some(plan.title.clone()),
+                    ..Default::default()
                 };
                 kinds::update(&self.place, update, cx);
             }
