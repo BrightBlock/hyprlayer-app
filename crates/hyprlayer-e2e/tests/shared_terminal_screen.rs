@@ -1235,7 +1235,7 @@ async fn shared_terminal_screen() {
     let (c_shows, d_shows) = (c.shows(&model).await, d.shows(&model).await);
     let paints = tap.paints();
     c.send("w").await;
-    redrawn &= tap.repainted(paints).await;
+    redrawn &= tap.painted(paints + 1).await;
     j.guard(
         "both frame desktops show the server's screen and history after the flips",
         redrawn && frames_ok(&c_shows) && frames_ok(&d_shows),
