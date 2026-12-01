@@ -18,6 +18,7 @@ use gpui_component::text::TextViewState;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::editor::Look;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -57,6 +58,7 @@ pub trait Source: 'static {
     fn changed_by(&self, event: &RuntimeEvent, base: &Base) -> bool;
     /// The part the preview renders; `None` for a file that isn't markdown.
     fn preview<'a>(&self, text: &'a str) -> Option<&'a str>;
+    fn look(&self) -> Look;
 }
 
 /// Dirty buffers of closed tabs by `Base::id`, with the base each was edited from.
@@ -487,7 +489,7 @@ impl Render for TextEditor {
                 .children(
                     e.remedy
                         .clone()
-                        .map(|r| div().typed(Type::Ui).text_color(t.ink_dim).child(r)),
+                        .map(|r| div().typed(Type::Body).text_color(t.ink_dim).child(r)),
                 )
                 .when(offers_reload, |el| {
                     el.child(div().flex().child(tracked(
@@ -500,7 +502,7 @@ impl Render for TextEditor {
         });
         let body = match (&self.editor, &self.unreadable) {
             (Some(editor), _) => {
-                let read_only = self.read_only();
+                let (read_only, look) = (self.read_only(), self.source.look());
                 div()
                     .flex_1()
                     .min_h_0()
@@ -508,7 +510,8 @@ impl Render for TextEditor {
                     .child(tracked(
                         "editor-text",
                         div().relative().flex_1().min_w_0().h_full().child(
-                            hyprlayer_ui::editor::editor(editor, read_only, cx).h(relative(1.)),
+                            hyprlayer_ui::editor::editor(editor, read_only, look, cx)
+                                .h(relative(1.)),
                         ),
                     ))
                     .children(self.preview.as_ref().map(|state| {

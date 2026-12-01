@@ -3,9 +3,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window,
+    div, AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Textarea};
@@ -18,7 +18,7 @@ use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
 use super::model::{self, Compose, Item, Thread};
 use super::ReviewTab;
@@ -116,6 +116,18 @@ pub enum Tone {
 }
 
 pub fn badge(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
+    pill(label, tone, t)
+        .typed(Type::Ui)
+        .font_weight(FontWeight::MEDIUM)
+}
+
+pub fn tag(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
+    pill(label, tone, t)
+        .typed(Type::Meta)
+        .font_weight(FontWeight::SEMIBOLD)
+}
+
+fn pill(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
     let (bg, ink): (Hsla, Hsla) = match tone {
         Tone::Dim => (t.panel_2, t.ink_dim),
         Tone::Accent => (t.accent_soft, t.accent),
@@ -130,7 +142,6 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, t: &Tokens) -> Div {
         .rounded(zpx(3.))
         .bg(bg)
         .text_color(ink)
-        .typed(Type::Tag)
         .child(label.into())
 }
 
@@ -427,6 +438,7 @@ fn comment_body(
         } else {
             div()
                 .typed(Type::Body)
+                .line_height(Type::Body.leading(PROSE))
                 .text_color(t.ink)
                 .child(c.body.clone())
                 .into_any_element()
@@ -474,8 +486,8 @@ fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window, cx
 
 fn kind_tag(kind: ReviewNoteKind, t: &Tokens) -> Div {
     match kind {
-        ReviewNoteKind::Note => badge("Note", Tone::Dim, t),
-        ReviewNoteKind::OutsidePlanScope => badge("Outside plan scope", Tone::Accent, t),
+        ReviewNoteKind::Note => tag("Note", Tone::Dim, t),
+        ReviewNoteKind::OutsidePlanScope => tag("Outside plan scope", Tone::Accent, t),
     }
 }
 
@@ -526,7 +538,7 @@ fn note_conversation(
                 .child(icon(Key::Doc, IconSize::Xs)),
         )
         .child(kind_tag(note.kind, &t))
-        .when(outdated, |d| d.child(badge("Outdated", Tone::Warn, &t)))
+        .when(outdated, |d| d.child(tag("Outdated", Tone::Warn, &t)))
         .child(
             div()
                 .typed(Type::Meta)
@@ -571,6 +583,7 @@ fn note_conversation(
         .child(
             div()
                 .typed(Type::Body)
+                .line_height(Type::Body.leading(PROSE))
                 .text_color(t.ink)
                 .child(note.body.clone()),
         )
@@ -658,12 +671,16 @@ fn composer(
                     .bg(t.surface)
                     .px(zpx(10.))
                     .py(zpx(6.))
-                    .typed(Type::Body)
-                    .child(Textarea::new(&c.input).appearance(false).bordered(false)),
+                    .child(
+                        Textarea::new(&c.input)
+                            .appearance(false)
+                            .bordered(false)
+                            .typed(Type::Body),
+                    ),
             )
             .children(c.error.as_ref().map(|e| {
                 div()
-                    .typed(Type::UiSm)
+                    .typed(Type::Body)
                     .text_color(t.bad_ink)
                     .child(e.message.clone())
             }))

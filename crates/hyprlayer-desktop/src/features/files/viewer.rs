@@ -7,6 +7,7 @@ use gpui::{AnyView, App, AppContext as _, Window};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::parts;
 use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_ui::editor::Look;
 use serde_json::Value;
 
 use super::editor::{self, Base, Source, TextEditor};
@@ -75,6 +76,10 @@ impl Source for WorktreeFile {
     /// `splitFrontmatter(content).body`.
     fn preview<'a>(&self, text: &'a str) -> Option<&'a str> {
         markdown(&self.path).then(|| parts::split(text).body(text))
+    }
+
+    fn look(&self) -> Look {
+        Look::Code
     }
 }
 

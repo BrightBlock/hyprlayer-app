@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
@@ -232,7 +232,13 @@ impl Submit {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().typed(Type::Ui).text_color(t.ink).child(label))
+                            .child(
+                                div()
+                                    .typed(Type::Ui)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.ink)
+                                    .child(label),
+                            )
                             .child(div().typed(Type::Meta).text_color(t.ink_dim).child(detail)),
                     ),
             )
@@ -283,17 +289,17 @@ impl Submit {
                         .bg(t.surface)
                         .px(zpx(10.))
                         .py(zpx(6.))
-                        .typed(Type::Body)
                         .child(
                             Textarea::new(&self.summary)
                                 .appearance(false)
-                                .bordered(false),
+                                .bordered(false)
+                                .typed(Type::Body),
                         ),
                 ))
                 .child(div().flex().flex_col().gap(zpx(4.)).children(radios))
                 .children(self.error.as_ref().map(|e| {
                     div()
-                        .typed(Type::UiSm)
+                        .typed(Type::Body)
                         .text_color(t.bad_ink)
                         .child(e.message.clone())
                 }))
@@ -306,6 +312,7 @@ impl Submit {
                             div()
                                 .flex_1()
                                 .typed(Type::Meta)
+                                .tabular()
                                 .text_color(t.ink_dim)
                                 .child(format!("{viewed} / {total} viewed")),
                         )

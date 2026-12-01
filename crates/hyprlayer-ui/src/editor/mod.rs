@@ -77,16 +77,25 @@ pub fn code_editor(
     })
 }
 
-/// `state` in the code type on its parent's surface, line numbers dimmed as `codeView.ts`'s gutter.
-pub fn editor(state: &Entity<EditorState>, read_only: bool, cx: &App) -> Editor {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Code,
+    Prose,
+}
+
+/// `state` on its parent's surface, line numbers dimmed as `codeView.ts`'s gutter.
+pub fn editor(state: &Entity<EditorState>, read_only: bool, look: Look, cx: &App) -> Editor {
     let t = tokens(cx);
-    Editor::new(state)
+    let editor = Editor::new(state)
         .readonly(read_only)
         .appearance(false)
         .gutter_style(
             GutterStyle::default()
                 .with_line_number_color(t.ink_dim.opacity(0.7))
                 .with_active_line_number_color(t.ink_2),
-        )
-        .typed(Type::Meta)
+        );
+    match look {
+        Look::Code => editor.typed(Type::Meta).tabular(),
+        Look::Prose => editor.typed(Type::BodyLg),
+    }
 }

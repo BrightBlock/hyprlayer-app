@@ -5,12 +5,14 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, AnyView, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
 };
 use hyprlayer_core::gitops::FileSides;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_ui::diff::{diff, DiffView, Mode};
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -342,6 +344,7 @@ impl Render for DiffTab {
                     .px(zpx(8.0))
                     .py(zpx(2.0))
                     .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if on { t.ink } else { t.ink_dim })
                     .when(on, |el| el.bg(t.panel_2))
                     .when(disabled, |el| el.opacity(0.4))
@@ -377,10 +380,10 @@ impl Render for DiffTab {
                     .py(zpx(2.0))
                     .rounded(zpx(3.0))
                     .bg(t.edge.opacity(0.6))
-                    .typed(if matches!(k.at, At::Commit(_)) {
-                        Type::Meta
-                    } else {
-                        Type::UiSm
+                    .typed(Type::UiSm)
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(matches!(k.at, At::Commit(_)), |el| {
+                        el.font_family(fonts::MONO)
                     })
                     .text_color(t.ink_dim)
                     .child(k.badge().to_string())
@@ -395,17 +398,18 @@ impl Render for DiffTab {
                     .overflow_hidden()
                     .children(toggle),
             );
-        let centered = |text: &'static str| {
+        let centered = |text: &'static str, token: Type, color| {
             div()
                 .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
-                .typed(Type::Ui)
-                .text_color(t.ink_4)
+                .typed(token)
+                .text_color(color)
                 .child(text)
                 .into_any_element()
         };
+        let empty = |title| centered(title, Type::Title, t.ink);
         let body = match (&self.view, &self.error, self.sides.as_deref().map(shown)) {
             (_, Some(e), _) => div()
                 .p(zpx(16.0))
@@ -413,14 +417,14 @@ impl Render for DiffTab {
                 .text_color(t.bad_ink)
                 .child(e.message.clone())
                 .into_any_element(),
-            (_, None, Some(Shown::Binary)) => centered("Binary file"),
-            (_, None, Some(Shown::TooLarge)) => centered("File too large to diff"),
+            (_, None, Some(Shown::Binary)) => empty("Binary file"),
+            (_, None, Some(Shown::TooLarge)) => empty("File too large to diff"),
             (Some(view), None, _) => tracked(
                 "diff-view",
                 div().relative().flex_1().min_h_0().child(view.clone()),
             )
             .into_any_element(),
-            (None, None, _) => centered("Loading…"),
+            (None, None, _) => centered("Loading…", Type::Ui, t.ink_4),
         };
         div()
             .size_full()

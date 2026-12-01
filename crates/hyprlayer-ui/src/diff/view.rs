@@ -9,9 +9,9 @@ use std::rc::Rc;
 use crate::scale::zpx;
 use gpui::{
     canvas, combine_highlights, div, list, prelude::FluentBuilder as _, transparent_black,
-    AnyElement, AnyView, App, Context, Div, ElementId, HighlightStyle, Hsla,
+    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
-    Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
 };
 use gpui_component::highlighter::SyntaxHighlighter;
 use gpui_component::{ActiveTheme as _, Rope};
@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use super::model::{self, Diff, Kind, Line, Row, Side, SplitRow};
 use crate::editor::language_for_path;
+use crate::fonts;
 use crate::theme::{tokens, Tokens};
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed as _};
@@ -338,13 +339,17 @@ impl DiffView {
         let t = tokens(cx);
         let blocks = self.placed.get(&ix);
         let under = |side: Option<Side>, indent: f32| {
-            div().pl(zpx(indent)).typed(Type::Body).children(
-                blocks
-                    .into_iter()
-                    .flatten()
-                    .filter(move |(s, _, _)| side.is_none_or(|side| side == *s))
-                    .map(|(_, _, view)| view.clone()),
-            )
+            div()
+                .pl(zpx(indent))
+                .typed(Type::Meta)
+                .font_family(fonts::SANS)
+                .children(
+                    blocks
+                        .into_iter()
+                        .flatten()
+                        .filter(move |(s, _, _)| side.is_none_or(|side| side == *s))
+                        .map(|(_, _, view)| view.clone()),
+                )
         };
         let body = match &self.rows {
             Rows::Unified(rows) => match rows.get(ix) {
@@ -392,7 +397,7 @@ impl DiffView {
                             None => column.child(
                                 div()
                                     .flex_1()
-                                    .min_h(line_height())
+                                    .min_h(Type::Meta.line_height())
                                     .bg(t.panel_2.opacity(0.5)),
                             ),
                         }
@@ -479,6 +484,7 @@ impl DiffView {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(transparent_black())
                             .group_hover(GROUP, move |s| s.bg(accent).text_color(accent_ink))
                             .child("+"),
@@ -496,7 +502,7 @@ impl DiffView {
                 .flex()
                 .flex_row()
                 .w_full()
-                .min_h(line_height())
+                .min_h(Type::Meta.line_height())
                 .when_some(bg, |row, bg| row.bg(bg))
                 .children(numbers)
                 .children(add)
@@ -588,6 +594,7 @@ impl Render for DiffView {
         div()
             .size_full()
             .typed(Type::Meta)
+            .tabular()
             .text_color(tokens(cx).ink)
             .child(
                 list(self.list.clone(), move |ix, _, cx| {
@@ -667,11 +674,6 @@ fn expand_tabs(
         .map(|(r, style)| (at[r.start]..at[r.end], style))
         .collect();
     (out.into(), highlights)
-}
-
-fn line_height() -> Rems {
-    let spec = Type::Meta.spec();
-    zpx(spec.size * spec.line_height)
 }
 
 fn side_ix(side: Side) -> usize {

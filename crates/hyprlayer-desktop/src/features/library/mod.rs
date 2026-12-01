@@ -10,6 +10,7 @@ use hyprlayer_core::docs::frontmatter::FmPatch;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::runtime::library::{Document, FrontmatterEdit};
 use hyprlayer_models::DocStateChange;
+use hyprlayer_ui::editor::Look;
 use serde_json::Value;
 
 use crate::error::UiError;
@@ -95,6 +96,10 @@ impl Source for Doc {
 
     fn preview<'a>(&self, text: &'a str) -> Option<&'a str> {
         Some(text)
+    }
+
+    fn look(&self) -> Look {
+        Look::Prose
     }
 }
 
