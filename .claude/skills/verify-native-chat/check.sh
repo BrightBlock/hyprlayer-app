@@ -18,7 +18,10 @@ java=${JAVA:-java}
 if [ -z "${JAVA:-}" ] && ! "$java" -version >/dev/null 2>&1; then
   java=$(ls -d "${MISE_DATA_DIR:-$HOME/.local/share/mise}"/installs/java/*/bin/java 2>/dev/null | tail -1)
 fi
-workers=${WORKERS:-4}
+# The machine is shared: a quarter of the cores (at least 2) and a fixed heap, so TLC can't swamp or swap it.
+cores=$(getconf _NPROCESSORS_ONLN)
+workers=${TLC_WORKERS:-$(( cores / 4 > 2 ? cores / 4 : 2 ))}
+jvm="-Xmx${TLC_HEAP:-6g} -XX:+UseParallelGC -XX:ParallelGCThreads=$workers"
 out=${OUT:-$(mktemp -d)}
 models=${*:-SessionTurns CodexTurns OpenCodeTurns RestartWake PtyResume SessionSync}
 mkdir -p "$out"
@@ -43,7 +46,7 @@ for model in $models; do
       mkdir -p "$dir"
       cp "$src/$model.tla" "$dir/$model.tla"
       { printf '%s\nSPECIFICATION Spec\nINVARIANTS\n' "$consts"; printf '  %s\n' $left; } > "$dir/$model.cfg"
-      (cd "$dir" && "$java" -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC \
+      (cd "$dir" && "$java" $jvm -cp "$TLA2TOOLS" tlc2.TLC \
           -workers "$workers" -metadir "$dir/states" "$model.tla" > tlc.out 2>&1) || true
       rm -rf "$dir/states"
       broke=$(sed -n 's/^Error: Invariant \([A-Za-z0-9_]*\) is violated.*/\1/p' "$dir/tlc.out" | head -1)
