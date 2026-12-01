@@ -19,21 +19,25 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::super::binaries::BinaryCard;
-use super::super::models::{claude_models, claude_probe, ModelOption, DEFAULT_MODEL_KEY};
 use super::super::ui::{self, Committed, Field, Pick};
 use super::super::Ctx;
-use super::models::{
-    detail, effort_choices, known_model_keys, model_choices, model_option, name,
-    normalize_visible_model_keys, DEFAULT_EFFORT_KEY,
-};
+use super::models::{detail, effort_choices, model_choices, name};
 use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
-    auth_card, binary_card, counted_title, detail_rows, disclosure, docs, error_note, item_row,
-    link, loading, on, patch, primary, providers, query, query_dump, run_in_terminal, spinning,
+    attempt, auth_card, binary_card, counted_title, detail_rows, disclosure, docs, error_note,
+    item_row, link, loading, on, on_pick, patch, primary, providers, query, query_dump,
+    run_in_terminal, spinning,
 };
+use crate::catalog::{
+    claude_models, claude_probe, known_model_keys, model_option, normalize_visible_model_keys,
+    ModelOption, DEFAULT_EFFORT_KEY, DEFAULT_MODEL_KEY,
+};
+use crate::effects::Effect;
 use crate::query::Query;
 
 const CHROME_DOCS: &str = "https://code.claude.com/docs/en/chrome";
+const CLAUDE_SETTINGS_REL: &str = ".claude/settings.json";
+const DEFAULT_APP: &str = "__default__";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -65,6 +69,8 @@ pub struct ClaudeTab {
     key: Entity<Field>,
     base_url: Entity<Field>,
     advanced: bool,
+    /// The last Claude settings open's failure, for the state dump.
+    open_failed: Option<String>,
     binary: Entity<BinaryCard>,
     picker: Option<WeakEntity<Picker>>,
 }
@@ -113,7 +119,7 @@ impl ClaudeTab {
             cx.notify();
         })
         .detach();
-        let probe = claude_probe(ctx, cx);
+        let probe = claude_probe(&ctx.connection, &ctx.io, cx);
         Self {
             ctx: ctx.clone(),
             probe,
@@ -121,6 +127,7 @@ impl ClaudeTab {
             key,
             base_url,
             advanced: false,
+            open_failed: None,
             binary: cx.new(|cx| BinaryCard::new(ctx, BinaryKind::Claude, window, cx)),
             picker: None,
         }
@@ -545,25 +552,109 @@ impl ClaudeTab {
                 cx,
             ))
             .when(self.advanced, |el| {
-                // G11h: "Open in…" opens ~/.claude/settings.json in an editor.
-                el.child(ui::row(
-                    "Claude settings",
-                    Some("~/.claude/settings.json"),
-                    div(),
-                    cx,
-                ))
-                .child(ui::copy(
-                    "Override the auto-detected Claude Code executable.",
-                    cx,
-                ))
-                .child(binary_card(
-                    &self.binary,
-                    &self.ctx,
-                    BinaryKind::Claude,
-                    "Claude Code status unavailable.",
-                    cx,
-                ))
+                let t = tokens(cx);
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(zpx(16.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(zpx(16.0))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .typed(Type::Body)
+                                                .text_color(t.ink)
+                                                .child("Claude settings"),
+                                        )
+                                        .child(
+                                            div()
+                                                .mt(zpx(2.0))
+                                                .truncate()
+                                                .typed(Type::Meta)
+                                                .text_color(t.ink_dim)
+                                                .child(format!("~/{CLAUDE_SETTINGS_REL}")),
+                                        ),
+                                )
+                                .child(self.open_in_editor(cx).w(zpx(160.0))),
+                        )
+                        .child(
+                            div()
+                                .pt(zpx(16.0))
+                                .border_t_1()
+                                .border_color(t.edge.opacity(0.5))
+                                .child(
+                                    ui::copy(
+                                        "Override the auto-detected Claude Code executable.",
+                                        cx,
+                                    )
+                                    .mb(zpx(8.0)),
+                                )
+                                .child(binary_card(
+                                    &self.binary,
+                                    &self.ctx,
+                                    BinaryKind::Claude,
+                                    "Claude Code status unavailable.",
+                                    cx,
+                                )),
+                        ),
+                )
             })
+    }
+
+    /// `OpenInEditor`: this machine's `~/.claude/settings.json` in the default app or a
+    /// detected one. The select keeps showing "Open in…".
+    fn open_in_editor(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let targets = self
+            .ctx
+            .nav
+            .upgrade()
+            .map(|nav| nav.read(cx).open_in.read(cx).openers())
+            .unwrap_or_default();
+        let choices = [
+            ui::Choice {
+                disabled: true,
+                ..ui::Choice::new("", "Open in…")
+            },
+            ui::Choice::new(DEFAULT_APP, "Default app"),
+        ]
+        .into_iter()
+        .chain(
+            targets
+                .into_iter()
+                .filter_map(|t| Some(ui::Choice::new(t.open_with?, t.name))),
+        )
+        .collect();
+        let home = self.ctx.connection.read(cx).config().home.clone();
+        ui::select(
+            "settings:harness:claude:settings-open",
+            "",
+            choices,
+            false,
+            &self.ctx.menus,
+            on_pick(&cx.weak_entity(), move |t, v, _, cx| {
+                let Some(home) = &home else {
+                    log::warn!("no home directory to open {CLAUDE_SETTINGS_REL} from");
+                    return;
+                };
+                let app = (v != DEFAULT_APP).then(|| v.to_string());
+                t.open_failed = attempt(
+                    Effect::OpenPath {
+                        path: home.join(CLAUDE_SETTINGS_REL),
+                        app,
+                    },
+                    cx,
+                );
+                cx.notify();
+            }),
+            cx,
+        )
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -597,6 +688,7 @@ impl ClaudeTab {
             "visibleModels": claude.visible_models,
             "shown": shown_keys(&claude, &catalog),
             "advanced": self.advanced,
+            "openFailed": self.open_failed,
             "binary": self.binary.read(cx).dump(cx),
             "picker": self.picker.as_ref().and_then(|p| p.upgrade()).map(|p| p.read(cx).dump(cx)),
             "pending": store.pending(),

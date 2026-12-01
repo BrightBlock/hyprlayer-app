@@ -609,10 +609,32 @@ impl Render for Advanced {
                             cx,
                         )
                         .into_any_element(),
+                        ui::row(
+                            "Logs",
+                            Some("App and server logs. Diagnostics mask home paths."),
+                            div()
+                                .flex()
+                                .gap(zpx(8.0))
+                                .child(ui::button(
+                                    "settings:advanced:reveal-logs",
+                                    "Reveal logs",
+                                    false,
+                                    click(|_, cx| crate::features::system::reveal_logs(cx)),
+                                    cx,
+                                ))
+                                .child(ui::button(
+                                    "settings:advanced:copy-diagnostics",
+                                    "Copy diagnostics",
+                                    false,
+                                    click(|_, cx| crate::features::system::copy_diagnostics(cx)),
+                                    cx,
+                                )),
+                            cx,
+                        )
+                        .into_any_element(),
                     ],
                     cx,
                 )),
-                // G11h: "Reveal logs" and "Copy diagnostics".
             )
     }
 }

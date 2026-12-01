@@ -118,8 +118,8 @@ impl Goals {
         Self {
             ctx: ctx.clone(),
             fields,
-            probe: models::claude_probe(ctx, cx),
-            catalog: models::opencode_catalog(ctx, cx),
+            probe: crate::catalog::claude_probe(&ctx.connection, &ctx.io, cx),
+            catalog: crate::catalog::opencode_catalog(&ctx.connection, &ctx.io, cx),
         }
     }
 
