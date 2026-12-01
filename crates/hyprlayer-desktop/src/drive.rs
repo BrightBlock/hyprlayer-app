@@ -1,8 +1,8 @@
 //! The debug-only drive bridge: newline JSON over a Unix socket or a named pipe so a script can
-//! find, click and key tracked elements, type into and paste into the composer, read the state
-//! dump, capture the window and post a notification. Each line is `{"op": …}`; each answer is one
-//! line with `"ok"`. Ops are listed in `answer`. Release builds have it only with the
-//! `drive-bridge` feature.
+//! find, click, right-click and key tracked elements, type into and paste into the composer, read
+//! the state dump, capture the window and post a notification. Each line is `{"op": …}`; each
+//! answer is one line with `"ok"`. Ops are listed in `answer`. Release builds have it only with
+//! the `drive-bridge` feature.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -127,7 +127,10 @@ fn answer(
     let id = text(request, "id").unwrap_or_default();
     // A read paints first: a covered macOS window, or a Hyprland one behind a lock screen that
     // still reports visible, draws no frame on its own.
-    if matches!(op, "ids" | "find" | "click" | "hover" | "state") {
+    if matches!(
+        op,
+        "ids" | "find" | "click" | "right_click" | "hover" | "state"
+    ) {
         let _ = window.update(cx, |_, window, cx| frame(window, cx));
     }
     Answer::Now(match op {
@@ -151,11 +154,15 @@ fn answer(
             Some(b) => json!({ "ok": true, "id": id, "bounds": bounds(b) }),
             None => failed(&format!("{id} is not painted")),
         },
-        "click" => match Tracker::find(cx, id) {
+        "click" | "right_click" => match Tracker::find(cx, id) {
             Some(b) => {
                 let at = b.center();
+                let button = match op {
+                    "click" => MouseButton::Left,
+                    _ => MouseButton::Right,
+                };
                 let clicked = window
-                    .update(cx, |_, window, cx| click(window, at, cx))
+                    .update(cx, |_, window, cx| press(window, at, button, cx))
                     .is_ok();
                 json!({ "ok": clicked, "id": id, "at": [f32::from(at.x), f32::from(at.y)] })
             }
@@ -455,7 +462,7 @@ fn frame(window: &mut Window, cx: &mut App) {
     window.draw(cx).clear(cx);
 }
 
-/// The `click` op's events, public so the E2E tier clicks the same way.
+/// The `hover` op's events, public so the E2E tier moves the pointer the same way.
 pub fn hover(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
     window.dispatch_event(
         PlatformInput::MouseMove(MouseMoveEvent {
@@ -467,12 +474,27 @@ pub fn hover(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
     );
 }
 
+/// The `click` op's events, public so the E2E tier clicks the same way.
 pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
+    press(window, position, MouseButton::Left, cx);
+}
+
+/// The `right_click` op's events: what opens a `context_menu`.
+pub fn right_click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut App) {
+    press(window, position, MouseButton::Right, cx);
+}
+
+fn press(
+    window: &mut Window,
+    position: gpui::Point<gpui::Pixels>,
+    button: MouseButton,
+    cx: &mut App,
+) {
     let modifiers = Modifiers::default();
     hover(window, position, cx);
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
-            button: MouseButton::Left,
+            button,
             position,
             modifiers,
             click_count: 1,
@@ -482,7 +504,7 @@ pub fn click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut 
     );
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Left,
+            button,
             position,
             modifiers,
             click_count: 1,

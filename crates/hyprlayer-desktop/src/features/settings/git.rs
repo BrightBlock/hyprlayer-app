@@ -490,7 +490,13 @@ impl Git {
         })
     }
 
-    fn input(id: String, input: &Entity<InputState>, width: Option<f32>, cx: &App) -> Div {
+    fn input(
+        id: String,
+        input: &Entity<InputState>,
+        width: Option<f32>,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
         tracked(
             id,
             div()
@@ -499,11 +505,11 @@ impl Git {
                     Some(w) => el.w(zpx(w)).flex_none(),
                     None => el.flex_1().min_w_0(),
                 })
-                .child(ui::input(input, cx)),
+                .child(ui::input(input, window, cx)),
         )
     }
 
-    fn render_types(&self, disabled: bool, cx: &App) -> Div {
+    fn render_types(&self, disabled: bool, window: &Window, cx: &App) -> Div {
         let t = tokens(cx);
         let empty = self.rows.is_empty() && self.adding.is_none();
         let errors = row_errors(&self.rows);
@@ -528,15 +534,23 @@ impl Git {
                         key("label"),
                         &inputs.fields[0],
                         Some(128.0),
+                        window,
                         cx,
                     ))
                     .child(Self::input(
                         key("prefix"),
                         &inputs.fields[1],
                         Some(112.0),
+                        window,
                         cx,
                     ))
-                    .child(Self::input(key("keywords"), &inputs.fields[2], None, cx))
+                    .child(Self::input(
+                        key("keywords"),
+                        &inputs.fields[2],
+                        None,
+                        window,
+                        cx,
+                    ))
                     .child(ui::button(
                         key("done"),
                         "Done",
@@ -656,15 +670,23 @@ impl Git {
                             key("label"),
                             &inputs.fields[0],
                             Some(128.0),
+                            window,
                             cx,
                         ))
                         .child(Self::input(
                             key("prefix"),
                             &inputs.fields[1],
                             Some(112.0),
+                            window,
                             cx,
                         ))
-                        .child(Self::input(key("keywords"), &inputs.fields[2], None, cx))
+                        .child(Self::input(
+                            key("keywords"),
+                            &inputs.fields[2],
+                            None,
+                            window,
+                            cx,
+                        ))
                         .child(ui::icon_button(
                             key("cancel"),
                             Key::Close,
@@ -786,7 +808,7 @@ impl Git {
 }
 
 impl Render for Git {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let store = self.ctx.settings.read(cx);
         let Some(a) = store.view() else {
@@ -873,7 +895,7 @@ impl Render for Git {
                     ui::rows(
                         [
                             prefix.into_any_element(),
-                            self.render_types(disabled, cx).into_any_element(),
+                            self.render_types(disabled, window, cx).into_any_element(),
                             ui::row(
                                 "Delete branch on archive",
                                 Some("Only branches Hyprlayer created."),

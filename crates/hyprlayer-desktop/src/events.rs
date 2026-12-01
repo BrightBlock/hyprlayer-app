@@ -36,7 +36,8 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             change: DocStateChange::Agent,
             ..
         } => &[Topic::Docs],
-        E::GoalChanged { .. } => &[Topic::Goals],
+        // Tauri patches the sessions' goal briefs in place; this re-reads them.
+        E::GoalChanged { .. } => &[Topic::Goals, Topic::ActiveSessions],
         E::PtyAgentChanged { .. } => &[Topic::PtyAgents],
         E::AccountChanged => &[Topic::Account],
         _ => &[],
