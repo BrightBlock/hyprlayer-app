@@ -76,6 +76,10 @@ name = "gpui_library"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_doc_detail"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_project_surfaces"
 required-features = ["gpui"]
 

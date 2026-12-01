@@ -1,0 +1,547 @@
+//! `DocDetail` through the GPUI Library: a doc's rendered preview and contents, mark-read on open,
+//! raw frontmatter, property and related edits saved with `save_doc_parts`, the body edited in the
+//! shared text editor, an mtime conflict and Reload, the unsaved-changes prompt, and the selected
+//! doc remembered across a relaunch. Needs `--features gpui`.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use hyprlayer_core::docs::parts::split;
+use hyprlayer_core::index::indexer::{SortKey, ThoughtQuery};
+use hyprlayer_core::runtime::library::CreateDocumentRequest;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{mac, painted, Shell};
+use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+
+const SETTLE: Duration = Duration::from_secs(30);
+
+const DETAIL: &str = "---
+title: Detail doc
+type: plan
+status: draft
+author: demo
+tags:
+  - gpui
+related:
+  - linked-doc
+  - https://example.com/spec
+  - missing-doc
+---
+
+# Detail doc
+
+Intro with a [link](https://example.com/intro).
+
+## Overview
+
+- first item
+- second item
+
+| Col | Val |
+| --- | --- |
+| a | 1 |
+
+### Details
+
+```rust
+fn main() {}
+```
+
+```python
+print(\"hi\")
+```
+
+## Notes
+
+Closing words.
+";
+
+fn linked(title: &str) -> String {
+    format!("---\ntitle: {title}\ntype: note\nstatus: active\n---\n\n{title} body.\n")
+}
+
+fn library(dump: &Value) -> &Value {
+    &dump["shell"]["library"]
+}
+
+fn detail(dump: &Value) -> &Value {
+    &library(dump)["detail"]
+}
+
+fn field<'a>(dump: &'a Value, key: &str) -> &'a Value {
+    &detail(dump)["fields"][key]
+}
+
+/// The open doc is `id`, read and showing.
+fn showing(dump: &Value, id: &str) -> bool {
+    detail(dump)["id"] == json!(id) && detail(dump)["loaded"] == json!(true)
+}
+
+fn clean(dump: &Value) -> bool {
+    detail(dump)["dirty"] == json!(false) && detail(dump)["saving"] == json!(false)
+}
+
+fn row<'a>(dump: &'a Value, id: &str) -> &'a Value {
+    library(dump)["list"]["rows"]
+        .as_array()
+        .and_then(|r| r.iter().find(|r| r["id"].as_str() == Some(id)))
+        .unwrap_or(&Value::Null)
+}
+
+fn related(dump: &Value, raw: &str) -> Value {
+    detail(dump)["related"]
+        .as_array()
+        .and_then(|r| r.iter().find(|r| r["raw"].as_str() == Some(raw)))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn picker_ids(dump: &Value) -> Vec<String> {
+    detail(dump)["picker"]["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn save_chord() -> &'static str {
+    if mac() {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    }
+}
+
+fn end_chord() -> &'static str {
+    if mac() {
+        "cmd-down"
+    } else {
+        "ctrl-end"
+    }
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+fn block(content: &str) -> Option<String> {
+    split(content).block.map(str::to_string)
+}
+
+fn body(content: &str) -> String {
+    split(content).body(content).to_string()
+}
+
+/// `ensure_not_stale` can't tell two writes inside one millisecond apart.
+fn distinct_mtime() {
+    std::thread::sleep(Duration::from_millis(20));
+}
+
+async fn indexed(client: &RpcClient, want: &[&str]) -> Option<Vec<(String, String)>> {
+    let deadline = tokio::time::Instant::now() + SETTLE;
+    loop {
+        let query = ThoughtQuery {
+            sort: SortKey::Title,
+            limit: Some(100),
+            ..ThoughtQuery::default()
+        };
+        if let Ok(result) = client.query_docs(query).await {
+            let found: Vec<(String, String)> = result
+                .items
+                .iter()
+                .filter_map(|d| d.fm.title.clone().map(|t| (t, d.id.clone())))
+                .filter(|(t, _)| want.contains(&t.as_str()))
+                .collect();
+            if found.len() == want.len() {
+                return Some(found);
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[test]
+fn gpui_doc_detail() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_doc_detail", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+
+    let (shared, ids) = io.handle().block_on(async {
+        let seed = j
+            .call(
+                &client,
+                Request::CreateDoc {
+                    input: CreateDocumentRequest {
+                        project_repo_path: Some(project.clone()),
+                        scope: "shared".into(),
+                        doc_type: "note".into(),
+                        title: "Seed".into(),
+                        date: "2026-01-01".into(),
+                        ticket: None,
+                        tags: vec![],
+                    },
+                },
+            )
+            .await
+            .expect("create_doc");
+        let resolved = j
+            .call(
+                &client,
+                Request::ResolveDocPath {
+                    id: text(&seed, "/id"),
+                },
+            )
+            .await
+            .expect("resolve_doc_path");
+        let shared = PathBuf::from(text(&resolved, ""))
+            .ancestors()
+            .nth(2)
+            .expect("<shared>/<type>/<file>")
+            .to_path_buf();
+        for (file, content) in [
+            ("plans/detail-doc.md", DETAIL.to_string()),
+            ("notes/linked-doc.md", linked("Linked doc")),
+            ("notes/picker-target.md", linked("Picker target")),
+        ] {
+            let path = shared.join(file);
+            std::fs::create_dir_all(path.parent().expect("a type dir")).expect("make the dir");
+            std::fs::write(&path, content).expect("write a seed doc");
+        }
+        let ids = indexed(&client, &["Detail doc", "Linked doc", "Picker target"])
+            .await
+            .expect("every seed doc is indexed");
+        (shared, ids)
+    });
+    let id_of = |title: &str| {
+        ids.iter()
+            .find(|(t, _)| t == title)
+            .map(|(_, id)| id.clone())
+            .expect("a seeded title")
+    };
+    let (doc, linked_id, target) = (
+        id_of("Detail doc"),
+        id_of("Linked doc"),
+        id_of("Picker target"),
+    );
+    j.alias(&doc, "$DETAIL");
+    j.alias(&linked_id, "$LINKED");
+    j.alias(&target, "$TARGET");
+    let path = shared.join("plans/detail-doc.md");
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1400.0, 1400.0);
+    shell.wait(SETTLE, |d| painted(d, "rail-library"));
+    shell.click("rail-library");
+    let doc_row = format!("library-row:{doc}");
+    let (listed, d) = shell.wait(SETTLE, |d| painted(d, &doc_row));
+    let was_unread = listed && row(&d, &doc)["unread"] == json!(true);
+
+    j.step("opening a doc renders its body, lists its contents and marks it read");
+    shell.click(&doc_row);
+    let (rendered, d) = shell.wait(SETTLE, |d| {
+        showing(d, &doc) && !detail(d)["preview"]["headings"].is_null()
+    });
+    j.guard(
+        "the preview renders the headings at their levels, without their marks",
+        rendered
+            && detail(&d)["preview"]["headings"]
+                == json!([
+                    { "level": 1, "text": "Detail doc" },
+                    { "level": 2, "text": "Overview" },
+                    { "level": 3, "text": "Details" },
+                    { "level": 2, "text": "Notes" },
+                ]),
+        json!({ "headings": detail(&d)["preview"]["headings"] }),
+    );
+    j.guard(
+        "both fenced blocks render as code with their languages",
+        detail(&d)["preview"]["code"]
+            == json!([
+                { "lang": "rust", "text": "fn main() {}" },
+                { "lang": "python", "text": "print(\"hi\")" },
+            ]),
+        json!({ "code": detail(&d)["preview"]["code"] }),
+    );
+    j.guard(
+        "the rail's contents list the ## to #### headings, and the header shows the path",
+        painted(&d, "doc-rail")
+            && detail(&d)["contents"]
+                == json!([
+                    { "level": 2, "text": "Overview" },
+                    { "level": 3, "text": "Details" },
+                    { "level": 2, "text": "Notes" },
+                ])
+            && detail(&d)["relPath"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("plans/detail-doc.md")),
+        json!({ "contents": detail(&d)["contents"], "mode": detail(&d)["mode"] }),
+    );
+    let (marked, d) = shell.wait(SETTLE, |d| row(d, &doc)["unread"] == json!(false));
+    let server_read = io
+        .handle()
+        .block_on(client.query_docs(ThoughtQuery {
+            unread_only: true,
+            ..ThoughtQuery::default()
+        }))
+        .map(|r| r.items.iter().all(|i| i.id != doc))
+        .unwrap_or(false);
+    j.guard(
+        "the unread doc is marked read on open, in the list and on the server",
+        was_unread && marked && server_read,
+        json!({ "unread": row(&d, &doc)["unread"], "serverRead": server_read }),
+    );
+
+    j.step("Edit raw shows the frontmatter block in place of the properties");
+    // Folding Contents gives Properties the rail, as a long property list needs.
+    shell.click("doc-rail-contents");
+    let (fields, _) = shell.wait(SETTLE, |d| {
+        painted(d, "fm-raw-edit") && !painted(d, "doc-contents:0")
+    });
+    shell.click("fm-raw-edit");
+    let (raw, d) = shell.wait(SETTLE, |d| detail(d)["frontmatter"] == json!("raw"));
+    j.guard(
+        "the raw editor holds the file's block, and the property rows step aside",
+        fields
+            && raw
+            && painted(&d, "fm-raw")
+            && !painted(&d, "fm-title")
+            && detail(&d)["raw"].as_str().map(str::to_string) == block(DETAIL),
+        json!({ "frontmatter": detail(&d)["frontmatter"], "raw": detail(&d)["raw"] }),
+    );
+    shell.click("fm-raw-cancel");
+    let (back, d) = shell.wait(SETTLE, |d| {
+        detail(d)["frontmatter"] == json!("fields") && painted(d, "fm-title")
+    });
+    j.guard(
+        "Cancel raw edit brings the property rows back, clean",
+        back && clean(&d),
+        json!({ "dirty": detail(&d)["dirty"] }),
+    );
+
+    j.step("property edits save to the file's frontmatter and leave the body alone");
+    shell.fill("fm-title", "Detail doc renamed");
+    shell.click("fm-status");
+    shell.wait(SETTLE, |d| painted(d, "fm-status:active"));
+    shell.click("fm-status:active");
+    let (drafted, d) = shell.wait(SETTLE, |d| {
+        field(d, "status") == &json!("active") && field(d, "title") == &json!("Detail doc renamed")
+    });
+    j.guard(
+        "the draft shows unsaved, with the saved status beside the new one",
+        drafted
+            && detail(&d)["status"] == json!("Unsaved")
+            && painted(&d, "fm-status-was")
+            && detail(&d)["edited"] == json!(["title", "status"]),
+        json!({ "status": detail(&d)["status"], "edited": detail(&d)["edited"] }),
+    );
+    let before = read(&path);
+    shell.click("doc-rail-save");
+    let (saved, d) = shell.wait(SETTLE, |d| clean(d) && detail(d)["edited"] == json!([]));
+    let after = read(&path);
+    let fresh = io.handle().block_on(client.get_doc(doc.clone())).ok();
+    let fm = fresh.as_ref().map(|f| f.meta.fm.clone());
+    j.guard(
+        "Save writes title and status to disk, the body byte for byte as it was",
+        saved
+            && after.contains("title: Detail doc renamed")
+            && after.contains("status: active")
+            && body(&after) == body(&before),
+        json!({ "status": detail(&d)["status"], "error": detail(&d)["error"] }),
+    );
+    j.guard(
+        "the server reads the new title and status back",
+        fm.as_ref().and_then(|f| f.title.as_deref()) == Some("Detail doc renamed")
+            && fm.as_ref().and_then(|f| f.status.as_deref()) == Some("active"),
+        json!({ "title": fm.as_ref().map(|f| &f.title), "status": fm.as_ref().map(|f| &f.status) }),
+    );
+
+    j.step("the related field resolves its links, and the picker links another thought");
+    let (resolved, d) = shell.wait(SETTLE, |d| {
+        related(d, "linked-doc")["kind"] == json!("doc")
+            && related(d, "missing-doc")["kind"] == json!("unresolved")
+    });
+    j.guard(
+        "a stem links its doc, a URL stays external, and a miss reads unresolved",
+        resolved
+            && related(&d, "linked-doc")["title"] == json!("Linked doc")
+            && related(&d, "https://example.com/spec")["kind"] == json!("external"),
+        json!({ "related": detail(&d)["related"] }),
+    );
+    shell.click("fm-related-link");
+    let (opened, d) = shell.wait(SETTLE, |d| picker_ids(d).contains(&target));
+    j.guard(
+        "Link a thought opens the picker without the doc itself or what it links",
+        opened && !picker_ids(&d).contains(&doc) && !picker_ids(&d).contains(&linked_id),
+        json!({ "picker": painted(&d, "fm-related-picker") }),
+    );
+    shell.type_text("Picker");
+    let (narrowed, _) = shell.wait(SETTLE, |d| picker_ids(d) == vec![target.clone()]);
+    shell.click(&format!("fm-related-pick:{target}"));
+    let (picked, d) = shell.wait(SETTLE, |d| {
+        related(d, "picker-target")["kind"] == json!("doc") && detail(d)["picker"].is_null()
+    });
+    j.guard(
+        "picking writes the stem that resolves back to it, shown as its title",
+        narrowed
+            && picked
+            && related(&d, "picker-target")["title"] == json!("Picker target")
+            && detail(&d)["edited"] == json!(["related"]),
+        json!({ "related": detail(&d)["related"], "edited": detail(&d)["edited"] }),
+    );
+    shell.click("doc-rail-save");
+    let (saved, _) = shell.wait(SETTLE, |d| clean(d) && detail(d)["edited"] == json!([]));
+    let fresh = io.handle().block_on(client.get_doc(doc.clone())).ok();
+    let links = fresh.map(|f| f.meta.fm.related).unwrap_or_default();
+    j.guard(
+        "the link saves to disk and the server reads it back",
+        saved
+            && read(&path).contains("picker-target")
+            && links
+                == [
+                    "linked-doc",
+                    "https://example.com/spec",
+                    "missing-doc",
+                    "picker-target",
+                ],
+        json!({ "related": links }),
+    );
+
+    j.step("a linked doc opens from the related list, named in the crumb from the loaded doc");
+    shell.click("library-box:plan");
+    shell.wait(SETTLE, |d| {
+        library(d)["box"] == json!("plan")
+            && row(d, &linked_id).is_null()
+            && !row(d, &doc).is_null()
+    });
+    shell.click("fm-related-open:linked-doc");
+    let (opened, d) = shell.wait(SETTLE, |d| showing(d, &linked_id));
+    j.guard(
+        "the link opens the note though Plans doesn't list it, and the crumb ends in its title",
+        opened
+            && row(&d, &linked_id).is_null()
+            && library(&d)["breadcrumb"]["segments"] == json!(["Library", "Plans", "Linked doc"]),
+        json!({ "breadcrumb": library(&d)["breadcrumb"] }),
+    );
+    shell.click(&doc_row);
+    shell.wait(SETTLE, |d| showing(d, &doc));
+    shell.click("library-box:all");
+    shell.wait(SETTLE, |d| painted(d, &format!("library-row:{linked_id}")));
+
+    j.step("a click on the preview edits the body in the shared editor");
+    shell.click("doc-preview");
+    let (editing, _) = shell.wait(SETTLE, |d| {
+        detail(d)["mode"] == json!("edit") && painted(d, "doc-editor")
+    });
+    shell.click("doc-editor");
+    shell.key(end_chord());
+    shell.type_text("EDITED_BODY");
+    let (typed, d) = shell.wait(SETTLE, |d| detail(d)["status"] == json!("Unsaved"));
+    j.guard(
+        "the editor opens on the body, and typing reads unsaved",
+        editing
+            && typed
+            && detail(&d)["text"]
+                .as_str()
+                .is_some_and(|t| t.ends_with("EDITED_BODY") && !t.starts_with("---")),
+        json!({ "mode": detail(&d)["mode"], "status": detail(&d)["status"] }),
+    );
+    let before = read(&path);
+    let handled = shell.key(save_chord());
+    let (saved, _) = shell.wait(SETTLE, clean);
+    let after = read(&path);
+    j.guard(
+        "the save chord writes the body, the frontmatter's bytes untouched",
+        handled
+            && saved
+            && body(&after).ends_with("EDITED_BODY")
+            && block(&after) == block(&before),
+        json!({ "handled": handled }),
+    );
+    shell.key("escape");
+    let (reading, d) = shell.wait(SETTLE, |d| detail(d)["mode"] == json!("read"));
+    j.guard(
+        "Escape returns to the rendered doc",
+        reading && painted(&d, "doc-preview"),
+        json!({ "mode": detail(&d)["mode"] }),
+    );
+
+    j.step("an outside write under a property draft surfaces as a conflict, and Reload adopts it");
+    shell.click("fm-status");
+    shell.wait(SETTLE, |d| painted(d, "fm-status:implemented"));
+    shell.click("fm-status:implemented");
+    shell.wait(SETTLE, |d| field(d, "status") == &json!("implemented"));
+    distinct_mtime();
+    let outside = read(&path).replace("Closing words.", "Outside words.");
+    std::fs::write(&path, &outside).expect("write from outside");
+    shell.click("doc-rail-save");
+    let (conflict, d) = shell.wait(SETTLE, |d| {
+        detail(d)["error"]["code"] == json!("doc_conflict") && painted(d, "doc-reload")
+    });
+    j.guard(
+        "the save is refused as doc_conflict, the draft kept and the file untouched",
+        conflict
+            && detail(&d)["conflict"] == json!(true)
+            && field(&d, "status") == &json!("implemented")
+            && read(&path) == outside,
+        json!({ "error": detail(&d)["error"], "status": field(&d, "status") }),
+    );
+    shell.click("doc-reload");
+    let (reloaded, d) = shell.wait(SETTLE, |d| {
+        clean(d)
+            && detail(d)["error"].is_null()
+            && detail(d)["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Outside words."))
+    });
+    j.guard(
+        "Reload from disk drops the draft and shows the outside edit",
+        reloaded && field(&d, "status") == &json!("active"),
+        json!({ "status": field(&d, "status"), "edited": detail(&d)["edited"] }),
+    );
+
+    j.step("switching docs with unsaved changes asks first");
+    shell.fill("fm-project", "elsewhere");
+    shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
+    shell.click(&format!("library-row:{linked_id}"));
+    let (asked, d) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    j.guard(
+        "the Unsaved changes prompt holds the doc open",
+        asked && showing(&d, &doc),
+        json!({ "selected": library(&d)["selected"] }),
+    );
+    shell.click("doc-unsaved-discard");
+    let (switched, d) = shell.wait(SETTLE, |d| showing(d, &linked_id));
+    j.guard(
+        "Discard drops the edit and opens the other doc",
+        switched && !painted(&d, "doc-unsaved") && !read(&path).contains("elsewhere"),
+        json!({ "selected": library(&d)["selected"] }),
+    );
+    shell.click(&doc_row);
+    shell.wait(SETTLE, |d| showing(d, &doc));
+
+    j.step("the open doc is remembered with the last search");
+    shell = shell.relaunch(&io, &sandbox);
+    shell.wait(SETTLE, |d| painted(d, "rail-library"));
+    shell.click("rail-library");
+    let (remembered, d) = shell.wait(SETTLE, |d| showing(d, &doc));
+    j.guard(
+        "a relaunch opens the Library on the doc that was open",
+        remembered && library(&d)["selected"] == json!(doc),
+        json!({ "selected": library(&d)["selected"] }),
+    );
+
+    shell.quit();
+    drop(server);
+    j.finish();
+}
