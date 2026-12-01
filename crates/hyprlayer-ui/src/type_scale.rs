@@ -77,7 +77,17 @@ impl Type {
     pub fn size(self) -> Rems {
         zpx(self.spec().size * text_scale())
     }
+
+    pub fn line_height(self) -> DefiniteLength {
+        self.leading(self.spec().line_height)
+    }
+
+    pub fn leading(self, ratio: f32) -> DefiniteLength {
+        line_height(self.spec().size * text_scale() * ratio)
+    }
 }
+
+pub const PROSE: f32 = 1.65;
 
 static TEXT_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
@@ -103,9 +113,8 @@ fn line_height(css: f32) -> DefiniteLength {
 pub trait Typed: Styled + Sized {
     fn typed(self, token: Type) -> Self {
         let spec = token.spec();
-        let scale = text_scale();
-        self.text_size(zpx(spec.size * scale))
-            .line_height(line_height(spec.size * scale * spec.line_height))
+        self.text_size(token.size())
+            .line_height(token.line_height())
             .font_weight(spec.weight)
             .font_family(spec.family)
     }
