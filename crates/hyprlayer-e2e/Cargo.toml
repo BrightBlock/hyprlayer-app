@@ -38,6 +38,15 @@ vt100 = "0.16"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[[bin]]
+name = "e2e-askpass"
+path = "src/bin/e2e_askpass.rs"
+required-features = ["gpui"]
+
+[[bin]]
+name = "fake-ssh"
+path = "src/bin/fake_ssh.rs"
+
 # gpui_fonts measures with the Mac text system directly: the Mac platform only builds on the main thread.
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"], optional = true }
@@ -96,4 +105,12 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_agent_tab"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_hosts"
+required-features = ["gpui"]
+
+[[test]]
+name = "remote_gpui_hosts"
 required-features = ["gpui"]

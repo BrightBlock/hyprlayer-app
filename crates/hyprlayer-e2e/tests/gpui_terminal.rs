@@ -26,7 +26,7 @@ use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_desktop::{keymap, shell};
 use hyprlayer_e2e::agent_stub::{install, set_engine, SCREEN_TUI};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+use hyprlayer_e2e::{json, keystrokes, text, Journey, Sandbox, Server, Value};
 use hyprlayer_ui::track::Tracker;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -223,6 +223,8 @@ fn gpui_terminal() {
         std::env::remove_var(key);
     }
     std::env::set_var("LANG", "en_US.UTF-8");
+    // A copy needs a press in its tab, never a press within 5 s of a loaded host's clock.
+    terminal::HOLD_USER_GESTURE.store(true, std::sync::atomic::Ordering::Relaxed);
     let io = Io::start();
     let mut sandbox = Sandbox::new();
     sandbox.set_env("LANG", "en_US.UTF-8");
@@ -315,6 +317,22 @@ fn gpui_terminal() {
         "frames are acked once written into the FrameScreen",
         t["acked"].as_u64().unwrap_or(0) > 0,
         json!({ "acked": t["acked"].as_u64().unwrap_or(0) > 0 }),
+    );
+
+    j.step("a program's copy with no press in its tab stays off the clipboard");
+    io.handle()
+        .block_on(client.terminal_write(terminal.clone(), keystrokes("G")))
+        .expect("terminal_write");
+    // The stub writes the line after the copy, so the copy has been handled once it shows.
+    let (sent, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 0);
+        agrees(t) && shows(t, "UNPROMPTED COPY SENT")
+    });
+    let copies = &tab(&dump, 0)["copies"];
+    j.guard(
+        "the copy is dropped",
+        sent && copies == &json!([]),
+        json!({ "sent": sent, "copies": copies }),
     );
 
     j.step("typing: j through text input, Enter through ghostty's key encoder");

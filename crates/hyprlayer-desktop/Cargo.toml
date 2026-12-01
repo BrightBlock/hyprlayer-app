@@ -17,7 +17,8 @@ path = "src/main.rs"
 [features]
 # The drive bridge in a release build, for a live check on a release exe (ADR-0013).
 drive-bridge = []
-# Lets an E2E test hold Stop's escalation check and run it itself (`HOLD_STOP_CHECKS`).
+# Lets an E2E test hold Stop's escalation check (`HOLD_STOP_CHECKS`) and the OSC 52 gesture window
+# (`HOLD_USER_GESTURE`).
 test-support = []
 
 [dependencies]
