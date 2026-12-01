@@ -1,0 +1,56 @@
+//! A host switch restarts the client, since the server a window talks to is fixed at launch. The
+//! new process keeps this one's profile flags and waits for its instance lock.
+
+use std::time::{Duration, Instant};
+
+use gpui::{App, Global};
+
+/// Set on the relaunched process, so it waits for the lock rather than asking this one to focus.
+pub const ENV: &str = "HYPRLAYER_NATIVE_RELAUNCH";
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// The real app's argv for a relaunch; a test window has none and only records the request.
+pub struct Relaunch {
+    pub args: Vec<String>,
+}
+
+impl Global for Relaunch {}
+
+#[derive(Default)]
+struct Requested(bool);
+
+impl Global for Requested {}
+
+pub fn requested(cx: &App) -> bool {
+    cx.try_global::<Requested>().is_some_and(|r| r.0)
+}
+
+pub fn relaunch(cx: &mut App) {
+    cx.default_global::<Requested>().0 = true;
+    let Some(args) = cx.try_global::<Relaunch>().map(|r| r.args.clone()) else {
+        log::info!("a relaunch was requested; this window cannot relaunch itself");
+        return;
+    };
+    let spawned = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args(&args)
+            .env(ENV, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    });
+    match spawned {
+        Ok(child) => log::info!("relaunching as pid {}", child.id()),
+        Err(e) => {
+            log::error!("could not relaunch: {e}");
+            return;
+        }
+    }
+    cx.quit();
+}
+
+/// How long a relaunched process waits for the one it replaces to let go of the profile.
+pub fn lock_deadline() -> Option<Instant> {
+    std::env::var_os(ENV).map(|_| Instant::now() + LOCK_WAIT)
+}

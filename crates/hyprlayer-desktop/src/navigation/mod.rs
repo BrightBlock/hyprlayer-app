@@ -32,6 +32,7 @@ use crate::connection::{Connection, Notice, Status};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
+use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::search::SearchPalette;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::io::Io;
@@ -118,6 +119,7 @@ pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
 pub struct Navigation {
     pub connection: Entity<Connection>,
+    pub hosts: Entity<Hosts>,
     pub io: Io,
     pub services: crate::services::Services,
     pub workshop: Option<Entity<crate::features::workshop::WorkshopPage>>,
@@ -193,6 +195,7 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
+        let hosts = crate::features::hosts::new(&connection, &io, cx);
         let state = store.get();
         let appearance = store.appearance();
         let archived = list(
@@ -224,6 +227,19 @@ impl Navigation {
             cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.observe(&archived, |_, _, cx| cx.notify()),
             cx.observe(&leads, |_, _, cx| cx.notify()),
+            cx.observe(&hosts, |this, hosts, cx| {
+                this.status_open &= hosts.read(cx).confirm.is_none();
+                cx.notify();
+            }),
+            cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| match event {
+                HostsEvent::Toast { message, bad } => {
+                    this.toast = Some(Toast {
+                        message: message.clone().into(),
+                        bad: *bad,
+                    });
+                    cx.notify();
+                }
+            }),
             cx.observe(&services.settings, |_, store, cx| {
                 if let Some(s) = store.read(cx).view() {
                     rebind(&s.keybindings.overrides, cx);
@@ -239,6 +255,7 @@ impl Navigation {
         ];
         Self {
             connection,
+            hosts,
             io,
             services,
             workshop: None,
@@ -277,6 +294,7 @@ impl Navigation {
     }
 
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
+        self.status_open &= self.connection.read(cx).client().is_some();
         let lost = matches!(self.connection.read(cx).status(), Status::Lost { .. });
         if lost && self.lost_at.is_none() {
             self.lost_at = Some(Instant::now());
@@ -960,6 +978,19 @@ impl Navigation {
             Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),
             Route::Workshop => self.workshop_page(cx).into_any_element(),
         }
+    }
+}
+
+impl Navigation {
+    /// Workstreams whose worktree the app owns, as `worktreeCount` counts them.
+    pub fn worktree_count(
+        workstreams: &Entity<Query<(), Vec<WorkstreamView>>>,
+        cx: &App,
+    ) -> Option<usize> {
+        workstreams
+            .read(cx)
+            .current(cx)
+            .map(|list| list.iter().filter(|w| w.item.app_owns_worktree()).count())
     }
 }
 

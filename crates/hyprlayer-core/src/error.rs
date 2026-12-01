@@ -141,6 +141,12 @@ pub enum CoreError {
     #[error("{detail}")]
     PtyControlFailed { detail: String },
 
+    #[error("{detail}")]
+    PromptAnswered { detail: String },
+
+    #[error("{detail}")]
+    PromptNotFound { detail: String },
+
     #[error("enter an API key first")]
     ApiKeyEmpty,
 
@@ -641,6 +647,9 @@ impl CoreError {
             CoreError::AgentControlDenied { .. } => {
                 Some("Ask the user to do this in Hyprlayer.".into())
             }
+            CoreError::PromptAnswered { .. } | CoreError::PromptNotFound { .. } => {
+                Some("Call read_prompt to see what the agent is asking now.".into())
+            }
             CoreError::LeadOwnWorkstream => Some(
                 "Call create_workstream first, then spawn_agent with its workstream_id.".into(),
             ),
@@ -898,6 +907,8 @@ impl CoreError {
             CoreError::LeadQueueInvalid { .. } => "invalid_arguments",
             CoreError::WakeInvalid { .. } => "invalid_arguments",
             CoreError::PtyControlFailed { .. } => "pty_control_failed",
+            CoreError::PromptAnswered { .. } => "prompt_answered",
+            CoreError::PromptNotFound { .. } => "prompt_not_found",
             CoreError::ApiKeyEmpty => "api_key_empty",
             CoreError::TitleGenerationEmpty { .. } => "title_generation_empty",
             CoreError::Opencode { .. } => "opencode",
