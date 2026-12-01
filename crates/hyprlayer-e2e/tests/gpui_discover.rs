@@ -194,9 +194,7 @@ fn gpui_discover() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     let mut j = Journey::new("gpui_discover", &sandbox);
-    let gh_state = sandbox.root.join("gh-state");
-    std::fs::create_dir_all(&gh_state).expect("create the gh state dir");
-    sandbox.stage_tool("gh", &fake_gh::script(&gh_state));
+    let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     // With claude missing, the server stops once the desktop's link drops; a stub keeps it up.
     sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::SESSION_LIFECYCLE);
     set_repos(&gh_state, &repos(true));
