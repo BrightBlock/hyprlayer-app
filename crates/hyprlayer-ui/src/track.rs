@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use gpui::{canvas, App, Bounds, Global, ParentElement, Pixels, SharedString, Styled};
+use gpui::{canvas, div, App, Bounds, Global, ParentElement, Pixels, SharedString, Styled};
+use gpui_component::menu::PopupMenuItem;
 
 #[derive(Default)]
 pub struct Tracker(BTreeMap<SharedString, Bounds<Pixels>>);
@@ -44,4 +45,12 @@ pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) ->
         .absolute()
         .inset_0(),
     )
+}
+
+/// A popup menu item that `find` and `click` reach by `id`; gpui-component keys its own by index.
+pub fn menu_item(id: impl Into<SharedString>, label: impl Into<SharedString>) -> PopupMenuItem {
+    let (id, label) = (id.into(), label.into());
+    PopupMenuItem::element(move |_, _| {
+        tracked(id.clone(), div().relative().w_full().child(label.clone()))
+    })
 }
