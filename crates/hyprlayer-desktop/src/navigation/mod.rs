@@ -154,6 +154,7 @@ pub struct Navigation {
     pub stage_write: Option<Task<()>>,
     pub add_dialog: Option<WeakEntity<AddProject>>,
     pub add_reads: Option<crate::features::projects::add::Reads>,
+    pub remove_dialog: Option<WeakEntity<crate::features::projects::remove::RemoveProject>>,
     focus: FocusHandle,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -284,6 +285,7 @@ impl Navigation {
             stage_write: None,
             add_dialog: None,
             add_reads: None,
+            remove_dialog: None,
             focus: cx.focus_handle(),
             shown: None,
             _tick: None,
@@ -955,6 +957,7 @@ impl Navigation {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),
             "addProject": self.add_dialog.as_ref().and_then(WeakEntity::upgrade).map(|a| a.read(cx).dump(cx)),
+            "removeProject": self.remove_dialog.as_ref().and_then(WeakEntity::upgrade).map(|r| r.read(cx).dump()),
         })
     }
 }
