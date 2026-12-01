@@ -17,7 +17,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_models::{LeadQueueItem, LeadView, WorkstreamDoc};
+use hyprlayer_models::{LeadQueueItem, LeadView, SessionState, WorkstreamDoc};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
@@ -31,6 +31,7 @@ use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::search::SearchPalette;
+use crate::features::session::tab::SessionTab;
 use crate::features::session::tasks;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
@@ -626,6 +627,27 @@ impl Navigation {
         let (workstream, tabs) = self.current_tabs()?;
         let tab = tabs.active_tab()?;
         self.views.get(&(workstream.to_string(), tab.id)).cloned()
+    }
+
+    /// An agent tab's session state and whether it streams, for its tab pill's dot. The tab's own
+    /// model carries both; a tab never opened falls back to the sessions list, which has no
+    /// streaming flag and lists only live sessions.
+    pub(crate) fn tab_session(
+        &self,
+        workstream: &str,
+        tab: &crate::tabs::tree::Tab,
+        cx: &App,
+    ) -> Option<(SessionState, bool)> {
+        let id = tab.spec.key.as_deref()?;
+        let open = (self.views.get(&(workstream.to_string(), tab.id)))
+            .and_then(SessionTab::of)
+            .and_then(|tab| tab.read(cx).model().cloned())
+            .and_then(|model| model.read(cx).entry().map(|e| (e.view.state, e.view.streaming)));
+        open.or_else(|| {
+            let listed = self.sessions.read(cx).last()?;
+            let row = listed.iter().find(|a| a.session.id == id)?;
+            Some((row.session.state, false))
+        })
     }
 
     /// Moves keyboard focus to the focused pane's shown tab when it changes, or to the shell, since

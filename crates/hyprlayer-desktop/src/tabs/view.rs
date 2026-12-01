@@ -2,13 +2,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use hyprlayer_models::Stage;
+use hyprlayer_models::{SessionState, Stage};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -21,6 +21,31 @@ use crate::features::{goals, plan};
 use crate::navigation::Navigation;
 use crate::tabs::seed;
 use crate::tabs::tree::{Dir, Layout, TabSpec, SESSION};
+
+/// `DOT_COLOR[describeState(state, streaming).tone]`. The working tone is `--color-working`,
+/// which is `--color-research`'s value in both themes.
+fn state_tone(state: SessionState, streaming: bool, t: &Tokens) -> Hsla {
+    match state {
+        SessionState::Starting => t.stages.research,
+        SessionState::Running if streaming => t.stages.research,
+        SessionState::Running | SessionState::Completed => t.ok,
+        SessionState::AwaitingPermission | SessionState::AwaitingQuestion => t.warn,
+        SessionState::Crashed | SessionState::SpawnFailed => t.bad,
+        SessionState::Idle | SessionState::Interrupted | SessionState::Killed => {
+            t.ink_dim.opacity(0.5)
+        }
+    }
+}
+
+/// `SessionTabDot`, after the title; a tab with no session has none.
+fn state_dot(color: Hsla) -> impl IntoElement {
+    div()
+        .flex_none()
+        .ml(zpx(2.0))
+        .size(zpx(6.0))
+        .rounded_full()
+        .bg(color)
+}
 
 /// `IconButton`.
 fn strip_button(id: String, t: Tokens) -> Stateful<Div> {
@@ -224,6 +249,10 @@ impl Navigation {
             .into_iter()
             .map(|tab| {
                 let (id, ws) = (tab.id, workstream.to_string());
+                let dot = (tab.spec.kind == SESSION)
+                    .then(|| self.tab_session(workstream, tab, cx))
+                    .flatten()
+                    .map(|(state, streaming)| state_dot(state_tone(state, streaming, &t)));
                 let key = format!("tab:{pane}:{id}");
                 let selected = active == Some(id);
                 let group = SharedString::from(key.clone());
@@ -301,6 +330,7 @@ impl Navigation {
                                 .truncate()
                                 .child(tab.spec.title.clone()),
                         )
+                        .children(dot)
                         .children(close),
                 )
             })
