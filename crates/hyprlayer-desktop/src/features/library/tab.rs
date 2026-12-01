@@ -458,12 +458,12 @@ impl DocPreviewTab {
         match &self.mode {
             Mode::Preview => {
                 let ready = self.read(cx).is_some();
-                let label = match self.source(cx) {
-                    Some(Source::Memory { .. }) if ready => "Edit memory file",
-                    Some(Source::Doc) if ready => "Edit document",
+                let (label, doc) = match self.source(cx) {
+                    Some(Source::Memory { .. }) if ready => ("Edit memory file", false),
+                    Some(Source::Doc) if ready => ("Edit document", true),
                     _ => return Vec::new(),
                 };
-                vec![tracked(
+                let button = tracked(
                     "doc-tab-edit",
                     icon_button("doc-tab-edit", false, false, cx)
                         .tooltip(move |window, cx| {
@@ -471,8 +471,17 @@ impl DocPreviewTab {
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
                         .child(icon(Key::Edit, Size::Sm)),
-                )
-                .into_any_element()]
+                );
+                // Tauri's header has no button for a thoughts doc, so this one must not size the row.
+                vec![match doc {
+                    true => div()
+                        .h_0()
+                        .flex()
+                        .items_center()
+                        .child(button)
+                        .into_any_element(),
+                    false => button.into_any_element(),
+                }]
             }
             Mode::Editing(editor) => {
                 let e = editor.read(cx);
