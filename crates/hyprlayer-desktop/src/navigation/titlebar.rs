@@ -253,10 +253,8 @@ impl Navigation {
             .items_center()
             .gap(zpx(8.0))
             .children(ahead_behind)
-            .children(crate::features::library::title_actions(self, cx))
             .child(self.open_in.clone())
             .child(self.quick_settings.clone())
-            .children(crate::features::library::rail_toggle(self, cx))
             .children(lead_toggle)
             // `mx-0.5 h-4 w-px shrink-0 bg-edge`, then the account button, last as in Root.tsx.
             .child(
