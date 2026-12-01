@@ -607,8 +607,15 @@ impl Reads {
 
     /// The hooks' `staleTime`s: owners 10 min, username never, profiles 30 s.
     fn refresh(&self, cx: &mut App) {
-        self.owners
-            .update(cx, |q, cx| q.refresh(Duration::from_secs(600), cx));
+        self.owners.update(cx, |q, cx| {
+            // `useGithubOwners` throws on Unavailable, so the next open reads again.
+            let unreachable = matches!(q.last(), Some(GithubOwnersOutcome::Unavailable { .. }));
+            if unreachable && q.settled() {
+                q.invalidate(cx);
+            } else {
+                q.refresh(Duration::from_secs(600), cx);
+            }
+        });
         self.username
             .update(cx, |q, cx| q.refresh(Duration::MAX, cx));
         self.profiles
