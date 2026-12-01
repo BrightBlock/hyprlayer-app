@@ -42,9 +42,11 @@ impl Navigation {
     /// `SessionTabIcon` for agent tabs, else the viewer's icon.
     fn tab_icon(&self, spec: &TabSpec, cx: &App) -> AnyElement {
         let t = tokens(cx);
+        // Tauri wraps every viewer's icon in `text-ink-dim`; only the label takes the pill's ink.
         let plain = |key: Key| {
             div()
                 .flex_none()
+                .text_color(t.ink_dim)
                 .child(icon(key, Size::Sm))
                 .into_any_element()
         };
