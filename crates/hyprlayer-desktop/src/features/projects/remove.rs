@@ -370,6 +370,7 @@ impl Navigation {
                 .centered()
                 .close_button(false)
                 .bg(tokens(cx).panel)
+                .rounded(zpx(5.0))
                 .keyboard(!pending)
                 .overlay_closable(!pending)
                 .pt(zpx(12.0))
