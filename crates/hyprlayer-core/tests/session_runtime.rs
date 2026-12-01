@@ -528,6 +528,7 @@ async fn a_session_needs_no_one_once_every_open_ask_is_resolved() {
         request_id: id.into(),
         allow: true,
         withdrawn: false,
+        by: None,
     };
     let state = || db.get_session("s1").unwrap().unwrap().state;
 
@@ -540,6 +541,7 @@ async fn a_session_needs_no_one_once_every_open_ask_is_resolved() {
     ingress
         .send(SessionEvent::QuestionAnswered {
             request_id: "b".into(),
+            by: None,
         })
         .await
         .unwrap();

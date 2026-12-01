@@ -127,6 +127,8 @@ pub(crate) struct PtySnapshot {
     /// Bumps on every hook signal, so a wait can tell a quiet agent from one still reporting.
     pub signals: u64,
     pub prompt_owed: bool,
+    /// The tools whose asks are open, oldest first.
+    pub asks: Vec<String>,
     pub session: Arc<PtySession>,
     pub screen: Option<Arc<Screen>>,
     pub input: Arc<tokio::sync::Mutex<()>>,
@@ -327,6 +329,7 @@ impl PtyAgents {
             prompt_owed: e
                 .prompt_owed_until
                 .is_some_and(|until| Instant::now() < until),
+            asks: e.asks.iter().map(|(tool, _)| tool.clone()).collect(),
             session: e.session.clone(),
             screen: e.screen.clone(),
             input: e.input.clone(),
@@ -457,6 +460,21 @@ impl PtyAgents {
     }
 
     /// A prompt before the session starts reads as a permission ask; it needs a person to answer it.
+    /// A spawner answered its lone prompt, so a wait right after doesn't still see it asking.
+    pub(crate) fn answered(self: &Arc<Self>, terminal_id: &str) {
+        let mut entries = lock(&self.entries);
+        let Some(entry) = entries.get_mut(terminal_id) else {
+            return;
+        };
+        if !asking(entry.agent.state) || entry.asks.len() > 1 {
+            return;
+        }
+        let before = entry.agent.clone();
+        entry.asks.clear();
+        entry.agent.state = PtyAgentState::Working;
+        self.publish(entry, terminal_id, &before);
+    }
+
     pub(crate) fn startup_prompt(self: &Arc<Self>, terminal_id: &str, showing: bool) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {

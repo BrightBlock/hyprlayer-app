@@ -1211,7 +1211,7 @@ impl AgentControlService<'_> {
     }
 
     /// How a message names its sender: its title, or a terminal's engine when it has none.
-    async fn caller_label(&self, identity: &AgentIdentity) -> String {
+    pub(super) async fn caller_label(&self, identity: &AgentIdentity) -> String {
         if identity.lead {
             return super::leads::LEAD_TITLE.to_string();
         }
@@ -1258,7 +1258,7 @@ fn spawner_note(identity: &AgentIdentity, label: &str) -> String {
 }
 
 /// The `agent:` prefix is how desktops tell an agent's turn from a person's.
-fn author(identity: &AgentIdentity, label: String) -> ClientRef {
+pub(super) fn author(identity: &AgentIdentity, label: String) -> ClientRef {
     ClientRef {
         client_id: format!("{}{}", ClientRef::AGENT_PREFIX, identity.caller.id()),
         device: label,
@@ -1289,7 +1289,10 @@ pub(super) fn paste_refusal(agents: &PtyAgents, terminal_id: &str) -> Option<&'s
         return Some("that agent is no longer running");
     };
     if asking(now.agent.state) {
-        return Some("that agent is asking its user something, and a message now would answer it");
+        return Some(
+            "that agent is asking its user something, and a message now would answer it; \
+             read_prompt shows the prompt and answer_prompt answers it",
+        );
     }
     now.screen.as_deref().and_then(pty_controls::paste_refusal)
 }

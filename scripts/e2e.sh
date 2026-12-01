@@ -5,6 +5,7 @@
 #
 #   scripts/e2e.sh affected|full [nextest args…]
 #   scripts/e2e.sh list
+#   scripts/e2e.sh check         # every line of affected.toml names a tracked file and real tests (pnpm lint)
 #   scripts/e2e.sh server        # resolve (or build) the shared server and print its path
 # Scenario names and SHA dirs never hold whitespace, so word splitting them is safe.
 # shellcheck disable=SC2045,SC2046,SC2207
@@ -54,13 +55,17 @@ load_map() {
     kept_globs+=("${globs[i]}") kept_tests+=("$names")
   done
   globs=("${kept_globs[@]}") tests=("${kept_tests[@]}")
-  local t
+  local t stale=()
   for i in "${!globs[@]}"; do
-    [[ -n $(git ls-files -- "${globs[i]}" | head -1) ]] || die "$map: \"${globs[i]}\" matches no tracked file"
+    [[ -n $(git ls-files -- "${globs[i]}" | head -1) ]] || stale+=("${globs[i]}")
     for t in ${tests[i]}; do
-      [[ -f $e2e/tests/$t.rs ]] || die "$map: \"${globs[i]}\" names $t, which has no $e2e/tests/$t.rs"
+      [[ -f $e2e/tests/$t.rs ]] || stale+=("${globs[i]} names $t, which has no $e2e/tests/$t.rs")
     done
   done
+  ((${#stale[@]} == 0)) && return
+  say "$map is stale: a file or test it names was moved or deleted. Retarget each line to where the code lives now, or remove it:"
+  printf '  %s\n' "${stale[@]}" >&2
+  exit 1
 }
 
 group() {
@@ -214,6 +219,7 @@ case $cmd in
     echo "$sel"
     say "cargo $(nextest_args $sel)"
     ;;
+  check) load_map && say "$map: ${#globs[@]} paths, all tracked" ;;
   server) shared_server "$(base)" ;;
   __build) build_locked "$1" ;;
   *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
