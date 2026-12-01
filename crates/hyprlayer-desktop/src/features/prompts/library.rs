@@ -15,7 +15,7 @@ use hyprlayer_core::settings::{AppSettings, CustomPrompt};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use serde_json::{json, Value};
 
 use super::chord;
@@ -677,6 +677,7 @@ impl PromptLibrary {
                 .px(zpx(10.0))
                 .py(zpx(10.0))
                 .typed(Type::Ui)
+                .line_height(Type::Ui.leading(PROSE))
                 .text_color(t.ink_dim)
                 .child("No custom prompts yet.")
         });

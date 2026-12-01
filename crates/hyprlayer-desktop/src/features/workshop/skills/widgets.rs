@@ -10,7 +10,7 @@ use hyprlayer_models::StepStatus;
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 
 pub fn step_list(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
     let t = tokens(cx);
@@ -117,6 +117,7 @@ pub fn empty_note(text: impl Into<SharedString>, cx: &App) -> Div {
         .px(zpx(10.0))
         .py(zpx(10.0))
         .typed(Type::Ui)
+        .line_height(Type::Ui.leading(PROSE))
         .text_color(t.ink_dim)
         .child(text.into())
 }

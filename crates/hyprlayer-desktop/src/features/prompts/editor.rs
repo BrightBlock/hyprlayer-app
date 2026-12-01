@@ -16,7 +16,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use serde_json::{json, Value};
 
 use super::chord;
@@ -670,7 +670,7 @@ impl PromptLibrary {
                         .pt(zpx(2.0))
                         .pb(zpx(4.0))
                         .typed(Type::UiSm)
-                        .line_height(relative(1.65))
+                        .line_height(Type::UiSm.leading(PROSE))
                         .child(with_code(
                             "Name the field with ",
                             "{{input:which module}}",
@@ -907,6 +907,7 @@ impl PromptLibrary {
                     .child(
                         div()
                             .typed(Type::Ui)
+                            .line_height(Type::Ui.leading(PROSE))
                             .text_color(t.ink_dim)
                             .child("Works anywhere in the app; runs in the focused workstream."),
                     ),

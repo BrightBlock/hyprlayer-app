@@ -21,7 +21,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use serde_json::{json, Value};
 
 use super::chord;
@@ -433,6 +433,7 @@ impl PromptLibrary {
                     .py(zpx(20.0))
                     .text_center()
                     .typed(Type::Ui)
+                    .line_height(Type::Ui.leading(PROSE))
                     .text_color(t.ink_dim)
                     .child("Nothing to export yet. Add a custom prompt or customize a built-in first.")
             });
@@ -511,6 +512,7 @@ impl PromptLibrary {
                                     div()
                                         .pl(zpx(26.0))
                                         .typed(Type::UiSm)
+                                        .line_height(Type::UiSm.leading(PROSE))
                                         .text_color(t.ink_dim)
                                         .child("Overrides only apply if the importer has a project with the same name."),
                                 ),
@@ -589,6 +591,7 @@ impl PromptLibrary {
                         .child(
                             div()
                                 .typed(Type::Ui)
+                                .line_height(Type::Ui.leading(PROSE))
                                 .text_color(t.ink_dim)
                                 .child(format!(
                                     "Writes a .{PROMPTS_FILE_EXT} file anyone on Hyprlayer desktop can import."
@@ -851,6 +854,7 @@ impl PromptLibrary {
                                 .items_start()
                                 .gap(zpx(8.0))
                                 .typed(Type::UiSm)
+                                .line_height(Type::UiSm.leading(PROSE))
                                 .text_color(t.ink_dim)
                                 .child(
                                     div()

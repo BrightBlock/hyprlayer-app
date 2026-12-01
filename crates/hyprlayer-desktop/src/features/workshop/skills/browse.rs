@@ -19,7 +19,7 @@ use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use serde_json::{json, Value};
 
 use super::detail::{detail_frame, rail_row, rail_section, repo_link};
@@ -539,6 +539,7 @@ impl SkillSourceBrowse {
                                     .line_clamp(2)
                                     .text_ellipsis()
                                     .typed(Type::Body)
+                                    .line_height(Type::Body.leading(PROSE))
                                     .text_color(t.ink_2)
                                     .child(p.description.clone())
                             },

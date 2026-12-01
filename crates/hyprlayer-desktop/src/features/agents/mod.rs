@@ -26,7 +26,7 @@ use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use serde_json::{json, Value};
 
 use self::model::{
@@ -1085,6 +1085,7 @@ impl AgentLibrary {
                     .px(zpx(10.0))
                     .py(zpx(10.0))
                     .typed(Type::Ui)
+                    .line_height(Type::Ui.leading(PROSE))
                     .text_color(t.ink_dim)
                     .child(text),
             )
@@ -1420,6 +1421,7 @@ impl AgentLibrary {
                         .child(
                             div()
                                 .typed(Type::Body)
+                                .line_height(Type::Body.leading(PROSE))
                                 .text_color(t.ink_dim)
                                 .child("This deletes the file from disk:"),
                         )

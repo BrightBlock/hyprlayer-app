@@ -15,7 +15,7 @@ use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
 use serde_json::{json, Value};
 
 use super::library::{Menu, PromptLibrary, Selected};
@@ -214,6 +214,7 @@ impl PromptLibrary {
                         .px(zpx(12.0))
                         .py(zpx(10.0))
                         .typed(Type::Meta)
+                        .line_height(Type::Meta.leading(PROSE))
                         .text_color(t.ink)
                         .child(text),
                 ))
@@ -243,8 +244,8 @@ impl PromptLibrary {
                 .gap(zpx(10.0))
                 .rounded(zpx(8.0))
                 .border_1()
-                .border_color(t.info.opacity(0.3))
-                .bg(t.info.opacity(0.08))
+                .border_color(t.edge)
+                .bg(t.panel_2)
                 .p(zpx(12.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
@@ -252,7 +253,7 @@ impl PromptLibrary {
                     div()
                         .flex_none()
                         .pt(zpx(1.0))
-                        .text_color(t.info)
+                        .text_color(t.ink_dim)
                         .child(icon(Key::Info, Size::Sm)),
                 )
                 .child("Codex and OpenCode sessions use their own stock commit prompt.")
