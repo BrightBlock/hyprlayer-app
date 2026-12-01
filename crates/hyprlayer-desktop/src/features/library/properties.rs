@@ -747,7 +747,7 @@ impl DocDetail {
             None => button.text_color(t.ink_dim).child("Edit raw"),
         };
         let enabled = !saving && (error.is_some() || !blocked);
-        tracked(
+        let button = tracked(
             "fm-raw-edit",
             button
                 .when(!enabled, |b| b.opacity(0.5).cursor_not_allowed())
@@ -758,7 +758,8 @@ impl DocDetail {
                             this.set_raw(Some(start.clone()), window, cx)
                         }))
                 }),
-        )
-        .into_any_element()
+        );
+        // A button, so it keeps its own width in the column.
+        div().flex().child(button).into_any_element()
     }
 }

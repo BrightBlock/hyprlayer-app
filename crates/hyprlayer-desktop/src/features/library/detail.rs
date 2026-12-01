@@ -563,7 +563,17 @@ impl DocDetail {
             save_id.clone(),
             web_button(save_id, "Save", ButtonLook::Primary, Scale::Sm, cx)
                 .when(saving, |b| b.child(spinner(Size::Xs, t.accent_ink)))
-                .when(!dirty || saving, |b| b.opacity(0.5).cursor_default())
+                // `disabled:opacity-50` fades the button as one layer; gpui fades each paint, so the
+                // label would sit on the faded fill. Opaque blends over the panel match it.
+                .when(!dirty || saving, |b| {
+                    let fade = |c: gpui::Hsla| t.panel.blend(c.opacity(0.5));
+                    let fill = fade(t.accent);
+                    b.bg(fill)
+                        .border_color(fill)
+                        .text_color(fade(t.accent_ink))
+                        .hover(move |s| s.bg(fill))
+                        .cursor_default()
+                })
                 .when(dirty && !saving, |b| {
                     b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
                 }),
