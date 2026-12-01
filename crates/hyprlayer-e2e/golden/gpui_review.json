@@ -40,6 +40,15 @@
             "shown": true,
             "review_tabs": 0
           }
+        },
+        {
+          "guard": "the status bar's session controls go while the review shows and come back over the panes",
+          "ok": true,
+          "evidence": {
+            "reviewing": false,
+            "panes": true,
+            "reopened": false
+          }
         }
       ]
     },
