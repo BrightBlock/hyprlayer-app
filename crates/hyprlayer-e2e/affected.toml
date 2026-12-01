@@ -59,7 +59,7 @@
 "crates/hyprlayer-desktop/src/features/goals/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan"]
 "crates/hyprlayer-desktop/src/features/archive/*" = ["gpui_archive"]
 "crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams"]
-"crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_settings"]
+"crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_project_settings", "gpui_settings"]
 # hyprlayer-ui
 "crates/hyprlayer-ui/Cargo.toml" = ["@gpui"]
 "crates/hyprlayer-ui/assets/*" = ["@gpui"]
