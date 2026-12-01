@@ -314,7 +314,7 @@ fn gpui_prompt_run() {
     let unchanged = prompts(&d)["runs"] == before;
     shell.key("escape");
     shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
-    // This client binds no override, so the keystroke reaches the prompt chords unclaimed.
+    // The keymap follows `keybindings.overrides`, so Close Pane claims the keystroke.
     let dispatched = shell.key(&keymap::keystroke("mod+alt+o", mac()));
     let claimed = prompts(&shell.dump())["runs"].clone();
     let still = user_lines(&sandbox, &session).len();
@@ -324,8 +324,8 @@ fn gpui_prompt_run() {
         json!({ "runs": prompts(&d)["runs"], "messages": still }),
     );
     j.guard(
-        "mod+alt+o, which an override gives Close Pane, dispatches nothing and Claimed never runs",
-        !dispatched && claimed == before,
+        "mod+alt+o, which an override gives Close Pane, dispatches the command and Claimed never runs",
+        dispatched && claimed == before,
         json!({ "dispatched": dispatched, "runs": claimed }),
     );
 
