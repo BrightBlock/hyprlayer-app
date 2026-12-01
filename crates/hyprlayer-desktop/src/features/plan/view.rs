@@ -1068,9 +1068,7 @@ impl PlanView {
                     .items_center()
                     .gap(zpx(8.0))
                     .child(chip(badge, badge_bg, t.accent_ink))
-                    .children(
-                        detail.map(|l| div().typed(Type::Meta).text_color(t.ink_4).child(l)),
-                    ),
+                    .children(detail.map(|l| div().typed(Type::Meta).text_color(t.ink_4).child(l))),
             )
             .child(
                 div()

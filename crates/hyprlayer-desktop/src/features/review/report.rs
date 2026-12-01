@@ -41,17 +41,15 @@ static HEADING: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:#{2,5}\s+(.+?)|\*\*(.+?):?\*\*:?\s*(.*))$"));
 static BULLET: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(\s*)(?:[-*]|[0-9]+\.)\s+(?:\[[ xX]\]\s+)?(.*)$"));
-static OUTCOME_LABEL: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?i)^(pass(ed)?|fail(ed)?)\s*:\s*"));
+static OUTCOME_LABEL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(pass(ed)?|fail(ed)?)\s*:\s*"));
 static NONE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(none|n/a|no (deviations|issues|manual))(?-u:\b)"));
 static BOLD: LazyLock<Regex> = LazyLock::new(|| re(r"\*\*(.+?)\*\*"));
 static CODE: LazyLock<Regex> = LazyLock::new(|| re(r"`([^`]+)`"));
 static SPACE: LazyLock<Regex> = LazyLock::new(|| re(r"\s+"));
 static FAIL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(?-u:\b)fail(s|ed|ing)?(?-u:\b)"));
-static PASS: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)(?-u:\b)pass(es|ed)?(?-u:\b)|(?-u:\b)exit(s|ed)? 0(?-u:\b)")
-});
+static PASS: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)(?-u:\b)pass(es|ed)?(?-u:\b)|(?-u:\b)exit(s|ed)? 0(?-u:\b)"));
 
 fn section_of(title: &str) -> Option<Section> {
     let t = title.to_lowercase();

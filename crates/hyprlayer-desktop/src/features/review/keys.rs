@@ -49,7 +49,9 @@ impl PlanKeys {
                 this.reading.remove(&id);
                 let turns = match result {
                     Ok(turns) => turns,
-                    Err(e) => return log::warn!("reading session {id}'s plan failed: {}", e.message),
+                    Err(e) => {
+                        return log::warn!("reading session {id}'s plan failed: {}", e.message)
+                    }
                 };
                 let read = Read {
                     entries: turns.entries,

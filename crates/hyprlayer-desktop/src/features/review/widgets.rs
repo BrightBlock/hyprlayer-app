@@ -2,8 +2,8 @@
 //! `Button size="sm"` and `IconButton` drawn from them.
 
 use gpui::{
-    div, App, Context, Div, FontWeight, InteractiveElement as _, ParentElement as _,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    div, App, Context, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -138,9 +138,9 @@ pub fn render<V: 'static, A: Clone + 'static>(
     let el = match b.look {
         Look::Icon(key) => frame(&b.id, b.look, cx).child(icon(key, Size::Xs)),
         _ => {
-            let mark = b.icon.map(|key| {
-                icon(key, if b.trailing { Size::Xs } else { Size::Sm })
-            });
+            let mark = b
+                .icon
+                .map(|key| icon(key, if b.trailing { Size::Xs } else { Size::Sm }));
             let el = frame(&b.id, b.look, cx);
             match b.trailing {
                 false => el.children(mark).child(b.label.clone()),

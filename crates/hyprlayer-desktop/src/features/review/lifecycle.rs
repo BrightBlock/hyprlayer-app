@@ -124,15 +124,18 @@ struct ResultRow {
     action: Option<Btn<Act>>,
 }
 
+/// `ValidateActions`.
+#[derive(Clone, Debug)]
+struct Choose {
+    agent: Btn<Act>,
+    inline: Btn<Act>,
+    skip: Btn<Act>,
+    until: Btn<Act>,
+}
+
 #[derive(Clone, Debug)]
 enum Block {
-    /// `ValidateActions`.
-    Choose {
-        agent: Btn<Act>,
-        inline: Btn<Act>,
-        skip: Btn<Act>,
-        until: Btn<Act>,
-    },
+    Choose(Box<Choose>),
     /// `OpenValidateButton`, right-aligned; nothing until the validate row is read.
     Open(Option<Btn<Act>>),
     Summary(Box<Shown>),
@@ -146,12 +149,7 @@ enum Block {
 impl Block {
     fn buttons(&self) -> Vec<&Btn<Act>> {
         match self {
-            Self::Choose {
-                agent,
-                inline,
-                skip,
-                until,
-            } => vec![agent, inline, skip, until],
+            Self::Choose(c) => vec![&c.agent, &c.inline, &c.skip, &c.until],
             Self::Open(open) => open.iter().collect(),
             Self::Summary(s) => s
                 .checks
@@ -215,7 +213,9 @@ impl LifecycleSteps {
         let goals = services.query(
             ws.clone(),
             &[Topic::Goals],
-            fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_goals(Some(ws), true).await }),
+            fetch(
+                |c: Arc<RpcClient>, ws: String| async move { c.list_goals(Some(ws), true).await },
+            ),
             cx,
         );
         let subscriptions = vec![
@@ -276,8 +276,7 @@ impl LifecycleSteps {
                 let (services, sessions) = (self.services.clone(), self.sessions.clone());
                 let ws = self.place.workstream.clone();
                 let implement = id.clone();
-                let flow =
-                    cx.new(|cx| ValidateFlow::build(services, sessions, ws, implement, cx));
+                let flow = cx.new(|cx| ValidateFlow::build(services, sessions, ws, implement, cx));
                 let observed = cx.observe(&flow, |this, _, cx| {
                     this.follow_review(cx);
                     cx.notify();
@@ -323,9 +322,7 @@ impl LifecycleSteps {
         let phase = flow.phase(cx);
         let step = flow.step(cx);
         let review = self.review_view(cx);
-        let s = review
-            .filter(|r| !r.files.files.is_empty())
-            .map(summarize);
+        let s = review.filter(|r| !r.files.files.is_empty()).map(summarize);
         let approved = review.is_some_and(|r| r.status == ReviewStatus::Approved);
         let live_pr = known_pr(flow.pr_lookup(cx)).filter(|p| p.state != PrState::Closed);
         let stage = match phase {
@@ -363,7 +360,9 @@ impl LifecycleSteps {
             Stage::Review => StageBadge {
                 label: "Review",
                 color: t.accent,
-                detail: review.zip(s.as_ref()).map(|(r, s)| review_status_label(r, s)),
+                detail: review
+                    .zip(s.as_ref())
+                    .map(|(r, s)| review_status_label(r, s)),
             },
             Stage::Ship => StageBadge {
                 label: "Ship",
@@ -431,11 +430,15 @@ impl LifecycleSteps {
         let body = match stage {
             Stage::Implement => None,
             Stage::Validate => Some(match phase {
-                Phase::Choosing => vec![Block::Choose {
-                    agent: Btn::new("validate-agent", "Validate in new agent", Act::Run(How::Agent))
-                        .primary()
-                        .enabled(flow.can_start(cx))
-                        .busy(busy == Some(flow::Busy::Agent)),
+                Phase::Choosing => vec![Block::Choose(Box::new(Choose {
+                    agent: Btn::new(
+                        "validate-agent",
+                        "Validate in new agent",
+                        Act::Run(How::Agent),
+                    )
+                    .primary()
+                    .enabled(flow.can_start(cx))
+                    .busy(busy == Some(flow::Busy::Agent)),
                     inline: Btn::new(
                         "validate-inline",
                         "Validate as subagent",
@@ -445,7 +448,7 @@ impl LifecycleSteps {
                     .busy(busy == Some(flow::Busy::Inline)),
                     skip: Btn::new("validate-skip", "Skip", Act::Skip).enabled(busy.is_none()),
                     until: implement_until_validated(flow, cx),
-                }],
+                }))],
                 Phase::Validating(How::Agent)
                     if matches!(step, Some(ValidateStep::Agent { .. })) =>
                 {
@@ -470,7 +473,8 @@ impl LifecycleSteps {
                     .into_iter()
                     .chain([match review.zip(s.as_ref()) {
                         Some((review, s)) => {
-                            let implement = flow::newest_implement(flow.sessions(cx)).map(|s| s.harness);
+                            let implement =
+                                flow::newest_implement(flow.sessions(cx)).map(|s| s.harness);
                             Block::Review(Box::new(checklist::body(review, s, implement, &seams)))
                         }
                         None => Block::Note("No changes to review".into()),
@@ -499,15 +503,24 @@ impl LifecycleSteps {
                             done: pr.state == PrState::Merged,
                             label: format!("PR #{} {}", pr.number, pr.state.as_str()),
                             action: Some(
-                                Btn::new("lifecycle-open-pr", "Open PR", Act::OpenPr(pr.url.clone()))
-                                    .trailing(Key::External),
+                                Btn::new(
+                                    "lifecycle-open-pr",
+                                    "Open PR",
+                                    Act::OpenPr(pr.url.clone()),
+                                )
+                                .trailing(Key::External),
                             ),
                         }));
                     }
                     None => {
                         blocks.push(Block::Result(ResultRow {
                             done: approved,
-                            label: if approved { "Review approved" } else { "Not reviewed" }.into(),
+                            label: if approved {
+                                "Review approved"
+                            } else {
+                                "Not reviewed"
+                            }
+                            .into(),
                             action: Some(
                                 Btn::new("lifecycle-ship", "Ship", Act::Ship)
                                     .icon(Key::Ship)
@@ -577,7 +590,8 @@ impl LifecycleSteps {
             .collect();
         let mut actions = vec![full];
         if blocking {
-            actions.push(Btn::new("validation-accept", "Accept", Act::Accept).enabled(busy.is_none()));
+            actions
+                .push(Btn::new("validation-accept", "Accept", Act::Accept).enabled(busy.is_none()));
             actions.push(fix_until_met(flow, cx));
             actions.push(
                 Btn::new("validation-fix-all", "Fix all", Act::Fix(None))
@@ -606,11 +620,12 @@ impl LifecycleSteps {
     pub fn act(&mut self, act: &Act, _: &mut Window, cx: &mut Context<Self>) {
         let place = self.place.clone();
         let flow = self.flow().cloned();
-        let on_flow = |cx: &mut Context<Self>, f: &dyn Fn(&mut ValidateFlow, &mut Context<ValidateFlow>)| {
-            if let Some(flow) = &flow {
-                flow.update(cx, |flow, cx| f(flow, cx));
-            }
-        };
+        let on_flow =
+            |cx: &mut Context<Self>, f: &dyn Fn(&mut ValidateFlow, &mut Context<ValidateFlow>)| {
+                if let Some(flow) = &flow {
+                    flow.update(cx, |flow, cx| f(flow, cx));
+                }
+            };
         let seams = seams::get(cx);
         match act {
             Act::Run(how) => on_flow(cx, &|f, cx| f.run(*how, &place, cx)),
@@ -684,12 +699,7 @@ impl LifecycleSteps {
     fn render_block(&self, block: &Block, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = tokens(cx);
         match block {
-            Block::Choose {
-                agent,
-                inline,
-                skip,
-                until,
-            } => vec![div()
+            Block::Choose(c) => vec![div()
                 .flex()
                 .flex_col()
                 .gap(zpx(8.0))
@@ -699,12 +709,12 @@ impl LifecycleSteps {
                         .flex_wrap()
                         .items_center()
                         .gap(zpx(8.0))
-                        .child(self.button(agent, cx))
-                        .child(self.button(inline, cx))
+                        .child(self.button(&c.agent, cx))
+                        .child(self.button(&c.inline, cx))
                         .child(div().flex_1())
-                        .child(self.button(skip, cx)),
+                        .child(self.button(&c.skip, cx)),
                 )
-                .child(div().flex().child(self.button(until, cx)))
+                .child(div().flex().child(self.button(&c.until, cx)))
                 .into_any_element()],
             Block::Open(open) => {
                 let open = open.as_ref().map(|b| self.button(b, cx));
@@ -739,7 +749,10 @@ impl LifecycleSteps {
                 div()
                     .flex_none()
                     .text_color(if row.done { t.ok } else { t.ink_4 })
-                    .child(icon(if row.done { Key::Check } else { Key::Validate }, Size::Xs)),
+                    .child(icon(
+                        if row.done { Key::Check } else { Key::Validate },
+                        Size::Xs,
+                    )),
             )
             .child(
                 div()
@@ -756,10 +769,20 @@ impl LifecycleSteps {
     fn render_row(&self, row: &ReportRow, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let mark = match row.mark {
-            Mark::Pass => icon(Key::Check, Size::Xs).text_color(t.ok).into_any_element(),
-            Mark::Fail => icon(Key::Close, Size::Xs).text_color(t.bad_ink).into_any_element(),
-            Mark::Warn => icon(Key::Warning, Size::Xs).text_color(t.warn_ink).into_any_element(),
-            Mark::Dot => div().size(zpx(4.0)).rounded_full().bg(t.ink_4).into_any_element(),
+            Mark::Pass => icon(Key::Check, Size::Xs)
+                .text_color(t.ok)
+                .into_any_element(),
+            Mark::Fail => icon(Key::Close, Size::Xs)
+                .text_color(t.bad_ink)
+                .into_any_element(),
+            Mark::Warn => icon(Key::Warning, Size::Xs)
+                .text_color(t.warn_ink)
+                .into_any_element(),
+            Mark::Dot => div()
+                .size(zpx(4.0))
+                .rounded_full()
+                .bg(t.ink_4)
+                .into_any_element(),
         };
         let fix = row.fix.as_ref().map(|b| self.button(b, cx));
         div()
@@ -817,7 +840,11 @@ impl LifecycleSteps {
             );
         }
         if !s.checks.is_empty() {
-            let rows: Vec<AnyElement> = s.checks.iter().map(|(r, _)| self.render_row(r, cx)).collect();
+            let rows: Vec<AnyElement> = s
+                .checks
+                .iter()
+                .map(|(r, _)| self.render_row(r, cx))
+                .collect();
             let more = s.more.clone().map(|more| {
                 div()
                     .pl(zpx(18.0))
@@ -863,7 +890,8 @@ impl LifecycleSteps {
     }
 
     pub fn dump(&self, tracked: &Tracked, cx: &App) -> Value {
-        let (Some((implement, flow, _)), Some(model)) = (&self.flow, self.model(tracked, cx)) else {
+        let (Some((implement, flow, _)), Some(model)) = (&self.flow, self.model(tracked, cx))
+        else {
             return Value::Null;
         };
         let flow = flow.read(cx);

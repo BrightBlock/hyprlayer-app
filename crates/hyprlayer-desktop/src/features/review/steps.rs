@@ -18,7 +18,11 @@ const FILE: &str = "native-validate-steps.json";
 
 /// `agent` names the validate session; `fixing` sent the findings back to the implement chat.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ValidateStep {
     Skipped,
     Inline {
@@ -164,7 +168,13 @@ impl Steps {
     }
 
     /// Once per report item, on this entity so a closed surface can't strand the read.
-    pub fn summarize(&mut self, item: &str, text: &str, services: &Services, cx: &mut Context<Self>) {
+    pub fn summarize(
+        &mut self,
+        item: &str,
+        text: &str,
+        services: &Services,
+        cx: &mut Context<Self>,
+    ) {
         if self.summary(item).is_some()
             || self.unsummarized.contains(item)
             || !self.summarizing.insert(item.to_string())

@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, App, Context, Entity, FontWeight, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window,
+    div, App, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{Goal, GoalCheck, GoalCheckOutcome, GoalDetail, GoalIteration, GoalSource, GoalStatus};
+use hyprlayer_models::{
+    Goal, GoalCheck, GoalCheckOutcome, GoalDetail, GoalIteration, GoalSource, GoalStatus,
+};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -85,7 +87,11 @@ fn last_check(iterations: &[GoalIteration]) -> Option<String> {
     let last = iterations.iter().rev().find(|it| !it.results.is_empty())?;
     let n = last.results.len();
     Some(
-        match last.results.iter().find(|r| r.outcome != GoalCheckOutcome::Pass) {
+        match last
+            .results
+            .iter()
+            .find(|r| r.outcome != GoalCheckOutcome::Pass)
+        {
             None => format!("last check: {n} of {n} passed"),
             Some(failed) => match (failed.exit_code, &failed.reason) {
                 (Some(code), _) => format!("last: {} exited {code}", failed.label),
@@ -101,9 +107,7 @@ pub fn anchor(goal: &Goal, items: &[TranscriptItem]) -> Option<String> {
     let ended = goal.ended_at?;
     items
         .iter()
-        .find(|it| {
-            matches!(&it.kind, ItemKind::User { created_at: Some(at), .. } if *at >= ended)
-        })
+        .find(|it| matches!(&it.kind, ItemKind::User { created_at: Some(at), .. } if *at >= ended))
         .map(|it| it.id.clone())
 }
 
@@ -113,6 +117,8 @@ enum Act {
     Review,
     Ship,
 }
+
+type GoalQuery = Entity<Query<String, GoalDetail>>;
 
 /// What the gate reads once a met goal shows the hand-off.
 struct Gate {
@@ -127,7 +133,7 @@ pub struct GoalCard {
     place: TabPlace,
     from: LaunchAs,
     goals: Entity<Query<String, Vec<Goal>>>,
-    detail: Option<(String, Entity<Query<String, GoalDetail>>, Subscription)>,
+    detail: Option<(String, GoalQuery, Subscription)>,
     gate: Option<Gate>,
     validating: bool,
     error: Option<UiError>,
@@ -140,7 +146,9 @@ impl GoalCard {
         let goals = review.services.query(
             ws.clone(),
             &[Topic::Goals],
-            fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_goals(Some(ws), false).await }),
+            fetch(
+                |c: Arc<RpcClient>, ws: String| async move { c.list_goals(Some(ws), false).await },
+            ),
             cx,
         );
         let subscriptions = vec![
@@ -238,7 +246,10 @@ impl GoalCard {
         [
             Some(format!("{} {iterations}", goal.iteration)),
             Some(goal_spent(goal)),
-            Some(format!("{} active", format_elapsed(f64::from(goal.active_ms)))),
+            Some(format!(
+                "{} active",
+                format_elapsed(f64::from(goal.active_ms))
+            )),
             last_check(self.iterations(cx)),
         ]
         .into_iter()
@@ -271,9 +282,13 @@ impl GoalCard {
             ship_gate(view, g.pr.read(cx).last(), sessions, cx).can_ship
         });
         plan.map(|path| {
-            Btn::new("goal-handoff-validate", "Validate plan", Act::Validate(path.clone()))
-                .enabled(!self.validating)
-                .busy(self.validating)
+            Btn::new(
+                "goal-handoff-validate",
+                "Validate plan",
+                Act::Validate(path.clone()),
+            )
+            .enabled(!self.validating)
+            .busy(self.validating)
         })
         .into_iter()
         .chain([

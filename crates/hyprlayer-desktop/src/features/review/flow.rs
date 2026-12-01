@@ -272,7 +272,8 @@ pub fn ship_gate(
     let working = implement_working(&view.item.id, sessions, cx);
     let label = harness_label(newest_implement(sessions).map(|s| s.harness));
     let changed = view.git.dirty + view.git.untracked;
-    let live_pr = known_pr(lookup).is_some_and(|p| matches!(p.state, PrState::Open | PrState::Merged));
+    let live_pr =
+        known_pr(lookup).is_some_and(|p| matches!(p.state, PrState::Open | PrState::Merged));
     let pr_blocked = match lookup {
         Some(PrLookup::Failed { cause, .. }) => {
             Some(format!("PR status unknown: {}", pr_failure_text(cause)))
@@ -285,7 +286,8 @@ pub fn ship_gate(
         can_ship: has_work && pr_blocked.is_none() && !working,
         blocked: has_work
             .then(|| {
-                pr_blocked.or_else(|| working.then(|| format!("Ship unlocks when {label} finishes")))
+                pr_blocked
+                    .or_else(|| working.then(|| format!("Ship unlocks when {label} finishes")))
             })
             .flatten(),
         implement_working: working,
@@ -532,7 +534,11 @@ impl ValidateFlow {
         if let Some(step) = self.review.steps.read(cx).step(&self.implement) {
             return Some(step.clone());
         }
-        let users = self.implement_read.read(cx).digest().map(|d| d.users.as_slice());
+        let users = self
+            .implement_read
+            .read(cx)
+            .digest()
+            .map(|d| d.users.as_slice());
         linked_step(
             self.sessions(cx),
             &self.implement,
@@ -581,7 +587,9 @@ impl ValidateFlow {
         };
         let found = read.and_then(|r| r.read(cx).digest()?.report.clone());
         let steps = self.review.steps.read(cx);
-        let pending = found.as_ref().is_some_and(|f| !steps.summary_settled(&f.item_id));
+        let pending = found
+            .as_ref()
+            .is_some_and(|f| !steps.summary_settled(&f.item_id));
         (found, pending)
     }
 
@@ -601,7 +609,10 @@ impl ValidateFlow {
     pub fn accepted(&self, cx: &App) -> bool {
         matches!(
             self.step(cx),
-            Some(ValidateStep::Agent { accepted: true, .. } | ValidateStep::Inline { accepted: true, .. })
+            Some(
+                ValidateStep::Agent { accepted: true, .. }
+                    | ValidateStep::Inline { accepted: true, .. }
+            )
         )
     }
 
@@ -738,7 +749,10 @@ impl ValidateFlow {
             Some(ValidateStep::Agent { session_id, .. }) => Some(session_id),
             _ => None,
         };
-        let held = self.validate_read.as_ref().map(|(r, _)| r.read(cx).id().to_string());
+        let held = self
+            .validate_read
+            .as_ref()
+            .map(|(r, _)| r.read(cx).id().to_string());
         if wanted == held {
             return;
         }
@@ -757,18 +771,24 @@ impl ValidateFlow {
                 sent_at,
                 finished: false,
                 accepted,
-            }) => (sent_at, ValidateStep::Inline {
+            }) => (
                 sent_at,
-                finished: true,
-                accepted,
-            }),
+                ValidateStep::Inline {
+                    sent_at,
+                    finished: true,
+                    accepted,
+                },
+            ),
             Some(ValidateStep::Fixing {
                 sent_at,
                 finished: false,
-            }) => (Some(sent_at), ValidateStep::Fixing {
-                sent_at,
-                finished: true,
-            }),
+            }) => (
+                Some(sent_at),
+                ValidateStep::Fixing {
+                    sent_at,
+                    finished: true,
+                },
+            ),
             _ => return,
         };
         let (sent_at, finished) = step;
@@ -940,7 +960,13 @@ impl ValidateFlow {
             return false;
         };
         model.update(cx, |m, cx| {
-            m.send_message(text.to_string(), Vec::new(), Some(prompt.to_string()), false, cx)
+            m.send_message(
+                text.to_string(),
+                Vec::new(),
+                Some(prompt.to_string()),
+                false,
+                cx,
+            )
         });
         let sent_at = now_ms();
         let step = match busy {

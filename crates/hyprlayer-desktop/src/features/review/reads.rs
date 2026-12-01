@@ -145,7 +145,10 @@ impl SessionRead {
                             open: None,
                         };
                         let view = store::fold_log(&read, &[], 0, None).view;
-                        this.land(Digest::of(&view.items, turns.working, this.after_prompt), cx);
+                        this.land(
+                            Digest::of(&view.items, turns.working, this.after_prompt),
+                            cx,
+                        );
                     }
                     Ok(_) => {}
                     Err(e) => log::warn!("reading session {} failed: {}", this.id, e.message),

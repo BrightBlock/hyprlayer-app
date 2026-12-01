@@ -53,7 +53,11 @@ pub struct Summary {
 pub fn summarize(review: &ReviewView) -> Summary {
     let files = &review.files.files;
     let viewed: HashSet<&str> = review.viewed.iter().map(String::as_str).collect();
-    let touched: HashSet<&str> = review.changed_since_round.iter().map(String::as_str).collect();
+    let touched: HashSet<&str> = review
+        .changed_since_round
+        .iter()
+        .map(String::as_str)
+        .collect();
     let requests: Vec<_> = review
         .rounds
         .iter()
@@ -70,7 +74,10 @@ pub fn summarize(review: &ReviewView) -> Summary {
     });
     Summary {
         total: files.len(),
-        viewed_count: files.iter().filter(|f| viewed.contains(f.path.as_str())).count(),
+        viewed_count: files
+            .iter()
+            .filter(|f| viewed.contains(f.path.as_str()))
+            .count(),
         round: last_sent.map(|_| delivered.len() + 1),
         requested: !requests.is_empty(),
         undelivered: review
@@ -167,8 +174,12 @@ pub fn body(review: &ReviewView, s: &Summary, implement: Option<Harness>, seams:
                 })
                 .collect(),
         },
-        untouched: (in_round && s.untouched_viewed > 0)
-            .then(|| format!("{} untouched, still viewed", plural(s.untouched_viewed, "file"))),
+        untouched: (in_round && s.untouched_viewed > 0).then(|| {
+            format!(
+                "{} untouched, still viewed",
+                plural(s.untouched_viewed, "file")
+            )
+        }),
         files: format!("{} changed", plural(s.total, "file")),
         additions: review.files.additions,
         deletions: review.files.deletions,

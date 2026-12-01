@@ -28,21 +28,23 @@ fn request(flow: &ValidateFlow, source: GoalSource, cx: &App) -> StartRequest {
 
 pub fn fix_until_met(flow: &ValidateFlow, cx: &App) -> Btn<Act> {
     let findings = flow.findings(cx);
-    let enabled =
-        flow.implement_row(cx).is_some() && flow.busy().is_none() && !findings.is_empty();
+    let enabled = flow.implement_row(cx).is_some() && flow.busy().is_none() && !findings.is_empty();
     let start = StartRequest {
         findings,
         ..request(flow, GoalSource::Validation, cx)
     };
-    Btn::new("goal-fix-until-met", "Fix until met", Act::Sheet(Box::new(start)))
-        .icon(Key::Goal)
-        .enabled(enabled)
+    Btn::new(
+        "goal-fix-until-met",
+        "Fix until met",
+        Act::Sheet(Box::new(start)),
+    )
+    .icon(Key::Goal)
+    .enabled(enabled)
 }
 
 pub fn implement_until_validated(flow: &ValidateFlow, cx: &App) -> Btn<Act> {
-    let enabled = flow.implement_row(cx).is_some()
-        && flow.plan_path(cx).is_some()
-        && flow.busy().is_none();
+    let enabled =
+        flow.implement_row(cx).is_some() && flow.plan_path(cx).is_some() && flow.busy().is_none();
     let start = StartRequest {
         with_validation: true,
         ..request(flow, GoalSource::Plan, cx)
