@@ -6,7 +6,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
     anchored, deferred, div, AnyElement, App, Context, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::input::Input;
@@ -197,6 +197,61 @@ impl LibraryPage {
         self.close(cx);
     }
 
+    /// `onListNavKeyDown`: the arrows move the selection; with none yet, the first arrow opens
+    /// the top row.
+    fn list_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let m = &e.keystroke.modifiers;
+        if m.alt || m.control || m.platform || m.shift || self.popup != Popup::None {
+            return;
+        }
+        let ids: Vec<String> = self.row_slots.iter().map(|(id, _)| id.clone()).collect();
+        let Some(last) = ids.len().checked_sub(1) else {
+            return;
+        };
+        let current = self
+            .selected
+            .as_ref()
+            .and_then(|s| ids.iter().position(|i| i == s));
+        let at = current.unwrap_or(0);
+        let page = (f32::from(self.scroll.bounds().size.height) / 72.0)
+            .floor()
+            .max(2.0) as usize
+            - 1;
+        let to = match (e.keystroke.key.as_str(), current) {
+            ("down" | "up", None) => 0,
+            ("down", _) => at + 1,
+            ("up", _) => at.saturating_sub(1),
+            ("pagedown", _) => at + page,
+            ("pageup", _) => at.saturating_sub(page),
+            ("home", _) => 0,
+            ("end", _) => last,
+            _ => return,
+        }
+        .min(last);
+        self.selected = Some(ids[to].clone());
+        self.scroll.scroll_to_item(self.row_slots[to].1);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// ArrowDown in the search field moves to the list.
+    fn search_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &e.keystroke.modifiers;
+        if e.keystroke.key != "down" || m.alt || m.control || m.platform || m.shift {
+            return;
+        }
+        let Some((first, slot)) = self.row_slots.first().cloned() else {
+            return;
+        };
+        if self.selected.is_none() {
+            self.selected = Some(first);
+            self.scroll.scroll_to_item(slot);
+        }
+        self.list_focus.focus(window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn row_menu(&mut self, doc: &DocMeta, e: &MouseDownEvent, cx: &mut Context<Self>) {
         self.popup = Popup::None;
         self.menu = Some(RowMenu {
@@ -324,7 +379,10 @@ impl LibraryPage {
                         el.hover(move |s| s.bg(t.edge.opacity(0.5)))
                     }
                 })
-                .on_click(cx.listener(move |this, _, _, cx| this.open_doc(open_id.clone(), cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.list_focus.focus(window, cx);
+                    this.open_doc(open_id.clone(), cx)
+                }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -470,6 +528,7 @@ impl LibraryPage {
                 "library-search",
                 div()
                     .relative()
+                    .capture_key_down(cx.listener(Self::search_key))
                     .h(zpx(28.0))
                     .flex()
                     .items_center()
@@ -515,6 +574,7 @@ impl LibraryPage {
         let mut last_group = None;
         let mut first = true;
         let mut items: Vec<AnyElement> = Vec::new();
+        let mut slots: Vec<(String, usize)> = Vec::new();
         for doc in result.iter().flat_map(|r| r.items.iter()) {
             let stamp = row_stamp(doc, sort);
             let group = grouped.then(|| date_group(stamp.0, now));
@@ -547,6 +607,7 @@ impl LibraryPage {
                 .as_ref()
                 .or(doc.fm.project.as_ref())
                 .map(|p| label(p));
+            slots.push((doc.id.clone(), items.len()));
             items.push(self.mail_row(doc, project, mail_time(stamp, now), !first, t, cx));
             first = false;
         }
@@ -579,11 +640,27 @@ impl LibraryPage {
                 .text_color(t.bad_ink)
                 .child(message)
         });
+        let lead = usize::from(error.is_some());
+        self.row_slots = slots.into_iter().map(|(id, i)| (id, i + lead)).collect();
+        // Arriving puts the arrow keys on the list, unless a field already has focus.
+        if !self.arrived && !self.row_slots.is_empty() {
+            self.arrived = true;
+            let typing = [&self.search_input, &self.picker_input, &self.tag_input]
+                .iter()
+                .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
+            if !typing {
+                let focus = self.list_focus.clone();
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
+        }
         let (offset, max) = (self.scroll.offset().y, self.scroll.max_offset().y);
         if self.has_more(cx) && !self.loading(cx) && f32::from(max + offset) < 200.0 {
             cx.defer_in(window, |this, _, cx| this.next_page(cx));
         }
         div()
+            .id("library-list-column")
+            .track_focus(&self.list_focus)
+            .on_key_down(cx.listener(Self::list_key))
             .size_full()
             .flex()
             .flex_col()

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, Styled as _,
+    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, Styled as _,
     Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -103,6 +103,11 @@ pub struct LibraryPage {
     pub menu: Option<RowMenu>,
     pub(super) scroll: ScrollHandle,
     pub(super) anchors: Anchors,
+    /// Each painted row's id and its child index in the scroller.
+    pub(super) row_slots: Vec<(String, usize)>,
+    pub(super) list_focus: FocusHandle,
+    /// The arrow keys went to the list once rows first showed after arriving.
+    pub(super) arrived: bool,
     /// While dragging the list's edge: the press's x and the width then.
     drag: Option<(Pixels, f32)>,
     pub memory: Memory,
@@ -184,6 +189,9 @@ impl LibraryPage {
             menu: None,
             scroll: ScrollHandle::new(),
             anchors: Anchors::default(),
+            row_slots: Vec::new(),
+            list_focus: cx.focus_handle(),
+            arrived: false,
             drag: None,
             memory,
             _subscriptions: subscriptions,
@@ -203,6 +211,7 @@ impl LibraryPage {
         self.from = from;
         self.popup = Popup::None;
         self.menu = None;
+        self.arrived = false;
         let q = search.q.clone();
         let tag = search.filters.tag.clone().unwrap_or_default();
         self.search = search;
