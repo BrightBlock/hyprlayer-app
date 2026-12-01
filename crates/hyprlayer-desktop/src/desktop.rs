@@ -342,36 +342,40 @@ impl Desktop {
     }
 }
 
+fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
+    div()
+        .size_full()
+        .relative()
+        .flex()
+        .flex_col()
+        .bg(t.surface)
+        .text_color(t.ink)
+        .typed(Type::Body)
+}
+
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         Tracker::clear(cx);
         window.set_rem_size(self.navigation.read(cx).appearance.rem_size());
         let t = tokens(cx);
-        let body = self.navigation.clone().into_any_element();
+        // The shell draws its own title bar; the type specimen gets a bare one.
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-        let body = if self.specimen {
-            crate::drive::specimen(t)
-        } else {
-            body
-        };
-        div()
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .bg(t.surface)
-            .text_color(t.ink)
-            .typed(Type::Body)
-            .child(
-                TitleBar::new().on_close_window(|_, _, cx| cx.quit()).child(
+        if self.specimen {
+            return root(t)
+                .child(TitleBar::new().on_close_window(|_, _, cx| cx.quit()))
+                .child(
                     div()
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child("Hyprlayer"),
-                ),
-            )
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(crate::drive::specimen(t)),
+                )
+                .child(self.hosts_layer.clone());
+        }
+        root(t)
+            .child(self.navigation.clone())
             .child(self.hosts_layer.clone())
     }
 }

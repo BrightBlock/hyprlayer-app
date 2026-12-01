@@ -14,30 +14,42 @@ gpui_kit_assets::icon_assets!(
     Extra,
     [
         ArrowUpRight,
+        Box,
         Braces,
         CircleCheck,
         Code,
+        Columns2,
         Download,
         Eraser,
-        FolderOpen,
+        File,
         FoldHorizontal,
+        FolderOpen,
+        GitBranch,
         GitCommitHorizontal,
+        GitFork,
         GitPullRequest,
+        Globe,
         Hammer,
+        House,
         Image,
         Import,
         Layers,
         ListChecks,
         Lock,
         MessageSquare,
+        MessagesSquare,
+        PanelRight,
         PenLine,
+        Pin,
         Puzzle,
         Rocket,
+        Rows2,
         Server,
         Share,
         Shield,
         Sparkle,
         Target,
+        Terminal,
         Trash,
         UnfoldHorizontal,
         Wrench,
@@ -45,11 +57,18 @@ gpui_kit_assets::icon_assets!(
     ]
 );
 
+/// `Icon.tsx`'s Home glyph; Lambda isn't in gpui-kit-assets' catalog.
+const LAMBDA_PATH: &str = "icons/lambda.svg";
+const LAMBDA: &[u8] = include_bytes!("../assets/icons/lambda.svg");
+
 /// The asset source the app runs with: gpui-component's bundle, then `Extra`.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == LAMBDA_PATH {
+            return Ok(Some(Cow::Borrowed(LAMBDA)));
+        }
         match Extra.load(path)? {
             Some(svg) => Ok(Some(svg)),
             None => gpui_kit_assets::Assets.load(path),
@@ -145,6 +164,15 @@ pub enum Key {
     Warning,
     Widen,
     Workshop,
+    Projects,
+    Panels,
+    Globe,
+    Split,
+    MainCheckout,
+    Worktree,
+    Sessions,
+    Terminal,
+    SplitDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,8 +197,8 @@ impl Size {
 }
 
 impl Key {
-    fn glyph(self) -> IconName {
-        match self {
+    fn glyph(self) -> Option<IconName> {
+        Some(match self {
             Self::Add => IconName::Plus,
             Self::Agents => IconName::Bot,
             Self::Appearance => IconName::Palette,
@@ -180,7 +208,7 @@ impl Key {
             // Lucide's Paperclip isn't in the embedded subset.
             Self::Attachment => IconName::File,
             Self::Braces => IconName::Braces,
-            Self::Branch => IconName::Network,
+            Self::Branch => IconName::GitBranch,
             Self::Chat => IconName::MessageSquare,
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
@@ -194,7 +222,7 @@ impl Key {
             Self::Decrease => IconName::Minus,
             Self::Delete => IconName::Delete,
             Self::Device => IconName::User,
-            Self::Doc => IconName::FileText,
+            Self::Doc => IconName::File,
             Self::Download => IconName::Download,
             Self::Edit => IconName::PenLine,
             Self::Export => IconName::Share,
@@ -203,7 +231,7 @@ impl Key {
             Self::FolderOpen => IconName::FolderOpen,
             Self::Goal => IconName::Target,
             Self::Hidden => IconName::EyeOff,
-            Self::Home => IconName::LayoutDashboard,
+            Self::Home => return None,
             Self::Image => IconName::Image,
             Self::Import => IconName::Import,
             Self::Increase => IconName::Plus,
@@ -218,7 +246,7 @@ impl Key {
             Self::Narrow => IconName::FoldHorizontal,
             Self::Notifications => IconName::Bell,
             Self::Permissions => IconName::Shield,
-            Self::Pin => IconName::Star,
+            Self::Pin => IconName::Pin,
             Self::Plugin => IconName::Puzzle,
             Self::Prompt => IconName::Zap,
             Self::Pull => IconName::ArrowDown,
@@ -250,16 +278,28 @@ impl Key {
             Self::Warning => IconName::TriangleAlert,
             Self::Widen => IconName::UnfoldHorizontal,
             Self::Workshop => IconName::Hammer,
-        }
+            Self::Projects => IconName::Box,
+            Self::Panels => IconName::PanelRight,
+            Self::Globe => IconName::Globe,
+            Self::Split => IconName::Columns2,
+            Self::MainCheckout => IconName::House,
+            Self::Worktree => IconName::GitFork,
+            Self::Sessions => IconName::MessagesSquare,
+            Self::Terminal => IconName::Terminal,
+            Self::SplitDown => IconName::Rows2,
+        })
     }
 
     /// The SVG the app's asset source serves for this key.
     pub fn path(self) -> SharedString {
-        self.glyph().path()
+        self.glyph()
+            .map_or_else(|| LAMBDA_PATH.into(), |glyph| glyph.path())
     }
 }
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
-    Icon::new(key.glyph()).size(size.px())
+    key.glyph()
+        .map_or_else(|| Icon::default().path(LAMBDA_PATH), Icon::new)
+        .size(size.px())
 }
