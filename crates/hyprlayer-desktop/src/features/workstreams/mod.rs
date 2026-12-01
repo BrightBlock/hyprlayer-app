@@ -129,10 +129,11 @@ impl Navigation {
                         return;
                     }
                     window.close_dialog(cx);
-                    match url.contains("://") {
-                        true => cx.open_url(&url),
-                        false => cx.open_url(&format!("http://{url}")),
-                    }
+                    let url = match url.contains("://") {
+                        true => url,
+                        false => format!("http://{url}"),
+                    };
+                    crate::effects::open_link(url, cx);
                 }
             };
             sized(dialog, Size::Md, window)
