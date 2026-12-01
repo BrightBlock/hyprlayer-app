@@ -925,6 +925,9 @@ impl Navigation {
                 .child(spinner(t))
                 .into_any_element(),
         };
+        if self.state.lead_panel_hidden {
+            self.lead.stop_host();
+        }
         let panel = (!self.state.lead_panel_hidden).then(|| {
             let edge = tracked(
                 "lead-panel-edge",
