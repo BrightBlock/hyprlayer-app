@@ -24,6 +24,7 @@ use crate::navigation::Navigation;
 use crate::state::BoardView;
 
 mod blank;
+mod picker;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Column {
@@ -358,14 +359,7 @@ impl Navigation {
             .gap(zpx(10.0))
             .border_b_1()
             .border_color(t.edge)
-            .child(tracked(
-                "board-title",
-                div()
-                    .relative()
-                    .typed(Type::H2)
-                    .text_color(t.ink)
-                    .child(name),
-            ))
+            .child(self.render_project_picker(project, name, window, cx))
             .children(self.render_lead_chip(project, cx))
             .child(div().flex_1())
             .child(
@@ -637,6 +631,7 @@ impl Navigation {
             "view": self.state.board_view,
             "columns": columns,
             "blank": blank.then(|| self.blank_dump(project, cx)),
+            "picker": self.picker_dump(project),
         })
     }
 }
