@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Docker work on nexus-dev (x86_64 Linux over Tailscale) instead of this Mac.
-# usage: eval "$(scripts/nexus-dev.sh env)" | nexus-dev.sh sync | ssh <cmd> | win-clippy [clippy args]
+# usage: eval "$(scripts/nexus-dev.sh env)" | nexus-dev.sh sync | ssh <cmd> | run <cmd> | fetch <path> <dest> | win-clippy [clippy args]
 set -euo pipefail
 
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -25,6 +25,14 @@ case "$cmd" in
   env) printf 'export DOCKER_HOST=ssh://jt@%s:22 PATH=%q:$PATH\n' "$HOST" "$SHIM" ;;
   sync) sync_tree ;;
   ssh) on_host "$@" ;;
+  # <cmd> runs in the synced tree with cargo and the mise.toml Zig on PATH.
+  run)
+    src=$(sync_tree | tail -1)
+    zig=$(sed -n 's/^zig = "\(.*\)"/\1/p' "$ROOT/mise.toml")
+    on_host "cd $src && export PATH=\$HOME/.cargo/bin:\$(mise where zig@$zig):\$PATH && $*"
+    ;;
+  # Copies <path> (relative to the synced tree) back to <dest> on this machine; more args go to rsync.
+  fetch) rsync -a -e "$SHIM/ssh -p 22" "${@:3}" "jt@$HOST:$SRC/$1" "$2" ;;
   win-clippy)
     src=$(sync_tree | tail -1)
     export DOCKER_HOST=ssh://jt@$HOST:22 PATH=$SHIM:$PATH
