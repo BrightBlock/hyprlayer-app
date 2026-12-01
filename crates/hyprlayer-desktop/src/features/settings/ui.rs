@@ -337,13 +337,23 @@ pub fn error_note(
                 div()
                     .when(close.is_some(), |el| el.pr(zpx(20.0)))
                     .text_color(t.bad)
-                    .child(error.message.clone()),
+                    .child(collapsed(&error.message)),
             )
-            .when_some(error.remedy.clone(), |el, remedy| {
-                el.child(div().mt(zpx(4.0)).text_color(t.ink_dim).child(remedy))
+            .when_some(error.remedy.as_deref(), |el, remedy| {
+                el.child(
+                    div()
+                        .mt(zpx(4.0))
+                        .text_color(t.ink_dim)
+                        .child(collapsed(remedy)),
+                )
             })
             .children(close),
     )
+}
+
+/// HTML's whitespace collapsing: a CLI's line breaks read as spaces, as the webview shows them.
+fn collapsed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `Button`'s `size="sm"`.
