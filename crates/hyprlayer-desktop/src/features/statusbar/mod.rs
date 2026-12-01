@@ -306,7 +306,9 @@ impl Navigation {
     }
 
     fn panel(t: Tokens) -> gpui::Div {
+        // Over the composer: a row's click must not also press what's under it.
         div()
+            .occlude()
             .absolute()
             .right(zpx(8.0))
             .bottom(zpx(32.0))
