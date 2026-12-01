@@ -144,14 +144,16 @@ fn gpui_open_in() {
         face(&d),
     );
     let (trigger, gear) = (shell.bounds_of(TRIGGER), shell.bounds_of("quick-settings"));
+    // Tracked bounds are padding boxes: the trigger's and the panel's 1pt borders sit outside.
+    let outer = |b: gpui::Bounds<gpui::Pixels>| b.dilate(gpui::px(1.0));
     j.guard(
         "it sits just before the gear, 26 tall",
         trigger.zip(gear).is_some_and(|(t, g)| {
-            f32::from(t.size.height) == 26.0 && f32::from(g.left() - t.right()) == 8.0
+            f32::from(outer(t).size.height) == 26.0 && f32::from(g.left() - outer(t).right()) == 8.0
         }),
         json!({
-            "height": trigger.map(|t| f32::from(t.size.height)),
-            "gap": trigger.zip(gear).map(|(t, g)| f32::from(g.left() - t.right())),
+            "height": trigger.map(|t| f32::from(outer(t).size.height)),
+            "gap": trigger.zip(gear).map(|(t, g)| f32::from(g.left() - outer(t).right())),
         }),
     );
 
@@ -177,6 +179,7 @@ fn gpui_open_in() {
     );
     let (trigger, panel) = (shell.bounds_of(TRIGGER), shell.bounds_of(PANEL));
     let placed = trigger.zip(panel).map(|(t, p)| {
+        let (t, p) = (outer(t), outer(p));
         json!({
             "right": f32::from(p.right() - t.right()),
             "below": f32::from(p.top() - t.bottom()),
@@ -184,12 +187,10 @@ fn gpui_open_in() {
         })
     });
     j.guard(
-        "the menu hangs end-aligned just under the trigger, 240 to 320 wide",
+        "the menu hangs end-aligned 4 under the trigger, 240 to 320 wide",
         placed.as_ref().is_some_and(|p| {
             let n = |k: &str| p[k].as_f64().unwrap_or(f64::NAN);
-            n("right").abs() <= 1.0
-                && (0.0..=6.0).contains(&n("below"))
-                && (238.0..=320.0).contains(&n("width"))
+            n("right") == 0.0 && n("below") == 4.0 && (240.0..=320.0).contains(&n("width"))
         }),
         json!({ "placed": placed }),
     );
@@ -274,7 +275,11 @@ fn gpui_open_in() {
     let (there, d) = shell.wait(SETTLE, |d| {
         page(d) == "workstream" && oi(d)["dir"] == json!(worktree) && closed(d)
     });
-    let name = worktree.rsplit('/').next().unwrap_or_default().to_string();
+    let name = worktree
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
     j.guard(
         "the trigger names the worktree",
         there && oi(&d)["title"] == json!(format!("Open {name} in…")),
