@@ -1472,6 +1472,7 @@ impl Navigation {
             sized(dialog, Size::Md, window)
                 .centered()
                 .close_button(false)
+                .bg(t.panel)
                 .keyboard(!busy)
                 .overlay_closable(!busy)
                 .pt(zpx(12.0))
