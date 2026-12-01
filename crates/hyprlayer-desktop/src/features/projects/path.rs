@@ -23,6 +23,7 @@ pub fn field(
     title: &'static str,
     disabled: bool,
     nav: &WeakEntity<Navigation>,
+    window: &Window,
     cx: &App,
 ) -> Div {
     let browse = {
@@ -43,11 +44,11 @@ pub fn field(
         .gap(zpx(8.0))
         .child(tracked(
             id,
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .child(ui::input(input, cx).typed(Type::Meta).disabled(disabled)),
+            div().relative().flex_1().min_w_0().child(
+                ui::input(input, window, cx)
+                    .typed(Type::Meta)
+                    .disabled(disabled),
+            ),
         ))
         .child(ui::button(
             format!("{id}-browse"),

@@ -51,6 +51,12 @@ pub struct StartRequest {
     #[serde(default)]
     pub spec: Option<GoalSpec>,
     pub target: Target,
+    /// The validation's findings `derive_goal` turns into the goal; the key is persisted, so empty is omitted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<String>,
+    /// Adds the plan's Validation check to the sheet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_validation: bool,
 }
 
 /// A goal tab's key: the whole request, so a relaunch rebuilds the sheet from it.

@@ -567,7 +567,7 @@ impl AgentControl {
         )
     }
 
-    fn render_draft(&self, draft: &RuleDraft, cx: &App) -> gpui::Div {
+    fn render_draft(&self, draft: &RuleDraft, window: &Window, cx: &App) -> gpui::Div {
         let (title, text) = draft.values(cx);
         let ready = !title.is_empty() && !text.is_empty() && self.adding.is_none();
         let (cancel, add) = (self.this.clone(), self.this.clone());
@@ -578,11 +578,11 @@ impl AgentControl {
             .py(zpx(14.0))
             .child(tracked(
                 "settings:agent-control:rules:draft:title",
-                div().relative().child(ui::input(&draft.title, cx)),
+                div().relative().child(ui::input(&draft.title, window, cx)),
             ))
             .child(tracked(
                 "settings:agent-control:rules:draft:text",
-                div().relative().child(ui::input(&draft.text, cx)),
+                div().relative().child(ui::input(&draft.text, window, cx)),
             ))
             .child(
                 div()
@@ -708,7 +708,7 @@ impl AgentControl {
 }
 
 impl Render for AgentControl {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.ctx.settings.read(cx);
         let Some(a) = store.view() else {
             return div();
@@ -743,7 +743,7 @@ impl Render for AgentControl {
                 .chain(
                     self.draft
                         .as_ref()
-                        .map(|d| self.render_draft(d, cx).into_any_element()),
+                        .map(|d| self.render_draft(d, window, cx).into_any_element()),
                 )
                 .chain(leads.iter().map(|l| {
                     self.render_project(l, &lead.projects, cx)

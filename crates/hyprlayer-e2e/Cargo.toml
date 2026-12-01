@@ -73,6 +73,18 @@ name = "gpui_archive"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_attach_pr"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_validate_flow"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_goal_handoff"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_quick_settings"
 required-features = ["gpui"]
 
@@ -162,4 +174,12 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_session_controls"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_dashboard"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_discover"
 required-features = ["gpui"]
