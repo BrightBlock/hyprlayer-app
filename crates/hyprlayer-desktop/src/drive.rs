@@ -212,7 +212,7 @@ fn answer(
                 .await;
                 match sent {
                     Ok(Ok(())) => json!({ "ok": true }),
-                    Ok(Err(e)) => failed(&e),
+                    Ok(Err(e)) => failed(&e.to_string()),
                     Err(e) => failed(&e.to_string()),
                 }
             }));

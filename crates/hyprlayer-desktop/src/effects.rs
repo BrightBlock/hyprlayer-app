@@ -4,9 +4,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gpui::{App, ClipboardItem, Global};
+use gpui::{App, ClipboardItem, Global, Task};
 use serde::Serialize;
 use serde_json::{json, Value};
+
+pub use crate::notify::Refused;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
@@ -34,15 +36,55 @@ pub enum Effect {
     Quit,
 }
 
+/// An effect's kind, which the recorder can be told to fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Copy,
+    OpenPath,
+    Reveal,
+    OpenUrl,
+    Sound,
+    Notify,
+    Quit,
+}
+
+impl Effect {
+    pub fn op(&self) -> Op {
+        match self {
+            Self::Copy { .. } => Op::Copy,
+            Self::OpenPath { .. } => Op::OpenPath,
+            Self::Reveal { .. } => Op::Reveal,
+            Self::OpenUrl { .. } => Op::OpenUrl,
+            Self::Sound => Op::Sound,
+            Self::Notify { .. } => Op::Notify,
+            Self::Quit => Op::Quit,
+        }
+    }
+}
+
+impl Op {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::OpenPath => "open",
+            Self::Reveal => "reveal",
+            Self::OpenUrl => "link",
+            Self::Sound => "sound",
+            Self::Notify => "notification",
+            Self::Quit => "quit",
+        }
+    }
+}
+
 /// Uninstalled, it records: only `shell::run` installs `Act`, so a test never touches the machine.
 pub enum Effects {
     Act {
         identifier: String,
     },
-    /// `fail_opens` answers each open as a failed launch, for a scenario's failure path.
+    /// Each effect of a `failing` op is answered as failed, for a scenario's failure paths.
     Record {
         log: Vec<Effect>,
-        fail_opens: bool,
+        failing: Vec<Op>,
     },
 }
 
@@ -50,7 +92,7 @@ impl Default for Effects {
     fn default() -> Self {
         Self::Record {
             log: Vec::new(),
-            fail_opens: false,
+            failing: Vec::new(),
         }
     }
 }
@@ -82,11 +124,11 @@ pub fn run(effect: Effect, cx: &mut App) {
 /// `run`, answering whether the effect started.
 pub fn try_run(effect: Effect, cx: &mut App) -> Result<(), String> {
     match cx.default_global::<Effects>() {
-        Effects::Record { log, fail_opens } => {
-            let failed = *fail_opens && matches!(effect, Effect::OpenPath { .. });
+        Effects::Record { log, failing } => {
+            let op = effect.op();
             log.push(effect);
-            if failed {
-                Err("the recorder failed this open".into())
+            if failing.contains(&op) {
+                Err(format!("the recorder failed this {}", op.noun()))
             } else {
                 Ok(())
             }
@@ -98,10 +140,30 @@ pub fn try_run(effect: Effect, cx: &mut App) -> Result<(), String> {
     }
 }
 
-/// The recorder answers each later open as failed; performed effects are untouched.
+/// The recorder answers each later effect of `op` as failed; performed effects are untouched.
+pub fn fail(op: Op, on: bool, cx: &mut App) {
+    if let Effects::Record { failing, .. } = cx.default_global::<Effects>() {
+        failing.retain(|o| *o != op);
+        if on {
+            failing.push(op);
+        }
+    }
+}
+
 pub fn fail_opens(on: bool, cx: &mut App) {
-    if let Effects::Record { fail_opens, .. } = cx.default_global::<Effects>() {
-        *fail_opens = on;
+    fail(Op::OpenPath, on, cx);
+}
+
+/// `run` for a notification, answered once the system has (`sendTestNotification`).
+pub fn notify(title: String, body: String, cx: &mut App) -> Task<Result<(), Refused>> {
+    match cx.default_global::<Effects>() {
+        Effects::Act { identifier } => {
+            let identifier = identifier.clone();
+            post(identifier, title, body, cx)
+        }
+        Effects::Record { .. } => {
+            Task::ready(try_run(Effect::Notify { title, body }, cx).map_err(Refused::Failed))
+        }
     }
 }
 
@@ -128,19 +190,18 @@ fn perform(effect: Effect, identifier: &str, cx: &mut App) -> Result<(), String>
         Effect::Reveal { path } => cx.reveal_path(&path),
         Effect::OpenUrl { url } => cx.open_url(&url),
         Effect::Sound => return sound(),
-        Effect::Notify { title, body } => {
-            let identifier = identifier.to_string();
-            cx.background_executor()
-                .spawn(async move {
-                    if let Err(e) = crate::notify::send(&identifier, &title, &body) {
-                        log::warn!("could not post a notification: {e}");
-                    }
-                })
-                .detach();
-        }
+        Effect::Notify { title, body } => post(identifier.to_string(), title, body, cx).detach(),
         Effect::Quit => cx.quit(),
     }
     Ok(())
+}
+
+/// Off the foreground: the system's answer can take seconds.
+fn post(identifier: String, title: String, body: String, cx: &App) -> Task<Result<(), Refused>> {
+    cx.background_executor().spawn(async move {
+        crate::notify::send(&identifier, &title, &body)
+            .inspect_err(|e| log::warn!("could not post a notification: {e}"))
+    })
 }
 
 /// tauri-plugin-opener's `open_path(path, with)`: an app name on macOS, a program elsewhere.
