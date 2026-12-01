@@ -18,7 +18,7 @@ use hyprlayer_core::models::{
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::SessionFrame;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::rows::{is_auth_exit, GOAL_PROMPT};
 use super::sync::{
@@ -36,17 +36,22 @@ pub struct Ctx<'a> {
     pub mint: &'a dyn Fn() -> String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedMessage {
     pub text: String,
+    #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
     pub prompt_name: Option<String>,
     /// Set while the harness holds it for its next step; its echo carries this id.
+    #[serde(default)]
     pub client_message_id: Option<String>,
     /// The newest row applied when it was handed to the harness.
+    #[serde(default)]
     pub held_after_seq: Option<i64>,
     /// Handed back by a harness that never took it in.
+    #[serde(default)]
     pub undelivered: bool,
 }
 
@@ -181,16 +186,22 @@ pub struct Meta {
     pub unsent: Unsent,
 }
 
-/// TS's `keepUnsent`: the sends a closed session's entry held, for its next open.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// TS's `keepUnsent`: the sends an entry holds, saved for the session's next open.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Unsent {
     pub queued: Vec<QueuedMessage>,
     pub unechoed: Vec<QueuedMessage>,
 }
 
+impl Unsent {
+    pub fn is_empty(&self) -> bool {
+        self.queued.is_empty() && self.unechoed.is_empty()
+    }
+}
+
 /// A send still waiting on a resume or a pull is kept unsent, at the front when a flush took it from there.
-pub fn unsent(entry: SessionEntry) -> Unsent {
-    let (front, back): (Vec<_>, Vec<_>) = entry.deferred.into_iter().partition(|d| {
+pub fn unsent(entry: &SessionEntry) -> Unsent {
+    let (front, back): (Vec<_>, Vec<_>) = entry.deferred.iter().partition(|d| {
         matches!(
             d.how,
             Later::Deliver { front: true, .. } | Later::Steer { front: true }
@@ -198,13 +209,14 @@ pub fn unsent(entry: SessionEntry) -> Unsent {
     });
     let queued = front
         .into_iter()
-        .map(|d| d.message)
-        .chain(entry.queued)
-        .chain(back.into_iter().map(|d| d.message))
+        .map(|d| &d.message)
+        .chain(&entry.queued)
+        .chain(back.into_iter().map(|d| &d.message))
+        .cloned()
         .collect();
     Unsent {
         queued,
-        unechoed: entry.unechoed,
+        unechoed: entry.unechoed.clone(),
     }
 }
 
@@ -304,6 +316,10 @@ pub enum Effect {
     /// Relaunch the harness on a fresh stream, then send `resend`.
     Restart {
         resend: Option<QueuedMessage>,
+    },
+    /// Rewind the session to before its `user_turn`th user message, on a fresh stream.
+    Rewind {
+        user_turn: u32,
     },
     Send(Outgoing),
     Cancel {
@@ -2211,6 +2227,71 @@ pub fn retry_auth(entry: &mut SessionEntry) -> Vec<Effect> {
     entry.auto_allow.clear();
     entry.view.state = SessionState::Starting;
     effects.push(Effect::Restart { resend });
+    effects
+}
+
+/// `userTurnOrdinal`: which user message `item_id` is, from 1; 0 when it is none.
+pub fn user_turn(items: &[TranscriptItem], item_id: &str) -> u32 {
+    items
+        .iter()
+        .filter(|it| matches!(it.kind, ItemKind::User { .. }))
+        .position(|it| it.id == item_id)
+        .map_or(0, |i| i as u32 + 1)
+}
+
+/// `rewindToMessage` up to its call. The old stream goes first: a live rewind keeps it attached,
+/// and its seq-less deltas would land twice.
+pub fn rewind(entry: &mut SessionEntry, user_turn: u32, ctx: &Ctx) -> Vec<Effect> {
+    let effects = (entry.link == Link::Attached)
+        .then_some(Effect::Detach)
+        .into_iter()
+        .chain([Effect::Rewind { user_turn }])
+        .collect();
+    entry.link = Link::Resuming;
+    entry.reloading = true;
+    entry.live = false;
+    entry.view.state = SessionState::Starting;
+    stamp(entry, ctx.now);
+    effects
+}
+
+/// The rest of `rewindToMessage`: the view cut before the rewound message, then the new
+/// stream's frames, which open with the `Rewound` boundary and its reload.
+pub fn rewound(
+    entry: &mut SessionEntry,
+    user_turn: u32,
+    live_rewound: bool,
+    replayed: Vec<SessionFrame>,
+    ctx: &Ctx,
+) -> Vec<Effect> {
+    let cut = (entry.view.items.iter().enumerate())
+        .filter(|(_, it)| matches!(it.kind, ItemKind::User { .. }))
+        .nth((user_turn as usize).saturating_sub(1))
+        .map_or(entry.view.items.len(), |(i, _)| i);
+    entry.view.items.truncate(cut);
+    entry.applied_seq = (entry.view.items.iter().rev())
+        .find_map(|it| it.seq)
+        .unwrap_or(-1);
+    // Only a live rewind keeps the harness its session grants were for.
+    if !live_rewound {
+        entry.auto_allow.clear();
+    }
+    entry.held.clear();
+    entry.reloading = false;
+    entry.link = Link::Attached;
+    entry.live = true;
+    entry.view.streaming = false;
+    entry.view.state = SessionState::Running;
+    entry.view.pending_permission = None;
+    entry.view.pending_question = None;
+    entry.view.queued_questions.clear();
+    entry.queued.clear();
+    stamp(entry, ctx.now);
+    let mut effects: Vec<Effect> = replayed
+        .into_iter()
+        .flat_map(|frame| dispatch(entry, frame, ctx))
+        .collect();
+    effects.extend(resolve(entry, Until::Resumed, ctx));
     effects
 }
 

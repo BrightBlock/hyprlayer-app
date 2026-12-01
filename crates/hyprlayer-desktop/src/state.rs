@@ -81,6 +81,8 @@ pub struct HostState {
     pub diff_width: AsideWidth,
     /// Tauri's `docsCollapsed`: that sidebar's Documents card.
     pub docs_collapsed: bool,
+    /// Every session's tasks panel, folded to its header.
+    pub tasks_collapsed: bool,
     pub tabs: BTreeMap<String, WsTabs>,
 }
 

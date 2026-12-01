@@ -1,8 +1,6 @@
 //! Sessions as `session` tabs (`tabs::kinds`): each tab builds its model and view once the
 //! session's row is listed. A closed tab ends its session unless an agent spawned it.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -26,15 +24,21 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::composer::{Composer, ComposerEvent};
 use super::drafts::{self, Drafts};
+use super::kept::Kept;
 use super::model::{SessionModel, SessionNotice, Watch};
-use super::store::{self, Unsent};
+use super::store;
+use super::tasks;
+use super::transcript::TranscriptEvent;
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
 use crate::features::plan;
+use crate::features::settings::{HarnessTab, Section};
 use crate::features::workstreams::footer;
 use crate::io::Io;
-use crate::keymap::{SessionClear, SessionStop, When};
+use crate::keymap::{
+    SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionStop, SessionTogglePlan, When,
+};
 use crate::navigation::Navigation;
 use crate::notify;
 use crate::query::Query;
@@ -51,13 +55,14 @@ struct Shared {
     watch: Entity<Watch>,
     drafts: Entity<Drafts>,
     navigation: WeakEntity<Navigation>,
-    /// A detached session's sends, for its next tab.
-    kept: RefCell<HashMap<String, Unsent>>,
+    /// Every session's sends, saved as they change; a tab's model starts from them.
+    kept: Entity<Kept>,
 }
 
 pub struct SessionTabs(Rc<Shared>);
 
 impl SessionTabs {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         connection: Entity<Connection>,
         io: Io,
@@ -65,6 +70,7 @@ impl SessionTabs {
         workstreams: Workstreams,
         watch: Entity<Watch>,
         drafts: Entity<Drafts>,
+        kept: Entity<Kept>,
         navigation: WeakEntity<Navigation>,
     ) -> Self {
         Self(Rc::new(Shared {
@@ -75,7 +81,7 @@ impl SessionTabs {
             watch,
             drafts,
             navigation,
-            kept: RefCell::default(),
+            kept,
         }))
     }
 }
@@ -95,23 +101,13 @@ impl TabKind for SessionTabs {
             let key = drafts::key(&target, &format!("tab:{}:{}", place.workstream, place.tab));
             return self.0.drafts.update(cx, |d, _| d.set(&key, ""));
         };
-        let tab = SessionTab::of(view).map(|tab| tab.read(cx));
-        let origin = (tab.and_then(|t| t.origin))
+        let origin = (SessionTab::of(view).and_then(|tab| tab.read(cx).origin))
             .or_else(|| self.0.row(&id, cx).map(|r| r.session.origin))
             .unwrap_or_default();
-        let model = tab.and_then(|t| t.model.clone());
-        let unsent = model.map(|m| m.update(cx, |m, _| m.take_unsent()));
+        // Its sends stay saved, as `dropSession` leaves `keepUnsent`'s copy, for the next open.
         match Leave::of(origin, place.spec.adopted, archived) {
-            Leave::Detach => {
-                if let Some(unsent) = unsent {
-                    self.0.kept.borrow_mut().insert(id, unsent);
-                }
-            }
-            leave => {
-                let kept = self.0.kept.borrow_mut().remove(&id);
-                self.0.hand_back(&id, unsent.into_iter().chain(kept), cx);
-                self.0.end(id, leave == Leave::Archive, cx);
-            }
+            Leave::Detach => {}
+            leave => self.0.end(id, leave == Leave::Archive, cx),
         }
         // The server stops counting this client a viewer of it.
         self.0.watch.update(cx, |w, _| w.schedule());
@@ -178,19 +174,6 @@ impl Shared {
     fn row(&self, id: &str, cx: &App) -> Option<ActiveSession> {
         let rows = self.sessions.read(cx).current(cx)?;
         rows.iter().find(|a| a.session.id == id).cloned()
-    }
-
-    /// An ended session's undelivered sends go back to its draft, which outlives the app.
-    fn hand_back(&self, id: &str, unsent: impl Iterator<Item = Unsent>, cx: &mut App) {
-        let messages: Vec<_> = unsent
-            .flat_map(|u| u.unechoed.into_iter().chain(u.queued))
-            .collect();
-        if messages.is_empty() {
-            return;
-        }
-        let key = drafts::key(&self.connection.read(cx).target().name(), id);
-        let texts: Vec<&str> = messages.iter().map(|m| m.text.as_str()).collect();
-        self.drafts.update(cx, |d, _| d.hand_back(&key, &texts));
     }
 
     /// `endSession`, then for an archive `archiveStoppedSession`.
@@ -380,6 +363,16 @@ impl SessionTab {
         cx.notify();
     }
 
+    /// `onRewind`'s draft, set after a reset so it is saved under the unstarted tab's key.
+    fn rewound(&mut self, text: &str, first: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if first {
+            self.reset(window, cx);
+        }
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| c.set_draft(text, window, cx));
+        }
+    }
+
     /// An unstarted tab's composer, once its workstream is listed.
     fn pend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() || self.view.is_some() {
@@ -450,22 +443,29 @@ impl SessionTab {
         self.open(row, window, cx);
     }
 
+    /// `unsentFromLastLoad`: the model starts from the sends saved for its session.
     fn open(&mut self, row: ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
-        let id = row.session.id.clone();
         self.origin = Some(row.session.origin);
-        let unsent = match self.model.take() {
-            Some(old) => old.update(cx, |m, _| m.take_unsent()),
-            None => self
-                .shared
-                .kept
-                .borrow_mut()
-                .remove(&id)
-                .unwrap_or_default(),
-        };
         let s = &self.shared;
-        let (connection, io, watch) = (s.connection.clone(), s.io.clone(), s.watch.clone());
-        let model = cx
-            .new(|cx| SessionModel::open(&row, unsent, connection.clone(), io.clone(), watch, cx));
+        let key = drafts::key(&s.connection.read(cx).target().name(), &row.session.id);
+        let unsent = s.kept.read(cx).get(&key);
+        let (connection, io, watch, kept) = (
+            s.connection.clone(),
+            s.io.clone(),
+            s.watch.clone(),
+            s.kept.clone(),
+        );
+        let model = cx.new(|cx| {
+            SessionModel::open(
+                &row,
+                unsent,
+                connection.clone(),
+                io.clone(),
+                watch,
+                kept,
+                cx,
+            )
+        });
         s.watch.update(cx, |w, _| w.track(&model));
         let drafts = s.drafts.clone();
         let pending = self.pending.take();
@@ -483,13 +483,33 @@ impl SessionTab {
         });
         let composer = view.read(cx).composer.clone();
         self.follow(&composer, window, cx);
+        let transcript = view.read(cx).transcript.clone();
         self._model = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&model, window, move |this, _, notice, window, cx| {
-                if *notice == SessionNotice::NeedsYou {
-                    this.needs_you(&row, window, cx);
+            cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
+                if let TranscriptEvent::OpenSettings(harness) = event {
+                    let harness = harness.map(HarnessTab::from);
+                    if let Some(nav) = this.shared.navigation.upgrade() {
+                        cx.defer(move |cx| {
+                            nav.update(cx, |n, cx| n.open_settings(Section::Harnesses, harness, cx))
+                        });
+                    }
                 }
             }),
+            cx.subscribe_in(
+                &model,
+                window,
+                move |this, _, notice, window, cx| match notice {
+                    SessionNotice::NeedsYou => this.needs_you(&row, window, cx),
+                    SessionNotice::Rewind { text, first } => this.rewound(text, *first, window, cx),
+                    SessionNotice::Toast { title, body } => {
+                        if let Some(nav) = this.shared.navigation.upgrade() {
+                            nav.update(cx, |n, cx| n.note(format!("{title}. {body}"), cx));
+                        }
+                    }
+                    SessionNotice::Returned => {}
+                },
+            ),
             // The user may have just signed in elsewhere.
             cx.observe_window_activation(window, |this, window, cx| {
                 if let Some(model) = this.model.clone().filter(|_| window.is_window_active()) {
@@ -531,12 +551,41 @@ impl SessionTab {
         }
     }
 
+    /// `session.historyPrev`, only from the composer.
+    fn history_prev(
+        &mut self,
+        _: &SessionHistoryPrev,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| c.history_prev(window, cx));
+        }
+    }
+
+    fn history_next(
+        &mut self,
+        _: &SessionHistoryNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| c.history_next(window, cx));
+        }
+    }
+
     pub fn dump(&self, cx: &App) -> Value {
-        match (&self.view, &self.model) {
+        let mut dump = match (&self.view, &self.model) {
             (Some(view), _) => view.read(cx).dump(cx),
             (None, Some(model)) => model.read(cx).dump(),
             (None, None) => Value::Null,
+        };
+        if let (Some(model), Value::Object(fields)) = (&self.model, &mut dump) {
+            if let Value::Object(panel) = tasks::dump(model, cx) {
+                fields.extend(panel);
+            }
         }
+        dump
     }
 }
 
@@ -567,6 +616,9 @@ impl Render for SessionTab {
             .when(self.view.is_some(), |el| {
                 el.on_action(cx.listener(Self::on_clear))
             })
+            .on_action(cx.listener(Self::history_prev))
+            .on_action(cx.listener(Self::history_next))
+            .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
             .child(body)
     }
 }

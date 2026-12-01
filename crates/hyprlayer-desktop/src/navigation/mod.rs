@@ -31,6 +31,7 @@ use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::search::SearchPalette;
+use crate::features::session::tasks;
 use crate::features::settings::store::Settings;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::io::Io;
@@ -275,7 +276,13 @@ impl Navigation {
                     cx.notify();
                 }
             }),
+            cx.observe_global::<tasks::Collapsed>(|this, cx| {
+                this.state.tasks_collapsed = tasks::collapsed(cx);
+                this.save();
+                cx.notify();
+            }),
         ];
+        cx.set_global(tasks::Collapsed(state.tasks_collapsed));
         let nav = cx.weak_entity();
         cx.set_global(Services {
             nav,
