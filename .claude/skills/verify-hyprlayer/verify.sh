@@ -39,12 +39,26 @@ CLEAN_ENV=(env -u HYPRLAYER_APP_DATA_DIR -u HYPRLAYER_APP_CONFIG_DIR -u HYPRLAYE
   -u CLAUDE_CODE_CHILD_NOTES_DIR -u CLAUDE_PID -u CLAUDE_EFFORT -u AI_AGENT)
 clean_env() { "${CLEAN_ENV[@]}" "$@"; }
 
-free_port() {
-  local p
-  for p in $(seq "$1" "$2"); do
-    lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1 || { echo "$p"; return; }
+bridge_port() { echo "$(($1 + 7800))"; }
+
+reserve_ports() {
+  local run=$1 p
+  mkdir -p "$RUNS/ports"
+  for p in $(seq 1431 1449); do
+    [ -z "$(listener_pid "$p")" ] && [ -z "$(listener_pid "$(bridge_port "$p")")" ] || continue
+    if ln -sn "$run" "$RUNS/ports/$p" 2>/dev/null; then
+      echo "$p"
+      return
+    fi
   done
-  die "no free port in $1-$2"
+  die "no free Vite and bridge port pair"
+}
+
+release_ports() {
+  local run=$1 slot="$RUNS/ports/$2"
+  if [ "$(readlink "$slot" 2>/dev/null)" = "$run" ]; then
+    rm -- "$slot"
+  fi
 }
 
 listener_pid() { lsof -nP -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -1; }
@@ -74,7 +88,7 @@ cmd_launch() {
     container) [ -f "$box/run.env" ] || die "launch container needs a container.sh run dir" ;;
     *) die "launch needs isolated|shared|container <run>" ;;
   esac
-  local id run conf port identifier ready="connected to " extra=() seed=''
+  local id run conf port bridge identifier ready="connected to " extra=() seed=''
   if [ "$mode" = shared ]; then
     # Never start .dev: its server would run on this machine. Attach to the user's running one.
     [ -n "$(listener_pid 1430)" ] || die "no .dev instance on :1430; shared only attaches to a running one"
@@ -90,12 +104,15 @@ cmd_launch() {
     "$CONTAINER" sh "$box" 'mkdir -p verify-demo && echo "# demo" > verify-demo/README.md'
   fi
   seed="$(run_var "$box" HHOME)/verify-demo"
-  identifier="ai.brightblock.hyprlayer.verify-$(date +%s)"
-  port=$(free_port 1431 1449)
-  id="${identifier##*.}"
-  mkdir -p "$RUNS/$id"
+  mkdir -p "$RUNS"
+  run=$(mktemp -d "$RUNS/verify-XXXXXXXX")
+  id="${run##*/}"
+  identifier="ai.brightblock.hyprlayer.$id"
   # The app stores resolved paths (/private/var/…), so every path a recipe passes must be canonical.
-  run="$(cd "$RUNS/$id" && pwd -P)"
+  run="$(cd "$run" && pwd -P)"
+  port=$(reserve_ports "$run")
+  bridge=$(bridge_port "$port")
+  trap "$(printf 'release_ports %q %q' "$run" "$port")" EXIT
   mkdir -p "$(config_dir "$identifier")"
   if [ "$(run_var "$box" MODE)" = socket ]; then
     printf '{"hosts":[],"active":null,"localProfile":"%s"}\n' "$(run_var "$box" DATA)" > "$(config_dir "$identifier")/hosts.json"
@@ -104,6 +121,7 @@ cmd_launch() {
     printf '{"hosts":[{"destination":"%s","label":"%s"}],"active":"%s"}\n' "$name" "$name" "$name" > "$(config_dir "$identifier")/hosts.json"
     extra=(HYPRLAYER_SSH="$box/ssh/ssh")
   fi
+  extra+=(HYPRLAYER_VERIFY_BRIDGE_PORT="$bridge")
   conf="$run/tauri.verify.conf.json"
   cat > "$conf" <<EOF
 {
@@ -123,8 +141,9 @@ EOF
   # exec, with every fd redirected outside the subshell, so a caller's `| tail` isn't held open.
   (cd "$REPO" && exec "${CLEAN_ENV[@]}" ${extra[@]+"${extra[@]}"} nohup pnpm exec tauri dev --config "$conf") > "$run/dev.log" 2>&1 < /dev/null &
   echo $! > "$run/pid"
-  printf 'MODE=%s\nIDENTIFIER=%s\nVITE_PORT=%s\nPID=%s\nEVIDENCE=%s\nSEED=%s\nBOX=%s\nOWNS_BOX=%s\n' \
-    "$mode" "$identifier" "$port" "$(cat "$run/pid")" "$evidence" "$seed" "$box" "$owns" > "$run/run.env"
+  printf 'MODE=%s\nIDENTIFIER=%s\nVITE_PORT=%s\nBRIDGE_PORT=%s\nPID=%s\nEVIDENCE=%s\nSEED=%s\nBOX=%s\nOWNS_BOX=%s\n' \
+    "$mode" "$identifier" "$port" "$bridge" "$(cat "$run/pid")" "$evidence" "$seed" "$box" "$owns" > "$run/run.env"
+  trap - EXIT
   echo "run dir: $run"
   echo "server: container $(run_var "$box" NAME), run $box; seed $seed (in the container)"
   echo "waiting for the server connection (cold builds take minutes)…"
@@ -142,16 +161,17 @@ EOF
 cmd_doctor() {
   local run="${1:-}" ok=1
   [ -f "$run/run.env" ] || die "doctor needs a run dir from launch"
-  local pid port bridge app identifier box name
+  local pid port bridge reported_bridge app identifier box name
   pid=$(run_var "$run" PID); port=$(run_var "$run" VITE_PORT); identifier=$(run_var "$run" IDENTIFIER)
   box=$(run_var "$run" BOX); name=$(run_var "$box" NAME)
-  bridge=$(sed -n "s/.*MCP Bridge plugin initialized.*on [0-9.]*:\([0-9]*\).*/\1/p" "$run/dev.log" | tail -1)
+  bridge=$(run_var "$run" BRIDGE_PORT)
+  reported_bridge=$(sed -n "s/.*MCP Bridge plugin initialized.*on [0-9.]*:\([0-9]*\).*/\1/p" "$run/dev.log" | tail -1)
   app=$(descendants "$pid" | while read -r p; do ps -o pid=,args= -p "$p"; done | awk '$2 ~ /target\/debug\/Hyprlayer$/ {print $1}' | head -1 || true)
   check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; ok=0; fi; }
   check "tauri dev ($pid) alive" "kill -0 $pid 2>/dev/null"
   check "app binary is this repo's target/debug/Hyprlayer (pid ${app:-none})" "[ -n '$app' ]"
   check "vite owns :$port" "[ -n \"\$(listener_pid $port)\" ]"
-  check "bridge :${bridge:-?} owned by the app" "[ -n '$bridge' ] && [ \"\$(listener_pid $bridge)\" = '$app' ]"
+  check "bridge :${bridge:-?} owned by the app" "[ -n '$bridge' ] && [ '$reported_bridge' = '$bridge' ] && [ \"\$(listener_pid $bridge)\" = '$app' ]"
   check "app connected to the container's server" "grep -q 'connected to ' '$run/dev.log'"
   check "container $name runs" "[ \"\$(docker inspect -f '{{.State.Running}}' $name 2>/dev/null)\" = true ]"
   own=$(pgrep -f "hyprlayer-server serve" | while read -r s; do serves_profile "$s" "$(data_dir "$identifier")" && echo "$s"; done | head -1 || true)
@@ -178,6 +198,7 @@ cmd_cleanup() {
   cp "$run/dev.log" "$evidence/dev.log" 2>/dev/null || true
   # The container this launch started goes too; one another launch shares stays.
   [ "$(run_var "$run" OWNS_BOX)" != 1 ] || "$CONTAINER" stop "$(run_var "$run" BOX)"
+  release_ports "$run" "$(run_var "$run" VITE_PORT)"
   rm -rf "$run"
   echo "cleaned $identifier; evidence kept at $evidence"
 }
