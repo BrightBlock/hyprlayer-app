@@ -370,7 +370,7 @@ impl Layout {
 pub fn control(a: Point, b: Point, index: usize) -> Point {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len = or(dx.hypot(dy), 1.0);
-    let bend = 22f64.min(len * 0.16) * if index % 2 == 0 { 1.0 } else { -1.0 };
+    let bend = 22f64.min(len * 0.16) * if index.is_multiple_of(2) { 1.0 } else { -1.0 };
     Point {
         x: (a.x + b.x) / 2.0 - (dy / len) * bend,
         y: (a.y + b.y) / 2.0 + (dx / len) * bend,

@@ -953,7 +953,7 @@ impl Navigation {
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
-            "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump()),
+            "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump(cx)),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),

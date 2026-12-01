@@ -1,9 +1,10 @@
-//! Home (`routes/Dashboard.tsx` and `Observatory.tsx`): the greeting, the search, the stat pills,
-//! the Live now and Latest activity panels and the graph's pins. The knowledge graph, Discover and
-//! the no-projects screen are G11g's later layers.
+//! Home (`routes/Dashboard.tsx` and `Observatory.tsx`): the knowledge graph behind the greeting,
+//! the search, the stat pills, the Live now and Latest activity panels and the graph's pins.
+//! Discover and the no-projects screen are G11g's later layers.
 
 pub mod fleet;
 pub mod graph;
+pub mod knowledge_graph;
 pub mod model;
 
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use self::fleet::{Activity, Picked};
+use self::knowledge_graph::KnowledgeGraph;
 use self::model::{Badge, Card, Detail, Graph, Home, Inputs, Panels, Pills, Pin, Row, Tone};
 use crate::connection::Connection;
 use crate::events::Topic;
@@ -93,12 +95,18 @@ fn open_discover(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     nav.note("Discover isn't available yet.", cx);
 }
 
+/// `/library?doc=<id>` once the Library lands; its placeholder can't show one doc yet.
+fn open_doc(nav: &mut Navigation, _id: &str, cx: &mut Context<Navigation>) {
+    nav.go(Route::Library, cx);
+}
+
 pub struct Dashboard {
     nav: WeakEntity<Navigation>,
     bootstrap: Entity<Query<(), BootstrapResult>>,
     docs: Entity<Query<(), QueryResult>>,
     ptys: Entity<Query<(), Vec<PtyAgent>>>,
     graph: Graph,
+    knowledge: Entity<KnowledgeGraph>,
     open: HashMap<String, Picked>,
     models: HashMap<EntityId, Subscription>,
     /// `useSlowNow`: set when Home shows and on each tick.
@@ -157,14 +165,25 @@ impl Dashboard {
             cx.new(|cx| Query::new((), &[Topic::PtyAgents], read, connection, io, cx))
         };
         let subscriptions = vec![
-            cx.observe(&bootstrap, |_, _, cx| cx.notify()),
+            cx.observe(&bootstrap, |this, _, cx| {
+                this.show_graph(cx);
+                cx.notify();
+            }),
             cx.observe(&ptys, |_, _, cx| cx.notify()),
             cx.observe(&docs, |this, docs, cx| {
                 let items = docs.read(cx).last().map_or(&[][..], |r| r.items.as_slice());
-                this.graph = model::build_graph(items);
-                cx.notify();
+                let graph = model::build_graph(items);
+                if graph != this.graph {
+                    this.graph = graph;
+                    this.show_graph(cx);
+                    cx.notify();
+                }
             }),
         ];
+        let knowledge = {
+            let nav = nav.clone();
+            cx.new(|cx| KnowledgeGraph::new(nav, cx))
+        };
         let tick = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(SLOW_NOW).await;
             let ticked = this.update(cx, |this, cx| {
@@ -182,6 +201,7 @@ impl Dashboard {
             docs,
             ptys,
             graph: Graph::default(),
+            knowledge,
             open: HashMap::new(),
             models: HashMap::new(),
             now: now_ms(),
@@ -229,8 +249,24 @@ impl Dashboard {
         }
     }
 
-    pub fn dump(&self) -> Value {
-        json!({ "ticks": self.ticks, "wide": self.wide, "home": self.shown })
+    /// The docs' graph, or `EMPTY_GRAPH` before thoughts are set up.
+    fn show_graph(&mut self, cx: &mut Context<Self>) {
+        let setup = model::setup(self.bootstrap.read(cx).last().map(|b| &b.config));
+        let graph = if setup {
+            Graph::default()
+        } else {
+            self.graph.clone()
+        };
+        self.knowledge.update(cx, |k, cx| k.set_graph(graph, cx));
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        json!({
+            "ticks": self.ticks,
+            "wide": self.wide,
+            "home": self.shown,
+            "graph": self.knowledge.read(cx).dump(),
+        })
     }
 }
 
@@ -398,6 +434,7 @@ impl Render for Dashboard {
         self.follow(&nav, cx);
         if std::mem::take(&mut self.away) {
             self.now = now_ms();
+            self.knowledge.update(cx, |k, cx| k.remount(cx));
         }
         let zoom = f32::from(window.rem_size()) / 16.0;
         self.wide = f32::from(window.viewport_size().width) / zoom >= WIDE;
@@ -513,6 +550,7 @@ impl Dashboard {
             .min_h(zpx(560.0))
             .overflow_hidden()
             .bg(t.surface)
+            .child(self.knowledge.clone())
             .when(home.scrim, |el| {
                 el.child(tracked("dashboard:scrim", scrim(t)))
             })
@@ -623,6 +661,7 @@ impl Dashboard {
             );
             let button = div()
                 .id(SharedString::from(key.clone()))
+                .block_mouse_except_scroll()
                 .relative()
                 .flex()
                 .items_center()
@@ -1023,6 +1062,7 @@ impl Dashboard {
     fn setup_pill(&self, t: Tokens) -> AnyElement {
         let el = div()
             .id("dashboard:setup")
+            .block_mouse_except_scroll()
             .absolute()
             .bottom(zpx(24.0))
             .right(zpx(24.0))

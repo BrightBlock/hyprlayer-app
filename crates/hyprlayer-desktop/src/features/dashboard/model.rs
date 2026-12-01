@@ -161,6 +161,19 @@ pub struct Inputs<'a> {
     pub registry: &'a [ActiveSession],
 }
 
+/// Thoughts aren't configured yet: `firstRun`, which also hands the graph `EMPTY_GRAPH`.
+pub fn setup(config: Option<&ConfigSummary>) -> bool {
+    config.is_some_and(|c| {
+        !matches!(
+            c,
+            ConfigSummary::Ready {
+                configured: true,
+                ..
+            }
+        )
+    })
+}
+
 pub fn build(i: &Inputs) -> Home {
     let local = Local
         .timestamp_millis_opt(i.now as i64)
@@ -173,7 +186,7 @@ pub fn build(i: &Inputs) -> Home {
         }) => Some((user.as_str(), *configured)),
         _ => None,
     };
-    let setup = i.config.is_some() && !ready.is_some_and(|(_, c)| c);
+    let setup = setup(i.config);
     let has_projects = !i.projects.is_empty();
     let views = i.workstreams.unwrap_or(&[]);
     let fleet = fleet::fold(views, i.open, i.ptys, i.registry);
@@ -580,7 +593,7 @@ fn short_elapsed(ms: f64) -> String {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Node {
     pub id: String,
     pub title: String,
@@ -594,14 +607,14 @@ pub enum EdgeKind {
     Topic,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
     pub source: String,
     pub target: String,
     pub kind: EdgeKind,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
