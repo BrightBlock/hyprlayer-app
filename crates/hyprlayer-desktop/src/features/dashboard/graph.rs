@@ -1,12 +1,21 @@
-//! `graph.ts`'s `simulate` and `typeColor`, and `KnowledgeGraph.tsx`'s `spread`, ranking and edge
-//! bends, as pure functions. Positions match Tauri's bit for bit where both use the system libm.
+//! `graph.ts`'s `simulate` and `typeColor`, and `KnowledgeGraph.tsx`'s `spread`, ranking, edge
+//! bends, view and masks, as pure functions over the 960x640 stage. Positions match Tauri's bit for
+//! bit where both call the system libm (macOS, Linux); Windows' WebView2 lays out with V8's own.
+
+use std::collections::HashMap;
+use std::hint::black_box;
 
 use super::model::{EdgeKind, Graph};
 
 pub const WIDTH: f64 = 960.0;
 pub const HEIGHT: f64 = 640.0;
+const STAGE_PAD: f64 = 28.0;
+const SPREAD: f64 = 0.68;
+const GLOW_NODES: usize = 12;
+const MIN_SCALE: f64 = 0.3;
+const MAX_SCALE: f64 = 6.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -24,14 +33,28 @@ pub enum Tone {
     Nebula(usize),
 }
 
-pub fn type_tone(_kind: &str) -> Tone {
-    todo!()
+pub fn type_tone(kind: &str) -> Tone {
+    match kind {
+        "research" => Tone::Research,
+        "plan" => Tone::Plan,
+        "handoff" => Tone::Handoff,
+        "pr" => Tone::Ship,
+        "note" => Tone::Commit,
+        "other" => Tone::Nebula(2),
+        _ => {
+            let h = kind
+                .encode_utf16()
+                .fold(0u32, |h, u| h.wrapping_mul(31).wrapping_add(u32::from(u)));
+            Tone::Nebula((h % 5) as usize)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     pub id: String,
-    pub title: String,
+    /// `truncate(title, 36)`.
+    pub label: String,
     pub tone: Tone,
     pub degree: usize,
     pub radius: f64,
@@ -58,18 +81,435 @@ pub struct Layout {
     pub iterations: usize,
 }
 
-pub fn lay_out(_full: &Graph) -> Layout {
-    todo!()
+/// JS's `x || fallback` on a number: zero and NaN fall back.
+fn or(v: f64, fallback: f64) -> f64 {
+    if v == 0.0 || v.is_nan() {
+        fallback
+    } else {
+        v
+    }
+}
+
+fn clamp(v: f64, min: f64, max: f64) -> f64 {
+    if v < min {
+        min
+    } else if v > max {
+        max
+    } else {
+        v
+    }
+}
+
+/// `minX, minY, maxX, maxY` as the JS loops find them.
+fn extent(pos: &[Point]) -> (f64, f64, f64, f64) {
+    pos.iter().fold(
+        (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |(min_x, min_y, max_x, max_y), p| {
+            (
+                if p.x < min_x { p.x } else { min_x },
+                if p.y < min_y { p.y } else { min_y },
+                if p.x > max_x { p.x } else { max_x },
+                if p.y > max_y { p.y } else { max_y },
+            )
+        },
+    )
+}
+
+/// `simulate`: Fruchterman-Reingold from a golden-angle seed, then `fitToBox`. Every sum runs in
+/// the JS order, since a last-bit difference compounds over the iterations.
+fn simulate(graph: &Graph, width: f64, height: f64, iterations: usize) -> Vec<Point> {
+    let n = graph.nodes.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![Point {
+            x: width / 2.0,
+            y: height / 2.0,
+        }];
+    }
+    let index: HashMap<&str, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| (node.id.as_str(), i))
+        .collect();
+    let k = (width * height / n as f64).sqrt();
+    let (cx, cy) = (width / 2.0, height / 2.0);
+    let seed = width.min(height) / 4.0;
+    let mut pos: Vec<Point> = (0..n)
+        .map(|i| {
+            let i = i as f64;
+            let angle = (2.0 * std::f64::consts::PI * i) / n as f64;
+            let r = seed * (0.55 + 0.45 * ((i * 0.6180339887) % 1.0));
+            // Kept apart: LLVM fuses a sin and cos of one value into `sincos`, whose bits differ.
+            Point {
+                x: cx + r * black_box(angle).cos(),
+                y: cy + r * black_box(angle).sin(),
+            }
+        })
+        .collect();
+    let edges: Vec<(usize, usize)> = graph
+        .edges
+        .iter()
+        .filter_map(|e| {
+            Some((
+                *index.get(e.source.as_str())?,
+                *index.get(e.target.as_str())?,
+            ))
+        })
+        .collect();
+    let mut disp = vec![Point::default(); n];
+    let max_step = width.min(height) / 8.0;
+    let gravity = 0.04;
+    for iter in 0..iterations {
+        let temp = max_step * (1.0 - iter as f64 / iterations as f64);
+        disp.fill(Point::default());
+        for i in 0..n {
+            for j in i + 1..n {
+                let (mut dx, mut dy) = (pos[i].x - pos[j].x, pos[i].y - pos[j].y);
+                let mut dist = dx.hypot(dy);
+                if dist < 0.01 {
+                    dx = (i as f64 - j as f64) * 0.01;
+                    dy = 0.01;
+                    dist = dx.hypot(dy);
+                }
+                let force = (k * k) / dist;
+                let (fx, fy) = ((dx / dist) * force, (dy / dist) * force);
+                disp[i].x += fx;
+                disp[i].y += fy;
+                disp[j].x -= fx;
+                disp[j].y -= fy;
+            }
+        }
+        for &(a, b) in &edges {
+            let (dx, dy) = (pos[a].x - pos[b].x, pos[a].y - pos[b].y);
+            let dist = or(dx.hypot(dy), 0.01);
+            let force = (dist * dist) / k;
+            let (fx, fy) = ((dx / dist) * force, (dy / dist) * force);
+            disp[a].x -= fx;
+            disp[a].y -= fy;
+            disp[b].x += fx;
+            disp[b].y += fy;
+        }
+        for (p, d) in pos.iter_mut().zip(disp.iter_mut()) {
+            d.x += (cx - p.x) * gravity * k;
+            d.y += (cy - p.y) * gravity * k;
+            let len = or(d.x.hypot(d.y), 0.01);
+            p.x += (d.x / len) * len.min(temp);
+            p.y += (d.y / len) * len.min(temp);
+        }
+    }
+    fit_to_box(&pos, width, height, 32.0)
+}
+
+fn fit_to_box(pos: &[Point], width: f64, height: f64, pad: f64) -> Vec<Point> {
+    let (min_x, min_y, max_x, max_y) = extent(pos);
+    let (span_x, span_y) = (or(max_x - min_x, 1.0), or(max_y - min_y, 1.0));
+    let scale = ((width - 2.0 * pad) / span_x).min((height - 2.0 * pad) / span_y);
+    let offset_x = pad + ((width - 2.0 * pad) - span_x * scale) / 2.0;
+    let offset_y = pad + ((height - 2.0 * pad) - span_y * scale) / 2.0;
+    pos.iter()
+        .map(|p| Point {
+            x: offset_x + (p.x - min_x) * scale,
+            y: offset_y + (p.y - min_y) * scale,
+        })
+        .collect()
+}
+
+/// `spread`: stretch to the stage, then push points outward along the ellipse.
+fn spread(pos: Vec<Point>) -> Vec<Point> {
+    if pos.len() < 2 {
+        return pos;
+    }
+    let (min_x, min_y, max_x, max_y) = extent(&pos);
+    let sx = (WIDTH - 2.0 * STAGE_PAD) / or(max_x - min_x, 1.0);
+    let sy = (HEIGHT - 2.0 * STAGE_PAD) / or(max_y - min_y, 1.0);
+    let (cx, cy) = (WIDTH / 2.0, HEIGHT / 2.0);
+    let (rx, ry) = (WIDTH / 2.0 - STAGE_PAD, HEIGHT / 2.0 - STAGE_PAD);
+    pos.iter()
+        .map(|p| {
+            let x = STAGE_PAD + (p.x - min_x) * sx;
+            let y = STAGE_PAD + (p.y - min_y) * sy;
+            let rho = ((x - cx) / rx).hypot((y - cy) / ry);
+            if !(1e-4..1.0).contains(&rho) {
+                return Point { x, y };
+            }
+            let boost = rho.powf(SPREAD) / rho;
+            Point {
+                x: clamp(cx + (x - cx) * boost, STAGE_PAD, WIDTH - STAGE_PAD),
+                y: clamp(cy + (y - cy) * boost, STAGE_PAD, HEIGHT - STAGE_PAD),
+            }
+        })
+        .collect()
+}
+
+/// KnowledgeGraph's memos and layout effect: the linked nodes (or all, when none link), laid out,
+/// ranked for the glow and the hub.
+pub fn lay_out(full: &Graph) -> Layout {
+    let linked: Vec<_> = full
+        .nodes
+        .iter()
+        .filter(|n| n.degree > 0)
+        .cloned()
+        .collect();
+    let graph = if linked.is_empty() {
+        full.clone()
+    } else {
+        Graph {
+            nodes: linked,
+            edges: full.edges.clone(),
+        }
+    };
+    let iterations = if graph.nodes.len() > 140 { 220 } else { 300 };
+    let at = spread(simulate(&graph, WIDTH, HEIGHT, iterations));
+    let mut ranked: Vec<usize> = (0..graph.nodes.len()).collect();
+    ranked.sort_by(|a, b| graph.nodes[*b].degree.cmp(&graph.nodes[*a].degree));
+    let glow: Vec<usize> = ranked
+        .iter()
+        .take(GLOW_NODES)
+        .copied()
+        .filter(|&i| graph.nodes[i].degree >= 3)
+        .collect();
+    let index: HashMap<&str, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let edges: Vec<Link> = graph
+        .edges
+        .iter()
+        .filter_map(|e| {
+            let (a, b) = (
+                *index.get(e.source.as_str())?,
+                *index.get(e.target.as_str())?,
+            );
+            let (ka, kb) = (&graph.nodes[a].kind, &graph.nodes[b].kind);
+            Some(Link {
+                a,
+                b,
+                kind: e.kind,
+                tone: (!ka.is_empty() && ka == kb).then(|| type_tone(ka)),
+            })
+        })
+        .collect();
+    let neighbors = edges
+        .iter()
+        .fold(vec![Vec::new(); graph.nodes.len()], |mut n, e| {
+            n[e.a].push(e.b);
+            n[e.b].push(e.a);
+            n
+        });
+    let nodes = graph
+        .nodes
+        .iter()
+        .zip(at)
+        .enumerate()
+        .map(|(i, (node, at))| Placed {
+            id: node.id.clone(),
+            label: truncate(&node.title, 36),
+            tone: type_tone(&node.kind),
+            degree: node.degree,
+            radius: 1.4 + ((node.degree as f64).sqrt() * 0.7).min(2.8),
+            glow: glow.contains(&i),
+            at,
+        })
+        .collect();
+    Layout {
+        nodes,
+        edges,
+        neighbors,
+        hub: ranked
+            .first()
+            .copied()
+            .filter(|&i| graph.nodes[i].degree > 0),
+        iterations,
+    }
+}
+
+impl Layout {
+    /// `isLit`: everything, or the hovered node and its neighbours.
+    pub fn lit(&self, node: usize, hovered: Option<usize>) -> bool {
+        hovered.is_none_or(|h| h == node || self.neighbors[h].contains(&node))
+    }
+
+    pub fn node_opacity(&self, node: usize, hovered: Option<usize>) -> f64 {
+        if self.lit(node, hovered) {
+            1.0
+        } else {
+            0.18
+        }
+    }
+
+    pub fn edge_opacity(&self, edge: usize, hovered: Option<usize>) -> f64 {
+        let e = &self.edges[edge];
+        match hovered {
+            None if e.kind == EdgeKind::Ref => 0.45,
+            None => 0.25,
+            Some(h) if e.a == h || e.b == h => 0.95,
+            Some(_) => 0.06,
+        }
+    }
+
+    /// The node a graph point falls on: the last painted whose hit circle holds it.
+    pub fn node_at(&self, at: impl Fn(usize) -> Point, g: Point) -> Option<usize> {
+        (0..self.nodes.len()).rev().find(|&i| {
+            let p = at(i);
+            (g.x - p.x).hypot(g.y - p.y) <= (self.nodes[i].radius + 5.0).max(8.0)
+        })
+    }
 }
 
 /// `curvedPath`'s control point for the edge at `index`.
-pub fn control(_a: Point, _b: Point, _index: usize) -> Point {
-    todo!()
+pub fn control(a: Point, b: Point, index: usize) -> Point {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len = or(dx.hypot(dy), 1.0);
+    let bend = 22f64.min(len * 0.16) * if index % 2 == 0 { 1.0 } else { -1.0 };
+    Point {
+        x: (a.x + b.x) / 2.0 - (dy / len) * bend,
+        y: (a.y + b.y) / 2.0 + (dx / len) * bend,
+    }
 }
 
 /// `truncate`, counting UTF-16 units.
-pub fn truncate(_title: &str, _max: usize) -> String {
-    todo!()
+pub fn truncate(title: &str, max: usize) -> String {
+    let units: Vec<u16> = title.encode_utf16().collect();
+    if units.len() > max {
+        String::from_utf16_lossy(&units[..max - 1]) + "…"
+    } else {
+        title.to_string()
+    }
+}
+
+/// The pan and zoom: graph point `g` sits at stage point `t + scale * g`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub scale: f64,
+    pub tx: f64,
+    pub ty: f64,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+        }
+    }
+}
+
+impl View {
+    pub fn to_graph(self, p: Point) -> Point {
+        Point {
+            x: (p.x - self.tx) / self.scale,
+            y: (p.y - self.ty) / self.scale,
+        }
+    }
+
+    pub fn to_stage(self, g: Point) -> Point {
+        Point {
+            x: self.tx + self.scale * g.x,
+            y: self.ty + self.scale * g.y,
+        }
+    }
+
+    /// The wheel's zoom about stage point `at`, for a DOM `deltaY`.
+    pub fn zoomed(self, at: Point, delta_y: f64) -> Self {
+        let g = self.to_graph(at);
+        let scale = clamp(self.scale * (-delta_y * 0.0015).exp(), MIN_SCALE, MAX_SCALE);
+        Self {
+            scale,
+            tx: at.x - g.x * scale,
+            ty: at.y - g.y * scale,
+        }
+    }
+}
+
+/// A dragged node stays on the stage.
+pub fn clamp_to_stage(g: Point) -> Point {
+    Point {
+        x: clamp(g.x, 0.0, WIDTH),
+        y: clamp(g.y, 0.0, HEIGHT),
+    }
+}
+
+/// `preserveAspectRatio="xMidYMid meet"`: the stage's scale and offset in its box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub s: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Fit {
+    pub fn new(width: f64, height: f64) -> Self {
+        let s = (width / WIDTH).min(height / HEIGHT);
+        Self {
+            s,
+            x: (width - WIDTH * s) / 2.0,
+            y: (height - HEIGHT * s) / 2.0,
+        }
+    }
+
+    pub fn to_box(self, p: Point) -> Point {
+        Point {
+            x: self.x + self.s * p.x,
+            y: self.y + self.s * p.y,
+        }
+    }
+
+    pub fn to_stage(self, p: Point) -> Point {
+        Point {
+            x: (p.x - self.x) / self.s,
+            y: (p.y - self.y) / self.s,
+        }
+    }
+}
+
+/// A gradient's value at `t` over `(offset, value)` stops, padded past both ends.
+fn ramp(stops: &[(f64, f64)], t: f64) -> f64 {
+    let first = stops[0];
+    let last = stops[stops.len() - 1];
+    if t <= first.0 {
+        return first.1;
+    }
+    stops.windows(2).find(|w| t <= w[1].0).map_or(last.1, |w| {
+        let f = (t - w[0].0) / (w[1].0 - w[0].0);
+        w[0].1 + (w[1].1 - w[0].1) * f
+    })
+}
+
+/// `kgf-vignette`'s alpha at a stage point.
+pub fn vignette(p: Point) -> f64 {
+    const FADE: [(f64, f64); 9] = [
+        (0.28, 1.0),
+        (0.36, 0.95),
+        (0.44, 0.83),
+        (0.52, 0.67),
+        (0.6, 0.49),
+        (0.68, 0.31),
+        (0.76, 0.16),
+        (0.84, 0.05),
+        (0.92, 0.0),
+    ];
+    ramp(&FADE, (p.x / WIDTH - 0.5).hypot(p.y / HEIGHT - 0.44) / 0.56)
+}
+
+/// `kgf-bg`'s offset at a stage point: its stops sit at 0, 0.18 and 0.42.
+pub fn nebula_offset(p: Point) -> f64 {
+    (p.x / WIDTH - 0.58).hypot(p.y / HEIGHT - 0.42)
+}
+
+/// `kgf-edge`'s offset at a graph point, from (0, 0) to (960, 640): nebula 1, 3 at 0.55, then 5.
+pub fn edge_offset(g: Point) -> f64 {
+    ((g.x * WIDTH + g.y * HEIGHT) / (WIDTH * WIDTH + HEIGHT * HEIGHT)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -119,7 +559,10 @@ mod tests {
             let docs: Vec<DocMeta> =
                 serde_json::from_value(input["docs"].clone()).expect("docs parse");
             let got = lay_out(&build_graph(&docs));
-            assert_eq!(got.iterations as u64, want["iterations"], "{name}: iterations");
+            assert_eq!(
+                got.iterations as u64, want["iterations"],
+                "{name}: iterations"
+            );
             let ids: Vec<&str> = got.nodes.iter().map(|n| n.id.as_str()).collect();
             let want_ids: Vec<&str> = want["nodes"]
                 .as_array()
@@ -128,8 +571,16 @@ mod tests {
                 .map(|n| n["id"].as_str().expect("id"))
                 .collect();
             assert_eq!(ids, want_ids, "{name}: node order");
-            for (node, w) in got.nodes.iter().zip(want["nodes"].as_array().expect("nodes")) {
-                assert_eq!(node.degree as u64, w["degree"], "{name}: {} degree", node.id);
+            for (node, w) in got
+                .nodes
+                .iter()
+                .zip(want["nodes"].as_array().expect("nodes"))
+            {
+                assert_eq!(
+                    node.degree as u64, w["degree"],
+                    "{name}: {} degree",
+                    node.id
+                );
             }
             let edges: Vec<(String, String, &str)> = got
                 .edges
@@ -155,7 +606,11 @@ mod tests {
                 })
                 .collect();
             assert_eq!(edges, want_edges, "{name}: edges");
-            for (node, p) in got.nodes.iter().zip(want["layout"].as_array().expect("layout")) {
+            for (node, p) in got
+                .nodes
+                .iter()
+                .zip(want["layout"].as_array().expect("layout"))
+            {
                 assert_eq!(
                     (node.at.x.to_bits(), node.at.y.to_bits()),
                     (bits(&p[0]).to_bits(), bits(&p[1]).to_bits()),
