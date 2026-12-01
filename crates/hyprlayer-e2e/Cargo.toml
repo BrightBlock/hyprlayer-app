@@ -93,3 +93,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_agent_tab"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_session_followups"
+required-features = ["gpui"]

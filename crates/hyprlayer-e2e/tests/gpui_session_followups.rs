@@ -1,0 +1,401 @@
+//! A session tab's G7 follow-ups in the GPUI client, through real keys: alt+up and alt+down walk
+//! the session's prompts over a stashed draft, the history stack recalls one on click, a send
+//! queued behind a held turn and an unsaved draft survive a quit and relaunch, and the tasks panel
+//! shows the transcript's tracked tasks and folds with `session.togglePlan`. Against `goal_stub`'s
+//! claude. Needs `--features gpui`.
+#![cfg(unix)] // windows: not yet ported, as gpui_agent_tab
+
+use std::time::{Duration, Instant};
+
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
+
+const SETTLE: Duration = Duration::from_secs(30);
+const START: Duration = Duration::from_secs(60);
+
+fn poll<T>(within: Duration, mut read: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(found) = read() {
+            return Some(found);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Each user message the stub read from stdin, in order.
+fn user_lines(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
+    let log = sandbox
+        .root
+        .join("goal-control")
+        .join(session_id)
+        .join("stdin.log");
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["type"] == "user")
+        .filter_map(|line| line["message"]["content"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn users(d: &Value) -> usize {
+    d["session"]["kinds"]
+        .as_array()
+        .map_or(0, |k| k.iter().filter(|k| *k == "user").count())
+}
+
+/// The session at rest on its stream with `n` user messages; an ended turn parks as running.
+fn idle(d: &Value, n: usize) -> bool {
+    let s = &d["session"];
+    users(d) == n
+        && s["link"] == "attached"
+        && s["streaming"] == false
+        && matches!(s["state"].as_str(), Some("running" | "idle"))
+}
+
+fn composer(d: &Value) -> String {
+    d["session"]["composer"]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The recalled prompt's index; `null` while not walking.
+fn active(d: &Value) -> Value {
+    d["session"]["composer"]["history"]["active"].clone()
+}
+
+fn queued(d: &Value) -> Vec<String> {
+    d["session"]["queued"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["text"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn open(shell: &mut Shell, ws: &str) -> bool {
+    let row = format!("workstreams:{ws}");
+    shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
+}
+
+fn size(b: Option<gpui::Bounds<gpui::Pixels>>) -> Value {
+    b.map_or(Value::Null, |b| {
+        json!([f32::from(b.size.width), f32::from(b.size.height)])
+    })
+}
+
+fn tool(id: &str, name: &str, input: Value, parent: Option<&str>) -> String {
+    json!({
+        "type": "assistant",
+        "message": { "role": "assistant", "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] },
+        "parent_tool_use_id": parent,
+        "session_id": "$SID",
+    })
+    .to_string()
+}
+
+fn result(id: &str, content: &str, parent: Option<&str>) -> String {
+    json!({
+        "type": "user",
+        "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": id, "content": content }] },
+        "parent_tool_use_id": parent,
+        "session_id": "$SID",
+    })
+    .to_string()
+}
+
+/// A turn that tracks tasks every way `planTasks.ts` reads them: a TodoWrite, a subagent's own
+/// TodoWrite (ignored), TaskUpdate by string and by number, TaskCreate and a TaskList snapshot.
+fn tracking_turn() -> String {
+    let todo = |content: &str, status: &str| json!({ "content": content, "status": status, "activeForm": content });
+    [
+        tool(
+            "toolu-todo",
+            "TodoWrite",
+            json!({ "todos": [todo("Map the flow", "completed"), todo("Write the code", "in_progress"), todo("Ship it", "pending")] }),
+            None,
+        ),
+        result("toolu-todo", "Todos have been modified successfully", None),
+        tool(
+            "toolu-agent",
+            "Task",
+            json!({ "description": "look around", "prompt": "look around", "subagent_type": "general-purpose" }),
+            None,
+        ),
+        tool(
+            "toolu-sub-todo",
+            "TodoWrite",
+            json!({ "todos": [todo("Subagent only", "pending")] }),
+            Some("toolu-agent"),
+        ),
+        result(
+            "toolu-sub-todo",
+            "Todos have been modified successfully",
+            Some("toolu-agent"),
+        ),
+        result("toolu-agent", "looked around", None),
+        tool(
+            "toolu-update-2",
+            "TaskUpdate",
+            json!({ "taskId": "2", "status": "completed" }),
+            None,
+        ),
+        result("toolu-update-2", "Updated task #2 status", None),
+        tool(
+            "toolu-update-3",
+            "TaskUpdate",
+            json!({ "taskId": 3, "status": "in_progress" }),
+            None,
+        ),
+        result("toolu-update-3", "Updated task #3 status", None),
+        tool(
+            "toolu-create",
+            "TaskCreate",
+            json!({ "subject": "Tag the release", "description": "tag it" }),
+            None,
+        ),
+        result(
+            "toolu-create",
+            "Task #4 created successfully: Tag the release",
+            None,
+        ),
+        tool("toolu-list", "TaskList", json!({}), None),
+        result(
+            "toolu-list",
+            "#1 [completed] Map the flow\n#2 [completed] Write the code\n#3 [in_progress] Ship it\n#4 [pending] Tag the release",
+            None,
+        ),
+    ]
+    .join("\n")
+}
+
+fn tasks(d: &Value) -> Vec<(String, String)> {
+    d["session"]["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| (text(t, "/subject"), text(t, "/status")))
+        .collect()
+}
+
+fn rows_painted(d: &Value) -> usize {
+    (0..8)
+        .filter(|i| painted(d, &format!("tasks:row:{i}")))
+        .count()
+}
+
+#[test]
+fn gpui_session_followups() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let mut j = Journey::new("gpui_session_followups", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let view = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Follow-ups"));
+    let ws = text(&view, "/item/id");
+    j.alias(&ws, "$WS");
+
+    let mut shell = Shell::open(&io, &sandbox);
+    let project_row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+
+    j.step("two prompts go out from the composer; the second turn tracks tasks");
+    let shown = open(&mut shell, &ws);
+    shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    shell.type_text("E2E_ONE");
+    shell.key("enter");
+    let (first, d) = shell.wait(START, |d| idle(d, 1));
+    let session = d["session"]["id"].as_str().unwrap_or_default().to_string();
+    j.alias(&session, "$SESSION");
+    goal_stub::control(&sandbox, "emit", &tracking_turn());
+    shell.type_text("E2E_TWO");
+    shell.key("enter");
+    let (second, d) = shell.wait(START, |d| idle(d, 2) && !tasks(d).is_empty());
+    goal_stub::clear(&sandbox, "emit");
+    j.guard(
+        "both turns end",
+        shown && first && second,
+        json!({ "first": first, "second": second, "users": users(&d) }),
+    );
+
+    j.step(
+        "alt+up recalls the prompts newest first over a stashed draft, alt+down walks back to it",
+    );
+    shell.type_text("E2E_DRAFT");
+    let walk: Vec<Value> = [
+        "session.historyPrev",
+        "session.historyPrev",
+        "session.historyPrev",
+        "session.historyNext",
+        "session.historyNext",
+    ]
+    .iter()
+    .map(|id| {
+        shell.chord(id);
+        let d = shell.dump();
+        json!([composer(&d), active(&d)])
+    })
+    .collect();
+    j.guard(
+        "E2E_TWO, then E2E_ONE and no further, then back to E2E_TWO and the draft",
+        walk == [
+            json!(["E2E_TWO", 1]),
+            json!(["E2E_ONE", 0]),
+            json!(["E2E_ONE", 0]),
+            json!(["E2E_TWO", 1]),
+            json!(["E2E_DRAFT", null]),
+        ],
+        json!({ "walk": walk }),
+    );
+
+    j.step("typing after a recall keeps the text at the caret's end and ends the walk");
+    shell.chord("session.historyPrev");
+    shell.type_text(" more");
+    let typed = composer(&shell.dump());
+    shell.chord("session.historyNext");
+    let d = shell.dump();
+    j.guard(
+        "the typed text follows the recalled prompt, and alt+down then leaves it",
+        typed == "E2E_TWO more" && composer(&d) == typed && active(&d).is_null(),
+        json!({ "typed": typed, "after": composer(&d), "active": active(&d) }),
+    );
+
+    j.step("the history stack: a bar per prompt, a 288px preview on hover, a click recalls");
+    let bars = [
+        shell.bounds_of("history:bar:0"),
+        shell.bounds_of("history:bar:1"),
+    ];
+    let gap = match bars {
+        [Some(a), Some(b)] => Some(f32::from(b.origin.y - a.origin.y)),
+        _ => None,
+    };
+    let hovered = shell.hover("history:bar:0");
+    let preview = shell
+        .bounds_of("history:preview")
+        .map(|b| f32::from(b.size.width));
+    let clicked = shell.click("history:bar:0");
+    let recalled = (composer(&shell.dump()), active(&shell.dump()));
+    shell.chord("session.historyNext");
+    shell.chord("session.historyNext");
+    let back = composer(&shell.dump());
+    j.guard(
+        "two 20x2 bars 13px apart, the preview is 288 wide, the click shows E2E_ONE and the walk returns to the typed text",
+        bars.iter().all(|b| size(*b) == json!([20.0, 2.0]))
+            && gap == Some(13.0)
+            && hovered
+            && preview == Some(288.0)
+            && clicked
+            && recalled == ("E2E_ONE".to_string(), json!(0))
+            && back == "E2E_TWO more",
+        json!({ "bars": bars.map(size), "gap": gap, "preview": preview, "recalled": recalled.0, "back": back }),
+    );
+
+    j.step("a send queued behind a held turn, and a draft typed just before quitting, survive a relaunch");
+    goal_stub::control(&sandbox, "hold", "3");
+    shell.key("enter");
+    let (holding, _) = shell.wait(START, |d| {
+        users(d) == 3 && d["session"]["streaming"] == true
+    });
+    let reset = active(&shell.dump()).is_null();
+    shell.type_text("E2E_QUEUED");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["E2E_QUEUED"]);
+    // Inside the draft's 500ms save debounce: only the quit's flush writes it.
+    shell.type_text("E2E_UNSAVED");
+    let mut shell = shell.relaunch(&io, &sandbox);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let shown = open(&mut shell, &ws);
+    let (restored, d) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == session.as_str() && d["session"]["link"] == "attached"
+    });
+    let before = user_lines(&sandbox, &session);
+    j.guard(
+        "the relaunched tab shows the queued send and the unsaved draft, and the held turn has not taken it",
+        holding
+            && reset
+            && waiting
+            && shown
+            && restored
+            && queued(&d) == ["E2E_QUEUED"]
+            && composer(&d) == "E2E_UNSAVED"
+            && before == ["E2E_ONE", "E2E_TWO", "E2E_TWO more"],
+        json!({ "holding": holding, "reset": reset, "waiting": waiting, "restored": restored, "queued": queued(&d), "composer": composer(&d), "lines": before }),
+    );
+
+    j.step("the held turn ends and the restored send goes out once; its stored copy is gone");
+    goal_stub::control(&sandbox, "release", "");
+    let (flushed, d) = shell.wait(START, |d| idle(d, 4) && queued(d).is_empty());
+    let lines = poll(START, || {
+        Some(user_lines(&sandbox, &session)).filter(|l| l.len() >= 4)
+    })
+    .unwrap_or_default();
+    let stored = sandbox.root.join("desktop/config/native-unsent.json");
+    let cleared = poll(SETTLE, || {
+        let raw = std::fs::read_to_string(&stored).ok()?;
+        (!raw.contains(&session)).then_some(())
+    })
+    .is_some();
+    j.guard(
+        "the stub reads E2E_QUEUED once, after the held turn, and the store no longer holds the session",
+        flushed && lines == ["E2E_ONE", "E2E_TWO", "E2E_TWO more", "E2E_QUEUED"] && cleared,
+        json!({ "flushed": flushed, "users": users(&d), "lines": lines, "cleared": cleared }),
+    );
+
+    j.step("the tasks panel shows the tracked tasks, and session.togglePlan folds and unfolds it");
+    let expected = [
+        ("Map the flow", "completed"),
+        ("Write the code", "completed"),
+        ("Ship it", "in_progress"),
+        ("Tag the release", "pending"),
+    ]
+    .map(|(s, st)| (s.to_string(), st.to_string()));
+    let mounted = shell.ask(json!({ "op": "tasks" }))["ok"] == true;
+    let (open_rows, d) = shell.wait(SETTLE, |d| rows_painted(d) == 4);
+    let header = size(shell.bounds_of("tasks:header"));
+    let derived = tasks(&d);
+    let count = text(&d, "/session/tasksDone");
+    j.guard(
+        "four tasks in order, 2/4 done, a 36px header and a row each",
+        mounted && open_rows && derived == expected && count == "2/4" && header[1] == 36.0,
+        json!({ "tasks": derived, "count": count, "header": header }),
+    );
+    let (_, toggled) = shell.chord("session.togglePlan");
+    let (folded, d) = shell.wait(SETTLE, |d| {
+        d["session"]["tasksCollapsed"] == true && rows_painted(d) == 0 && painted(d, "tasks:header")
+    });
+    let state = sandbox.root.join("desktop/config/native-client-state.json");
+    let saved = poll(SETTLE, || {
+        let raw = std::fs::read_to_string(&state).ok()?;
+        raw.contains("\"tasks_collapsed\":true").then_some(())
+    })
+    .is_some();
+    shell.chord("session.togglePlan");
+    let (unfolded, _) = shell.wait(SETTLE, |d| {
+        d["session"]["tasksCollapsed"] == false && rows_painted(d) == 4
+    });
+    j.guard(
+        "the chord folds the panel to its header, saves the flag, and opens it again",
+        toggled && folded && saved && unfolded,
+        json!({ "toggled": toggled, "folded": folded, "collapsed": d["session"]["tasksCollapsed"], "saved": saved, "unfolded": unfolded }),
+    );
+
+    shell.quit();
+    j.finish();
+}

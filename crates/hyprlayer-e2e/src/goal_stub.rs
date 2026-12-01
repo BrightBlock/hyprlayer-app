@@ -17,7 +17,8 @@ use crate::Sandbox;
 /// `queue`, then `exit 1`) and `queue-drop` (as `queue`, then cancel that message and end the turn).
 /// `slow-exit` (a SIGTERM exits 143 after 2 s; Unix only) is read at launch, and so is `noinit`, under which the launch reports no init and
 /// answers nothing; `cost` holds cents per turn (40); `tick-plan` holds a plan's path
-/// and, on an optional second line, the turn that ticks every box in it. Launches log to `argv.log`
+/// and, on an optional second line, the turn that ticks every box in it; `emit` holds stream-json
+/// lines every turn writes before its result, `$SID` the session id. Launches log to `argv.log`
 /// and `DISPLAY` to `env.log`; the latest launch's `HYPRLAYER_*` and `CLAUDE*` go to `agent-env`. One-shots
 /// answer from `evaluator` (its prompts append to `evaluator.log`), `validation-summary` and a
 /// fixed recap (its prompts append to `recap.log`);

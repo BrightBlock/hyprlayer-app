@@ -257,6 +257,10 @@ impl Session {
         self.ask(stdin);
         self.answer();
         self.tick_plan();
+        self.setting("emit")
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .for_each(|l| emit(&l.replace("$SID", &self.sid)));
         let mut turns = 1;
         if self.ctl("stop-hook") {
             emit(&format!(
