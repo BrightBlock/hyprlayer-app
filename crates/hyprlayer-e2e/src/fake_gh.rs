@@ -80,6 +80,20 @@ if [ "$1" = "pr" ] && [ "$2" = "edit" ] && [ "$4" = "--base" ]; then
   done
   exit 0
 fi
+[ "$1" = "api" ] && [ "$2" = "user" ] && {{ echo '{{"login":"{user}"}}'; exit 0; }}
+case "$1 $2" in
+  "api user/orgs"*) echo '[{{"login":"{org}"}}]'; exit 0 ;;
+  "api user/repos"*) echo '[]'; exit 0 ;;
+esac
+# `repo create <owner>/<name> --private|--public --source <path> --remote origin`: the remote is a
+# bare repository in this dir, so the push that follows lands locally.
+if [ "$1" = "repo" ] && [ "$2" = "create" ]; then
+  remote="$dir/remotes/$3.git"
+  mkdir -p "$(dirname "$remote")" && git init --quiet --bare "$remote" || exit 1
+  git -C "$6" remote add origin "$remote" || exit 1
+  echo "https://github.com/$3"
+  exit 0
+fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
   key=$(printf '%s' "$3" | tr '/' '_')
   [ -f "$dir/$key.json" ] && {{ cat "$dir/$key.json"; exit 0; }}
@@ -89,8 +103,19 @@ fi
 echo "e2e gh stub: unsupported: $*" >&2
 exit 1
 "##,
-        dir = state_dir.display()
+        dir = state_dir.display(),
+        user = OWNER,
+        org = ORG,
     )
+}
+
+/// The signed-in account `api user` answers, and its one organization.
+pub const OWNER: &str = "e2e";
+pub const ORG: &str = "e2e-org";
+
+/// The bare repository `repo create <owner>/<name>` made.
+pub fn remote(dir: &Path, owner: &str, name: &str) -> std::path::PathBuf {
+    dir.join("remotes").join(owner).join(format!("{name}.git"))
 }
 
 pub struct FakePr {
