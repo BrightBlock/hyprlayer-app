@@ -1,5 +1,4 @@
-//! The workstream page and its dialogs: create (`CreateWorkstreamDialog`), rename and archive.
-//! Each dialog is a thin form over a `Navigation` method the E2E tier calls directly.
+//! The workstream page and its dialogs: create (`create`), rename (`rename`) and archive.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -12,7 +11,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::WindowExt as _;
-use hyprlayer_models::{ProjectSource, Stage, WorktreeMode};
+use hyprlayer_models::Stage;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
@@ -24,7 +23,8 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use crate::features::plan;
 use crate::features::projects::git_chip_typed;
 use crate::navigation::{Navigation, Route};
-use crate::tabs::tree::WsTabs;
+
+pub mod create;
 
 const STAGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -70,49 +70,6 @@ pub(crate) fn footer(
 }
 
 impl Navigation {
-    /// `ws.new`: the create dialog for the shown project.
-    pub fn new_workstream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.route.project_path().map(str::to_string) else {
-            return;
-        };
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("What are you working on?"));
-        let nav = cx.entity();
-        let first = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
-                input.read(cx).focus_handle(cx).focus(window, cx);
-            }
-            let submit = {
-                let (nav, input, project) = (nav.clone(), input.clone(), project.clone());
-                move |window: &mut Window, cx: &mut gpui::App| {
-                    let title = input.read(cx).value().trim().to_string();
-                    if title.is_empty() {
-                        return;
-                    }
-                    window.close_dialog(cx);
-                    nav.update(cx, |n, cx| {
-                        n.create_workstream(&project, &title, window, cx)
-                    });
-                }
-            };
-            sized(dialog, Size::Md, window)
-                .title(hyprlayer_ui::dialog::title("New workstream"))
-                .child(tracked(
-                    "create-title",
-                    div().relative().child(field(&input)),
-                ))
-                .footer(footer(
-                    |w, cx| w.close_dialog(cx),
-                    "create-submit",
-                    "Create",
-                    Variant::Primary,
-                    submit,
-                    cx,
-                ))
-        });
-    }
-
     /// The globe's web preview, which opens in the system browser (Decision 4).
     pub fn web_preview_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:3000"));
@@ -150,41 +107,6 @@ impl Navigation {
                     cx,
                 ))
         });
-    }
-
-    /// `createWorkstream` on a new branch from the default base (in place for a folder project),
-    /// then its tabs are seeded and it opens.
-    pub fn create_workstream(
-        &mut self,
-        project: &str,
-        title: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // `CreateWorkstreamDialog`: a folder project has no branch to make.
-        let mode = match self.project(project, cx).map(|p| p.source) {
-            Some(ProjectSource::Folder) => WorktreeMode::Folder,
-            _ => WorktreeMode::Isolated,
-        };
-        let (project, title) = (project.to_string(), title.to_string());
-        self.rpc(
-            move |c| async move {
-                c.create_workstream(project, title, None, mode, None, None)
-                    .await
-            },
-            |this, result, _, cx| match result {
-                Ok(view) => {
-                    let id = view.item.id.clone();
-                    this.state.tabs.insert(id.clone(), WsTabs::default());
-                    this.save();
-                    this.workstreams.update(cx, |q, cx| q.invalidate(cx));
-                    this.go(Route::workstream(&view.item.project_path, &id), cx);
-                }
-                Err(e) => this.fail(&e, cx),
-            },
-            window,
-            cx,
-        );
     }
 
     pub fn rename_dialog(

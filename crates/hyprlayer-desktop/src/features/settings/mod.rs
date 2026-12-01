@@ -6,7 +6,7 @@ mod advanced;
 mod agent_control;
 mod appearance;
 mod binaries;
-mod bundle;
+pub(crate) mod bundle;
 mod general;
 mod git;
 mod goals;

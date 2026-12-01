@@ -152,6 +152,9 @@ pub struct Navigation {
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
     pub stage_write: Option<Task<()>>,
+    pub create_form: Option<WeakEntity<crate::features::workstreams::create::CreateWorkstream>>,
+    /// The create dialog's reads by project, kept across opens.
+    pub create_reads: HashMap<String, crate::features::workstreams::create::Reads>,
     pub add_dialog: Option<WeakEntity<AddProject>>,
     pub add_reads: Option<crate::features::projects::add::Reads>,
     focus: FocusHandle,
@@ -282,6 +285,8 @@ impl Navigation {
             lost_at: None,
             pending_stage: None,
             stage_write: None,
+            create_form: None,
+            create_reads: HashMap::new(),
             add_dialog: None,
             add_reads: None,
             focus: cx.focus_handle(),
@@ -951,6 +956,7 @@ impl Navigation {
             "lead": self.lead_dump(cx),
             "status": self.status_dump(cx),
             "toast": self.toast.as_ref().map(|t| json!({ "message": t.message, "bad": t.bad })),
+            "createWorkstream": self.create_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
             "archived": self.archived.read(cx).current(cx).map(|list| {
                 list.iter().map(|a| a.item.id.clone()).collect::<Vec<_>>()
             }),
