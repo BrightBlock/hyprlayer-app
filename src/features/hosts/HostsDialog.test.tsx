@@ -57,17 +57,17 @@ vi.mock("@/lib/bindings", async (importOriginal) => {
   };
 });
 
-const NEXUS: Host = { destination: "nexus", label: "Nexus" };
+const BUILDBOX: Host = { destination: "buildbox", label: "Buildbox" };
 
 const UNREACHABLE: AppError = {
   code: "remote_unreachable",
-  message: "Could not reach nexus over SSH.",
+  message: "Could not reach buildbox over SSH.",
   remedy: "Check that the machine is awake and reachable.",
 };
 
 const NO_SERVER: AppError = {
   code: "remote_cli_missing",
-  message: "Nexus does not have the Hyprlayer server this build needs.",
+  message: "Buildbox does not have the Hyprlayer server this build needs.",
   remedy: "Install it from the Hyprlayer server panel.",
 };
 
@@ -151,12 +151,12 @@ describe("HostsDialog", () => {
   });
 
   it("opens with a configured host that cannot be reached, naming the reason", () => {
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
-    mockHosts({ hosts: [NEXUS], active: "nexus" });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
+    mockHosts({ hosts: [BUILDBOX], active: "buildbox" });
     render(<HostsDialog />);
 
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByText("Not connected").parentElement?.textContent).toContain("Nexus");
+    expect(screen.getByText("Not connected").parentElement?.textContent).toContain("Buildbox");
     expect(screen.getByText(UNREACHABLE.message)).toBeTruthy();
     expect(screen.getByText(UNREACHABLE.remedy!)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Use this machine" }) as HTMLButtonElement).disabled).toBe(
@@ -167,12 +167,12 @@ describe("HostsDialog", () => {
   it("distinguishes a connection that was lost from one never made, once opened", () => {
     mockStatus({
       state: "lost",
-      host: NEXUS,
+      host: BUILDBOX,
       serverVersion: 3,
       serverRelease: null, serverOutdated: false, transcriptSync: false,
       error: { code: "server_disconnected", message: "The server connection ended.", remedy: null },
     });
-    mockHosts({ hosts: [NEXUS], active: "nexus" });
+    mockHosts({ hosts: [BUILDBOX], active: "buildbox" });
     useHostsUiStore.setState({ open: true });
     render(<HostsDialog />);
 
@@ -182,8 +182,8 @@ describe("HostsDialog", () => {
   });
 
   it("does not close on Escape in blocking mode, and still consumes the key", () => {
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
-    mockHosts({ hosts: [NEXUS], active: "nexus" });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
+    mockHosts({ hosts: [BUILDBOX], active: "buildbox" });
     render(<HostsDialog />);
 
     expect(runCommand(ESCAPE_COMMAND_ID)).toBe(true);
@@ -192,8 +192,8 @@ describe("HostsDialog", () => {
   });
 
   it("confirms before switching, then writes, flushes and relaunches", async () => {
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
-    mockHosts({ hosts: [NEXUS], active: "nexus" });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
+    mockHosts({ hosts: [BUILDBOX], active: "buildbox" });
     render(<HostsDialog />);
 
     fireEvent.click(screen.getByRole("button", { name: "Use this machine" }));
@@ -206,20 +206,20 @@ describe("HostsDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Switch and restart" }));
     });
 
-    expect(saveAsync).toHaveBeenCalledWith({ hosts: [NEXUS], active: null, localProfile: null });
+    expect(saveAsync).toHaveBeenCalledWith({ hosts: [BUILDBOX], active: null, localProfile: null });
     expect(b.flushPersistedWrites).toHaveBeenCalledTimes(1);
     expect(b.relaunch).toHaveBeenCalledTimes(1);
   });
 
   it("says the old server's agents keep running, but only when one is live", async () => {
     mockStatus({ state: "connected", host: null, serverVersion: 3, serverRelease: null, serverOutdated: false, transcriptSync: false, error: null });
-    mockHosts({ hosts: [NEXUS], active: null });
+    mockHosts({ hosts: [BUILDBOX], active: null });
     useHostsUiStore.setState({ open: true });
     render(<HostsDialog />);
 
-    fireEvent.click(screen.getByTitle("Use Nexus"));
+    fireEvent.click(screen.getByTitle("Use Buildbox"));
 
-    expect(screen.getByText(/restart on/).textContent).toContain("Nexus");
+    expect(screen.getByText(/restart on/).textContent).toContain("Buildbox");
     expect(screen.getByText(/keep running/)).toBeTruthy();
 
     // Cancelling writes nothing and restarts nothing.
@@ -229,8 +229,8 @@ describe("HostsDialog", () => {
   });
 
   it("offers the install when the host has no server, naming the version once", () => {
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
-    mockHosts({ hosts: [NEXUS], active: "nexus" });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
+    mockHosts({ hosts: [BUILDBOX], active: "buildbox" });
     b.useHostProvisioning.mockReturnValue({ data: PROVISIONING });
     render(<HostsDialog />);
 
@@ -245,13 +245,13 @@ describe("HostsDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Install server 0.7.5" }));
 
-    expect(h.provisionHost).toHaveBeenCalledWith(NEXUS, expect.anything());
+    expect(h.provisionHost).toHaveBeenCalledWith(BUILDBOX, expect.anything());
     // On the host's own row, not in a panel beside the list.
-    expect(screen.getByText(/Checking the host/).closest("li")?.textContent).toContain("Nexus");
+    expect(screen.getByText(/Checking the host/).closest("li")?.textContent).toContain("Buildbox");
   });
 
   it("installs without asking on a host that already carries one of our servers", () => {
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
     b.useHostProvisioning.mockReturnValue({
       data: { ...PROVISIONING, installedVersions: ["0.7.4"] },
     });
@@ -265,8 +265,8 @@ describe("HostsDialog", () => {
   });
 
   it("reconnects once the install lands, rather than leaving the stale failure up", async () => {
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
-    mockHosts({ hosts: [NEXUS], active: "nexus" });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
+    mockHosts({ hosts: [BUILDBOX], active: "buildbox" });
     b.useHostProvisioning.mockReturnValue({ data: PROVISIONING });
     render(<HostsDialog />);
 
@@ -281,7 +281,7 @@ describe("HostsDialog", () => {
   });
 
   it("reinstalls a same-version binary whose bytes are not ours, without asking", () => {
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
     b.useHostProvisioning.mockReturnValue({
       data: { ...PROVISIONING, state: "stale", installedVersions: ["0.7.5"] },
     });
@@ -296,20 +296,20 @@ describe("HostsDialog", () => {
   });
 
   it("offers nothing when the host is ready, or failed for another reason", () => {
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: NO_SERVER });
     b.useHostProvisioning.mockReturnValue({ data: { ...PROVISIONING, state: "ready" } });
     const ready = render(<HostsDialog />);
     expect(ready.container.textContent).not.toContain("Install server");
     cleanup();
 
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
     b.useHostProvisioning.mockReturnValue({ data: PROVISIONING });
     render(<HostsDialog />);
     expect(screen.queryByRole("button", { name: /Install server/ })).toBeNull();
   });
 
   it("flushes the debounced writes before relaunching", () => {
-    mockStatus({ state: "failed", host: NEXUS, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
+    mockStatus({ state: "failed", host: BUILDBOX, serverVersion: null, serverRelease: null, serverOutdated: false, transcriptSync: false, error: UNREACHABLE });
     render(<HostsDialog />);
 
     fireEvent.click(screen.getByRole("button", { name: "Relaunch" }));
@@ -362,14 +362,14 @@ describe("HostsDialog", () => {
   it("updates a remote server below the minimum, then reconnects", async () => {
     mockStatus({
       state: "failed",
-      host: NEXUS,
+      host: BUILDBOX,
       serverVersion: null,
       serverRelease: null,
       serverOutdated: false,
       transcriptSync: false,
       error: {
         code: "remote_server_outdated",
-        message: "Nexus is running Hyprlayer server 0.8.2; this app needs 0.9.0 or newer.",
+        message: "Buildbox is running Hyprlayer server 0.8.2; this app needs 0.9.0 or newer.",
         remedy: "Update it from the Hyprlayer server panel.",
       },
     });
@@ -389,7 +389,7 @@ describe("HostsDialog", () => {
   it("offers an optional update on a connected remote host, naming its version", async () => {
     mockStatus({
       state: "connected",
-      host: NEXUS,
+      host: BUILDBOX,
       serverVersion: 1,
       serverRelease: "0.8.3",
       serverOutdated: true,
@@ -430,14 +430,14 @@ describe("HostsDialog", () => {
     useServerAutoUpdate.setState({ updating: true });
     mockStatus({
       state: "failed",
-      host: NEXUS,
+      host: BUILDBOX,
       serverVersion: null,
       serverRelease: null,
       serverOutdated: false,
       transcriptSync: false,
       error: {
         code: "remote_server_outdated",
-        message: "Nexus is running Hyprlayer server 0.8.10; this app needs 0.8.11 or newer.",
+        message: "Buildbox is running Hyprlayer server 0.8.10; this app needs 0.8.11 or newer.",
         remedy: null,
       },
     });

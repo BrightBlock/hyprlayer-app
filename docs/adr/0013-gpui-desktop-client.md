@@ -184,7 +184,7 @@ differs from `prebuilt/`, so stale bytes never ship. A Windows host still runs `
 
 The PR that bumps the pins replaces the vendored copy and reapplies
 `vendor/patches/gpui-pre-windows/build.rs.patch`. If the guard then fails,
-`scripts/regen-shaders.sh` regenerates `prebuilt/` on `nexus-win` in seconds; if upstream changed
+`scripts/regen-shaders.sh` regenerates `prebuilt/` on the Windows test host in seconds; if upstream changed
 the module list or the fxc flags, `scripts/regen-shaders.ps1` changes with it. A debug
 cross-build compiles the HLSL at run time from the build machine's path, so a Windows live check
 runs a release exe.
