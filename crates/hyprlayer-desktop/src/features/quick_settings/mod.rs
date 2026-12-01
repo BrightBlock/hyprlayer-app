@@ -14,7 +14,6 @@ use gpui::{
 };
 use gpui_component::FocusTrapElement as _;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::hosts;
 use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::skills::SkillFile;
@@ -29,6 +28,7 @@ use serde_json::{json, Value};
 use crate::appearance::ThemeMode;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
+use crate::features::hosts::domain::{server_rows, RowState};
 use crate::features::settings::store::Settings;
 use crate::features::settings::ui::{self, pick, Choice, Menus};
 use crate::features::settings::DEFAULT_HARNESSES;
@@ -107,8 +107,6 @@ pub struct QuickSettings {
     /// The store's error is shared with Settings; like Tauri's own mutation, this shows only a
     /// failure of a save made since it opened.
     saved: bool,
-    /// `hosts.json`'s listed hosts, read on open.
-    hosts: usize,
     gear: FocusHandle,
     focus: FocusHandle,
     /// Focus when it opened, handed back when it closes.
@@ -139,7 +137,6 @@ impl QuickSettings {
             workshop: None,
             open: false,
             saved: false,
-            hosts: 0,
             gear: cx.focus_handle().tab_index(0).tab_stop(true),
             focus: cx.focus_handle(),
             restore: None,
@@ -197,9 +194,6 @@ impl QuickSettings {
         self.open = true;
         self.saved = false;
         self.restore = window.focused(cx).filter(|f| f != &self.gear);
-        self.hosts = hosts::load(self.connection.read(cx).config_dir())
-            .hosts
-            .len();
         match &self.workshop {
             Some(w) => {
                 w.agents.update(cx, |q, cx| q.invalidate(cx));
@@ -292,8 +286,17 @@ impl QuickSettings {
                     .as_ref()
                     .map_or_else(|| links::workshop_meta(None, None), |w| w.meta(cx)),
             ),
-            // Probes arrive with the Servers page (G11e); shown only while connected, so none is down.
-            Destination::Servers => Some(links::servers_meta(self.hosts + 1, 0)),
+            // `useServerCounts`: the Servers page's rows, counting the live link and this session's tests.
+            Destination::Servers => {
+                let nav = self.nav.upgrade()?;
+                let hosts = nav.read(cx).hosts.read(cx);
+                let rows = server_rows(&hosts.file, hosts.link(cx).as_ref(), &hosts.checks);
+                let down = rows
+                    .iter()
+                    .filter(|r| r.state == RowState::Unreachable)
+                    .count();
+                Some(links::servers_meta(rows.len(), down))
+            }
             Destination::Archived => {
                 let nav = self.nav.upgrade()?;
                 let archived = nav.read(cx).archived.read(cx).last()?;

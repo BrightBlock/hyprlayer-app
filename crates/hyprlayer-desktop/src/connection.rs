@@ -175,11 +175,6 @@ impl Connection {
         &self.config.identifier
     }
 
-    /// Where `hosts.json` lives.
-    pub fn config_dir(&self) -> &std::path::Path {
-        &self.config.paths.config
-    }
-
     pub fn attempting(&self) -> bool {
         self.attempting
     }

@@ -30,8 +30,8 @@ const ROWS: [&str; 9] = [
     "quick-settings:link:keyboard",
     "quick-settings:link:all-settings",
 ];
-/// Workshop (G11c), Servers (G11e), the tour and What's new (G11f) register when they land.
-const WAITING: [&str; 4] = ["workshop", "servers", "tour", "whats-new"];
+/// Workshop (G11c), the tour and What's new (G11f) register when they land.
+const WAITING: [&str; 3] = ["workshop", "tour", "whats-new"];
 
 fn qs(d: &Value) -> &Value {
     &d["shell"]["quickSettings"]
@@ -310,6 +310,12 @@ fn gpui_quick_settings() {
     });
     let keyboard_at = json!({ "page": page(&d), "section": section(&d) });
     open_popover(&mut shell);
+    shell.click("quick-settings:link:servers");
+    let (servers, d) = shell.wait(SETTLE, |d| {
+        page(d) == "settings" && section(d) == "servers" && closed(d)
+    });
+    let servers_at = json!({ "page": page(&d), "section": section(&d) });
+    open_popover(&mut shell);
     shell.click("quick-settings:link:all-settings");
     let (all, d) = shell.wait(SETTLE, |d| {
         page(d) == "settings" && section(d) == "general" && closed(d)
@@ -319,9 +325,15 @@ fn gpui_quick_settings() {
     shell.click("quick-settings:link:archived");
     let (archive, d) = shell.wait(SETTLE, |d| painted(d, "archive") && closed(d));
     j.guard(
-        "Keyboard shortcuts, All settings and Archived worktrees each open their page and close it",
-        keyboard && all && archive && qs(&d)["expanded"] == json!(true),
-        json!({ "keyboard": keyboard_at, "all": all_at, "archive": painted(&d, "archive"), "gearOpen": qs(&d)["expanded"] }),
+        "Keyboard shortcuts, Servers, All settings and Archived worktrees each open their page and close it",
+        keyboard && servers && all && archive && qs(&d)["expanded"] == json!(true),
+        json!({
+            "keyboard": keyboard_at,
+            "servers": servers_at,
+            "all": all_at,
+            "archive": painted(&d, "archive"),
+            "gearOpen": qs(&d)["expanded"],
+        }),
     );
     shell.key("escape");
     shell.wait(PAINT, |d| !painted(d, "archive"));
@@ -338,7 +350,7 @@ fn gpui_quick_settings() {
     }
     let d = shell.dump();
     j.guard(
-        "Workshop, Servers, Take the tour and What's new are disabled; clicks neither navigate nor close",
+        "Workshop, Take the tour and What's new are disabled; clicks neither navigate nor close",
         disabled.iter().all(|d| *d) && d["shell"]["route"] == route && open(&d),
         json!({ "disabled": disabled, "route": d["shell"]["route"], "open": open(&d) }),
     );

@@ -23,6 +23,11 @@ pub fn register(cx: &mut gpui::App) {
         cx,
     );
     register(
+        Destination::Servers,
+        |n, _, cx| n.open_settings(Section::Servers, None, cx),
+        cx,
+    );
+    register(
         Destination::Keyboard,
         |n, _, cx| n.open_settings(Section::Keyboard, None, cx),
         cx,
