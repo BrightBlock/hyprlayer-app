@@ -31,6 +31,12 @@ fn closed(shell: &mut Shell, gone: impl Fn(&Value) -> bool) -> bool {
     .any(|done| done)
 }
 
+/// The toast's words, without its countdown.
+fn toast(d: &Value) -> Value {
+    let t = &d["shell"]["toast"];
+    json!({ "message": t["message"], "bad": t["bad"], "body": t["body"] })
+}
+
 fn form(d: &Value) -> &Value {
     &d["shell"]["createWorkstream"]
 }
@@ -750,9 +756,10 @@ fn gpui_workstream_dialogs() {
         "the link is back, the toast says so, and the server reads the links as fine",
         toasted
             && d["shell"]["toast"]["bad"] == json!(false)
+            && d["shell"]["toast"]["body"] == json!(login.as_ref().map(|w| w.item.title.clone()))
             && std::fs::symlink_metadata(&shared).is_ok_and(|m| m.file_type().is_symlink())
             && fixed.as_ref().is_some_and(|w| thoughts(w) == json!("ok")),
-        json!({ "toast": d["shell"]["toast"], "thoughts": fixed.as_ref().map(thoughts) }),
+        json!({ "toast": toast(&d), "thoughts": fixed.as_ref().map(thoughts) }),
     );
     let gone = menu_shows(&mut shell, &login_row, "menu:repair-thoughts", false);
     j.guard(
@@ -774,8 +781,14 @@ fn gpui_workstream_dialogs() {
     });
     j.guard(
         "a file in the links' place fails the repair, and the toast is bad",
-        shown && toasted && d["shell"]["toast"]["bad"] == json!(true),
-        json!({ "toast": d["shell"]["toast"] }),
+        shown
+            && toasted
+            && d["shell"]["toast"]["bad"] == json!(true)
+            && d["shell"]["toast"]["body"]
+                .as_str()
+                .is_some_and(|b| !b.is_empty()),
+        // The body is the OS's own error text, which differs by platform.
+        json!({ "toast": { "message": d["shell"]["toast"]["message"], "bad": d["shell"]["toast"]["bad"] } }),
     );
 
     shell.quit();

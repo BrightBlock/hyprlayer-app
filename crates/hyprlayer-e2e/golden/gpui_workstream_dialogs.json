@@ -405,7 +405,8 @@
           "evidence": {
             "toast": {
               "message": "Thoughts links repaired",
-              "bad": false
+              "bad": false,
+              "body": "Fix the logout crash"
             },
             "thoughts": "ok"
           }
