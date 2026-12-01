@@ -31,6 +31,7 @@ use crate::query::{fetch, Query};
 
 use super::detail::{DetailEvent, DocDetail};
 use super::model::{doc_title, Filters, Memory, Search, LIST_MAX, LIST_MIN, LIST_W, NAV_W, PAGE};
+use super::sync::ThoughtsSync;
 use super::Anchors;
 
 type ListQuery = Entity<Query<ThoughtQuery, QueryResult>>;
@@ -131,6 +132,8 @@ pub struct LibraryPage {
     /// While dragging the list's edge: the press's x and the width then.
     drag: Option<(Pixels, f32)>,
     pub memory: Memory,
+    /// `LibrarySyncButton`'s, the Library's only auto-syncing one.
+    pub sync: Entity<ThoughtsSync>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -219,6 +222,7 @@ impl LibraryPage {
             arrived: false,
             drag: None,
             memory,
+            sync: cx.new(|_| ThoughtsSync::new()),
             _subscriptions: subscriptions,
         }
     }
@@ -571,6 +575,25 @@ impl LibraryPage {
             .unwrap_or_default()
     }
 
+    /// `resolveSyncProjectPath`: the opener's project, else the scope's (or the last one), else the first.
+    fn sync_path(&self, cx: &App) -> Option<String> {
+        let projects = self.projects(cx);
+        let opener = self
+            .from
+            .as_ref()
+            .filter(|f| projects.iter().any(|p| &p.path == *f));
+        opener.cloned().or_else(|| {
+            let key = self
+                .search
+                .project
+                .as_ref()
+                .or(self.memory.last_project.as_ref());
+            key.and_then(|k| projects.iter().find(|p| &p.thoughts_project == k))
+                .or(projects.first())
+                .map(|p| p.path.clone())
+        })
+    }
+
     pub(super) fn project_label(&self, name: &str, cx: &App) -> String {
         self.projects(cx)
             .into_iter()
@@ -724,6 +747,7 @@ impl LibraryPage {
             "sortOpen": self.popup == Popup::Sort,
             "breadcrumb": self.breadcrumb(cx).dump(),
             "detail": self.shown().map(|d| d.read(cx).dump(cx)),
+            "sync": self.sync.read(cx).dump(cx),
         })
     }
 
@@ -851,6 +875,8 @@ impl LibraryPage {
 
 impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = self.sync_path(cx);
+        self.sync.update(cx, |s, cx| s.follow(path, cx));
         let page = if self.blank(cx) {
             self.render_blank(cx)
         } else {

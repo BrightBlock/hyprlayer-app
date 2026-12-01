@@ -45,11 +45,13 @@ mod page;
 mod properties;
 mod rail;
 mod related;
+mod sync;
 mod tab;
 
 use create::CreateDoc;
 pub(crate) use list::status_pill;
 pub use page::{Breadcrumb, LibraryPage};
+pub use sync::ThoughtsSync;
 use tab::DocPreviewTab;
 
 use model::Search;
@@ -161,32 +163,47 @@ fn open_doc(
     Some((page.clone(), detail))
 }
 
-/// The title bar's leading Library actions: "View on GitHub" while the open doc has a web URL.
+/// The title bar's leading Library actions: "View on GitHub" while the open doc has a web URL,
+/// then `LibrarySyncButton` while its repo syncs through git.
 pub fn title_actions(nav: &Navigation, cx: &App) -> Option<AnyElement> {
-    // TODO(G11a layer 4): `LibrarySyncButton` mounts here.
-    let (_, detail) = open_doc(nav, cx)?;
-    let url = detail.read(cx).web_url(cx)?.to_string();
+    let page = nav
+        .library
+        .page
+        .as_ref()
+        .filter(|_| nav.route == Route::Library)?;
     let t = tokens(cx);
-    Some(
-        tracked(
-            "library-web-url",
-            div()
-                .id("library-web-url")
-                .relative()
-                .flex()
-                .items_center()
-                .gap(zpx(4.0))
-                .typed(Type::Ui)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.ink_dim)
-                .cursor_pointer()
-                .hover(move |s| s.text_color(t.ink))
-                .on_click(move |_, _, cx| cx.open_url(&url))
-                .child("View on GitHub")
-                .child(icon(Key::External, Size::Xs)),
-        )
-        .into_any_element(),
-    )
+    let web = open_doc(nav, cx)
+        .and_then(|(_, detail)| detail.read(cx).web_url(cx).map(str::to_string))
+        .map(|url| {
+            tracked(
+                "library-web-url",
+                div()
+                    .id("library-web-url")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(4.0))
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.ink_dim)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .child("View on GitHub")
+                    .child(icon(Key::External, Size::Xs)),
+            )
+            .into_any_element()
+        });
+    let sync = sync::button(&page.read(cx).sync, cx);
+    (web.is_some() || sync.is_some()).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .children(web)
+            .children(sync)
+            .into_any_element()
+    })
 }
 
 /// `toggleDocRail`, after the settings button as in `Root.tsx`.
@@ -228,6 +245,8 @@ pub struct Library {
     pub page: Option<Entity<LibraryPage>>,
     arrival: Option<(Search, Option<String>, Option<String>)>,
     create: Option<WeakEntity<CreateDoc>>,
+    /// `ThoughtsSyncStatus`'s, built on its first mount so nothing syncs until the bar shows it.
+    status_sync: Option<Entity<ThoughtsSync>>,
 }
 
 /// The editor a doc or file tab types into: the file tab itself, or a doc tab while editing.
@@ -294,6 +313,27 @@ impl Navigation {
         cx.notify();
     }
 
+    /// The status bar's `ThoughtsSyncStatus` for the shown project, labelled unless `compact`;
+    /// `None` while it is hidden (`Root.tsx` passes `thoughts={null}` then).
+    pub fn thoughts_sync_status(
+        &mut self,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let path = self.route.project_path().map(str::to_string);
+        let sync = match &self.library.status_sync {
+            Some(s) => s.clone(),
+            None => {
+                let s = cx.new(|_| ThoughtsSync::new());
+                cx.observe(&s, |_, _, cx| cx.notify()).detach();
+                self.library.status_sync = Some(s.clone());
+                s
+            }
+        };
+        sync.update(cx, |s, cx| s.follow(path, cx));
+        sync::status(&sync, compact, cx)
+    }
+
     /// `doc.new` on the Library.
     pub fn on_doc_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scope = self
@@ -338,13 +378,21 @@ impl Navigation {
     ) -> AnyElement {
         let memory = self.state.library.clone();
         let nav = cx.weak_entity();
-        let page = self
-            .library
-            .page
-            .get_or_insert_with(|| cx.new(|cx| LibraryPage::new(nav, memory.clone(), window, cx)))
-            .clone();
+        let page = match &self.library.page {
+            Some(page) => page.clone(),
+            None => {
+                let page = cx.new(|cx| LibraryPage::new(nav, memory.clone(), window, cx));
+                // The title bar's sync button repaints with it.
+                let sync = page.read(cx).sync.clone();
+                cx.observe(&sync, |_, _, cx| cx.notify()).detach();
+                self.library.page = Some(page.clone());
+                page
+            }
+        };
         if let Some((search, from, doc)) = self.library.arrival.take() {
             page.update(cx, |p, cx| p.arrive(search, from, doc, memory, window, cx));
+            let sync = page.read(cx).sync.clone();
+            sync.update(cx, |s, cx| s.revisit(cx));
         }
         page.into_any_element()
     }
@@ -369,9 +417,15 @@ impl Navigation {
             .as_ref()
             .and_then(WeakEntity::upgrade)
             .map_or(Value::Null, |f| f.read(cx).dump(cx));
+        let status = self
+            .library
+            .status_sync
+            .as_ref()
+            .map_or(Value::Null, |s| s.read(cx).dump(cx));
         match self.library.page.as_ref().map(|p| p.read(cx).dump(cx)) {
             Some(Value::Object(mut page)) => {
                 page.insert("create".into(), create);
+                page.insert("statusSync".into(), status);
                 Value::Object(page)
             }
             other => other.unwrap_or(Value::Null),
