@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use gpui::{canvas, App, Bounds, Global, ParentElement, Pixels, SharedString, Styled};
+use gpui::{canvas, App, Bounds, Global, ParentElement, Pixels, SharedString, Styled, Window};
 
 #[derive(Default)]
 pub struct Tracker(BTreeMap<SharedString, Bounds<Pixels>>);
@@ -27,18 +27,21 @@ impl Tracker {
     }
 }
 
+/// Records what a canvas paints without an element of its own; clipped-out parts are not recorded.
+pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
+    let visible = bounds.intersect(&window.content_mask().bounds);
+    if !visible.is_empty() {
+        cx.default_global::<Tracker>().0.insert(id.into(), visible);
+    }
+}
+
 /// `el` must be positioned (`relative` or `absolute`): the probe fills its padding box. Clipped-out parts
 /// are not recorded, so a row scrolled out of its list is absent.
 pub fn tracked<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E) -> E {
     let id = id.into();
     el.child(
         canvas(
-            move |bounds, window, cx| {
-                let visible = bounds.intersect(&window.content_mask().bounds);
-                if !visible.is_empty() {
-                    cx.default_global::<Tracker>().0.insert(id, visible);
-                }
-            },
+            move |bounds, window, cx| record(id, bounds, window, cx),
             |_, _, _, _| {},
         )
         .absolute()
