@@ -365,14 +365,12 @@ impl SkillSourceBrowse {
         } else {
             board.map(|b| b.rows.clone()).unwrap_or_default()
         };
-        let mut notes: Vec<AnyElement> = Vec::new();
-        if searching {
-            if let Some(e) = &self.search.error {
-                notes.push(error_note("skills-sh-error", e, None, cx));
-            }
-        } else if let Some(e) = board.and_then(|b| b.error.as_ref()) {
-            notes.push(error_note("skills-sh-error", e, None, cx));
-        }
+        let error = if searching {
+            self.search.error.as_ref()
+        } else {
+            board.and_then(|b| b.error.as_ref())
+        };
+        let note = error.map(|e| error_note("skills-sh-error", e, None, cx));
         let board_loading = !searching && board.is_none_or(|b| b.loading && b.pages == 0);
         let more = !searching && board.is_some_and(|b| b.has_more);
         let loading_more = board.is_some_and(|b| b.loading && b.pages > 0);
@@ -457,7 +455,7 @@ impl SkillSourceBrowse {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .children(notes)
+                    .children(note)
                     .when(board_loading, |el| el.child(spinner(cx)))
                     .children(cards)
                     .when(none, |el| {
@@ -493,13 +491,14 @@ impl SkillSourceBrowse {
             PickPreview::Ready(p) => Some((**p).clone()),
             _ => None,
         };
-        let mut badges = vec![badge("skills.sh", Tone::Dim, cx)];
-        if installed {
-            badges.push(badge("Installed", Tone::Accent, cx));
-        }
-        if preview.as_ref().is_some_and(|p| p.flags.scripts) {
-            badges.push(badge("Runs scripts", Tone::Warn, cx));
-        }
+        let scripts = preview.as_ref().is_some_and(|p| p.flags.scripts);
+        let badges = [
+            Some(badge("skills.sh", Tone::Dim, cx)),
+            installed.then(|| badge("Installed", Tone::Accent, cx)),
+            scripts.then(|| badge("Runs scripts", Tone::Warn, cx)),
+        ]
+        .into_iter()
+        .flatten();
         let header =
             div()
                 .flex()
@@ -648,40 +647,40 @@ impl SkillSourceBrowse {
         cx: &App,
     ) -> Vec<AnyElement> {
         let t = tokens(cx);
-        let mut rail = Vec::new();
-        if let Some(n) = result.installs {
-            rail.push(rail_section(
+        let popularity = result.installs.map(|n| {
+            rail_section(
                 "Popularity",
                 vec![rail_row("Installs", grouped(n), false, cx)],
                 cx,
-            ));
-        }
-        let mut source = vec![rail_row(
-            "Repository",
-            repo_link(&result.source, cx),
-            true,
-            cx,
-        )];
-        if let Some(p) = preview {
-            if !p.path.is_empty() {
-                source.push(rail_row("Path", p.path.clone(), true, cx));
-            }
-            source.push(rail_row(
-                "Commit",
-                div()
-                    .flex()
-                    .gap(px(4.0))
-                    .child(short_sha(&p.commit).to_string())
-                    .child(div().text_color(t.ink_dim).child(p.git_ref.clone())),
+            )
+        });
+        let source = [
+            Some(rail_row(
+                "Repository",
+                repo_link(&result.source, cx),
                 true,
                 cx,
-            ));
-        }
-        rail.push(rail_section("Source", source, cx));
-        if let Some(p) = preview {
+            )),
+            preview
+                .filter(|p| !p.path.is_empty())
+                .map(|p| rail_row("Path", p.path.clone(), true, cx)),
+            preview.map(|p| {
+                rail_row(
+                    "Commit",
+                    div()
+                        .flex()
+                        .gap(px(4.0))
+                        .child(short_sha(&p.commit).to_string())
+                        .child(div().text_color(t.ink_dim).child(p.git_ref.clone())),
+                    true,
+                    cx,
+                )
+            }),
+        ];
+        let contents = preview.map(|p| {
             let bytes: f64 = p.files.iter().map(|f| f.bytes).sum();
             let yes_no = |on: bool| if on { "Yes" } else { "No" };
-            rail.push(rail_section(
+            rail_section(
                 "Contents",
                 vec![
                     rail_row(
@@ -708,30 +707,34 @@ impl SkillSourceBrowse {
                     ),
                 ],
                 cx,
-            ));
-        }
-        rail
+            )
+        });
+        [
+            popularity,
+            Some(rail_section(
+                "Source",
+                source.into_iter().flatten().collect(),
+                cx,
+            )),
+            contents,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     pub fn dump(&self, cx: &App) -> Value {
         let searching = self.searching();
-        let rows: Vec<String> = if searching {
-            self.search
-                .shown
-                .iter()
-                .map(|r| format!("{}/{}", r.source, r.skill_id))
-                .collect()
+        let shown = if searching {
+            Some(&self.search.shown)
         } else {
-            self.boards
-                .get(view_key(self.view))
-                .map(|b| {
-                    b.rows
-                        .iter()
-                        .map(|r| format!("{}/{}", r.source, r.skill_id))
-                        .collect()
-                })
-                .unwrap_or_default()
+            self.boards.get(view_key(self.view)).map(|b| &b.rows)
         };
+        let rows: Vec<String> = shown
+            .into_iter()
+            .flatten()
+            .map(|r| format!("{}/{}", r.source, r.skill_id))
+            .collect();
         let pick = self.pick.as_ref().map(|p| {
             let (preview, name, files) = match &p.preview {
                 PickPreview::Loading => ("loading", None, None),

@@ -108,31 +108,34 @@ fn conflict_line(name: &str, c: &SkillConflict) -> String {
 fn trust_line(preview: &SkillInstallPreview) -> Option<String> {
     let scripts = preview.files.iter().filter(|f| f.script).count();
     let executables = preview.files.iter().filter(|f| f.executable).count();
-    let mut has = Vec::new();
-    if preview.flags.scripts {
-        has.push(plural(scripts, "script"));
-    }
-    if preview.flags.executables {
-        has.push(if executables == 1 {
-            "an executable".to_string()
-        } else {
-            plural(executables, "executable")
-        });
-    }
-    let mut parts = Vec::new();
-    if !has.is_empty() {
-        parts.push(format!("Includes {}.", has.join(" and ")));
-    }
-    if preview.flags.bash_allowed {
-        parts.push(if has.is_empty() {
-            "Pre-approves Bash.".to_string()
-        } else {
-            "Agents can run them with Bash.".to_string()
-        });
-    }
-    if !has.is_empty() {
-        parts.push("Install at your own risk: Hyprlayer doesn't vet skill code.".to_string());
-    }
+    let has: Vec<String> = [
+        preview.flags.scripts.then(|| plural(scripts, "script")),
+        preview.flags.executables.then(|| {
+            if executables == 1 {
+                "an executable".to_string()
+            } else {
+                plural(executables, "executable")
+            }
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let risky = !has.is_empty();
+    let parts: Vec<String> = [
+        risky.then(|| format!("Includes {}.", has.join(" and "))),
+        preview.flags.bash_allowed.then(|| {
+            if risky {
+                "Agents can run them with Bash.".to_string()
+            } else {
+                "Pre-approves Bash.".to_string()
+            }
+        }),
+        risky.then(|| "Install at your own risk: Hyprlayer doesn't vet skill code.".to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
@@ -336,16 +339,7 @@ impl InstallFlow {
             Mode::Add => "Add to your skills".to_string(),
             Mode::Replace { .. } => format!("{} skill", self.verb()),
         };
-        // `space-y-3` is each child's bottom margin, and `CardTitle`'s `mb-0` drops the title's.
-        let mut body = card(cx).flex().flex_col().gap(px(12.0)).child(
-            div()
-                .mb(px(-12.0))
-                .typed(Type::Body)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.ink)
-                .child(title),
-        );
-        if self.mode == Mode::Add {
+        let add_fields = (self.mode == Mode::Add).then(|| {
             let segments = SCOPES
                 .into_iter()
                 .map(|s| {
@@ -382,46 +376,37 @@ impl InstallFlow {
                     ))
                 }),
             };
-            body = body
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(dim_label("Install to", cx))
-                        .child(div().flex().child(segmented(segments, false, cx)))
-                        .children(hint),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(dim_label("For these agents", cx))
-                        .children(TARGETS.into_iter().map(|target| {
-                            let on = self.targets.contains(&target);
-                            toggle_row(
-                                format!("skill-install-target:{}", target.as_str()),
-                                target_label(target),
-                                on,
-                                cx,
-                            )
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.toggle_target(target, cx)),
-                            )
-                        })),
-                );
-        }
-        if let Some(trust) = trust_line(&self.preview) {
-            body = body.child(callout(Tone::Warn, Key::Warning, trust, cx));
-        }
+            [
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(dim_label("Install to", cx))
+                    .child(div().flex().child(segmented(segments, false, cx)))
+                    .children(hint),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(dim_label("For these agents", cx))
+                    .children(TARGETS.into_iter().map(|target| {
+                        let on = self.targets.contains(&target);
+                        toggle_row(
+                            format!("skill-install-target:{}", target.as_str()),
+                            target_label(target),
+                            on,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_target(target, cx)))
+                    })),
+            ]
+        });
+        let trust =
+            trust_line(&self.preview).map(|trust| callout(Tone::Warn, Key::Warning, trust, cx));
         let failed = match &self.run {
             Run::Failed(e) => Some(e.clone()),
             _ => None,
         };
-        if let Some(e) = &failed {
-            body = body.child(error_note("skill-install-error", e, None, cx));
-        }
         let action = if failed.is_some() {
             Btn::new("skill-install-again", "Preview again").render(
                 cx.listener(|_, _, _, cx| cx.emit(FlowEvent::PreviewAgain)),
@@ -442,7 +427,27 @@ impl InstallFlow {
                     cx,
                 )
         };
-        body.child(div().flex().justify_end().child(action))
+        // `space-y-3` is each child's bottom margin, and `CardTitle`'s `mb-0` drops the title's.
+        card(cx)
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .mb(px(-12.0))
+                    .typed(Type::Body)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(title),
+            )
+            .children(add_fields.into_iter().flatten())
+            .children(trust)
+            .children(
+                failed
+                    .as_ref()
+                    .map(|e| error_note("skill-install-error", e, None, cx)),
+            )
+            .child(div().flex().justify_end().child(action))
             .into_any_element()
     }
 

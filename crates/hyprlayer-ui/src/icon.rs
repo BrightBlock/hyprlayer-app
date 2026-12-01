@@ -51,9 +51,11 @@ impl AssetSource for Assets {
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        let mut paths = gpui_kit_assets::Assets.list(path)?;
-        paths.extend(Extra.list(path)?);
-        Ok(paths)
+        Ok(gpui_kit_assets::Assets
+            .list(path)?
+            .into_iter()
+            .chain(Extra.list(path)?)
+            .collect())
     }
 }
 

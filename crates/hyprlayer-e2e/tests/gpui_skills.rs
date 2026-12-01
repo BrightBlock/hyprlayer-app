@@ -49,21 +49,20 @@ fn add_flow(d: &Value) -> &Value {
 
 /// The lock's entry for `folder`, without the volatile `installedAt` and `hash`.
 fn lock_entry(lock: &Path, folder: &str) -> Value {
-    let Ok(text) = std::fs::read_to_string(lock) else {
-        return Value::Null;
-    };
-    let lock: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    let e = &lock["skills"][folder];
-    if e.is_null() {
-        return Value::Null;
-    }
-    json!({
-        "commit": e["commit"],
-        "ref": e["ref"],
-        "repo": e["repo"],
-        "source": e["source"],
-        "targets": e["targets"],
-    })
+    std::fs::read_to_string(lock)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .map(|lock| lock["skills"][folder].clone())
+        .filter(|e| !e.is_null())
+        .map_or(Value::Null, |e| {
+            json!({
+                "commit": e["commit"],
+                "ref": e["ref"],
+                "repo": e["repo"],
+                "source": e["source"],
+                "targets": e["targets"],
+            })
+        })
 }
 
 /// A link that resolves into `store`: the copy every target reads.
@@ -380,21 +379,22 @@ fn gpui_skills() {
     });
     let outdated = view(&d)["updates"]["outdated"].clone();
     shell.click("skills-update-all");
-    let mut reviews = Vec::new();
-    for _ in 0..2 {
-        let (asked, d) = shell.wait(SETTLE, |d| view(d)["review"]["state"] == "ready");
-        let review = view(&d)["review"].clone();
-        shell.click("skill-install-submit");
-        let (done, _) = shell.wait(SETTLE, |d| view(d)["review"]["state"] == "done");
-        shell.click("skill-review-done");
-        reviews.push(json!({
-            "asked": asked,
-            "mode": review["mode"],
-            "scope": review["scope"],
-            "changes": review["changes"],
-            "done": done,
-        }));
-    }
+    let reviews: Vec<Value> = (0..2)
+        .map(|_| {
+            let (asked, d) = shell.wait(SETTLE, |d| view(d)["review"]["state"] == "ready");
+            let review = view(&d)["review"].clone();
+            shell.click("skill-install-submit");
+            let (done, _) = shell.wait(SETTLE, |d| view(d)["review"]["state"] == "done");
+            shell.click("skill-review-done");
+            json!({
+                "asked": asked,
+                "mode": review["mode"],
+                "scope": review["scope"],
+                "changes": review["changes"],
+                "done": done,
+            })
+        })
+        .collect();
     let (settled, d) = shell.wait(SETTLE, |d| {
         view(d)["review"].is_null() && view(d)["updating"] == false
     });

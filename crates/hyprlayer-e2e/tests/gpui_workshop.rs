@@ -199,24 +199,27 @@ fn gpui_workshop() {
 
     j.step("each section shows its own library, and switching never grows the back stack");
     let before = back(&d);
-    let mut seen = Vec::new();
-    let mut all = true;
-    for section in [
+    // Every section is visited, so collect before reducing.
+    let (oks, seen): (Vec<bool>, Vec<Value>) = [
         Section::System,
         Section::Skills,
         Section::Prompts,
         Section::Agents,
-    ] {
+    ]
+    .into_iter()
+    .map(|section| {
         let key = section.key();
-        all &= shell.click(&format!("workshop-section:{key}"));
+        let clicked = shell.click(&format!("workshop-section:{key}"));
         let (switched, d) = shell.wait(SETTLE, |d| d["shell"]["route"]["section"] == key);
-        all &= switched && back(&d) == before;
-        seen.push(json!({
+        let visit = json!({
             "section": d["shell"]["route"]["section"],
             "view": workshop(&d)["view"],
             "scope": painted(&d, "workshop-scope"),
-        }));
-    }
+        });
+        (clicked && switched && back(&d) == before, visit)
+    })
+    .unzip();
+    let all = oks.into_iter().all(|ok| ok);
     let scope_only_off_prompts = seen
         .iter()
         .all(|s| s["scope"] == (s["section"] != "prompts"));
