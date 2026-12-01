@@ -12,7 +12,7 @@ use gpui_component::Sizable as _;
 use hyprlayer_ui::dialog::Size;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{self, tokens, Mode};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
@@ -201,15 +201,18 @@ impl System {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(zpx(3.0))
-                    .border_1()
+                    .rounded(zpx(4.0))
                     .when(ticked, |el| {
-                        el.border_color(t.accent)
+                        el.border_1()
+                            .border_color(t.accent)
                             .bg(t.accent)
                             .text_color(t.accent_ink)
                             .child(icon(Key::Check, IconSize::Xs).size(zpx(10.0)))
                     })
-                    .when(!ticked, |el| el.border_color(t.ink_4).bg(t.panel_2))
+                    .when(!ticked, |el| {
+                        let (ring, fill) = native_box(theme::mode(cx));
+                        el.border(zpx(1.5)).border_color(ring).bg(fill)
+                    })
                     .when(busy, |el| el.opacity(0.5)),
             ))
             .child("Don't ask again");
@@ -348,4 +351,12 @@ fn danger_button(
                     .on_click(move |_, _, cx| on(cx))
             }),
     )
+}
+
+/// WebKit's own unticked checkbox, which ignores the theme's tokens.
+fn native_box(mode: Mode) -> (gpui::Rgba, gpui::Rgba) {
+    match mode {
+        Mode::Dark => (gpui::rgb(0x9a9a9a), gpui::rgb(0x1e1e1e)),
+        Mode::Light => (gpui::rgb(0x808080), gpui::rgb(0xffffff)),
+    }
 }
