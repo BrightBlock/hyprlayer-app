@@ -3,7 +3,9 @@
 //! per graph on the background executor. Frames come only from input, a new graph, the 160 ms hover
 //! fade and the hub's `kg-pulse`, which runs as Tauri's does: while the window is active.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -77,6 +79,8 @@ pub struct KnowledgeGraph {
     pulses: u64,
     /// What the last frame did with the pulse: `running`, `paused` or `still`.
     pulse_state: &'static str,
+    /// The strongest alpha any edge stop painted last frame, for the dump.
+    edge_peak: Rc<Cell<f32>>,
     opened: Option<String>,
     backdrop: Option<([Hsla; 3], Arc<RenderImage>)>,
     _layout: Task<()>,
@@ -98,6 +102,7 @@ impl KnowledgeGraph {
             pulse_origin: cx.background_executor().now(),
             pulse_frozen: None,
             pulses: 0,
+            edge_peak: Rc::default(),
             pulse_state: "paused",
             opened: None,
             backdrop: None,
@@ -326,6 +331,7 @@ impl KnowledgeGraph {
             "view": { "scale": self.view.scale, "tx": self.view.tx, "ty": self.view.ty },
             "pulse": layout.and_then(|l| l.hub).map(|_| self.pulse_state),
             "pulses": self.pulses,
+            "edgePeak": self.edge_peak.get(),
             "opened": self.opened,
         })
     }
@@ -387,6 +393,7 @@ impl Render for KnowledgeGraph {
             backdrop,
             t,
             this: cx.weak_entity(),
+            edge_peak: self.edge_peak.clone(),
         };
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -468,6 +475,7 @@ struct Frame {
     backdrop: Arc<RenderImage>,
     t: Tokens,
     this: WeakEntity<KnowledgeGraph>,
+    edge_peak: Rc<Cell<f32>>,
 }
 
 fn tone(tone: Tone, t: &Tokens) -> Hsla {
@@ -546,11 +554,12 @@ impl Frame {
 
     fn paint_edges(&self, layout: &Layout, g: Geom, window: &mut Window) {
         let offset = layout.nodes.len();
+        self.edge_peak.set(0.0);
         for (i, e) in layout.edges.iter().enumerate() {
             let (a, b) = (self.at[e.a], self.at[e.b]);
             let c = control(a, b, i);
-            // The stroke's colour and the vignette's fade at an end of the edge.
-            let end = |p: Point| {
+            // The stroke's colour and the vignette's fade at a point on the edge.
+            let ink = |p: Point| {
                 let color = e.tone.map_or_else(
                     || edge_gradient(graph::edge_offset(p), &self.t.nebula),
                     |t| tone(t, &self.t),
@@ -563,13 +572,22 @@ impl Frame {
                 super::model::EdgeKind::Topic => 0.75,
             });
             let screen = |p: Point| g.screen(self.view.to_stage(p));
-            let (sa, sb, sc) = (screen(a), screen(b), screen(c));
-            let mut path = PathBuilder::stroke(width);
-            path.move_to(sa);
-            path.curve_to(sb, sc);
-            if let Ok(path) = path.build() {
-                let bounds = curve_bounds(sa, sc, sb).dilate(width / 2.0);
-                window.paint_path(path, along(sa, sb, bounds, end(a), end(b)));
+            // A path takes two gradient stops; pieces stand in for `kgf-vignette`'s per-pixel mask.
+            for (t0, t1) in (0..EDGE_PIECES).map(|k| {
+                let n = f64::from(EDGE_PIECES);
+                (f64::from(k) / n, f64::from(k + 1) / n)
+            }) {
+                let (p0, p1) = (quad_at(a, c, b, t0), quad_at(a, c, b, t1));
+                let (s0, s1, sc) = (screen(p0), screen(p1), screen(sub_control(a, c, b, t0, t1)));
+                let mut path = PathBuilder::stroke(width);
+                path.move_to(s0);
+                path.curve_to(s1, sc);
+                if let Ok(path) = path.build() {
+                    let (c0, c1) = (ink(p0), ink(p1));
+                    self.edge_peak.set(self.edge_peak.get().max(c0.a).max(c1.a));
+                    let bounds = curve_bounds(s0, sc, s1).dilate(width / 2.0);
+                    window.paint_path(path, along(s0, s1, bounds, c0, c1));
+                }
             }
         }
     }
@@ -772,6 +790,30 @@ impl Frame {
                 let _ = this.update(cx, |k, cx| k.wheel(g.stage(e.position), delta_y, cx));
             }
         });
+    }
+}
+
+const EDGE_PIECES: u32 = 12;
+
+/// The quadratic `a`, `c`, `b` at `t`.
+fn quad_at(a: Point, c: Point, b: Point, t: f64) -> Point {
+    let (u, v, w) = ((1.0 - t) * (1.0 - t), 2.0 * (1.0 - t) * t, t * t);
+    Point {
+        x: u * a.x + v * c.x + w * b.x,
+        y: u * a.y + v * c.y + w * b.y,
+    }
+}
+
+/// The control point of the quadratic's piece from `t0` to `t1` (its blossom).
+fn sub_control(a: Point, c: Point, b: Point, t0: f64, t1: f64) -> Point {
+    let (u, v, w) = (
+        (1.0 - t0) * (1.0 - t1),
+        (1.0 - t0) * t1 + t0 * (1.0 - t1),
+        t0 * t1,
+    );
+    Point {
+        x: u * a.x + v * c.x + w * b.x,
+        y: u * a.y + v * c.y + w * b.y,
     }
 }
 

@@ -406,6 +406,14 @@ fn gpui_dashboard() {
             && g["glow"] == json!(0),
         json!({ "nodes": g["nodes"], "edges": g["edges"], "hub": g["hub"], "glow": g["glow"] }),
     );
+    // Tauri masks each edge by the vignette per pixel: a link between two faded corner nodes
+    // still shows across the middle.
+    let peak = g["edgePeak"].as_f64().unwrap_or(0.0);
+    j.guard(
+        "a link paints with visible alpha though its ends sit in the vignette",
+        peak > 0.1,
+        json!({ "visible": peak > 0.1 }),
+    );
     j.guard(
         "the hub pulses while the window is active",
         g["pulse"] == json!("running"),

@@ -180,6 +180,13 @@
           }
         },
         {
+          "guard": "a link paints with visible alpha though its ends sit in the vignette",
+          "ok": true,
+          "evidence": {
+            "visible": true
+          }
+        },
+        {
           "guard": "the hub pulses while the window is active",
           "ok": true,
           "evidence": {
