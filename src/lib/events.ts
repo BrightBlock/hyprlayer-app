@@ -151,6 +151,11 @@ export function attachEventListeners(): () => void {
       void queryClient.invalidateQueries({ queryKey: ["workstream-sessions"] });
       invalidateLeads();
     }),
+    // Revisions reach only a session's watchers; this reaches every window.
+    events.sessionWorking.listen(() => {
+      void queryClient.invalidateQueries({ queryKey: ["active-sessions"] });
+      void queryClient.invalidateQueries({ queryKey: ["workstream-sessions"] });
+    }),
     events.scriptRunChanged.listen((event) => {
       const { workstreamId, kind } = event.payload;
       invalidateScriptRuntime(workstreamId);

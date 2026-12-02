@@ -26,6 +26,7 @@ vi.mock("./bindings", () => ({
     reviewChanged: stub("reviewChanged"),
     workstreamBranchChanged: stub("workstreamBranchChanged"),
     sessionLifecycle: stub("sessionLifecycle"),
+    sessionWorking: stub("sessionWorking"),
     scriptRunChanged: stub("scriptRunChanged"),
     thoughtsIndexUpdated: stub("thoughtsIndexUpdated"),
     docStateChanged: stub("docStateChanged"),
@@ -133,6 +134,20 @@ describe("accountChanged", () => {
     attachEventListeners();
     listeners.get("accountChanged")?.({});
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["account"] });
+  });
+});
+
+describe("sessionWorking", () => {
+  beforeEach(() => {
+    listeners.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("re-reads the session registry the sidebar dots fold", () => {
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
+    attachEventListeners();
+    listeners.get("sessionWorking")?.({ payload: { sessionId: "s-1", workstreamId: "ws-b", working: true } });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["active-sessions"] });
   });
 });
 

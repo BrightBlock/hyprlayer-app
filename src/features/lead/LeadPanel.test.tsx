@@ -14,6 +14,7 @@ const ipc = vi.hoisted(() => ({
   removeLeadQueueItem: vi.fn(),
   reorderLeadQueue: vi.fn(),
   hostStats: vi.fn(),
+  listActiveSessions: vi.fn(),
 }));
 vi.mock("@/lib/bindings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/bindings")>();
@@ -50,6 +51,7 @@ beforeEach(() => {
   ipc.getBootstrap.mockReturnValue(ok({ settings: { agentControl: { lead: { enabled: true, maxLiveChildren: 6 } } } }));
   ipc.listLeads.mockReturnValue(ok([LEAD]));
   ipc.listLeadQueue.mockReturnValue(ok([item("a", "Login page", 0), item("b", "Billing export", 1)]));
+  ipc.listActiveSessions.mockReturnValue(ok([]));
   ipc.removeLeadQueueItem.mockReturnValue(ok(null));
   ipc.reorderLeadQueue.mockReturnValue(ok(null));
   ipc.hostStats.mockReturnValue(
