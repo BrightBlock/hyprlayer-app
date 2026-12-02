@@ -1396,7 +1396,11 @@ impl Composer {
                 .text_color(t.tints.background)
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(work_pulse(Key::Terminal, Size::Xs, t.tints.background))
+                .child(work_pulse(
+                    Key::Terminal,
+                    Size::Xs,
+                    Some(t.tints.background),
+                ))
                 .child(div().typed(Type::Meta).child(tasks.len().to_string())),
         );
         let rows: Vec<(Task, String)> = tasks
@@ -1485,7 +1489,7 @@ impl Composer {
                             .pt(zpx(2.))
                             .typed(Type::Label)
                             .text_color(t.ink_dim.opacity(0.6))
-                            .child(count.clone()),
+                            .child(count.to_uppercase()),
                     )
                     .children(items)
             })
@@ -1787,7 +1791,7 @@ impl Render for Composer {
                                     .px(zpx(4.))
                                     .typed(Type::Label)
                                     .text_color(t.ink_dim)
-                                    .child(badge),
+                                    .child(badge.to_uppercase()),
                             )
                         }),
                 )

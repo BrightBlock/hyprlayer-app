@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use crate::scale::zpx;
 use gpui::{
-    svg, AssetSource, Easing, Hsla, IntoElement, Rems, SharedString, Styled, Svg,
-    TimedTransformation, Transformation,
+    svg, App, AssetSource, Easing, Hsla, IntoElement, Rems, RenderOnce, SharedString, Styled, Svg,
+    TimedTransformation, Transformation, Window,
 };
 use gpui_component::{Icon, IconName, IconNamed as _};
 
@@ -458,13 +458,28 @@ fn pulse() -> TimedTransformation {
         .with_easing(Easing::EaseInOut)
 }
 
-/// `animate-work-pulse`. WebKit paints no `box-shadow` on the SVG, so neither does this.
-pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
-    key.svg(size)
-        .flex_shrink_0()
-        .size(size.px())
-        .text_color(color)
-        .with_timed_transformation(pulse())
+/// `animate-work-pulse`. WebKit paints no `box-shadow` on the SVG, so neither does this. With no
+/// `color` it takes the inherited text colour (a hover's too), as `currentColor` does.
+pub fn work_pulse(key: Key, size: Size, color: Option<Hsla>) -> impl IntoElement {
+    WorkPulse { key, size, color }
+}
+
+#[derive(IntoElement)]
+struct WorkPulse {
+    key: Key,
+    size: Size,
+    color: Option<Hsla>,
+}
+
+impl RenderOnce for WorkPulse {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        self.key
+            .svg(self.size)
+            .flex_shrink_0()
+            .size(self.size.px())
+            .text_color(self.color.unwrap_or_else(|| window.text_style().color))
+            .with_timed_transformation(pulse())
+    }
 }
 
 /// `AgentStateDot`: a filled dot, pulsing while the agent works; an `svg`, as only it animates.

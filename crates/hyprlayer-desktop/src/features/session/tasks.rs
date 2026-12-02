@@ -305,7 +305,7 @@ pub fn tasks_panel(session: &Entity<SessionModel>, cx: &App) -> Option<AnyElemen
     let t = tokens(cx);
     let active = tasks.iter().any(|t| t.status == Status::InProgress);
     let mark = match active && working {
-        true => work_pulse(Key::Tasks, Size::Sm, t.ink_dim).into_any_element(),
+        true => work_pulse(Key::Tasks, Size::Sm, None).into_any_element(),
         false => icon(Key::Tasks, Size::Sm).into_any_element(),
     };
     let header = div()
