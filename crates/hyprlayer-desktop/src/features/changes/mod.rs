@@ -1470,9 +1470,8 @@ impl ChangesPanel {
             &view,
             self.changed(cx),
             self.pr.as_ref().and_then(|q| q.read(cx).last()),
-            self.newest_implement(cx)
-                .filter(|_| self.implement_working(cx))
-                .map(|s| s.harness),
+            // An open implement tab can run before any row names its harness.
+            (self.implement_working(cx)).then(|| self.newest_implement(cx).map(|s| s.harness)),
             ship::shipping(&self.workstream, cx),
         ))
     }
