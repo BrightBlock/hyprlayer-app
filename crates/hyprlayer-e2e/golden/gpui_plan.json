@@ -2,10 +2,10 @@
   "scenario": "gpui_plan",
   "steps": [
     {
-      "step": "the workstream header shows the plan's chip",
+      "step": "the unstarted agent tab's composer shows the plan's chip",
       "guards": [
         {
-          "guard": "the plan attached as the workstream's plan has a header chip",
+          "guard": "the plan attached as the workstream's plan has a composer chip",
           "ok": true,
           "evidence": {
             "page": "workstream",
