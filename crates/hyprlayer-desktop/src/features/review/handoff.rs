@@ -1,18 +1,14 @@
 //! `GoalFinishedCard`: an ended goal, or one paused on the user, with the `GoalHandoff` a met goal
 //! that built or validated the plan offers until a next step is taken.
 
-use std::sync::Arc;
-
 use gpui::{
-    div, App, Context, Entity, EventEmitter, FontWeight, Hsla, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window,
+    div, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window,
 };
-use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{
-    Goal, GoalCheck, GoalCheckOutcome, GoalDetail, GoalEndReason, GoalIteration, GoalPauseReason,
-    GoalSource, GoalSpec, GoalStatus,
+    Goal, GoalCheck, GoalCheckOutcome, GoalIteration, GoalPauseReason, GoalSource, GoalStatus,
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -27,13 +23,9 @@ use super::steps::ValidateStep;
 use super::widgets::{self, card_shadow, Btn};
 use super::Review;
 use crate::error::UiError;
-use crate::events::Topic;
-use crate::features::goals::{GoalRequest, StartRequest, Target};
-use crate::features::session::rows::format_tokens;
-use crate::navigation::{Toast, Tone};
-use crate::query::{fetch, Query};
-use crate::tabs::kinds::{self, Change, TabPlace};
-use crate::tabs::tree::TabSpec;
+use crate::features::goals::display::{self, end_label, goal_spent, pause_label, Control};
+use crate::features::goals::session_goal::SessionGoal;
+use crate::tabs::kinds::TabPlace;
 
 /// `goalOwnsNextStep`: the ready card steps aside while a met goal offers the next step.
 pub fn goal_owns_next_step(goal: Option<&Goal>, step: Option<&ValidateStep>) -> bool {
@@ -45,42 +37,6 @@ pub fn goal_owns_next_step(goal: Option<&Goal>, step: Option<&ValidateStep>) -> 
             .checks
             .iter()
             .any(|c| matches!(c, GoalCheck::Validation { .. }))
-}
-
-/// `formatUsd`: en-US currency.
-fn format_usd(n: f64) -> String {
-    let n = if n.is_finite() { n } else { 0.0 };
-    let cents = (n.abs() * 100.0).round() as u64;
-    let whole = (cents / 100).to_string();
-    let grouped: Vec<String> = whole
-        .as_bytes()
-        .rchunks(3)
-        .rev()
-        .map(|c| String::from_utf8_lossy(c).into_owned())
-        .collect();
-    let sign = if n < 0.0 && cents > 0 { "-" } else { "" };
-    format!("{sign}${}.{:02}", grouped.join(","), cents % 100)
-}
-
-/// `formatElapsed`.
-fn format_elapsed(ms: f64) -> String {
-    let secs = ms.max(0.0) / 1000.0;
-    if secs < 60.0 {
-        return format!("{secs:.1}s");
-    }
-    let mins = (secs / 60.0).floor() as u64;
-    match mins < 60 {
-        true => format!("{mins}m {:02}s", (secs % 60.0).floor() as u64),
-        false => format!("{}h {:02}m", mins / 60, mins % 60),
-    }
-}
-
-/// `goalSpent`, in the goal's own budget unit.
-fn goal_spent(goal: &Goal) -> String {
-    match goal.limits.max_cost_usd {
-        Some(_) => format_usd(goal.spent_cost_usd),
-        None => format!("{} tokens", format_tokens(goal.spent_tokens)),
-    }
 }
 
 /// `lastCheckLine`.
@@ -110,93 +66,6 @@ pub fn anchor(goal: &Goal, items: &[TranscriptItem]) -> Option<String> {
         .iter()
         .find(|it| matches!(&it.kind, ItemKind::User { created_at: Some(at), .. } if *at >= ended))
         .map(|it| it.id.clone())
-}
-
-/// `GOAL_PAUSE_REASON_LABEL`.
-fn pause_label(reason: GoalPauseReason) -> &'static str {
-    match reason {
-        GoalPauseReason::User => "paused by you",
-        GoalPauseReason::NeedsHuman => "a decision is needed",
-        GoalPauseReason::TurnFailures => "turns kept failing",
-        GoalPauseReason::HarnessCrashes => "the agent kept crashing",
-        GoalPauseReason::RestartLoop => "restarts made no progress",
-        GoalPauseReason::RelaunchFailed => "the session could not relaunch",
-    }
-}
-
-/// `GOAL_END_REASON_LABEL`.
-fn end_label(reason: GoalEndReason) -> &'static str {
-    match reason {
-        GoalEndReason::ChecksPassed => "checks passed",
-        GoalEndReason::IterationLimit => "iteration limit",
-        GoalEndReason::BudgetLimit => "budget limit",
-        GoalEndReason::TokenLimit => "token limit",
-        GoalEndReason::TimeLimit => "time limit",
-        GoalEndReason::Stalled => "no progress",
-        GoalEndReason::ChecksBroken => "checks broken",
-        GoalEndReason::StoppedByUser => "stopped by you",
-        GoalEndReason::SessionEnded => "session ended",
-        GoalEndReason::WorkstreamArchived => "workstream archived",
-    }
-}
-
-/// `GoalControl`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Control {
-    Pause,
-    Resume,
-    Stop,
-    Edit,
-    Extend,
-    StartAgain,
-}
-
-impl Control {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Pause => "Pause",
-            Self::Resume => "Resume",
-            Self::Stop => "Stop",
-            Self::Edit => "Edit…",
-            Self::Extend => "Extend…",
-            Self::StartAgain => "Start again…",
-        }
-    }
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::Pause => "goal-card-pause",
-            Self::Resume => "goal-card-resume",
-            Self::Stop => "goal-card-stop",
-            Self::Edit => "goal-card-edit",
-            Self::Extend => "goal-card-extend",
-            Self::StartAgain => "goal-card-start-again",
-        }
-    }
-
-    /// `goalControls`: the server refuses update and resume on failed and stopped goals.
-    fn of(status: GoalStatus) -> &'static [Control] {
-        match status {
-            GoalStatus::Running => &[Self::Pause, Self::Stop, Self::Edit],
-            GoalStatus::Paused => &[Self::Resume, Self::Stop, Self::Edit],
-            GoalStatus::Exhausted => &[Self::Extend, Self::StartAgain],
-            GoalStatus::Failed | GoalStatus::Stopped => &[Self::StartAgain],
-            GoalStatus::Met => &[],
-        }
-    }
-}
-
-/// `goalSpec`.
-fn spec_of(goal: &Goal) -> GoalSpec {
-    GoalSpec {
-        condition: goal.condition.clone(),
-        work_prompt: goal.work_prompt.clone(),
-        source: goal.source,
-        source_ref: goal.source_ref.clone(),
-        source_phase: goal.source_phase.clone(),
-        checks: goal.checks.clone(),
-        limits: goal.limits.clone(),
-    }
 }
 
 /// `FINISHED_TONE`.
@@ -246,15 +115,12 @@ pub enum GoalCardEvent {
 
 impl EventEmitter<GoalCardEvent> for GoalCard {}
 
-type GoalQuery = Entity<Query<String, GoalDetail>>;
-
 pub struct GoalCard {
     review: Review,
     session: String,
     place: TabPlace,
     from: LaunchAs,
-    goals: Entity<Query<String, Vec<Goal>>>,
-    detail: Option<(String, GoalQuery, Subscription)>,
+    source: Entity<SessionGoal>,
     /// The Changes panel's Ship gate, watched once a met goal shows the hand-off.
     gate: Option<Subscription>,
     validating: bool,
@@ -268,32 +134,26 @@ pub struct GoalCard {
 
 impl GoalCard {
     pub fn new(review: Review, row: &ActiveSession, cx: &mut Context<Self>) -> Self {
-        let ws = row.workstream.id.clone();
-        let goals = review.services.query(
-            ws.clone(),
-            &[Topic::Goals],
-            fetch(
-                |c: Arc<RpcClient>, ws: String| async move { c.list_goals(Some(ws), false).await },
-            ),
-            cx,
-        );
+        let (ws, project) = (&row.workstream.id, &row.workstream.project_path);
+        let source = cx.new(|cx| {
+            SessionGoal::new(
+                review.services.clone(),
+                ws.clone(),
+                project.clone(),
+                row.session.id.clone(),
+                cx,
+            )
+        });
         let subscriptions = vec![
-            cx.observe(&goals, |this, _, cx| this.follow(cx)),
+            cx.observe(&source, |this, _, cx| this.follow(cx)),
             cx.observe(&review.steps, |_, _, cx| cx.notify()),
         ];
-        let place = TabPlace {
-            workstream: ws,
-            project: row.workstream.project_path.clone(),
-            tab: 0,
-            spec: TabSpec::default(),
-        };
         Self {
+            place: display::place(ws, project),
             review,
             session: row.session.id.clone(),
-            place,
             from: LaunchAs::of(&row.session),
-            goals,
-            detail: None,
+            source,
             gate: None,
             validating: false,
             pending: false,
@@ -303,13 +163,13 @@ impl GoalCard {
         }
     }
 
+    pub fn source(&self) -> &Entity<SessionGoal> {
+        &self.source
+    }
+
     /// `useSessionGoalRow`: the session's newest goal, live or ended.
-    fn goal<'a>(&self, cx: &'a App) -> Option<&'a Goal> {
-        self.goals
-            .read(cx)
-            .last()?
-            .iter()
-            .find(|g| g.session_id == self.session)
+    pub fn goal<'a>(&self, cx: &'a App) -> Option<&'a Goal> {
+        self.source.read(cx).goal(cx)
     }
 
     /// `GoalFinishedCard`: once the newest goal has ended, or paused for anything but the user.
@@ -330,30 +190,14 @@ impl GoalCard {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let id = self.goal(cx).map(|g| g.id.clone());
-        if self.detail.as_ref().map(|(d, _, _)| d) != id.as_ref() {
-            self.detail = id.map(|id| {
-                let query = self.review.services.query(
-                    id.clone(),
-                    &[Topic::Goals],
-                    fetch(|c: Arc<RpcClient>, id: String| async move { c.get_goal(id).await }),
-                    cx,
-                );
-                let observed = cx.observe(&query, |_, _, cx| cx.notify());
-                (id, query, observed)
-            });
-        }
         if self.gate.is_none() && self.met(cx).is_some() {
             self.gate = Some(crate::features::changes::observe_ship(cx));
         }
         cx.notify();
     }
 
-    fn iterations<'a>(&self, cx: &'a App) -> &'a [GoalIteration] {
-        self.detail
-            .as_ref()
-            .and_then(|(_, q, _)| q.read(cx).last())
-            .map_or(&[], |d| d.iterations.as_slice())
+    pub fn iterations<'a>(&self, cx: &'a App) -> &'a [GoalIteration] {
+        self.source.read(cx).iterations(cx)
     }
 
     fn joined(parts: impl IntoIterator<Item = Option<String>>) -> String {
@@ -371,7 +215,7 @@ impl GoalCard {
         let controls = || {
             Control::of(goal.status)
                 .iter()
-                .map(|&c| Btn::new(c.id(), c.label(), Act::Control(c)))
+                .map(|&c| Btn::new(card_id(c), c.label(), Act::Control(c)))
         };
         match goal.status {
             GoalStatus::Stopped => Face {
@@ -395,7 +239,7 @@ impl GoalCard {
                         Some(goal_spent(goal)),
                         Some(format!(
                             "{} active",
-                            format_elapsed(f64::from(goal.active_ms))
+                            crate::format::elapsed(f64::from(goal.active_ms))
                         )),
                         last,
                     ])),
@@ -413,13 +257,13 @@ impl GoalCard {
                 buttons: vec![
                     Btn::new("goal-card-reply", "Reply and resume", Act::Reply),
                     Btn::new(
-                        Control::Resume.id(),
+                        card_id(Control::Resume),
                         Control::Resume.label(),
                         Act::Control(Control::Resume),
                     )
                     .enabled(!self.pending),
                     Btn::new(
-                        Control::Stop.id(),
+                        card_id(Control::Stop),
                         Control::Stop.label(),
                         Act::Control(Control::Stop),
                     )
@@ -531,49 +375,21 @@ impl GoalCard {
         let Some(goal) = self.shown(cx).cloned() else {
             return;
         };
-        let sheet = |request: GoalRequest| Change::Open(request.tab());
-        let id = goal.id.clone();
-        match control {
-            Control::Edit => kinds::request(&self.place, sheet(GoalRequest::Edit(id)), cx),
-            Control::Extend => kinds::request(&self.place, sheet(GoalRequest::Extend(id)), cx),
-            Control::StartAgain => {
-                let start = StartRequest {
-                    source: goal.source,
-                    text: None,
-                    plan: None,
-                    phases: Vec::new(),
-                    manual: None,
-                    spec: Some(spec_of(&goal)),
-                    target: Target::Session {
-                        id: goal.session_id.clone(),
-                    },
-                    findings: Vec::new(),
-                    with_validation: false,
-                };
-                kinds::request(&self.place, sheet(GoalRequest::Start(Box::new(start))), cx);
-            }
-            Control::Pause | Control::Resume | Control::Stop => {
-                self.pending = true;
+        // A sheet control leaves an in-flight pause, resume or stop pending.
+        self.pending |= control.calls();
+        cx.notify();
+        let services = self.review.services.clone();
+        display::run(
+            control,
+            &goal,
+            &self.place,
+            &services,
+            |this: &mut Self, cx| {
+                this.pending = false;
                 cx.notify();
-                self.review.services.clone().call(
-                    move |c| async move {
-                        match control {
-                            Control::Pause => c.pause_goal(id).await,
-                            Control::Resume => c.resume_goal(id).await,
-                            _ => c.stop_goal(id).await,
-                        }
-                    },
-                    |this: &mut Self, result, cx| {
-                        this.pending = false;
-                        if let Err(e) = result {
-                            toast(&e, cx);
-                        }
-                        cx.notify();
-                    },
-                    cx,
-                );
-            }
-        }
+            },
+            cx,
+        );
     }
 
     fn validate(&mut self, path: String, cx: &mut Context<Self>) {
@@ -655,6 +471,10 @@ impl GoalCard {
     }
 }
 
+fn card_id(control: Control) -> String {
+    format!("goal-card-{}", control.slug())
+}
+
 fn needs_you(goal: &Goal) -> bool {
     goal.status == GoalStatus::Paused
         && goal
@@ -669,21 +489,6 @@ fn collapse_key(goal: &Goal) -> String {
         goal.status.as_str(),
         goal.pause_reason.map_or("", GoalPauseReason::as_str)
     )
-}
-
-/// `useGoalControl`'s failure toast.
-fn toast(error: &UiError, cx: &mut App) {
-    if let Some(nav) = cx
-        .try_global::<crate::navigation::Services>()
-        .map(|s| s.nav.clone())
-    {
-        let _ = nav.update(cx, |n, cx| {
-            n.show_toast(
-                Toast::new("Goal", Tone::Bad).body(error.message.clone()),
-                cx,
-            )
-        });
-    }
 }
 
 impl Render for GoalCard {
