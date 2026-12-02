@@ -24,7 +24,7 @@ function ToastIcon({ tone }: { tone: ToastTone }) {
 }
 
 export function Toast() {
-  const { visible, shown, title, message, tone, action, timed, hide } = useToast();
+  const { visible, shown, title, message, lines, tone, action, timed, hide } = useToast();
   const dismissRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const unmountRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -107,6 +107,15 @@ export function Toast() {
         <div className="min-w-0">
           <p className="text-body font-semibold text-ink">{title}</p>
           {message && <p className="mt-0.5 text-ui text-ink-dim">{message}</p>}
+          {lines.length > 0 && (
+            <ul className="mt-1.5 space-y-0.5">
+              {lines.map((line, i) => (
+                <li key={i} title={line} className="truncate text-ui text-ink-dim">
+                  · {line}
+                </li>
+              ))}
+            </ul>
+          )}
           {action && (
             <Button
               variant="primary"
