@@ -1,0 +1,184 @@
+{
+  "scenario": "gpui_doc_preview",
+  "steps": [
+    {
+      "step": "the search palette opens a doc in a preview tab",
+      "guards": [
+        {
+          "guard": "the doc result opens a doc tab keyed by the doc, titled by it",
+          "ok": true,
+          "evidence": {
+            "kind": "doc",
+            "title": "Preview plan"
+          }
+        },
+        {
+          "guard": "the preview shows the frontmatter card and the rendered body, read-only",
+          "ok": true,
+          "evidence": {
+            "source": "doc",
+            "card": "plan"
+          }
+        },
+        {
+          "guard": "picking it again focuses the same tab",
+          "ok": true,
+          "evidence": {
+            "copies": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "Edit switches to the text editor, a save persists, and Done returns to the preview",
+      "guards": [
+        {
+          "guard": "Edit shows the editor on the doc's body, clean",
+          "ok": true,
+          "evidence": {
+            "status": null
+          }
+        },
+        {
+          "guard": "typing makes the buffer unsaved",
+          "ok": true,
+          "evidence": {
+            "status": "Unsaved"
+          }
+        },
+        {
+          "guard": "the save chord writes the body and leaves the frontmatter's bytes alone",
+          "ok": true,
+          "evidence": {
+            "handled": true,
+            "saved": true
+          }
+        },
+        {
+          "guard": "Done returns to the preview, which shows the saved body",
+          "ok": true,
+          "evidence": {
+            "mode": "preview"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Done keeps an unsaved buffer, and Edit resumes it after the file changes on disk",
+      "guards": [
+        {
+          "guard": "the preview shows the disk's body, and Edit resumes the unsaved buffer",
+          "ok": true,
+          "evidence": {
+            "previewed": true,
+            "resumed": true,
+            "status": "Unsaved"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the composer's Attach from library lists the project's docs and attaches them",
+      "guards": [
+        {
+          "guard": "the menu offers the library, and the dialog lists both project docs",
+          "ok": true,
+          "evidence": {
+            "count": 2,
+            "target": "Agent"
+          }
+        },
+        {
+          "guard": "Attach adds the doc to the composer as a file chip named for it",
+          "ok": true,
+          "evidence": {
+            "name": "preview-plan"
+          }
+        },
+        {
+          "guard": "Detach takes it off again",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "three letters of text search the project's docs",
+          "ok": true,
+          "evidence": {
+            "rows": 1
+          }
+        },
+        {
+          "guard": "closing the dialog keeps the attachment",
+          "ok": true,
+          "evidence": {
+            "attached": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "a memory file opens in preview, and Edit saves a draft through save_project_memory_file",
+      "guards": [
+        {
+          "guard": "the memory file previews with an Edit button",
+          "ok": true,
+          "evidence": {
+            "source": "memory"
+          }
+        },
+        {
+          "guard": "Edit starts a draft whose Save waits for a change",
+          "ok": true,
+          "evidence": {
+            "canSave": false
+          }
+        },
+        {
+          "guard": "Save writes the draft and returns to the preview",
+          "ok": true,
+          "evidence": {
+            "mode": "preview"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a stale mtime refuses the save, and Reload from disk reseeds the draft",
+      "guards": [
+        {
+          "guard": "the save meets doc_conflict, keeps the draft and offers Reload",
+          "ok": true,
+          "evidence": {
+            "code": "doc_conflict"
+          }
+        },
+        {
+          "guard": "Reload re-reads the file into the draft, still editing, the error gone",
+          "ok": true,
+          "evidence": {
+            "mode": "memoryEdit"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a memory draft outlives its tab, and Cancel drops it",
+      "guards": [
+        {
+          "guard": "reopening the file restores the draft in edit",
+          "ok": true,
+          "evidence": {
+            "mode": "memoryEdit"
+          }
+        },
+        {
+          "guard": "Cancel drops the draft and leaves the file alone",
+          "ok": true,
+          "evidence": {
+            "mode": "preview"
+          }
+        }
+      ]
+    }
+  ]
+}

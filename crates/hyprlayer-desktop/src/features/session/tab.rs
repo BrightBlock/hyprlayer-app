@@ -306,21 +306,31 @@ impl SessionTab {
         // Its mode badges the tab's pill, which the shell paints, so the shell hears of a change.
         self._composer = vec![
             cx.observe(composer, |_, _, cx| cx.notify()),
-            cx.subscribe_in(composer, window, |this, _, event, window, cx| match event {
-                ComposerEvent::Started(row) => this.started(row, window, cx),
-                ComposerEvent::Goal(start) => {
-                    let spec = GoalRequest::Start(start.clone()).tab();
-                    kinds::request(&this.place, Change::Open(spec), cx);
-                }
-                ComposerEvent::Clear => this.clear(window, cx),
-                ComposerEvent::OpenDoc(path) => {
-                    kinds::request(&this.place, Change::Open(plan::tab(path)), cx)
-                }
-                ComposerEvent::DetachDoc(path) => {
-                    kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
-                }
-                ComposerEvent::Sent => {}
-            }),
+            cx.subscribe_in(
+                composer,
+                window,
+                |this, composer, event, window, cx| match event {
+                    ComposerEvent::Started(row) => this.started(row, window, cx),
+                    ComposerEvent::Goal(start) => {
+                        let spec = GoalRequest::Start(start.clone()).tab();
+                        kinds::request(&this.place, Change::Open(spec), cx);
+                    }
+                    ComposerEvent::Clear => this.clear(window, cx),
+                    ComposerEvent::Library => crate::features::workstreams::docs::open(
+                        composer.clone(),
+                        &this.place,
+                        window,
+                        cx,
+                    ),
+                    ComposerEvent::OpenDoc(path) => {
+                        kinds::request(&this.place, Change::Open(plan::tab(path)), cx)
+                    }
+                    ComposerEvent::DetachDoc(path) => {
+                        kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
+                    }
+                    ComposerEvent::Sent => {}
+                },
+            ),
         ];
     }
 

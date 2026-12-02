@@ -26,7 +26,6 @@ use hyprlayer_client::geometry::{MIN_H, MIN_W};
 use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
-use crate::features::files::editor::TextEditor;
 use crate::features::terminal::{self, Kind};
 use crate::io::Io;
 use crate::navigation::Navigation;
@@ -346,7 +345,7 @@ fn answer(
             let editor = nav
                 .read(cx)
                 .active_view()
-                .and_then(|v| v.downcast::<TextEditor>().ok());
+                .and_then(|v| crate::features::library::text_editor(&v, cx));
             match editor {
                 Some(editor) => {
                     let typed = window

@@ -25,7 +25,7 @@ use hyprlayer_client::session::transcript::{is_terminal, Attachment, AttachmentK
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
-use hyprlayer_models::{GoalSource, Harness, Stage, Workstream};
+use hyprlayer_models::{GoalSource, Harness, Stage, Workstream, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::button::primary as primary_button;
@@ -102,6 +102,7 @@ pub(crate) fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
 fn menu_rows(
     which: Popup,
     stage: Stage,
+    library: bool,
     weak: &WeakEntity<Composer>,
     cx: &App,
 ) -> Vec<gpui::AnyElement> {
@@ -152,27 +153,48 @@ fn menu_rows(
                 .into_any_element()
             })
             .collect(),
-        Popup::Attach => [
-            (false, Key::Doc, "Add files…"),
-            (true, Key::Image, "Add screenshots…"),
-        ]
-        .into_iter()
-        .map(|(images, key, label)| {
-            let weak = weak.clone();
-            let which = if images { "screenshots" } else { "files" };
-            row(
-                format!("composer:attach:{which}"),
-                key,
-                label,
-                t.ink_dim,
-                false,
-            )
-            .on_click(move |_, _, cx| {
-                let _ = weak.update(cx, |this, cx| this.pick_files(images, cx));
-            })
-            .into_any_element()
-        })
-        .collect(),
+        Popup::Attach => {
+            // `onBrowseDocs` is null for a folder project.
+            let browse = library.then(|| {
+                let weak = weak.clone();
+                row(
+                    "composer:attach:library".into(),
+                    Key::Library,
+                    "Attach from library",
+                    t.ink_dim,
+                    false,
+                )
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open = Popup::None;
+                        cx.emit(ComposerEvent::Library);
+                        cx.notify();
+                    });
+                })
+                .into_any_element()
+            });
+            let files = [
+                (false, Key::Doc, "Add files…"),
+                (true, Key::Image, "Add screenshots…"),
+            ]
+            .into_iter()
+            .map(|(images, key, label)| {
+                let weak = weak.clone();
+                let which = if images { "screenshots" } else { "files" };
+                row(
+                    format!("composer:attach:{which}"),
+                    key,
+                    label,
+                    t.ink_dim,
+                    false,
+                )
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.pick_files(images, cx));
+                })
+                .into_any_element()
+            });
+            browse.into_iter().chain(files).collect()
+        }
     }
 }
 
@@ -193,6 +215,8 @@ pub enum ComposerEvent {
     Started(Box<ActiveSession>),
     /// `handleClear`: end this session and start over in the same tab.
     Clear,
+    /// `onBrowseDocs`: the tab opens "Attach context from library" for this composer.
+    Library,
     /// A doc chip's path, to open in its tab.
     OpenDoc(String),
     /// A doc chip's ✕: detach it from this tab, dismissing a suggestion for good.
@@ -329,6 +353,8 @@ pub struct Composer {
     workstream: Workstream,
     input: Entity<TextareaState>,
     attachments: Vec<Attachment>,
+    /// The library dialog's panel while it is open.
+    pub library: Option<WeakEntity<crate::features::workstreams::docs::DocsPanel>>,
     slash: Option<Vec<SlashCommand>>,
     prompts: Vec<CustomPrompt>,
     menu: Menu,
@@ -396,6 +422,7 @@ impl Composer {
             workstream,
             input,
             attachments: Vec::new(),
+            library: None,
             slash: None,
             prompts: Vec::new(),
             menu: Menu::default(),
@@ -1240,6 +1267,23 @@ impl Composer {
         cx.notify();
     }
 
+    pub fn attached(&self) -> impl Iterator<Item = &str> {
+        self.attachments.iter().map(|a| a.path.as_str())
+    }
+
+    /// `attachDocToShell` and `detachDocFromShell`: a doc rides as a file chip.
+    pub fn toggle_doc(&mut self, path: &str, name: String, cx: &mut Context<Self>) {
+        match self.attachments.iter().position(|a| a.path == path) {
+            Some(at) => drop(self.attachments.remove(at)),
+            None => self.attachments.push(Attachment {
+                path: path.to_string(),
+                name,
+                kind: AttachmentKind::File,
+            }),
+        }
+        cx.notify();
+    }
+
     /// "Add files…" or "Add screenshots…"; the prompt has no type filter, so screenshots keep images.
     fn pick_files(&mut self, images: bool, cx: &mut Context<Self>) {
         self.open = Popup::None;
@@ -1305,6 +1349,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Popover {
         let (weak, stage) = (cx.weak_entity(), self.stage);
+        let library = self.workstream.worktree_mode != WorktreeMode::Folder;
         let close = weak.clone();
         popover(SharedString::from(format!("composer:menu:{which:?}")))
             .anchor(anchor)
@@ -1323,8 +1368,12 @@ impl Composer {
                 div()
                     .flex()
                     .flex_col()
-                    .typed(Type::Ui)
-                    .children(menu_rows(which, stage, &weak, cx))
+                    // AttachMenu's rows are MenuItem's `text-body`; the mode menu's options are `text-ui`.
+                    .typed(match which {
+                        Popup::Attach => Type::Body,
+                        _ => Type::Ui,
+                    })
+                    .children(menu_rows(which, stage, library, &weak, cx))
             })
     }
 
@@ -1463,6 +1512,7 @@ impl Composer {
         let mut dump = json!({
             "text": self.text(cx),
             "attachments": self.attachments,
+            "library": self.library.as_ref().and_then(WeakEntity::upgrade).map(|p| p.read(cx).dump(cx)),
             "menu": menu.map(|(trigger, rows)| json!({
                 "kind": format!("{:?}", trigger.kind),
                 "query": trigger.query,
