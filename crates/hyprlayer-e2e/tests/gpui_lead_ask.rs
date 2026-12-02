@@ -1,6 +1,6 @@
 //! The Lead's dock through the GPUI shell: the ask bar sends (the draft stays while the call is in
-//! flight and clears when it lands), then the dock expands onto the Lead's transcript beside its
-//! panel (Running, Host, the splitter), Remote Control's link copies through the clipboard seam,
+//! flight and clears when it lands) and the send opens the dock; minimized, it stays down as the Lead
+//! replies, then expands onto the Lead's transcript beside its panel (Running, Host, the splitter), Remote Control's link copies through the clipboard seam,
 //! and the dock minimizes. Needs `--features gpui`.
 
 use std::time::Duration;
@@ -179,8 +179,21 @@ fn gpui_lead_ask() {
     );
     let session = text(lead(&d), "/session");
 
-    j.step("the collapsed dock expands onto the Lead's transcript beside its panel");
-    let collapsed = shell.dump();
+    // The user row may name the sending device, so it is matched by its start.
+    let asked = |rows: &[String]| rows.iter().any(|r| r.starts_with("user: E2E_LEAD"));
+    let answered = |rows: &[String]| rows.iter().any(|r| r == "assistant: counter is 1");
+
+    j.step("the send expands the dock onto the Lead's chat, and a minimized dock stays down as the Lead replies");
+    let (grown, d) = shell.wait(SETTLE, |d| {
+        phase(d) == "open" && painted(d, "lead-dock-panel") && asked(&chat(d))
+    });
+    j.guard(
+        "the send opens the dock on the Lead's chat with the sent message in it",
+        grown,
+        json!({ "phase": phase(&d), "asked": asked(&chat(&d)) }),
+    );
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| phase(d) == "closed");
     let docked_anchors = ["lead-dock-header", "lead-dock-expand", "lead-dock-remote"];
     let (replied, d) = shell.wait(SETTLE, |d| text(lead(d), "/reply").contains("counter is 1"));
     if !replied {
@@ -192,23 +205,28 @@ fn gpui_lead_ask() {
             d["fetches"]["sessions"],
         );
     }
+    let collapsed = shell.dump();
     j.guard(
         "the collapsed header shows the Lead's latest reply",
-        replied,
+        replied && phase(&collapsed) == "closed",
         json!({ "phase": phase(&collapsed), "reply": lead(&d)["reply"] }),
     );
+    shell.nav(|n, window, cx| {
+        if let Some((_, a)) = &n.lead_ask {
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
     shell.type_text("E2E_NEXT");
     let kept = lead(&shell.dump())["ask"].clone();
     j.guard(
-        "the ask bar keeps focus while the Lead's chat opens in the background",
+        "the ask bar keeps what's typed while the dock is down",
         kept == json!("E2E_NEXT"),
         json!({ "ask": kept }),
     );
+
+    j.step("the collapsed dock expands onto the Lead's transcript beside its panel");
     shell.clear_field();
     let expanded = shell.click("lead-dock-expand");
-    // The user row may name the sending device, so it is matched by its start.
-    let asked = |rows: &[String]| rows.iter().any(|r| r.starts_with("user: E2E_LEAD"));
-    let answered = |rows: &[String]| rows.iter().any(|r| r == "assistant: counter is 1");
     let (open, d) = shell.wait(SETTLE, |d| {
         let rows = chat(d);
         phase(d) == "open" && painted(d, "lead-dock-panel") && asked(&rows) && answered(&rows)

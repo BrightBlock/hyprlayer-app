@@ -252,6 +252,8 @@ impl Navigation {
                     Ok(_) => {
                         let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
                         this.lead.clear_note(ws.as_deref());
+                        this.lead.expand_on_send = Some(path);
+                        cx.notify();
                     }
                     Err(e) => this.fail(&e, cx),
                 }

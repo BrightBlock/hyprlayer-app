@@ -80,6 +80,8 @@ pub struct LeadDock {
     notes: HashMap<String, Note>,
     remote_pending: bool,
     focus_chat: bool,
+    /// The project a send from the dock landed for; it expands once the Lead has a session.
+    pub expand_on_send: Option<String>,
     /// The Lead session the live list missed, and the re-reads chasing it.
     relist: Option<(String, Option<Task<()>>)>,
 }
@@ -250,6 +252,23 @@ impl Navigation {
             DockEvent::Dropped
         };
         self.lead.phase = self.lead.phase.next(event);
+    }
+
+    /// A send for another project is dropped; one whose Lead has no session yet waits for it.
+    fn expand_after_send(
+        &mut self,
+        project: &str,
+        lead: &LeadView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.lead.expand_on_send.take().filter(|p| p == project);
+        match (pending, &lead.session_id) {
+            (Some(_), Some(_)) => cx.defer_in(window, |this, window, cx| {
+                this.lead_go(DockEvent::Expand, window, cx)
+            }),
+            (pending, _) => self.lead.expand_on_send = pending,
+        }
     }
 
     /// Board height less the docked dock's: where the sliding panel's top starts or ends.
@@ -735,6 +754,7 @@ impl Navigation {
     ) -> Option<AnyElement> {
         let lead = self.lead_for(project, cx)?;
         self.sync_lead_phase(project, &lead);
+        self.expand_after_send(project, &lead, window, cx);
         self.follow_lead(&lead, window, cx);
         self.follow_lead_question(cx);
         let t = tokens(cx);
