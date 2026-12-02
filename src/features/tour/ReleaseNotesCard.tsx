@@ -65,8 +65,11 @@ export function ReleaseNotesCard() {
       {entry.notes.length > 0 && (
         <ul className="pr-3 pb-1 pl-4">
           {entry.notes.slice(0, SHOWN_NOTES).map((note, i) => (
-            <li key={i} className="border-t border-edge-2 py-2 text-meta text-ink-2">
-              {note}
+            <li key={i} className="flex gap-2 border-t border-edge-2 py-2 text-meta text-ink-2">
+              <span aria-hidden className="shrink-0 text-ink-dim">
+                •
+              </span>
+              <span className="min-w-0">{note}</span>
             </li>
           ))}
         </ul>

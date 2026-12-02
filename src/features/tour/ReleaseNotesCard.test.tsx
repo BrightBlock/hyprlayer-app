@@ -52,7 +52,7 @@ describe("ReleaseNotesCard", () => {
     render(<ReleaseNotesCard />);
     expect(screen.getByRole("region", { name: "Update notices say what changed." })).toBeTruthy();
     expect(screen.getByText("What’s new in v0.9.3")).toBeTruthy();
-    expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    expect(screen.getAllByRole("listitem").map((li) => li.lastElementChild?.textContent)).toEqual([
       "Settings lists every note.",
       "Linux finds updates again.",
       "Third.",
