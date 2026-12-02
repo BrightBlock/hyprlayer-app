@@ -134,6 +134,7 @@ impl AgentControlService<'_> {
             waited_secs: waited.as_secs(),
             watch,
             events,
+            notice: false,
         };
         tokio::spawn(waiter.run(cancelled));
         Ok(wake)
@@ -160,8 +161,33 @@ impl AgentControlService<'_> {
             waited_secs: 0,
             watch: Watch::Report(report),
             events: self.runtime.events.subscribe(),
+            notice: false,
         };
         tokio::spawn(waiter.run(cancelled));
+    }
+
+    /// Delivers `text` to `spawner` at its next turn boundary, as no wake and no agent hop.
+    pub(crate) fn notify_spawner(&self, spawner: AgentCaller, project: String, text: String) {
+        let (cancel, cancelled) = oneshot::channel();
+        let waiter = Waiter {
+            runtime: self.runtime.handle.clone(),
+            caller: spawner,
+            project,
+            wake: Wake {
+                id: uuid::Uuid::new_v4().to_string(),
+                condition: WakeCondition::After { secs: 0 },
+                deadline_ms: now_ms(),
+            },
+            deadline: Instant::now(),
+            waited_secs: 0,
+            watch: Watch::Report(text),
+            events: self.runtime.events.subscribe(),
+            notice: true,
+        };
+        tokio::spawn(async move {
+            let _cancel = cancel;
+            waiter.run(cancelled).await
+        });
     }
 
     pub fn list_wakes(&self, identity: &AgentIdentity) -> Vec<Wake> {
@@ -834,6 +860,8 @@ struct Waiter {
     waited_secs: u64,
     watch: Watch,
     events: broadcast::Receiver<RuntimeEvent>,
+    /// A child's notice: delivered as written, unregistered, and never an agent hop.
+    notice: bool,
 }
 
 impl Waiter {
@@ -845,12 +873,18 @@ impl Waiter {
         let Some(report) = due else {
             return self.clear();
         };
-        let text = format!("[from hyprlayer · wake {}]\n\n{report}", self.wake.id);
+        let text = match self.notice {
+            true => report,
+            false => format!("[from hyprlayer · wake {}]\n\n{report}", self.wake.id),
+        };
         loop {
             let ready = tokio::select! {
                 _ = &mut cancelled => return,
                 ready = self.caller_ready() => ready,
             };
+            if !ready && self.notice {
+                return self.revive_with(&text).await;
+            }
             if !ready {
                 return self.clear();
             }
@@ -1051,13 +1085,30 @@ impl Waiter {
         let id = &self.wake.id;
         match &self.caller {
             AgentCaller::Session { session_id } => {
-                if !rt.wakes.take(session_id, id) {
+                if !self.notice && !rt.wakes.take(session_id, id) {
                     return true;
                 }
                 let Ok(Some(session)) = rt.sessions().get(session_id).await else {
                     return true;
                 };
                 let label = session_label(&session);
+                if self.notice {
+                    let ctx = SendContext {
+                        base_rev: None,
+                        author: Some(author()),
+                        sender: None,
+                    };
+                    if let Err(e) = rt
+                        .sessions()
+                        .send(session_id, text, &[], None, None, ctx)
+                        .await
+                    {
+                        tracing::warn!(
+                            "a child's notice was not delivered to session {session_id}: {e}"
+                        );
+                    }
+                    return true;
+                }
                 if let Err(e) = control
                     .admit_hop(session_id, &session.workstream_id, &label)
                     .await
@@ -1093,6 +1144,17 @@ impl Waiter {
                 {
                     return false;
                 }
+                if self.notice {
+                    rt.pty_agents.owe_prompt(terminal_id, PROMPT_ACK);
+                    if let Err(e) =
+                        paste(&rt.pty_agents, terminal_id, &snapshot.session, text).await
+                    {
+                        tracing::warn!(
+                            "a child's notice was not delivered to terminal {terminal_id}: {e}"
+                        );
+                    }
+                    return true;
+                }
                 if !rt.wakes.take(terminal_id, id) {
                     return true;
                 }
@@ -1118,6 +1180,19 @@ impl Waiter {
             }
         }
         true
+    }
+
+    /// A spawner session that went idle-exited is resumed to take its child's notice; a gone terminal can't be.
+    async fn revive_with(&self, text: &str) {
+        let (Some(rt), AgentCaller::Session { session_id }) =
+            (self.runtime.upgrade(), &self.caller)
+        else {
+            return tracing::warn!("a child's notice was dropped: {} is gone", self.caller.id());
+        };
+        if let Err(e) = rt.agent_control().revive_session(session_id).await {
+            return tracing::warn!("a child's notice was dropped: session {session_id}: {e}");
+        }
+        self.deliver(text).await;
     }
 
     fn clear(&self) {

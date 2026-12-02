@@ -246,7 +246,7 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
     text
 }
 
-fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
+pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
     let since = log
         .iter()
         .rposition(|entry| {

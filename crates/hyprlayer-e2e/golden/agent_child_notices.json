@@ -1,0 +1,109 @@
+{
+  "scenario": "agent_child_notices",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "landed": true,
+            "nextRefused": true
+          },
+          "guard": "every wake up to the hop limit lands and the next is dropped",
+          "ok": true
+        }
+      ],
+      "step": "the lead's agent hops are spent, so one more wake is refused"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "carriesTheReply": true,
+            "reported": true
+          },
+          "guard": "one [from hyprlayer] message names the child and carries its last reply, past the spent hop limit",
+          "ok": true
+        }
+      ],
+      "step": "a composer child's first turn end reaches the lead with its report"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": "\"answered\"",
+            "question": true,
+            "turnEnd": true
+          },
+          "guard": "the question and its options arrive, and the turn's end after the lead answers",
+          "ok": true
+        }
+      ],
+      "step": "the child's question reaches the lead with its options"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "noNotice": true,
+            "state": "idle"
+          },
+          "guard": "wait_agent returns the child idle, and no turn-end notice repeats it",
+          "ok": true
+        }
+      ],
+      "step": "a turn a wait already returned sends nothing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ask": true,
+            "noTurnEnd": true,
+            "turnDone": true
+          },
+          "guard": "the ask arrives once with its tool, command and request id; the turn ends with its Task open, and no turn-end notice follows",
+          "ok": true
+        }
+      ],
+      "step": "the child's permission ask reaches the lead, and its turn left waiting on a subagent sends no end"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ask": true,
+            "showsThePrompt": true
+          },
+          "guard": "the notice carries the prompt's text, numbered options and prompt id",
+          "ok": true
+        }
+      ],
+      "step": "a PTY child's permission prompt reaches the lead as its screen draws it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reported": true
+          },
+          "guard": "the turn's report arrives as the Stop hook's last assistant message",
+          "ok": true
+        }
+      ],
+      "step": "a PTY child's Stop reaches the lead with its last message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refused": true
+          },
+          "guard": "notices never reset or spend the limit: a later wake is still refused",
+          "ok": true
+        }
+      ],
+      "step": "the hop limit still holds for everything else"
+    }
+  ]
+}
