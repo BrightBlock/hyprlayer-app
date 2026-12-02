@@ -3,6 +3,7 @@ import type { WorkstreamActivity } from "@/lib/domain/activity";
 import { workstreamGoalLabel } from "@/lib/domain/goals";
 import type { AgentState } from "@/features/multiplexer/engineState";
 import { useWorkstreamAgentRollup } from "@/features/multiplexer/multiplexerStore";
+import { useServerActivity } from "@/features/dashboard/fleet";
 import type { ReactNode } from "react";
 import { useWorkstreamActivity, useWorkstreamBuildPhase, useWorkstreamGoal } from "./sessionStore";
 
@@ -31,12 +32,13 @@ export function WorkstreamActivityDot({
   workstreamId: string;
   idle?: "hide" | "dot";
 }) {
-  const sessionActivity = useWorkstreamActivity(workstreamId);
-  const ptyActivity = ptyToActivity(useWorkstreamAgentRollup(workstreamId));
-  const activity =
-    ACTIVITY_PRIORITY[ptyActivity] > ACTIVITY_PRIORITY[sessionActivity]
-      ? ptyActivity
-      : sessionActivity;
+  const candidates = [
+    useWorkstreamActivity(workstreamId),
+    ptyToActivity(useWorkstreamAgentRollup(workstreamId)),
+    // An agent's session in a workstream this window never opened is only in the registry.
+    useServerActivity(workstreamId),
+  ];
+  const activity = candidates.reduce((a, b) => (ACTIVITY_PRIORITY[b] > ACTIVITY_PRIORITY[a] ? b : a));
   return <ActivityDot activity={activity} idle={idle} />;
 }
 

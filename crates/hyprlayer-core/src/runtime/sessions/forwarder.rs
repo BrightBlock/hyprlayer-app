@@ -1035,6 +1035,7 @@ impl ActorState {
         let replayed = matches!(&event, SessionEvent::UserMessage { client_message_id: Some(id), .. }
             if self.reservations.get(id).is_some_and(|r| r.replay));
         let ephemeral = ephemeral || replayed;
+        let was_working = self.in_turn;
         let author = self.author_for(&event);
         if let SessionEvent::UserMessage {
             author: stamped, ..
@@ -1124,6 +1125,9 @@ impl ActorState {
                 workstream_id: self.workstream_id.clone(),
                 state,
             });
+        }
+        if self.in_turn != was_working {
+            self.announce_working();
         }
         if self.agent_spawned {
             self.announce_ask(&event);
@@ -1272,6 +1276,15 @@ impl ActorState {
         }
     }
 
+    /// For clients not watching the session, whose dots and lists read `working` from the registry.
+    fn announce_working(&self) {
+        let _ = self.events.send(RuntimeEvent::SessionWorking {
+            session_id: self.session_id.clone(),
+            workstream_id: self.workstream_id.clone(),
+            working: self.in_turn,
+        });
+    }
+
     fn announce_revision(&mut self, author: Option<ClientRef>) {
         let _ = self.events.send(RuntimeEvent::SessionRevised {
             session_id: self.session_id.clone(),
@@ -1329,7 +1342,7 @@ impl ActorState {
         self.foreign_floor = rev;
         self.rev_by_author.clear();
         self.riders.clear();
-        self.in_turn = false;
+        let was_working = std::mem::replace(&mut self.in_turn, false);
         self.turn_since = None;
         self.turn_author = None;
         self.next_turn = None;
@@ -1338,6 +1351,9 @@ impl ActorState {
             workstream_id: self.workstream_id.clone(),
             rev,
         });
+        if was_working {
+            self.announce_working();
+        }
     }
 }
 
