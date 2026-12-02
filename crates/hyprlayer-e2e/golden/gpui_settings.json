@@ -455,7 +455,7 @@
       "step": "General: Re-run setup opens the wizard",
       "guards": [
         {
-          "guard": "it opens at step 1, and Exit returns to General",
+          "guard": "it opens at step 1, and Exit lands on Home",
           "ok": true,
           "evidence": {
             "step": 1,
