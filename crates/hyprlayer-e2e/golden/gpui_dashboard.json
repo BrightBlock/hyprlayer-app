@@ -235,10 +235,11 @@
       "step": "a node's click opens its doc in the Library, and Home comes back as a fresh mount",
       "guards": [
         {
-          "guard": "the Library shows, and back Home the graph has no drags, pan or zoom",
+          "guard": "the Library shows that doc, and back Home the graph has no drags, pan or zoom",
           "ok": true,
           "evidence": {
             "library": true,
+            "selected": "$RESEARCH_DOC",
             "opened": "$RESEARCH_DOC",
             "dragged": 0
           }
