@@ -35,6 +35,8 @@ pub enum Effect {
     Notify {
         title: String,
         body: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workstream_id: Option<String>,
     },
     Quit,
 }
@@ -186,15 +188,28 @@ pub fn fail_opens(on: bool, cx: &mut App) {
 }
 
 /// `run` for a notification, answered once the system has (`sendTestNotification`).
-pub fn notify(title: String, body: String, cx: &mut App) -> Task<Result<(), Refused>> {
+pub fn notify(
+    title: String,
+    body: String,
+    workstream_id: Option<String>,
+    cx: &mut App,
+) -> Task<Result<(), Refused>> {
     match cx.default_global::<Effects>() {
         Effects::Act { identifier } => {
             let identifier = identifier.clone();
-            post(identifier, title, body, cx)
+            post(identifier, title, body, workstream_id, cx)
         }
-        Effects::Record { .. } => {
-            Task::ready(try_run(Effect::Notify { title, body }, cx).map_err(Refused::Failed))
-        }
+        Effects::Record { .. } => Task::ready(
+            try_run(
+                Effect::Notify {
+                    title,
+                    body,
+                    workstream_id,
+                },
+                cx,
+            )
+            .map_err(Refused::Failed),
+        ),
     }
 }
 
@@ -225,16 +240,26 @@ fn perform(effect: Effect, identifier: &str, cx: &mut App) -> Result<(), String>
             browser: Some(browser),
         } => return in_browser(&url, &browser),
         Effect::Sound => return sound(),
-        Effect::Notify { title, body } => post(identifier.to_string(), title, body, cx).detach(),
+        Effect::Notify {
+            title,
+            body,
+            workstream_id,
+        } => post(identifier.to_string(), title, body, workstream_id, cx).detach(),
         Effect::Quit => cx.quit(),
     }
     Ok(())
 }
 
 /// Off the foreground: the system's answer can take seconds.
-fn post(identifier: String, title: String, body: String, cx: &App) -> Task<Result<(), Refused>> {
+fn post(
+    identifier: String,
+    title: String,
+    body: String,
+    workstream_id: Option<String>,
+    cx: &App,
+) -> Task<Result<(), Refused>> {
     cx.background_executor().spawn(async move {
-        crate::notify::send(&identifier, &title, &body)
+        crate::notify::send(&identifier, &title, &body, workstream_id.as_deref())
             .inspect_err(|e| log::warn!("could not post a notification: {e}"))
     })
 }

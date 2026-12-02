@@ -51,6 +51,8 @@ pub struct HostState {
     pub pins_collapsed: bool,
     pub board_view: BoardView,
     pub lead_panel_hidden: bool,
+    /// The server picker's Dotfiles toggle.
+    pub show_dot_files: bool,
     pub diff_mode: DiffMode,
     /// Tauri's `diffHidden`: the workstream page's changes sidebar.
     pub changes_hidden: bool,
@@ -58,8 +60,10 @@ pub struct HostState {
     pub docs_collapsed: bool,
     /// Every session's tasks panel, folded to its header.
     pub tasks_collapsed: bool,
+    pub lead: crate::features::lead::state::Dock,
     pub tabs: BTreeMap<String, WsTabs>,
     pub library: crate::features::library::model::Memory,
+    pub scripts: crate::features::scripts::state::Dock,
 }
 
 /// The quick settings' machine toggles (`serverStatsShown`, `serverAutoUpdate`).

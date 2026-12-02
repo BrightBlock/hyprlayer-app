@@ -87,15 +87,16 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 
 | Op | Does |
 |---|---|
-| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click`, `hover` and `state` first draw one frame in place, since the window may draw none on its own |
+| `ids` | every tracked element painted in the last frame, with window bounds; this and `find`, `click`, `right_click`, `hover` and `state` first draw one frame in place, since the window may draw none on its own |
 | `find {id}` | one element's bounds |
-| `click {id, button?}` | mouse move, down and up at its centre, dispatched in-app; `button: "right"` opens a context menu |
+| `click {id}` | mouse move, down and up at its centre, dispatched in-app |
+| `right_click {id}` | the same with the right button, which opens a `context_menu`; its items built with `track::menu_item` are then found and clicked by id |
 | `hover {id}` | a mouse move to its centre, for hover-only surfaces |
 | `key {keystroke}` | an in-app keystroke (`cmd-q`, `ctrl-c`) |
 | `key {keystroke, mode: "compositor", focus?}` | the key through Hyprland's `hl.dsp.send_shortcut`, focusing the window first if asked |
 | `type {text, target?}` | text typed into the open session's composer, which it focuses; with `target: "editor"`, into the focused pane's doc or file tab at its cursor |
-| `paste` | the composer's paste with the clipboard's contents: an image or a copied file attaches, text is typed |
-| `clipboard {image?, text?}` | puts an image file or text on the clipboard, overwriting it, and answers what it holds |
+| `paste` | pastes from the drive bridge's in-app clipboard into the composer |
+| `clipboard {image?, text?}` | stages an image file or text in the bridge and answers what it holds |
 | `state` | `Desktop::dump` (connection state, lists, fetch counts, the open session with its painted `rows`, `window` and `composer`, painted ids, `renders`, the installed `theme`, the recorded `effects`), the window's `bounds` and whether it is `visible` |
 | `capture {path}` | `screencapture -l <window>` on macOS, `grim -g` under Hyprland, PowerShell's `CopyFromScreen` over the window's DWM frame on Windows (what the screen shows there) |
 | `capture {path, render: true}` | the last frame's scene drawn offscreen at device scale, with no native chrome; works with the screen locked; needs `--features render-capture` |
@@ -103,6 +104,7 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `terminal-spawn {command}` | a PTY running `command`, with no workstream; answers its `terminal` id |
 | `terminal-open {kind, workstream?, terminal?, engine?}` | a `terminal` tab on the shown or given workstream's page: `shell`, `agent`, `script`, or `attach` to an id |
 | `terminal-type {text}` | bytes to the active tab's PTY, bypassing the key path |
+| `project-settings {path}` | `ProjectSettingsDialog` for a project path, as a project row's menu opens it |
 | `drag {from, to, shift?}` and `scroll {from, lines, shift?}` | pointer events in window coordinates |
 | `resize {width, height}` | the window's size, for a check of resizing itself; never to force a frame, since the user sees the window jump |
 | `clipboard {text?}` | writes the text if given, answers the clipboard's |

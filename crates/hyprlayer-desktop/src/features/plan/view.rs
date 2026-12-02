@@ -10,7 +10,6 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::frontmatter::{FmPatch, FmValue};
@@ -24,6 +23,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;
@@ -43,6 +43,7 @@ use crate::features::goals::sheet::Unit;
 use crate::features::goals::{
     harness_label, permission_label, stage_permission, GoalRequest, Launch, StartRequest, Target,
 };
+use crate::features::review::lifecycle::LifecycleSteps;
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
@@ -154,6 +155,8 @@ pub struct PlanView {
     launched: Option<f64>,
     checking: BTreeSet<String>,
     error: Option<UiError>,
+    /// Validate, review and ship once an implement session builds this plan.
+    lifecycle: Entity<LifecycleSteps>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -308,7 +311,12 @@ impl PlanView {
             fetch(|c: Arc<RpcClient>, ()| async move { c.get_app_settings().await }),
             cx,
         );
+        let lifecycle = {
+            let (services, place) = (services.clone(), place.clone());
+            cx.new(|cx| LifecycleSteps::new(services, place, cx))
+        };
         let subscriptions = vec![
+            cx.observe(&lifecycle, |_, _, cx| cx.notify()),
             cx.observe(&doc, |this, _, cx| this.reparse(cx)),
             // Not from render: a plan tab behind another still follows its goal.
             cx.observe(&goals, |this, _, cx| {
@@ -341,6 +349,7 @@ impl PlanView {
             launched: None,
             checking: BTreeSet::new(),
             error: None,
+            lifecycle,
             _subscriptions: subscriptions,
         }
     }
@@ -636,6 +645,8 @@ impl PlanView {
                 stage: Stage::Implement,
                 attached: vec![self.path.clone()],
             },
+            findings: Vec::new(),
+            with_validation: false,
         }
     }
 
@@ -1019,11 +1030,20 @@ impl PlanView {
         let Some(plan) = &self.plan else {
             return div().into_any_element();
         };
-        let (badge, badge_bg) = if tracked.all_done {
-            ("Done", t.ok)
-        } else {
-            ("Build", t.info)
+        // `PlanAside`'s lifecycle slot: its badge replaces Build/Done and its body sits above the phases.
+        let lifecycle = self.lifecycle.read(cx).mounted().then(|| {
+            let badge = self.lifecycle.read(cx).badge(tracked, cx);
+            let body = self
+                .lifecycle
+                .update(cx, |l, cx| l.render_body(tracked, cx));
+            (badge, body)
+        });
+        let (badge, badge_bg, detail) = match lifecycle.as_ref().and_then(|(b, _)| b.clone()) {
+            Some(b) => (b.label, b.color, b.detail),
+            None if tracked.all_done => ("Done", t.ok, phase_line(tracked)),
+            None => ("Build", t.info, phase_line(tracked)),
         };
+        let steps = lifecycle.map(|(_, body)| body).unwrap_or_default();
         let (num, den) = tracked.progress;
         let fraction = if den == 0 {
             0.0
@@ -1047,11 +1067,20 @@ impl PlanView {
                     .flex()
                     .items_center()
                     .gap(zpx(8.0))
-                    .child(chip(badge, badge_bg, t.accent_ink))
-                    .children(
-                        phase_line(tracked)
-                            .map(|l| div().typed(Type::Meta).text_color(t.ink_4).child(l)),
-                    ),
+                    .child(tracked_div(
+                        "plan-badge",
+                        chip(badge, badge_bg, t.accent_ink).relative(),
+                    ))
+                    .children(detail.map(|l| {
+                        tracked_div(
+                            "plan-badge-detail",
+                            div()
+                                .relative()
+                                .typed(Type::Meta)
+                                .text_color(t.ink_4)
+                                .child(l),
+                        )
+                    })),
             )
             .child(
                 div()
@@ -1174,7 +1203,8 @@ impl PlanView {
         div()
             .flex()
             .flex_col()
-            .child(header)
+            .child(tracked_div("plan-header", header.relative()))
+            .children(steps)
             .child(phases)
             .into_any_element()
     }
@@ -1661,6 +1691,12 @@ impl PlanView {
         let tracked = tracker::track(plan, self.signal(cx));
         let approve = self.approve_state(&tracked, cx);
         let outcomes = self.outcomes(cx);
+        let lifecycle = self.lifecycle.read(cx);
+        let mounted = tracked.mode == Mode::Tracking && lifecycle.mounted();
+        let stage_badge = mounted
+            .then(|| lifecycle.badge(&tracked, cx))
+            .flatten()
+            .map(|b| b.label);
         let phases: Vec<Value> = tracked
             .phases
             .iter()
@@ -1719,7 +1755,8 @@ impl PlanView {
             "progress": [tracked.progress.0, tracked.progress.1],
             "progressLabel": progress_label(&tracked),
             "phaseLine": phase_line(&tracked),
-            "badge": (tracked.mode == Mode::Tracking).then_some(if tracked.all_done { "Done" } else { "Build" }),
+            "badge": (tracked.mode == Mode::Tracking).then_some(stage_badge.unwrap_or(if tracked.all_done { "Done" } else { "Build" })),
+            "lifecycle": if mounted { lifecycle.dump(&tracked, cx) } else { Value::Null },
             "openManual": tracked.open_manual.iter().map(|o| o.key.clone()).collect::<Vec<_>>(),
             "approve": match approve {
                 Approval::Hidden => Value::Null,
