@@ -153,6 +153,7 @@ pub struct HyprlayerRuntime {
     agent_links: Arc<AgentLinks>,
     pty_agents: Arc<PtyAgents>,
     wakes: agent_control::wake::Wakes,
+    child_notices: Arc<agent_control::notices::ChildNotices>,
     coordinator: ShutdownCoordinator,
     tasks: AsyncMutex<Vec<TrackedTask>>,
     /// Sessions whose harness the last server run left running; only their next relaunch is announced.
@@ -327,6 +328,7 @@ impl HyprlayerRuntime {
             agent_links,
             pty_agents,
             wakes: agent_control::wake::Wakes::default(),
+            child_notices: Arc::default(),
             config,
             binaries,
             settings,
@@ -515,6 +517,8 @@ impl HyprlayerRuntime {
         let lead_summary_task =
             sessions::lead_summary::spawn_worker(self.lead_summaries.clone(), self);
 
+        let notice_task = agent_control::notices::spawn_worker(self.child_notices.clone(), self);
+
         let restart_task =
             sessions::wake::spawn_after_restart(self.goal_runners.clone(), Arc::downgrade(self));
 
@@ -614,6 +618,7 @@ impl HyprlayerRuntime {
             account_task,
             title_task,
             lead_summary_task,
+            notice_task,
             restart_task,
             rescan_task,
             fetch_task,

@@ -18,6 +18,8 @@ use crate::tabs::tree::{TabSpec, WsTabs, SESSION};
 pub struct Seeds {
     done: HashSet<String>,
     reading: HashSet<String>,
+    /// Spawned into while its read was out, so the read may predate them.
+    missed: HashSet<String>,
 }
 
 struct Running {
@@ -177,6 +179,9 @@ impl Navigation {
                 if let Some(running) = running {
                     this.seed(&ws, running, cx);
                 }
+                if this.seeds.missed.remove(&ws) {
+                    this.reconcile_spawned(cx);
+                }
                 cx.notify();
             });
         })
@@ -248,6 +253,8 @@ impl Navigation {
         if self.adopt(workstream, spec, focus) {
             self.save();
             cx.notify();
+        } else if self.seeds.reading.contains(workstream.as_str()) {
+            self.seeds.missed.insert(workstream.clone());
         }
     }
 

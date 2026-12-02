@@ -106,7 +106,7 @@ impl Kind {
         }
     }
 
-    /// The engine whose blocked prompts its output is read for; an attached PTY's is not known here.
+    /// The engine whose blocked prompts its output is read for; an attached PTY's is its listing's.
     fn engine(&self) -> &str {
         match self {
             Self::Agent { engine, .. } => engine,
@@ -634,7 +634,7 @@ impl TerminalView {
 
     /// `recompute`: a change repaints the dot, and a block notifies.
     fn settle(&mut self, quiet: bool, cx: &mut Context<Self>) {
-        let engine = self.kind.engine().to_string();
+        let engine = self.detect_engine(cx);
         let Some(tail) = self.tail.as_mut() else {
             return;
         };
@@ -645,6 +645,18 @@ impl TerminalView {
         cx.emit(Detected);
         if blocked {
             self.notify_blocked(&engine, cx);
+        }
+    }
+
+    /// `rt.engine.id`: an attached PTY's engine is its listing's.
+    fn detect_engine(&self, cx: &App) -> String {
+        match &self.kind {
+            Kind::Attach { terminal } => (self.place.as_ref())
+                .zip(cx.try_global::<Services>().and_then(|s| s.nav.upgrade()))
+                .and_then(|(place, nav)| nav.read(cx).pty_agent(&place.workstream, terminal, cx))
+                .map(|a| a.engine_id)
+                .unwrap_or_default(),
+            kind => kind.engine().to_string(),
         }
     }
 

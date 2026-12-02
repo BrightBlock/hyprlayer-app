@@ -470,6 +470,7 @@ impl Navigation {
                 Notice::EventsMissed => this.reconcile_spawned(cx),
                 Notice::Lost => {}
             }),
+            cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
                 this.state.tasks_collapsed = tasks::collapsed(cx);
                 this.save();
@@ -833,7 +834,11 @@ impl Navigation {
         tab: &crate::tabs::tree::Tab,
         cx: &App,
     ) -> Option<PtyAgent> {
-        let terminal = seed::running(&tab.spec)?;
+        self.pty_agent(workstream, seed::running(&tab.spec)?, cx)
+    }
+
+    /// A PTY agent of the shown workstream, as last listed.
+    pub(crate) fn pty_agent(&self, workstream: &str, terminal: &str, cx: &App) -> Option<PtyAgent> {
         let (_, agents, _) = self
             .pty_agents
             .as_ref()
@@ -889,7 +894,13 @@ impl Navigation {
 
     fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
         if let Some(running) = seed::running(&tab.spec) {
-            self.tabs(workstream).dismissed.push(running.to_string());
+            let dismissed = &mut self.tabs(workstream).dismissed;
+            if !dismissed.iter().any(|id| id == running) {
+                dismissed.push(running.to_string());
+            }
+            // `AGENT_TABS_SEEN_CAP`.
+            let over = dismissed.len().saturating_sub(200);
+            dismissed.drain(..over);
         }
         let archived = self
             .state
@@ -939,6 +950,17 @@ impl Navigation {
         let listed = self.sessions.read(cx).last()?;
         let row = listed.iter().find(|a| a.session.id == session)?;
         Some(row.session.origin)
+    }
+
+    /// Focuses the tab `spec` keys, else opens it, and shows that workstream's page.
+    pub fn reveal_tab(&mut self, workstream: &str, spec: TabSpec, cx: &mut Context<Self>) {
+        let Some(project) = self.workstream(workstream, cx).map(|w| w.item.project_path) else {
+            return;
+        };
+        self.tabs(workstream).open(spec);
+        self.go(Route::workstream(&project, workstream), cx);
+        self.save();
+        cx.notify();
     }
 
     /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.

@@ -211,6 +211,7 @@
           "guard": "closed here, it detaches and the sessions button lists it as a running agent",
           "ok": true,
           "evidence": {
+            "primed": true,
             "closed": true,
             "listed": true
           }
@@ -300,7 +301,7 @@
             "ended": true,
             "ask": "E2E_AFTER",
             "restored": true,
-            "rows": 6
+            "rows": 7
           }
         }
       ]

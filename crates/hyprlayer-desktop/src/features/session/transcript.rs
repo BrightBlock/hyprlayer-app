@@ -2803,7 +2803,7 @@ impl Render for Transcript {
             .w(relative(0.9))
             .children(children)
             .when(measure, |el| {
-                el.on_children_prepainted(move |bounds, window, cx| {
+                el.on_children_prepainted(move |bounds, _, cx| {
                     if let Some(child) = anchor_at.take().and_then(|at| bounds.get(at).copied()) {
                         let offset = scroll.offset();
                         scroll.set_offset(gpui::point(
@@ -2817,7 +2817,11 @@ impl Render for Transcript {
                         });
                     }
                     if let Some(at) = jump_at {
-                        center(&scroll, bounds.get(at), window);
+                        center(&scroll, bounds.get(at));
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        });
                     }
                     let divider = divider_child.and_then(|at| bounds.get(at));
                     if read_past(divider, scroll.bounds(), &seen) {
@@ -2902,7 +2906,7 @@ fn read_past(divider: Option<&Bounds<Pixels>>, view: Bounds<Pixels>, seen: &Cell
 }
 
 /// `scrollIntoView({ block: "center" })`, or the top when the row is taller than the pane.
-fn center(scroll: &ScrollHandle, row: Option<&Bounds<Pixels>>, window: &mut Window) {
+fn center(scroll: &ScrollHandle, row: Option<&Bounds<Pixels>>) {
     let Some(row) = row else {
         return;
     };
@@ -2917,7 +2921,6 @@ fn center(scroll: &ScrollHandle, row: Option<&Bounds<Pixels>>, window: &mut Wind
     let max = f32::from(scroll.max_offset().y);
     let y = f32::from(offset.y + top - row.top()).clamp(-max, 0.);
     scroll.set_offset(gpui::point(offset.x, gpui::px(y)));
-    window.refresh();
 }
 
 /// `GoalCheckStrip`, without Details: GPUI has no goal checks view to open.

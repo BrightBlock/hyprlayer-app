@@ -19,7 +19,7 @@ use hyprlayer_e2e::agent_stub::{
 use hyprlayer_e2e::desktop::{notified, notified_since, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{eventually, json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{eventually, json, text, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// `message_lead` answers once the Lead's harness has launched.
@@ -129,7 +129,7 @@ fn gpui_lead_ask() {
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_lead_ask", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
-    let server = io.handle().block_on(Server::start(&sandbox));
+    let mut server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
     let project = io
         .handle()
@@ -427,6 +427,12 @@ fn gpui_lead_ask() {
         ));
         parsed(&reply)
     };
+    // Read before the spawn: an unhooked agent publishes no change, so only an open re-reads.
+    let primed = shell.click("status-sessions")
+        && shell
+            .wait(SETTLE, |d| d["extras"]["sessions"]["open"] == true)
+            .0;
+    shell.key("escape");
     let before = shell.dump()["shell"]["tabs"]["panes"][0]["active"].clone();
     let first = spawn(&mut mcp, "E2E_PTY_ONE");
     let terminal = text(&first, "/terminalId");
@@ -466,8 +472,8 @@ fn gpui_lead_ask() {
     shell.key("escape");
     j.guard(
         "closed here, it detaches and the sessions button lists it as a running agent",
-        shown && closed && gone && opened && listed,
-        json!({ "closed": closed && gone, "listed": listed }),
+        primed && shown && closed && gone && opened && listed,
+        json!({ "primed": primed, "closed": closed && gone, "listed": listed }),
     );
     shell.link().cut(true);
     let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
@@ -640,15 +646,14 @@ fn gpui_lead_ask() {
     );
 
     j.step("a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar");
-    let killed = io
-        .handle()
-        .block_on(j.call(
-            &client,
-            Request::KillSession {
-                session_id: session.clone(),
-            },
-        ))
-        .is_ok();
+    // A restart settles the idle Lead's row to idle with no harness behind it.
+    let mut restarted = None;
+    shell = shell.reopen_after(&io, &sandbox, |_| {
+        let killed = io.handle().block_on(server.kill());
+        restarted = Some((killed, io.handle().block_on(Server::start(&sandbox))));
+    });
+    let (killed, server) = restarted.expect("the server restarted");
+    let client = server.client();
     let ended = io.handle().block_on(async {
         for _ in 0..300 {
             let active = client.list_active_sessions().await.unwrap_or_default();
@@ -659,7 +664,6 @@ fn gpui_lead_ask() {
         }
         false
     });
-    shell = shell.reopen(&io, &sandbox);
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
     shell.wait(SETTLE, |d| painted(d, "lead-dock"));

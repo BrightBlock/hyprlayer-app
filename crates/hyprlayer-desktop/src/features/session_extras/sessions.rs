@@ -283,6 +283,10 @@ impl AgentSessions {
         if !open || opening {
             self.clear_filter(window, cx);
         }
+        // `usePtyAgents`: an unhooked agent publishes no change, so each open re-reads.
+        if let (true, Some(ptys)) = (opening, &self.ptys) {
+            ptys.update(cx, |q, cx| q.invalidate(cx));
+        }
         if let (true, Some(filter)) = (open, &self.filter) {
             filter.read(cx).focus_handle(cx).focus(window, cx);
         }

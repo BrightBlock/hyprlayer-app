@@ -34,7 +34,9 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             observed_pr_changed: true,
             ..
         } => &[Topic::Workstreams],
-        E::SessionLifecycle { .. } => &[Topic::ActiveSessions, Topic::Sessions],
+        E::SessionLifecycle { .. } | E::SessionWorking { .. } => {
+            &[Topic::ActiveSessions, Topic::Sessions]
+        }
         E::PtyAgentChanged { .. } => &[Topic::PtyAgents],
         E::LeadQueueChanged { .. } => &[Topic::LeadQueue],
         // A read toggle leaves the bytes alone.

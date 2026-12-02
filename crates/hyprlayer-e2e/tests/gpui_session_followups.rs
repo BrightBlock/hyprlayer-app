@@ -14,7 +14,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::plans::PLAN;
+use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -624,6 +624,48 @@ fn gpui_session_followups() {
         dismissed && gone && saved && again && !painted(&d, "handoff:banner"),
         json!({ "gone": gone, "saved": saved, "again": again, "banner": painted(&d, "handoff:banner") }),
     );
+    j.step("a handoff written by a Bash heredoc attaches at the index's path and turns the banner ready");
+    let shared = io
+        .handle()
+        .block_on(shared_thoughts(&mut j, &client, &project));
+    let name = "2026-12-01-bash-handoff.md";
+    let indexed = shared.join("handoffs").join(name);
+    // The queued-send step's hold is on every session's third turn, which this is.
+    goal_stub::clear(&sandbox, "hold");
+    let command = format!("cat > thoughts/shared/handoffs/{name} <<'EOF'\n# Handoff\nEOF");
+    goal_stub::control(
+        &sandbox,
+        "script",
+        &[
+            tool(
+                "toolu-bash-handoff",
+                "Bash",
+                json!({ "command": command }),
+                None,
+            ),
+            result("toolu-bash-handoff", "", None),
+        ]
+        .join("\n"),
+    );
+    shell.click("composer:input");
+    shell.type_text("E2E_BASH_HANDOFF");
+    shell.key("enter");
+    let (wrote, _) = shell.wait(START, |d| idle(d, 3));
+    goal_stub::clear(&sandbox, "script");
+    // The stub writes nothing, so the file lands as the index would see the agent's write.
+    std::fs::create_dir_all(indexed.parent().expect("a handoffs dir"))
+        .expect("make the handoffs dir");
+    std::fs::write(&indexed, "# Handoff\n").expect("write the handoff");
+    let indexed = indexed.to_string_lossy().to_string();
+    let (ready, d) = shell.wait(SETTLE, |d| {
+        handoff(d)["mode"] == "ready" && handoff(d)["path"] == indexed.as_str()
+    });
+    j.guard(
+        "the banner is ready on the shared thoughts path the relative heredoc target names",
+        wrote && ready,
+        json!({ "wrote": wrote, "handoff": handoff(&d) }),
+    );
+
     // The later-plan steps open other workstreams, so the confirm goes first.
     shell.key("escape");
     shell.wait(SETTLE, |d| !painted(d, "clear-context:handoff"));
