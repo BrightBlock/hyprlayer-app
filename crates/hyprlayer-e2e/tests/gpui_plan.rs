@@ -23,6 +23,25 @@ fn tabs(dump: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// Plan chips sit in the unstarted composer, so a chip click first shows the agent tab.
+fn show_agent(shell: &mut Shell) {
+    let dump = shell.dump();
+    let panes = dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let tab = panes
+        .flat_map(|p| {
+            let tabs = p["tabs"].as_array().into_iter().flatten();
+            tabs.filter(|t| t["kind"] == "session" && t["key"].is_null())
+                .map(move |t| format!("tab:{}:{}", p["id"], t["id"]))
+        })
+        .next();
+    if let Some(tab) = tab {
+        shell.click(&tab);
+    }
+}
+
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
     tabs(dump)
         .into_iter()
@@ -114,7 +133,7 @@ fn gpui_plan() {
     let chip_id = format!("plan-chip:{plan_path}");
     let mut shell = Shell::open(&io, &sandbox);
 
-    j.step("the workstream header shows the plan's chip");
+    j.step("the unstarted agent tab's composer shows the plan's chip");
     let project_row = format!("projects:{project}");
     let (listed, _) = shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
@@ -123,7 +142,7 @@ fn gpui_plan() {
     shell.click(&ws_row);
     let (chip, d) = shell.wait(SETTLE, |d| painted(d, &chip_id));
     j.guard(
-        "the plan attached as the workstream's plan has a header chip",
+        "the plan attached as the workstream's plan has a composer chip",
         listed && chip,
         json!({ "page": d["shell"]["route"]["page"], "chip": chip }),
     );
@@ -542,6 +561,7 @@ fn gpui_plan() {
         ))
         .expect("attach_workstream_doc");
     let other_chip = format!("plan-chip:{other_path}");
+    show_agent(&mut shell);
     let (both, _) = shell.wait(SETTLE, |d| painted(d, &chip_id) && painted(d, &other_chip));
     shell.click(&other_chip);
     let plan_keys = |d: &Value| -> Vec<Value> {
@@ -557,6 +577,7 @@ fn gpui_plan() {
         both && opened && plan_keys(&d) == [json!(plan_path), json!(other_path)],
         json!({ "planTabs": plan_keys(&d) }),
     );
+    show_agent(&mut shell);
     shell.click(&chip_id);
     shell.wait(SETTLE, |d| painted(d, "plan-check:P2.3"));
 

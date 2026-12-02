@@ -178,11 +178,22 @@ fn start_working(
     Some(session.id)
 }
 
-/// Opens a workstream from the sidebar, then its plan from the header chip, ready to approve.
+/// Plan chips sit in the unstarted composer, so a chip click first shows the agent tab.
+fn show_agent(shell: &mut Shell) {
+    let agent = tab_ids(&shell.dump(), |t| {
+        t["kind"] == "session" && t["key"].is_null()
+    });
+    if let Some(tab) = agent.first() {
+        shell.click(tab);
+    }
+}
+
+/// Opens a workstream from the sidebar, then its plan from the composer's chip, ready to approve.
 fn open_plan(shell: &mut Shell, ws: &str, chip: &str) -> (bool, Value) {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
+    show_agent(shell);
     shell.wait(SETTLE, |d| painted(d, chip));
     shell.click(chip);
     shell.wait(SETTLE, |d| {
@@ -402,6 +413,7 @@ fn gpui_goal_start() {
     j.step("the goal sheet's submit starts a goal and closes its tab");
     let row = format!("workstreams:{ws_a}");
     shell.click(&row);
+    show_agent(&mut shell);
     shell.wait(SETTLE, |d| painted(d, &format!("plan-chip:{plan_a}")));
     shell.click(&format!("plan-chip:{plan_a}"));
     shell.wait(SETTLE, |d| {
@@ -454,6 +466,7 @@ fn gpui_goal_start() {
         .unwrap_or_default();
     let row = format!("workstreams:{ws_b}");
     shell.click(&row);
+    show_agent(&mut shell);
     shell.wait(SETTLE, |d| painted(d, &format!("plan-chip:{plan_b}")));
     shell.click(&format!("plan-chip:{plan_b}"));
     shell.wait(SETTLE, |d| {
