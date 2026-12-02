@@ -93,13 +93,10 @@ fn relative_to(root: &str, path: &str) -> Option<String> {
     let rel = match p.strip_prefix(&format!("{base}/")) {
         Some(rel) => rel.to_string(),
         None if p.starts_with('/') || drive => return None,
-        None => {
-            let mut rel = p.as_str();
-            while let Some(rest) = rel.strip_prefix("./") {
-                rel = rest;
-            }
-            rel.to_string()
-        }
+        None => std::iter::successors(Some(p.as_str()), |r| r.strip_prefix("./"))
+            .last()
+            .unwrap_or_default()
+            .to_string(),
     };
     (!rel.is_empty() && !rel.split('/').any(|s| s == "..")).then_some(rel)
 }
