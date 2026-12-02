@@ -229,6 +229,14 @@
       "step": "the tab's docs go out ahead of the user's own attachments, and its chips then stop",
       "guards": [
         {
+          "guard": "the chips and the attachment cards share one wrapper, 6 apart",
+          "ok": true,
+          "evidence": {
+            "gap": 6.0,
+            "indent": 0.0
+          }
+        },
+        {
           "guard": "the suggested doc goes first, the picked file after it, and the chips leave the composer",
           "ok": true,
           "evidence": {
