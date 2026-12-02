@@ -182,6 +182,18 @@ fn map(handle: &AppHandle, event: RuntimeEvent) {
             }
             .emit(handle);
         }
+        RuntimeEvent::SessionWorking {
+            session_id,
+            workstream_id,
+            working,
+        } => {
+            let _ = events::SessionWorking {
+                session_id,
+                workstream_id,
+                working,
+            }
+            .emit(handle);
+        }
         RuntimeEvent::SessionRevised {
             session_id,
             workstream_id,
