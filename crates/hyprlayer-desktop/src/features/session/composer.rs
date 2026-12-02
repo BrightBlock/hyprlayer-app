@@ -1029,9 +1029,8 @@ impl Composer {
         let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
         // The tab's chips go ahead of the user's own attachments, as `handleStart` orders them.
-        let docs = (self.chips(cx).iter().map(|c| &c.path))
-            .chain(self.attachments.iter().map(|a| &a.path))
-            .cloned()
+        let docs = (self.chips(cx).into_iter().map(|c| c.path))
+            .chain(self.attachments.iter().map(|a| a.path.clone()))
             .collect();
         let reply = (self.io).spawn(start(
             client,
@@ -1424,9 +1423,14 @@ impl Composer {
         // Only a tab that carries docs says so, so every other composer's dump reads as before.
         let docs = self.chips(cx);
         if let (false, Some(fields)) = (docs.is_empty(), dump.as_object_mut()) {
-            let docs = docs
-                .iter()
-                .map(|c| json!({ "path": c.path, "role": c.role, "suggested": c.suggested }));
+            let docs = docs.iter().map(|c| {
+                json!({
+                    "path": c.path,
+                    "label": c.title,
+                    "role": c.role,
+                    "suggested": c.suggested,
+                })
+            });
             fields.insert("docs".into(), docs.collect::<Vec<_>>().into());
         }
         dump
@@ -1760,31 +1764,48 @@ impl Render for Composer {
                         .child(icon(Key::Close, Size::Xs)),
                 )
             });
-            div()
-                .flex()
-                .items_center()
-                .gap(zpx(6.))
-                .px(zpx(12.))
-                .pt(zpx(10.))
-                .child(attachments(&self.attachments, cx))
-                .child(
-                    div()
-                        .flex()
-                        .gap(zpx(4.))
-                        .text_color(t.ink_dim)
-                        .children(removes),
-                )
+            tracked(
+                "composer:attachments",
+                div()
+                    .id("composer:attachments")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .child(attachments(&self.attachments, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(zpx(4.))
+                            .text_color(t.ink_dim)
+                            .children(removes),
+                    ),
+            )
         });
         let docs = self.chips(cx);
         let doc_chips = (!docs.is_empty()).then(|| {
+            tracked(
+                "composer:doc-chips",
+                div()
+                    .id("composer:doc-chips")
+                    .relative()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(zpx(6.))
+                    .children(docs.into_iter().map(|chip| doc_chip(chip, &t, cx))),
+            )
+        });
+        // One `space-y-1.5 px-3 pt-2.5` wrapper, so the chips sit 6 above the attachment cards.
+        let staged = (doc_chips.is_some() || files.is_some()).then(|| {
             div()
                 .flex()
-                .flex_wrap()
-                .items_center()
+                .flex_col()
                 .gap(zpx(6.))
                 .px(zpx(12.))
                 .pt(zpx(10.))
-                .children(docs.into_iter().map(|chip| doc_chip(chip, &t, cx)))
+                .children(doc_chips)
+                .children(files)
         });
         let paste = cx.weak_entity();
         // Its own text size is 14px; Tauri's composer is the body scale with a 20px line.
@@ -1998,8 +2019,7 @@ impl Render for Composer {
                         .on_action(cx.listener(|this, _: &Escape, _, cx| this.interrupt(cx)))
                         .when_some(strip, |el, s| el.child(s))
                         .when_some(dropdown, |el, d| el.child(d))
-                        .when_some(doc_chips, |el, c| el.child(c))
-                        .when_some(files, |el, c| el.child(c))
+                        .when_some(staged, |el, c| el.child(c))
                         .child(
                             div()
                                 .flex()

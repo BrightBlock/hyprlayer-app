@@ -723,6 +723,21 @@ fn gpui_agent_tab() {
     shell.pick_paths(vec![picked.clone()]);
     let (staged, d) = shell.wait(SETTLE, |d| start_attachments(d) == 1);
     let order_before = start_docs(&d);
+    // One `space-y-1.5 px-3 pt-2.5` wrapper holds both rows, so they share a left edge and the
+    // cards sit 6 under the chips, not a second block's own 10 of top padding.
+    let chip_row = shell.bounds_of("composer:doc-chips");
+    let card_row = shell.bounds_of("composer:attachments");
+    let spacing = chip_row.zip(card_row).map(|(chips, cards)| {
+        (
+            f32::from(cards.origin.y - (chips.origin.y + chips.size.height)),
+            f32::from(cards.origin.x - chips.origin.x),
+        )
+    });
+    j.guard(
+        "the chips and the attachment cards share one wrapper, 6 apart",
+        spacing == Some((6., 0.)),
+        json!({ "gap": spacing.map(|s| s.0), "indent": spacing.map(|s| s.1) }),
+    );
     shell.type_text("E2E_WITH_DOCS");
     shell.key("enter");
     let (started, d) = shell.wait(START, |d| {

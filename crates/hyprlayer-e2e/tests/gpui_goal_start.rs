@@ -242,8 +242,8 @@ fn gpui_goal_start() {
     // workstream is listed first, since a tab opens on the row the sidebar knows.
     shell.wait(SETTLE, |d| painted(d, &format!("workstreams:{ws_a}")));
     shell.wait(SETTLE, |d| painted(d, &format!("workstreams:{ws_b}")));
-    let tab_a = shell.seed_plan_tab(&ws_a, &[&plan_a]);
-    let tab_b = shell.seed_plan_tab(&ws_b, &[&plan_b]);
+    let tab_a = shell.seed_doc_tab(&ws_a, &[(&plan_a, "plan")]);
+    let tab_b = shell.seed_doc_tab(&ws_b, &[(&plan_b, "plan")]);
 
     j.step("only a plan-stage session mid-turn holds the plan's approval");
     let (ready, _) = open_plan(&mut shell, &ws_a, tab_a, &plan_a);

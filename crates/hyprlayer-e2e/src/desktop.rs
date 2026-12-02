@@ -298,12 +298,13 @@ impl Shell {
             .sum()
     }
 
-    /// An unstarted agent tab carrying `plans`, as `openPlanStageTab` seeds a stage tab with the
-    /// plan it was started for; each chip is `plan-chip:<plan>`. Answers the tab's id.
-    pub fn seed_plan_tab(&mut self, workstream: &str, plans: &[&str]) -> u32 {
-        let spec = plans.iter().fold(
+    /// An unstarted agent tab carrying `docs` as `(path, role)`, the way `openPlanStageTab` seeds
+    /// a stage tab with the plan it was started for. Answers the tab's id; a plan's chip is
+    /// `plan-chip:<path>`, any other doc's `doc-chip:<path>`.
+    pub fn seed_doc_tab(&mut self, workstream: &str, docs: &[(&str, &str)]) -> u32 {
+        let spec = docs.iter().fold(
             hyprlayer_desktop::tabs::tree::TabSpec::agent("Agent"),
-            |spec, plan| spec.with_doc(plan, "plan"),
+            |spec, (path, role)| spec.with_doc(path, role),
         );
         let ws = workstream.to_string();
         self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))

@@ -48,7 +48,9 @@ impl Written {
     }
 
     fn newest(&self, workstream: &str, kind: &str) -> Option<&String> {
-        (self.workstream == workstream).then(|| self.newest.get(kind))?
+        (self.workstream == workstream)
+            .then(|| self.newest.get(kind))
+            .flatten()
     }
 }
 
@@ -459,31 +461,24 @@ impl Navigation {
         let Some(spec) = tabs.tabs.iter().find(|t| t.id == tab).map(|t| &t.spec) else {
             return Vec::new();
         };
-        let title = |path: &str| {
-            (tabs.tabs.iter())
-                .find(|t| t.spec.kind == plan::KIND && t.spec.key.as_deref() == Some(path))
-                .map_or_else(
-                    || plan::chip_label(path).to_string(),
-                    |t| t.spec.title.clone(),
-                )
-        };
-        let suggestion = suggested_doc_kind(stage)
-            .and_then(|kind| self.written.as_ref()?.newest(id, kind))
-            .filter(|path| {
-                !spec.docs.iter().any(|d| &d.path == *path)
-                    && !spec.dismissed_docs.iter().any(|p| p == *path)
-            });
+        let suggestion = suggested_doc_kind(stage).and_then(|kind| {
+            let path = self.written.as_ref()?.newest(id, kind)?;
+            let fresh = !spec.docs.iter().any(|d| &d.path == path)
+                && !spec.dismissed_docs.iter().any(|p| p == path);
+            fresh.then_some((path, kind))
+        });
+        // `chipLabel` alone: a chip reads the same whether or not the doc's own tab is open.
         (spec.docs.iter())
             .map(|d| DocChip {
-                title: title(&d.path),
+                title: plan::chip_label(&d.path).to_string(),
                 path: d.path.clone(),
                 role: d.role.clone(),
                 suggested: false,
             })
-            .chain(suggestion.map(|path| DocChip {
-                title: title(path),
+            .chain(suggestion.map(|(path, kind)| DocChip {
+                title: plan::chip_label(path).to_string(),
                 path: path.clone(),
-                role: suggested_doc_kind(stage).unwrap_or("other").to_string(),
+                role: kind.to_string(),
                 suggested: true,
             }))
             .collect()

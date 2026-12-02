@@ -30,6 +30,32 @@ fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
         .map_or(&Value::Null, |t| &t["view"])
 }
 
+/// The shown tab's composer chips as `<label>:<role>`, a `?` marking a suggestion.
+fn chips(dump: &Value) -> Vec<String> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|pane| {
+        (pane["tabs"].as_array().into_iter().flatten()).filter(|t| t["id"] == pane["active"])
+    })
+    .flat_map(|t| {
+        t["view"]["composer"]["docs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+    })
+    .map(|d| {
+        let tag = if d["suggested"] == true { "?" } else { "" };
+        format!(
+            "{}:{}{tag}",
+            d["label"].as_str().unwrap_or_default(),
+            d["role"].as_str().unwrap_or_default()
+        )
+    })
+    .collect()
+}
+
 fn titles(dump: &Value) -> Vec<String> {
     tabs(dump)
         .iter()
@@ -127,7 +153,7 @@ fn gpui_plan() {
         listed && opened && !painted(&d, &chip_id),
         json!({ "page": d["shell"]["route"]["page"], "chip": painted(&d, &chip_id) }),
     );
-    let kept_tab = shell.seed_plan_tab(&ws, &[&plan_path]);
+    let kept_tab = shell.seed_doc_tab(&ws, &[(&plan_path, "plan")]);
     let (chip, d) = shell.wait(SETTLE, |d| painted(d, &chip_id));
     let bare = shell.chord("tab.select1").1;
     let (unseeded, d2) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
@@ -139,7 +165,7 @@ fn gpui_plan() {
 
     j.step("the chip's ✕ detaches it from one tab, and only that tab");
     // A second tab carrying the plan, so the first keeps its chip for the steps that follow.
-    let detached_tab = shell.seed_plan_tab(&ws, &[&plan_path]);
+    let detached_tab = shell.seed_doc_tab(&ws, &[(&plan_path, "plan")]);
     let (offered, _) = shell.wait(SETTLE, |d| painted(d, &chip_id));
     let detached = shell.click(&format!("doc-detach:{plan_path}"));
     let (dropped, _) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
@@ -554,6 +580,27 @@ fn gpui_plan() {
         view(d, "plan")["openManual"] == json!(["P2.3", "P3.4"])
     });
 
+    j.step("a chip reads its own label and role, whatever its doc's own tab is titled");
+    let research = shared.join("research").join("2026-01-01-auth-notes.md");
+    std::fs::create_dir_all(research.parent().expect("a research dir"))
+        .expect("create the research dir");
+    std::fs::write(&research, "# Auth notes\n").expect("write the research doc");
+    let research_path = research.display().to_string();
+    j.alias(&research_path, "$RESEARCH");
+    let research_chip = format!("doc-chip:{research_path}");
+    let roles_tab = shell.seed_doc_tab(&ws, &[(&plan_path, "plan"), (&research_path, "research")]);
+    let (roled, d) = shell.wait(SETTLE, |d| {
+        painted(d, &chip_id) && painted(d, &research_chip)
+    });
+    j.guard(
+        "the plan's chip says `counter`, not the title of its open tab, and research gets a chip",
+        roles_tab > 0
+            && roled
+            && titles(&d).contains(&"Counter plan".to_string())
+            && chips(&d) == ["counter:plan", "auth-notes:research"],
+        json!({ "chips": chips(&d), "titles": titles(&d) }),
+    );
+
     j.step("a second plan with the same file name gets its own chip and opens its own tab");
     let other = shared.join("archive").join("plans").join("counter.md");
     std::fs::create_dir_all(other.parent().expect("a plans dir"))
@@ -575,7 +622,7 @@ fn gpui_plan() {
         ))
         .expect("attach_workstream_doc");
     let other_chip = format!("plan-chip:{other_path}");
-    let both_tab = shell.seed_plan_tab(&ws, &[&plan_path, &other_path]);
+    let both_tab = shell.seed_doc_tab(&ws, &[(&plan_path, "plan"), (&other_path, "plan")]);
     let (both, _) = shell.wait(SETTLE, |d| painted(d, &chip_id) && painted(d, &other_chip));
     shell.click(&other_chip);
     let plan_keys = |d: &Value| -> Vec<Value> {
