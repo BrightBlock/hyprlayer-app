@@ -41,6 +41,7 @@ pub(super) fn register(cx: &mut App) {
 
 struct Controls {
     dont_ask: FocusHandle,
+    dismiss: FocusHandle,
     cancel: FocusHandle,
     confirm: FocusHandle,
 }
@@ -49,19 +50,27 @@ impl Controls {
     fn new(cx: &App) -> Self {
         Self {
             dont_ask: cx.focus_handle(),
+            dismiss: cx.focus_handle(),
             cancel: cx.focus_handle(),
             confirm: cx.focus_handle(),
         }
     }
 
-    fn cycle(&self, backward: bool, window: &mut Window, cx: &mut App) {
-        let order = [&self.dont_ask, &self.cancel, &self.confirm];
-        let at = order.iter().position(|h| h.is_focused(window));
-        let next = match (at, backward) {
-            (Some(i), false) => (i + 1) % order.len(),
-            (Some(i), true) => (i + order.len() - 1) % order.len(),
-            (None, false) => 0,
-            (None, true) => order.len() - 1,
+    /// `useFocusTrap` over the tabbables in DOM order; the error note's Dismiss sits after the box.
+    fn cycle(&self, backward: bool, error: bool, window: &mut Window, cx: &mut App) {
+        let order: Vec<&FocusHandle> = [&self.dont_ask]
+            .into_iter()
+            .chain(error.then_some(&self.dismiss))
+            .chain([&self.cancel, &self.confirm])
+            .collect();
+        // The container's focus stands in for Quit's `autoFocus`.
+        let at = order
+            .iter()
+            .position(|h| h.is_focused(window))
+            .unwrap_or(order.len() - 1);
+        let next = match backward {
+            false => (at + 1) % order.len(),
+            true => (at + order.len() - 1) % order.len(),
         };
         order[next].focus(window, cx);
     }
@@ -148,6 +157,13 @@ impl System {
         let opener = self.quit.opener.take();
         self.quit.reset(opener);
         cx.activate(true);
+        cx.notify();
+    }
+
+    /// The Dismiss that held focus is gone, so the dialog takes it back as if Quit had it.
+    fn clear_quit_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quit.error = None;
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -282,18 +298,21 @@ impl System {
             ))
             .child("Don't ask again");
         let error = self.quit.error.clone().map(|e| {
-            let this = this.clone();
-            ui::error_note(
-                "quit:error",
-                &e,
-                Some(click(move |_, cx| {
-                    this.update(cx, |s, cx| {
-                        s.quit.error = None;
-                        cx.notify();
-                    })
-                })),
-                cx,
-            )
+            let clear = {
+                let this = this.clone();
+                click(move |window, cx| this.update(cx, |s, cx| s.clear_quit_error(window, cx)))
+            };
+            let dismiss = ui::dismiss_error("quit:error:dismiss".into(), clear, cx)
+                .track_focus(&controls.dismiss)
+                .tab_index(0)
+                .focus(move |s| s.bg(t.bad.opacity(0.15)).text_color(t.bad))
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                        this.clear_quit_error(window, cx);
+                        cx.stop_propagation();
+                    }
+                }));
+            ui::error_note_with("quit:error", &e, dismiss, cx)
         });
         let cancel = {
             let this = this.clone();
@@ -391,12 +410,14 @@ impl System {
                 .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.close_quit(cx)))
                 .on_action(cx.listener(|this, _: &TabNext, window, cx| {
                     if !this.quit.busy {
-                        this.quit.controls.cycle(false, window, cx);
+                        let error = this.quit.error.is_some();
+                        this.quit.controls.cycle(false, error, window, cx);
                     }
                 }))
                 .on_action(cx.listener(|this, _: &TabPrev, window, cx| {
                     if !this.quit.busy {
-                        this.quit.controls.cycle(true, window, cx);
+                        let error = this.quit.error.is_some();
+                        this.quit.controls.cycle(true, error, window, cx);
                     }
                 }))
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {

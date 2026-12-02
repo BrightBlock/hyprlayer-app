@@ -177,10 +177,11 @@
           }
         },
         {
-          "guard": "Dismiss clears it and the popover stays open",
+          "guard": "Dismiss clears its own note and the popover stays open; the error other settings pages show stays",
           "ok": true,
           "evidence": {
-            "error": null
+            "error": null,
+            "storeKeepsError": true
           }
         }
       ]

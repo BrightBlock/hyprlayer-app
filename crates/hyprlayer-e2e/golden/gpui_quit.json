@@ -220,16 +220,25 @@
       ]
     },
     {
-      "step": "Tab and Shift-Tab cycle the quit dialog's controls",
+      "step": "Tab cycles from the autofocused Quit, as useFocusTrap does over Tauri's tabbables",
       "guards": [
         {
-          "guard": "Tab advances through checkbox and Cancel; Shift-Tab wraps back to Quit",
+          "guard": "Tab wraps from Quit to the box, then Cancel, Quit and the box; Shift-Tab steps back to Cancel",
           "ok": true,
           "evidence": {
-            "tabToDontAsk": true,
-            "tabToCancel": true,
-            "shiftTabToConfirm": true,
-            "quits": 7
+            "tabToBox": true,
+            "aroundToBox": true,
+            "shiftTabToCancel": true,
+            "quits": 6
+          }
+        },
+        {
+          "guard": "Shift-Tab wraps from the box to Quit, and the error's Dismiss sits between the box and Cancel",
+          "ok": true,
+          "evidence": {
+            "boxBackToQuit": true,
+            "tabToDismiss": true,
+            "quits": 6
           }
         }
       ]

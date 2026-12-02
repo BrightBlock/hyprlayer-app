@@ -50,6 +50,13 @@ use crate::navigation::{Navigation, Route};
 use crate::query::{fetch, Query};
 
 const GRAPH_DOC_LIMIT: u32 = 200;
+/// A failed read with nothing before it is empty, as Tauri's `data ?? []` once `isLoading` ends.
+static NO_DOCS: QueryResult = QueryResult {
+    total: 0,
+    items: Vec::new(),
+    projects: 0,
+    unread: 0,
+};
 /// `useSlowNow`'s interval.
 const SLOW_NOW: Duration = Duration::from_secs(30);
 /// Tailwind's `lg:`, in zoomed CSS pixels of the window's content.
@@ -501,9 +508,15 @@ impl Render for Dashboard {
                 now: self.now,
                 config: boot.map(|b| &b.config),
                 projects: boot.map_or(&[][..], |b| b.projects.as_slice()),
-                workstreams: n.workstreams.read(cx).last().map(Vec::as_slice),
+                workstreams: {
+                    let q = n.workstreams.read(cx);
+                    q.last().map(Vec::as_slice).or(q.error().map(|_| &[][..]))
+                },
                 archived: n.archived.read(cx).last().map_or(&[][..], Vec::as_slice),
-                docs: self.docs.read(cx).last(),
+                docs: {
+                    let q = self.docs.read(cx);
+                    q.last().or(q.error().map(|_| &NO_DOCS))
+                },
                 graph: &self.graph,
                 open: &self.open,
                 ptys: self.ptys.read(cx).last().map_or(&[][..], Vec::as_slice),

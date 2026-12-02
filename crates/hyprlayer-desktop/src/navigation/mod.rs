@@ -588,6 +588,14 @@ impl Navigation {
         let lost = matches!(self.connection.read(cx).status(), Status::Lost { .. });
         if lost && self.lost_at.is_none() {
             self.lost_at = Some(Instant::now());
+            let planned = {
+                let h = self.hosts.read(cx);
+                h.planned_restart || h.updating
+            };
+            // `showLost` replaces the toast, without its on-dismiss; the card takes its place.
+            if !planned {
+                self.toast = None;
+            }
             // The bar's seconds count ticks while the link is down.
             self._tick = Some(cx.spawn(async move |this, cx| loop {
                 cx.background_executor()
@@ -1426,9 +1434,21 @@ impl Navigation {
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         // A popover closed from inside its own render notifies nothing, so re-read before judging.
         self.follow_popovers(cx);
-        if self.newest_layer() == Some(Layer::Drawer) {
-            self.set_drawer(None);
-            return cx.notify();
+        match self.newest_layer() {
+            Some(Layer::Drawer) => {
+                self.set_drawer(None);
+                return cx.notify();
+            }
+            // A route change took focus from the popover; Tauri's window listener still closes it.
+            Some(Layer::Popover) => {
+                self.quick_settings
+                    .update(cx, |q, cx| q.dismiss(window, cx));
+                self.account.update(cx, |a, cx| a.dismiss(window, cx));
+                self.open_in.update(cx, |o, cx| o.dismiss(window, cx));
+                self.follow_popovers(cx);
+                return cx.notify();
+            }
+            _ => {}
         }
         if let Some(page) = &self.library.page {
             page.update(cx, |p, cx| p.close(cx));

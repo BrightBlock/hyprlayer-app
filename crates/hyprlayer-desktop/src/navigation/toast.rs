@@ -1,5 +1,5 @@
 //! `Toast` (`lib/toast.ts`, `components/Toast.tsx`): one at a time, bottom right above every layer.
-//! A plain one counts down five seconds; one with an action stays until dismissed.
+//! A plain one counts down five seconds; one with an action stays until dismissed unless `timed`.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -42,12 +42,15 @@ impl Tone {
     }
 }
 
-pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+/// `onClick`, whose task the button waits on as Tauri awaits its promise.
+pub type Run = Rc<dyn Fn(&mut Window, &mut App) -> Task<()>>;
 pub type Dismissed = Rc<dyn Fn(&mut App)>;
 
 #[derive(Clone)]
 pub struct ToastAction {
     pub label: SharedString,
+    /// The label while the action runs.
+    pub busy_label: Option<SharedString>,
     pub run: Run,
 }
 
@@ -58,6 +61,8 @@ pub struct Toast {
     pub tone: Tone,
     /// Leaves the toast up; the toast stays until dismissed.
     pub action: Option<ToastAction>,
+    /// Counts down despite the action.
+    pub timed: bool,
     /// Runs on the × and on the timeout, never when another toast replaces this one.
     pub on_dismiss: Option<Dismissed>,
 }
@@ -69,6 +74,7 @@ impl Toast {
             body: SharedString::default(),
             tone,
             action: None,
+            timed: false,
             on_dismiss: None,
         }
     }
@@ -85,11 +91,41 @@ impl Toast {
         label: impl Into<SharedString>,
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
+        self.awaited_action(label, move |window, cx| {
+            run(window, cx);
+            Task::ready(())
+        })
+    }
+
+    /// An action the button stays disabled through, until its task ends.
+    pub fn awaited_action(
+        self,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) -> Task<()> + 'static,
+    ) -> Self {
         Self {
             action: Some(ToastAction {
                 label: label.into(),
+                busy_label: None,
                 run: Rc::new(run),
             }),
+            ..self
+        }
+    }
+
+    pub fn busy_label(self, label: impl Into<SharedString>) -> Self {
+        Self {
+            action: self.action.map(|a| ToastAction {
+                busy_label: Some(label.into()),
+                ..a
+            }),
+            ..self
+        }
+    }
+
+    pub fn timed(self) -> Self {
+        Self {
+            timed: true,
             ..self
         }
     }
@@ -102,7 +138,7 @@ impl Toast {
     }
 
     fn sticky(&self) -> bool {
-        self.action.is_some()
+        self.action.is_some() && !self.timed
     }
 }
 
@@ -110,6 +146,8 @@ impl Toast {
 pub struct Shown {
     pub toast: Toast,
     left: u32,
+    /// The action's task is running.
+    acting: bool,
     _timer: Option<Task<()>>,
 }
 
@@ -121,10 +159,23 @@ impl Shown {
         if !t.body.is_empty() || t.action.is_some() || t.tone == Tone::Warn {
             dump["body"] = json!(t.body);
             dump["tone"] = json!(t.tone.id());
-            dump["action"] = json!(t.action.as_ref().map(|a| &a.label));
+            dump["action"] = json!(self.label());
             dump["left"] = json!((!t.sticky()).then_some(self.left));
         }
+        if self.acting {
+            dump["busy"] = json!(true);
+        }
         dump
+    }
+
+    fn label(&self) -> Option<&SharedString> {
+        self.toast
+            .action
+            .as_ref()
+            .map(|a| match (&a.busy_label, self.acting) {
+                (Some(busy), true) => busy,
+                _ => &a.label,
+            })
     }
 }
 
@@ -151,9 +202,32 @@ impl Navigation {
         self.toast = Some(Shown {
             toast,
             left: SECONDS,
+            acting: false,
             _timer: timer,
         });
         cx.notify();
+    }
+
+    /// `runAction`: marks the toast acting and hands back its action, unless it already is.
+    fn start_toast_action(&mut self, cx: &mut Context<Self>) -> Option<Run> {
+        let shown = self.toast.as_mut().filter(|s| !s.acting)?;
+        let run = shown.toast.action.as_ref()?.run.clone();
+        shown.acting = true;
+        cx.notify();
+        Some(run)
+    }
+
+    /// A toast that replaced the acting one keeps its own state.
+    fn end_toast_action(&mut self, run: &Run, cx: &mut Context<Self>) {
+        if let Some(shown) = self.toast.as_mut().filter(|s| {
+            s.toast
+                .action
+                .as_ref()
+                .is_some_and(|a| Rc::ptr_eq(&a.run, run))
+        }) {
+            shown.acting = false;
+            cx.notify();
+        }
     }
 
     /// `useToast.hide`: the × and the timeout.
@@ -208,12 +282,30 @@ impl Navigation {
                         .child(format!("{}s", shown.left))
                 })),
         );
-        let action = toast.action.clone().map(|a| {
-            let run = a.run.clone();
+        let action = shown.label().cloned().map(|label| {
+            let nav = cx.entity().downgrade();
+            // Outside the update: an action may show a toast of its own.
+            let act = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                let Some(run) = nav
+                    .update(cx, |n, cx| n.start_toast_action(cx))
+                    .ok()
+                    .flatten()
+                else {
+                    return;
+                };
+                let task = run(window, cx);
+                let nav = nav.clone();
+                cx.spawn(async move |cx| {
+                    task.await;
+                    let _ = nav.update(cx, |n, cx| n.end_toast_action(&run, cx));
+                })
+                .detach();
+            };
             div().mt(zpx(10.0)).flex().child(
-                Button::new("toast:action", a.label, Variant::Primary)
+                Button::new("toast:action", label, Variant::Primary)
                     .small(true)
-                    .render(Some(Box::new(move |_, window, cx| run(window, cx))), cx),
+                    .enabled(!shown.acting)
+                    .render(Some(Box::new(act)), cx),
             )
         });
         // Tauri's card swallows clicks; unoccluded, a click also lands on what's beneath.

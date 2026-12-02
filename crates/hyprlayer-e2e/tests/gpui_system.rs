@@ -125,6 +125,10 @@ fn gpui_system() {
     let mut j = Journey::new("gpui_system", &sandbox);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
+    // With no claude, the cut desktop leaving would stop the server unless this client stays announced.
+    io.handle()
+        .block_on(client.announce_client("e2e".into(), "e2e".into(), vec![]))
+        .expect("announce_client");
     let mut shell = Shell::open_as(&io, &sandbox, "denied", |c| Config {
         disk_access: DiskAccess::Fixed(FullDiskAccess::Denied),
         ..c
@@ -371,27 +375,6 @@ fn gpui_system() {
         json!({ "toast": shown, "counted": counted, "hidden": hidden }),
     );
 
-    j.step("a dropped link's notice replaces the toast, as `showLost` does");
-    shell.nav(|n, _, cx| {
-        let toast = Toast::new(UPDATE, Tone::Ok).action(RESTART, |_, _| {});
-        n.show_toast(toast, cx)
-    });
-    let (up, _) = shell.wait(PAINT, |d| titled(d, UPDATE));
-    shell.link().cut(true);
-    let (replaced, d) = shell.wait(SETTLE, |d| {
-        d["connection"]["state"] == json!("lost") && painted(d, "recovery") && toast(d).is_null()
-    });
-    let during = toast(&d).clone();
-    shell.link().cut(false);
-    let (back, d) = shell.wait(Duration::from_secs(60), |d| {
-        d["connection"]["state"] == json!("connected") && !painted(d, "recovery")
-    });
-    j.guard(
-        "the sticky toast is gone while the link is down and doesn't come back with it",
-        up && replaced && back && toast(&d).is_null() && !painted(&d, "toast"),
-        json!({ "during": during, "after": toast(&d) }),
-    );
-
     j.step("granted access clears the dismissed flag");
     shell.quit();
     let mut stored = io.handle().block_on(settings(&mut j, &client));
@@ -411,6 +394,27 @@ fn gpui_system() {
         "from dismissed, an independent client reads the flag cleared, and no notice shows",
         primed && connected && cleared && toast(&d).is_null(),
         json!({ "primed": primed, "cleared": cleared, "toast": toast(&d) }),
+    );
+
+    j.step("a dropped link's notice replaces the toast, as `showLost` does");
+    granted.nav(|n, _, cx| {
+        let toast = Toast::new(UPDATE, Tone::Ok).action(RESTART, |_, _| {});
+        n.show_toast(toast, cx)
+    });
+    let (up, _) = granted.wait(PAINT, |d| titled(d, UPDATE));
+    granted.link().cut(true);
+    let (replaced, d) = granted.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("lost") && painted(d, "recovery") && toast(d).is_null()
+    });
+    let during = json!({ "state": d["connection"]["state"], "recovery": painted(&d, "recovery"), "toast": toast(&d) });
+    granted.link().cut(false);
+    let (back, d) = granted.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == json!("connected") && !painted(d, "recovery")
+    });
+    j.guard(
+        "the sticky toast is gone while the link is down and doesn't come back with it",
+        up && replaced && back && toast(&d).is_null() && !painted(&d, "toast"),
+        json!({ "up": up, "during": during, "back": back, "after": toast(&d) }),
     );
 
     granted.quit();

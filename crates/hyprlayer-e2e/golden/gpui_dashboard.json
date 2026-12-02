@@ -408,6 +408,20 @@
           }
         }
       ]
+    },
+    {
+      "step": "on a fresh launch whose workstreams and docs reads fail, Home reads them as empty",
+      "guards": [
+        {
+          "guard": "the status and live panel read idle, not loading, and No documents yet shows",
+          "ok": true,
+          "evidence": {
+            "status": "All quiet. No agents running",
+            "emptyHint": "Nothing running.",
+            "noDocs": true
+          }
+        }
+      ]
     }
   ]
 }

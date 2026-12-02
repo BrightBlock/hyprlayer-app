@@ -145,8 +145,22 @@ pub fn note(text: impl Into<SharedString>, bad: bool, cx: &App) -> Div {
 
 /// `ErrorNote`: the message, its remedy, and a Dismiss button tracked as `id:dismiss`.
 pub fn error_note(id: &str, error: &UiError, dismiss: Option<Click>, cx: &App) -> Div {
+    match dismiss {
+        Some(dismiss) => {
+            let close = dismiss_error(format!("{id}:dismiss").into(), dismiss, cx);
+            error_note_with(id, error, close, cx)
+        }
+        None => error_body(id, error, false, cx),
+    }
+}
+
+/// `error_note` around a Dismiss the caller made, for a dialog whose Tab order reaches it.
+pub fn error_note_with(id: &str, error: &UiError, dismiss: Stateful<Div>, cx: &App) -> Div {
+    error_body(id, error, true, cx).child(dismiss)
+}
+
+fn error_body(id: &str, error: &UiError, dismissable: bool, cx: &App) -> Div {
     let t = tokens(cx);
-    let close: SharedString = format!("{id}:dismiss").into();
     tracked(
         id.to_string(),
         div()
@@ -160,7 +174,7 @@ pub fn error_note(id: &str, error: &UiError, dismiss: Option<Click>, cx: &App) -
             .child(
                 div()
                     .text_color(t.bad)
-                    .when(dismiss.is_some(), |el| el.pr(zpx(20.0)))
+                    .when(dismissable, |el| el.pr(zpx(20.0)))
                     .child(collapsed(&error.message)),
             )
             .when_some(error.remedy.as_deref(), |el, remedy| {
@@ -170,9 +184,6 @@ pub fn error_note(id: &str, error: &UiError, dismiss: Option<Click>, cx: &App) -
                         .text_color(t.ink_dim)
                         .child(collapsed(remedy)),
                 )
-            })
-            .when_some(dismiss, |el, dismiss| {
-                el.child(dismiss_error(close, dismiss, cx))
             }),
     )
 }
