@@ -1,0 +1,42 @@
+{
+  "scenario": "workstream_archiving",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archiving": true,
+            "listed": true
+          },
+          "guard": "B hears the workstream archiving while it is still listed",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cleared": true,
+            "failed": true,
+            "listed": true
+          },
+          "guard": "the archive fails, and B hears it cleared with the row still listed",
+          "ok": true
+        }
+      ],
+      "step": "A's archive holds in its script, and fails"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archived": true,
+            "archiving": true,
+            "heard": true,
+            "listed": false
+          },
+          "guard": "B hears it archiving, then WorkstreamsChanged, and the row leaves the list",
+          "ok": true
+        }
+      ],
+      "step": "A archives again, and it succeeds"
+    }
+  ]
+}

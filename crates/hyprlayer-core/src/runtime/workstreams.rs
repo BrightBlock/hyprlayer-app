@@ -1902,6 +1902,7 @@ impl WorkstreamService<'_> {
         if item.status == WorkstreamStatus::Archived {
             return Ok(item);
         }
+        let archiving = Archiving::announce(&self.runtime.events, &item);
 
         if !item.app_owns_worktree() {
             let (_, pr) = self.stop_for_archive(&item).await;
@@ -1913,6 +1914,7 @@ impl WorkstreamService<'_> {
                 cache_found_pr(&db, &aid, found)
             })
             .await?;
+            archiving.done();
             return self.find(&id).await;
         }
 
@@ -2111,6 +2113,7 @@ impl WorkstreamService<'_> {
                 );
             }
         }
+        archiving.done();
         self.find(&id).await
     }
 
@@ -2838,6 +2841,51 @@ fn pr_lookup_due(item: &Workstream, record: &ArchiveRecord, now: f64) -> bool {
         .pr_checked_at
         .is_some_and(|at| now - at < PR_RECHECK_MS);
     own_branch && !settled && !recent
+}
+
+/// Tells every client a workstream is archiving; dropped before `done`, it tells them it stopped.
+pub(crate) struct Archiving {
+    events: tokio::sync::broadcast::Sender<RuntimeEvent>,
+    workstream_id: String,
+    project_path: String,
+    finished: bool,
+}
+
+impl Archiving {
+    pub(crate) fn announce(
+        events: &tokio::sync::broadcast::Sender<RuntimeEvent>,
+        item: &Workstream,
+    ) -> Self {
+        let this = Self {
+            events: events.clone(),
+            workstream_id: item.id.clone(),
+            project_path: item.project_path.clone(),
+            finished: false,
+        };
+        this.send(true);
+        this
+    }
+
+    fn send(&self, archiving: bool) {
+        let _ = self.events.send(RuntimeEvent::WorkstreamArchiving {
+            workstream_id: self.workstream_id.clone(),
+            project_path: self.project_path.clone(),
+            archiving,
+        });
+    }
+
+    /// The archive is recorded: `WorkstreamsChanged` drops the row instead.
+    pub(crate) fn done(mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for Archiving {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.send(false);
+        }
+    }
 }
 
 /// Archiving resets the record, so what it just learned goes back in; a miss waits for the sweep.

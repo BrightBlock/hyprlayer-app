@@ -468,12 +468,18 @@ impl AgentControlService<'_> {
                 skip_scripts: false,
             })
         };
+        // Its children archive first, so the parent reads archiving from the start.
+        let parent = include_children
+            .then(|| super::workstreams::Archiving::announce(&self.runtime.events, &workstream));
         if include_children {
             for child in &children {
                 archive(&child.id).await?;
             }
         }
         archive(id).await?;
+        if let Some(parent) = parent {
+            parent.done();
+        }
         Ok(ArchiveReport {
             children,
             children_archived: include_children,

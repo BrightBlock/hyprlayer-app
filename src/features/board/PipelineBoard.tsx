@@ -2,7 +2,9 @@ import { useId, useState, type ReactNode } from "react";
 
 import { ActivityDot } from "@/components/ActivityDot";
 import { Icon } from "@/components/Icon";
-import { cx, rowClass } from "@/components/ui";
+import { ARCHIVING_ROW } from "@/components/Archiving";
+import { cx, rowClass, Spinner } from "@/components/ui";
+import { useArchiving } from "@/lib/archiving";
 import type { ArchivedWorkstreamView, WorkstreamView } from "@/lib/bindings";
 import { shortBranch } from "@/lib/domain/projects";
 import type { LeadAsk } from "@/features/lead/lead";
@@ -129,6 +131,7 @@ function SubWorkstreams({
 }) {
   const [open, setOpen] = useState(false);
   const listId = useId();
+  const archiving = useArchiving((s) => s.ids);
 
   return (
     <div className="px-3 pb-[11px]">
@@ -153,9 +156,16 @@ function SubWorkstreams({
                 <button
                   type="button"
                   {...cardEvents(view, childLive, handlers)}
-                  className={rowClass({ tier: "compact", className: "flex w-full gap-2 px-1.5 text-left" })}
+                  className={rowClass({
+                    tier: "compact",
+                    className: cx("flex w-full gap-2 px-1.5 text-left", archiving.has(view.item.id) && ARCHIVING_ROW),
+                  })}
                 >
-                  <ActivityDot activity={childLive?.activity ?? "idle"} idle="dot" />
+                  {archiving.has(view.item.id) ? (
+                    <Spinner size="xs" />
+                  ) : (
+                    <ActivityDot activity={childLive?.activity ?? "idle"} idle="dot" />
+                  )}
                   <span className="min-w-0 flex-1 truncate text-ui-sm text-ink-2">{view.item.title}</span>
                   <span className="shrink-0 font-mono text-meta text-ink-4">
                     {PIPELINE_COLUMNS.find((c) => c.key === column)?.label}

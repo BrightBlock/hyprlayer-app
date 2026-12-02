@@ -826,6 +826,7 @@ impl Navigation {
         let collapsed = self.state.collapsed_parents.contains(&id);
         let pinned = self.state.pins.contains(&id);
         let needs_you = self.needs_you(&id, cx);
+        let archiving = self.archiving.contains(&id);
         let toggle = (children > 0).then(|| {
             let id = id.clone();
             div()
@@ -889,11 +890,14 @@ impl Navigation {
                         .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
                 },
             )
+            .when(archiving, |el| el.opacity(0.5))
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, _, cx| this.open_workstream(&id, cx)
             }))
-            .child(
+            .child(if archiving {
+                Navigation::archiving_mark(format!("archiving:{id}"), &t)
+            } else {
                 div()
                     .flex_none()
                     .size(zpx(6.0))
@@ -902,8 +906,9 @@ impl Navigation {
                         t.warn
                     } else {
                         t.ink_dim.opacity(0.4)
-                    }),
-            )
+                    })
+                    .into_any_element()
+            })
             .child(
                 div()
                     .flex_1()
