@@ -495,6 +495,39 @@ impl PlanView {
         }
     }
 
+    /// `HEADER_BUTTON`: "Open in Library" for an indexed doc, else "Open file".
+    fn header_action(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let label = if self.indexed(cx) {
+            "Open in Library"
+        } else {
+            "Open file"
+        };
+        tracked_div(
+            "plan-open-doc",
+            div()
+                .id("plan-open-doc")
+                .relative()
+                .flex_none()
+                .h(zpx(26.0))
+                .px(zpx(8.0))
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .rounded(zpx(3.0))
+                .border_1()
+                .border_color(t.edge)
+                .cursor_pointer()
+                .typed(Type::UiSm)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.ink_2)
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                .on_click(cx.listener(|this, _, window, cx| this.open_doc(window, cx)))
+                .child(label)
+                .child(icon(Key::External, Size::Xs)),
+        )
+    }
+
     fn open_session(&self, session: String, cx: &mut App) {
         let spec = TabSpec {
             kind: SESSION.into(),
@@ -1815,41 +1848,6 @@ fn row_groups(phase: &TrackedPhase) -> Vec<(Option<&'static str>, Vec<&tracker::
         }
     }
     groups
-}
-
-impl PlanView {
-    /// `HEADER_BUTTON`: "Open in Library" for an indexed doc, else "Open file".
-    fn header_action(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let label = if self.indexed(cx) {
-            "Open in Library"
-        } else {
-            "Open file"
-        };
-        tracked_div(
-            "plan-open-doc",
-            div()
-                .id("plan-open-doc")
-                .relative()
-                .flex_none()
-                .h(zpx(26.0))
-                .px(zpx(8.0))
-                .flex()
-                .items_center()
-                .gap(zpx(6.0))
-                .rounded(zpx(3.0))
-                .border_1()
-                .border_color(t.edge)
-                .cursor_pointer()
-                .typed(Type::UiSm)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.ink_2)
-                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                .on_click(cx.listener(|this, _, window, cx| this.open_doc(window, cx)))
-                .child(label)
-                .child(icon(Key::External, Size::Xs)),
-        )
-    }
 }
 
 fn tracked_div<E: gpui::ParentElement + gpui::Styled>(id: &str, el: E) -> E {
