@@ -244,6 +244,36 @@
       ]
     },
     {
+      "step": "a drawer opened over the popover takes Escape first",
+      "guards": [
+        {
+          "guard": "the newer drawer closes and the popover stays, as the layer opened last wins",
+          "ok": true,
+          "evidence": {
+            "home": true,
+            "compact": true,
+            "popoverOpened": true,
+            "chord": true,
+            "afterChord": {
+              "drawer": "project",
+              "popover": true
+            },
+            "drawerOverIt": true,
+            "drawer": null,
+            "popover": true
+          }
+        },
+        {
+          "guard": "the next Escape then closes the popover",
+          "ok": true,
+          "evidence": {
+            "popover": false,
+            "drawer": null
+          }
+        }
+      ]
+    },
+    {
       "step": "a dropped server closes it and keeps it shut",
       "guards": [
         {

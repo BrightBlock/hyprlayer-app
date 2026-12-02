@@ -235,11 +235,12 @@ fn gpui_validate_flow() {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
-    // The plan chips sit in an unstarted composer, and the implement session's tab has started.
-    shell.chord("tab.new");
+    // A tab carrying the plan, as approving one seeds its stage tab; the plan itself opens as the
+    // aside's Plan panel does, since a chip now opens the Library.
     let chip = format!("plan-chip:{plan_path}");
+    shell.seed_doc_tab(&ws, &[(&plan_path, "plan")]);
     shell.wait(SETTLE, |d| painted(d, &chip));
-    shell.click(&chip);
+    shell.open_plan_tab(&ws, &plan_path);
 
     j.step("while the implement turn runs, the plan waits on the build");
     let (waiting, d) = shell.wait(START, |d| {
