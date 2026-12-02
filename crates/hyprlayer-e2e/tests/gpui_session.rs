@@ -225,6 +225,14 @@ impl Run {
         })
     }
 
+    /// Typed into whatever holds focus, as an IME commit arrives; `type_text` goes to the composer
+    /// whether it has focus or not.
+    fn type_focused(&mut self, text: &str) {
+        let mut vcx = VisualTestContext::from_window(self.window, &self.cx);
+        vcx.simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
     fn type_text(&mut self, text: &str) -> bool {
         let Some(composer) = self.composer() else {
             return false;
@@ -1511,6 +1519,20 @@ fn gpui_session() {
         "with work and no GitHub remote Ship is ready, and the review opens over the panes",
         gated && ship["ready"] == true && ship["livePr"] == false && pressed && reviewing,
         json!({ "ship": ship, "tabs": panes(&dump).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>() }),
+    );
+
+    j.step("closing the review over a started session focuses that session's composer");
+    let left = run.press("review-back");
+    let (at_chat, _) = run.wait(SETTLE, |d| d["shell"]["review"].is_null());
+    run.draw();
+    run.type_focused("Z");
+    let typed = run.dump()["session"]["composer"]["text"].clone();
+    run.key("backspace");
+    let cleared = run.dump()["session"]["composer"]["text"].clone();
+    j.guard(
+        "a character typed after ‹ Chat reaches the started session's composer, not the page",
+        left && at_chat && typed == "Z" && cleared == "",
+        json!({ "typed": typed, "cleared": cleared }),
     );
 
     // the aside's Plan/Changes switcher

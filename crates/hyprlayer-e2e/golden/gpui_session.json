@@ -821,6 +821,19 @@
       ]
     },
     {
+      "step": "closing the review over a started session focuses that session's composer",
+      "guards": [
+        {
+          "guard": "a character typed after ‹ Chat reaches the started session's composer, not the page",
+          "ok": true,
+          "evidence": {
+            "typed": "Z",
+            "cleared": ""
+          }
+        }
+      ]
+    },
+    {
       "step": "an implementing session's plan opens the aside on it, and a picked segment then sticks",
       "guards": [
         {
