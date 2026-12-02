@@ -57,20 +57,29 @@ impl Controls {
     }
 
     /// `useFocusTrap` over the tabbables in DOM order; the error note's Dismiss sits after the box.
-    fn cycle(&self, backward: bool, error: bool, window: &mut Window, cx: &mut App) {
+    fn cycle(
+        &self,
+        backward: bool,
+        error: bool,
+        autofocus: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let order: Vec<&FocusHandle> = [&self.dont_ask]
             .into_iter()
             .chain(error.then_some(&self.dismiss))
             .chain([&self.cancel, &self.confirm])
             .collect();
-        // The container's focus stands in for Quit's `autoFocus`.
-        let at = order
-            .iter()
-            .position(|h| h.is_focused(window))
-            .unwrap_or(order.len() - 1);
-        let next = match backward {
-            false => (at + 1) % order.len(),
-            true => (at + order.len() - 1) % order.len(),
+        let len = order.len();
+        let next = match (order.iter().position(|h| h.is_focused(window)), backward) {
+            (Some(at), false) => (at + 1) % len,
+            (Some(at), true) => (at + len - 1) % len,
+            // The container stands in for Quit's `autoFocus`.
+            (None, false) if autofocus => 0,
+            (None, true) if autofocus => len - 2,
+            // The browser resumes from where the unmounted Dismiss sat, after the box.
+            (None, false) => 1,
+            (None, true) => 0,
         };
         order[next].focus(window, cx);
     }
@@ -83,6 +92,8 @@ pub(super) struct Dialog {
     error: Option<UiError>,
     /// Set by a request; the next frame focuses the dialog container without a visible ring.
     focus_pending: bool,
+    /// The focused container stands for Quit, until a focused Dismiss unmounts and leaves nothing.
+    autofocus: bool,
     /// What held focus before, which gets it back on close, as `useFocusTrap` restores it.
     opener: Option<FocusHandle>,
     controls: Controls,
@@ -96,6 +107,7 @@ impl Dialog {
             busy: false,
             error: None,
             focus_pending: false,
+            autofocus: true,
             opener: None,
             controls: Controls::new(cx),
         }
@@ -107,6 +119,7 @@ impl Dialog {
         self.busy = false;
         self.error = None;
         self.focus_pending = true;
+        self.autofocus = true;
         self.opener = opener;
     }
 
@@ -160,10 +173,13 @@ impl System {
         cx.notify();
     }
 
-    /// The Dismiss that held focus is gone, so the dialog takes it back as if Quit had it.
+    /// A focused Dismiss unmounts, so the container keeps the trap's keys with nothing to press.
     fn clear_quit_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quit.error = None;
-        self.focus.focus(window, cx);
+        if self.quit.controls.dismiss.is_focused(window) {
+            self.quit.autofocus = false;
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -410,19 +426,21 @@ impl System {
                 .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.close_quit(cx)))
                 .on_action(cx.listener(|this, _: &TabNext, window, cx| {
                     if !this.quit.busy {
-                        let error = this.quit.error.is_some();
-                        this.quit.controls.cycle(false, error, window, cx);
+                        let (error, autofocus) = (this.quit.error.is_some(), this.quit.autofocus);
+                        this.quit
+                            .controls
+                            .cycle(false, error, autofocus, window, cx);
                     }
                 }))
                 .on_action(cx.listener(|this, _: &TabPrev, window, cx| {
                     if !this.quit.busy {
-                        let error = this.quit.error.is_some();
-                        this.quit.controls.cycle(true, error, window, cx);
+                        let (error, autofocus) = (this.quit.error.is_some(), this.quit.autofocus);
+                        this.quit.controls.cycle(true, error, autofocus, window, cx);
                     }
                 }))
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     let pressed = matches!(e.keystroke.key.as_str(), "enter" | "space");
-                    if pressed && this.focus.is_focused(window) {
+                    if pressed && this.quit.autofocus && this.focus.is_focused(window) {
                         this.confirm_quit(cx);
                         cx.stop_propagation();
                     }

@@ -240,6 +240,14 @@
             "tabToDismiss": true,
             "quits": 6
           }
+        },
+        {
+          "guard": "after Dismiss nothing holds focus, so Enter quits nothing",
+          "ok": true,
+          "evidence": {
+            "stillOpen": true,
+            "quits": 6
+          }
         }
       ]
     }
