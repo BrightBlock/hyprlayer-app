@@ -384,7 +384,7 @@ impl PlanView {
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
             cx.observe(&services.sessions, |_, _, cx| cx.notify()),
         ];
-        Self {
+        let mut view = Self {
             services,
             place,
             path,
@@ -408,7 +408,10 @@ impl PlanView {
             error: None,
             lifecycle,
             _subscriptions: subscriptions,
-        }
+        };
+        // A quiet session's model may never notify again; `usePlan` parses at render.
+        view.reparse(cx);
+        view
     }
 
     /// The inline plan's newest revision, which carries both its text and the card to jump to.
