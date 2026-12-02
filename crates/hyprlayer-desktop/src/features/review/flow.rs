@@ -346,14 +346,16 @@ pub async fn start_validate(
 }
 
 pub fn open_session(place: &TabPlace, session: &str, title: &str, cx: &mut App) {
-    let spec = TabSpec {
-        kind: SESSION.into(),
-        key: Some(session.to_string()),
-        title: title.into(),
-        adopted: false,
-        origin: None,
-        dismissed_docs: Vec::new(),
-    };
+    kinds::request(
+        place,
+        Change::Open(TabSpec::keyed(SESSION, session, title)),
+        cx,
+    );
+}
+
+/// `openPlanStageTab`: the stage session's tab, carrying the plan it was started for.
+pub fn open_plan_session(place: &TabPlace, session: &str, title: &str, plan: &str, cx: &mut App) {
+    let spec = TabSpec::keyed(SESSION, session, title).with_doc(plan, "plan");
     kinds::request(place, Change::Open(spec), cx);
 }
 
@@ -867,6 +869,7 @@ impl ValidateFlow {
                 }
                 let (ws, parent, place) = (self.workstream.clone(), row.id.clone(), place.clone());
                 let from = LaunchAs::of(&row);
+                let carried = plan.clone();
                 self.services.call(
                     move |c| start_validate(c, ws, plan, from, parent),
                     move |this: &mut Self, result, cx| match result {
@@ -878,7 +881,7 @@ impl ValidateFlow {
                                 },
                                 cx,
                             );
-                            open_session(&place, &session, "Validate", cx);
+                            open_plan_session(&place, &session, "Validate", &carried, cx);
                             this.end(None, cx);
                         }
                         Err(e) => this.end(Some(("Validation didn't start", e)), cx),

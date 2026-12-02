@@ -16,9 +16,9 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity,
-    FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, WeakEntity, Window,
+    FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, WeakEntity, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -35,7 +35,7 @@ use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::{ProjectMemory, WorkstreamBases};
 use hyprlayer_core::worktree::PullOutcome;
-use hyprlayer_models::{FileChangeKind, Session, Stage, WorkstreamDoc, WorktreeMode};
+use hyprlayer_models::{FileChangeKind, LeadView, Session, Stage, WorkstreamDoc, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{button, icon_button, Variant};
@@ -61,11 +61,11 @@ use crate::features::plan;
 use crate::features::session::live;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tools::doc_title;
-use crate::features::session::transcript::harness_label;
+use crate::features::session::transcript::{harness_label, Transcript};
 use crate::features::session::{ready, rows};
 use crate::features::settings::store::Settings;
 use crate::features::workshop::chrome::menu_item;
-use crate::navigation::{Navigation, Services};
+use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
 use crate::state::{AsideView, AsideWidth};
 use crate::tabs::tree::TabSpec;
@@ -287,9 +287,14 @@ pub fn aside(
             Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, settings, cx)));
     }
     if !shows(nav) {
+        // The Lead panel's host poll stops with the panel, except while the drawer still shows it.
+        if nav.drawer != Some(Drawer::Diff) {
+            nav.lead.stop_host();
+        }
         return None;
     }
     let t = tokens(cx);
+    let width = nav.aside_width.get();
     let panel = panel(nav, workstream, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
     let handle = div()
@@ -301,6 +306,12 @@ pub fn aside(
         .w(zpx(8.))
         .cursor_col_resize()
         .hover(move |s| s.bg(t.edge.opacity(0.6)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |nav, e: &MouseDownEvent, window, _| {
+                nav.aside_resize_from = Some((width, css(window, e.position.x)));
+            }),
+        )
         .on_drag(Resize, |_, _, _, cx| cx.new(|_| gpui::Empty));
     Some(
         tracked(
@@ -328,7 +339,11 @@ pub fn panel(
 ) -> Option<gpui::Div> {
     let switcher = switcher(nav, cx);
     let picked = match aside_view(nav, cx) {
-        AsideView::Plan => plan_panel(nav, workstream, cx)?,
+        // The Lead panel belongs to the Changes segment, so its host poll stops with that segment.
+        AsideView::Plan => {
+            nav.lead.stop_host();
+            plan_panel(nav, workstream, cx)?
+        }
         _ => column(nav, cx)?.into_any_element(),
     };
     Some(
@@ -341,14 +356,22 @@ pub fn panel(
     )
 }
 
-/// The aside's column: the changes panel, then the focused tab's session tasks
-/// (`SidebarTasksPanel`), which take the room they need below it.
-pub fn column(nav: &Navigation, cx: &App) -> Option<gpui::Div> {
-    let panel = nav.changes.clone()?;
+/// The aside's column: the changes panel, or the Lead's on its own tab, then the focused tab's
+/// session tasks (`SidebarTasksPanel`), which take the room they need below it.
+pub fn column(nav: &mut Navigation, cx: &mut Context<Navigation>) -> Option<gpui::Div> {
+    let changes = nav.changes.clone()?;
     let session = (nav.active_view())
         .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
         .and_then(|tab| tab.read(cx).model().cloned());
     let tasks = session.and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx));
+    let panel = match lead_tab(nav, cx) {
+        Some((project, lead)) => nav.render_lead_panel(&project, &lead, cx),
+        // `useHostStats` stops with the panel, as the dock's own hidden state stops it.
+        None => {
+            nav.lead.stop_host();
+            changes.into_any_element()
+        }
+    };
     Some(
         div()
             .size_full()
@@ -359,14 +382,108 @@ pub fn column(nav: &Navigation, cx: &App) -> Option<gpui::Div> {
     )
 }
 
-/// Tauri's `asideSessionId`: the focused tab's session, whose plan the aside follows.
-/// `usePlanKey`'s file, that is: an inline plan lives in the transcript, and the panel reads a
-/// file, so it leaves the aside with no Plan segment.
-fn plan_path(nav: &Navigation, cx: &App) -> Option<String> {
+/// `leadTab`: the focused tab holds the project's Lead session, so the aside is the Lead's.
+fn lead_tab(nav: &Navigation, cx: &App) -> Option<(String, LeadView)> {
+    let project = nav.route.project_path()?.to_string();
+    let lead = nav.lead_for(&project, cx)?;
+    let session = lead.session_id.as_deref()?;
+    let view = nav.active_view()?;
+    (SessionTab::of(&view)?.read(cx).session_id() == Some(session)).then_some((project, lead))
+}
+
+/// What a built Plan panel is for. An inline plan's key names no file, so the session whose
+/// transcript holds it is part of the panel's identity.
+#[derive(PartialEq, Eq)]
+pub struct PlanAsideKey {
+    workstream: String,
+    key: String,
+    session: Option<String>,
+}
+
+/// What `usePlanAside` watches on `asideSessionId`, the focused tab's session: its own plan file,
+/// its stage, whether it runs, and `hydrated` — a whole log read, so a missing plan means none.
+struct PlanSignal {
+    session: String,
+    plan: Option<String>,
+    stage: Stage,
+    live: bool,
+    hydrated: bool,
+}
+
+fn plan_signal(nav: &Navigation, cx: &App) -> Option<PlanSignal> {
     let view = nav.active_view()?;
     let model = SessionTab::of(&view)?.read(cx).model().cloned()?;
-    let plan = ready::session_plan(&model.read(cx).entry()?.view.items)?;
-    (plan.key != rows::INLINE_PLAN_KEY).then_some(plan.key)
+    let model = model.read(cx);
+    let entry = model.entry()?;
+    Some(PlanSignal {
+        session: entry.id.clone(),
+        // `usePlanKey`: the inline key too, which the panel reads from the transcript.
+        plan: ready::session_plan(&entry.view.items, entry.stage).map(|plan| plan.key),
+        stage: entry.stage,
+        live: entry.live,
+        hydrated: !entry.view.items.is_empty() && !entry.reloading,
+    })
+}
+
+/// Tauri's `asideSessionId`: the focused tab's session, whose plan the aside follows.
+fn plan_path(nav: &Navigation, cx: &App) -> Option<String> {
+    plan_signal(nav, cx)?.plan
+}
+
+/// `usePlanAside`: the aside opens on the focused session's plan, once per session per run.
+/// The implement stage's plan opens whatever the aside shows; a plan the session writes while it
+/// runs opens only over a Plan panel, a hidden aside, or a Changes the person never picked.
+pub fn follow_plan(nav: &mut Navigation, cx: &mut Context<Navigation>) {
+    let Some(signal) = plan_signal(nav, cx) else {
+        return;
+    };
+    if signal.stage == Stage::Implement {
+        if signal.plan.is_some() && nav.plan_auto_opened.insert(signal.session) {
+            open_plan(nav, cx);
+        }
+        return;
+    }
+    if signal.plan.is_none() {
+        // A restoring session is empty until its whole log lands, plan included; not a creation.
+        if signal.hydrated {
+            nav.plan_seen_without.insert(signal.session);
+        }
+        return;
+    }
+    if !signal.live || !nav.plan_seen_without.contains(&signal.session) {
+        return;
+    }
+    if !nav.plan_auto_opened.insert(signal.session) {
+        return;
+    }
+    let hidden = match nav.narrow() {
+        true => nav.drawer != Some(Drawer::Diff),
+        false => nav.state.changes_hidden,
+    };
+    let idle = nav.state.aside_view == AsideView::Changes && !nav.aside_view_chosen;
+    if shows_plan(nav) || hidden || idle {
+        open_plan(nav, cx);
+    }
+}
+
+/// `asideShowsPlan`: the Plan panel is the one on screen.
+fn shows_plan(nav: &Navigation) -> bool {
+    nav.state.aside_view == AsideView::Plan
+        && match nav.narrow() {
+            true => nav.drawer == Some(Drawer::Diff),
+            false => !nav.state.changes_hidden,
+        }
+}
+
+/// `openPlanPreview`'s reveal: the Plan panel, and the aside or drawer that holds it.
+fn open_plan(nav: &mut Navigation, cx: &mut Context<Navigation>) {
+    nav.state.aside_view = AsideView::Plan;
+    match nav.narrow() {
+        true => nav.set_drawer(Some(Drawer::Diff)),
+        false => nav.state.changes_hidden = false,
+    }
+    nav.save();
+    cx.notify();
 }
 
 /// `resolveAsideView`: the picked panel while it has something to show, else Plan, else Changes.
@@ -387,11 +504,20 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         "width": nav.aside_width.get(),
         "view": view.as_str(),
         "segments": segments(nav, cx),
+        "changesLabel": changes_label(nav, cx),
         "plan": (view == AsideView::Plan)
             .then(|| (nav.plan_aside.as_ref()).zip(crate::tabs::kinds::get(plan::KIND, cx)))
             .flatten()
-            .map(|((_, _, panel), kind)| kind.dump(panel, cx)),
+            .map(|((_, panel), kind)| kind.dump(panel, cx)),
     })
+}
+
+/// The third segment reads Lead on the Lead's own tab, where it shows the Lead's panel.
+fn changes_label(nav: &Navigation, cx: &App) -> &'static str {
+    match lead_tab(nav, cx) {
+        Some(_) => "Lead",
+        None => "Changes",
+    }
 }
 
 /// The segments the switcher offers, for the drive bridge.
@@ -409,6 +535,7 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
         return None;
     }
     let (t, shown) = (tokens(cx), aside_view(nav, cx));
+    let changes = changes_label(nav, cx);
     let segment = |label: &'static str, this: AsideView, cx: &mut Context<Navigation>| {
         let (id, on) = (format!("aside-view:{}", this.as_str()), shown == this);
         tracked(
@@ -429,8 +556,10 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
                 .text_color(if on { t.ink } else { t.ink_2 })
                 .when(on, |el| el.bg(t.panel).shadow_sm())
                 .hover(move |s| s.text_color(t.ink))
+                // `setAsideView` records the choice, which auto-open never overrides.
                 .on_click(cx.listener(move |nav, _, _, cx| {
                     nav.state.aside_view = this;
+                    nav.aside_view_chosen = true;
                     nav.save();
                     cx.notify();
                 }))
@@ -454,10 +583,16 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
                     .bg(t.panel_2)
                     .p(zpx(2.))
                     .child(segment("Plan", AsideView::Plan, cx))
-                    .child(segment("Changes", AsideView::Changes, cx)),
+                    .child(segment(changes, AsideView::Changes, cx)),
             )
             .into_any_element(),
     )
+}
+
+/// The focused session's transcript, which holds an inline plan's text and the card to jump to.
+fn focused_transcript(nav: &Navigation, cx: &App) -> Option<Entity<Transcript>> {
+    let view = nav.active_view()?;
+    SessionTab::of(&view)?.read(cx).transcript(cx)
 }
 
 /// The Plan panel, built once per plan and kept while it stays the focused session's.
@@ -466,14 +601,23 @@ fn plan_panel(
     workstream: &str,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
-    let path = plan_path(nav, cx)?;
+    let signal = plan_signal(nav, cx)?;
+    let path = signal.plan?;
+    let inline = (path == rows::INLINE_PLAN_KEY)
+        .then(|| focused_transcript(nav, cx))
+        .flatten();
+    let at = PlanAsideKey {
+        workstream: workstream.to_string(),
+        key: path.clone(),
+        session: inline.is_some().then_some(signal.session),
+    };
     let project = nav.workstream(workstream, cx)?.item.project_path;
-    if (nav.plan_aside.as_ref()).is_none_or(|(ws, at, _)| ws != workstream || *at != path) {
+    if (nav.plan_aside.as_ref()).is_none_or(|(keyed, _)| *keyed != at) {
         let services = nav.services();
-        let view = plan::aside(services, workstream, &project, &path, cx);
-        nav.plan_aside = Some((workstream.to_string(), path, view));
+        let view = plan::aside(services, workstream, &project, &path, inline, cx);
+        nav.plan_aside = Some((at, view));
     }
-    (nav.plan_aside.as_ref()).map(|(_, _, view)| view.clone().into_any_element())
+    (nav.plan_aside.as_ref()).map(|(_, view)| view.clone().into_any_element())
 }
 
 /// The resize handle's drag.
@@ -484,16 +628,24 @@ pub fn shows(nav: &Navigation) -> bool {
     !nav.state.changes_hidden && !nav.narrow()
 }
 
-/// The aside's right edge is the window's, so its width is what lies right of the pointer.
+/// A window length in CSS px, at the current zoom.
+fn css(window: &Window, length: gpui::Pixels) -> f32 {
+    f32::from(length) / f32::from(window.rem_size()) * BASE_REM
+}
+
+/// `startEdgeDrag`: the delta from where the drag started, since the pointer sits anywhere in the
+/// 8px handle and GPUI starts a drag only once it has moved.
 pub fn resize(
     nav: &mut Navigation,
     event: &gpui::DragMoveEvent<Resize>,
     window: &mut Window,
     cx: &mut Context<Navigation>,
 ) {
-    let css = |p: gpui::Pixels| f32::from(p) / f32::from(window.rem_size()) * BASE_REM;
-    let width = css(window.viewport_size().width) - css(event.event.position.x);
-    let next = AsideWidth::new(width);
+    let Some((width, from)) = nav.aside_resize_from else {
+        return;
+    };
+    // The aside's right edge is the window's, so dragging left widens it.
+    let next = AsideWidth::new(width + from - css(window, event.event.position.x));
     if next != nav.aside_width {
         nav.aside_width = next;
         cx.notify();

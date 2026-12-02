@@ -94,7 +94,9 @@ done
 /// `EXIT_PLAN` turn asks to run ExitPlanMode and, once allowed, sends the
 /// `status` line claude 2.1.281 sends at that moment, verbatim. An in-place
 /// `set_permission_mode` is answered with a `status` line naming the new mode.
-pub const PLAN_MODE: &str = r#"#!/bin/sh
+/// A `PRESENT_PLAN` turn runs ExitPlanMode outright with a two-phase inline
+/// plan, then a reply long enough to scroll its card out of view.
+pub const PLAN_MODE: &str = r##"#!/bin/sh
 sid=""
 mode=""
 while [ $# -gt 0 ]; do
@@ -118,6 +120,17 @@ while IFS= read -r line; do
   esac
   turn=$((turn + 1))
   case "$line" in
+    *PRESENT_PLAN*)
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_phases","name":"ExitPlanMode","input":{"plan":"# Hello plan\\n\\n## Phase 1: Write it\\n\\n- [ ] Create hello.txt\\n\\n## Phase 2: Check it\\n\\n- [ ] Read hello.txt back\\n"}}]},"session_id":"%s"}\n' "$sid"
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_phases","content":"presented"}]},"session_id":"%s"}\n' "$sid"
+      tail=""
+      i=0
+      while [ $i -lt 60 ]; do
+        tail="$tail\\n\\nPLAN_TAIL_$i"
+        i=$((i + 1))
+      done
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"After the plan%s"}]},"session_id":"%s"}\n' "$tail" "$sid"
+      ;;
     *EXIT_PLAN*)
       printf '{"type":"control_request","request_id":"plan-%s","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"Create hello.txt"},"tool_use_id":"toolu_plan","requires_user_interaction":true}}\n' "$turn"
       IFS= read -r response || break
@@ -131,7 +144,7 @@ while IFS= read -r line; do
   printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_REPLY_%s"}]},"session_id":"%s"}\n' "$turn" "$sid"
   printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_REPLY_%s","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":11,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":7}}\n' "$turn" "$sid" "$turn"
 done
-"#;
+"##;
 
 /// Speaks claude's queue protocol (`uuid` in, `command_lifecycle` out) and appends every line it
 /// reads to `<sandbox>/harness.log`. A turn whose text carries `E2E_STEER` or `E2E_WITHDRAW` starts

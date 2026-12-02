@@ -30,6 +30,8 @@ const SCROLLBAR: f32 = 8.;
 pub enum Drawer {
     Project,
     Diff,
+    /// The Library's nav, which `PaneFrame` overlays on its page when narrow.
+    Library,
 }
 
 impl Drawer {
@@ -37,6 +39,7 @@ impl Drawer {
         match self {
             Self::Project => "project",
             Self::Diff => "diff",
+            Self::Library => "library",
         }
     }
 }
@@ -57,6 +60,7 @@ impl Route {
         match drawer {
             Drawer::Project => !matches!(self, Self::Library | Self::Settings | Self::Workshop),
             Drawer::Diff => self.project_path().is_some(),
+            Drawer::Library => matches!(self, Self::Library),
         }
     }
 }
@@ -66,11 +70,12 @@ impl Navigation {
     pub(crate) fn follow_viewport(&mut self, window: &Window) {
         let width = viewport(window);
         let (narrow, compact) = (width < NARROW, width < COMPACT);
-        self.drawer = match self.drawer {
+        let kept = match self.drawer {
             Some(_) if !narrow => None,
             Some(Drawer::Project) if !compact => None,
             open => open,
         };
+        self.set_drawer(kept);
         self.viewport = (width, narrow, compact);
     }
 
@@ -86,6 +91,11 @@ impl Navigation {
     /// else the docked sidebar. The title bar and the chord both come here.
     pub fn toggle_project_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.route == Route::Library {
+            // Narrow, the nav is a drawer over the page, not the column it folds.
+            if self.narrow() {
+                self.toggle_drawer(Drawer::Library);
+                return cx.notify();
+            }
             return self.toggle_library_nav(cx);
         }
         if let (Route::Workshop, Some(page)) = (&self.route, &self.workshop) {
@@ -101,7 +111,8 @@ impl Navigation {
     }
 
     pub fn toggle_drawer(&mut self, drawer: Drawer) {
-        self.drawer = (self.drawer != Some(drawer)).then_some(drawer);
+        let next = (self.drawer != Some(drawer)).then_some(drawer);
+        self.set_drawer(next);
     }
 
     /// The docked sidebar's width: `projectSidebarWidth`, none when it isn't docked.
@@ -140,6 +151,7 @@ impl Navigation {
                     .child(self.render_panel(SIDEBAR_NARROW, cx)),
             ),
             Drawer::Project => None,
+            Drawer::Library => None,
             Drawer::Diff => {
                 let page = self.viewport.0 - left;
                 let width = drawer_width(self.aside_width.get(), page);
@@ -161,12 +173,6 @@ impl Navigation {
                 })
             }
         };
-        // A drawer with nothing to show draws no scrim and does not stay open: a lone scrim
-        // would swallow the page, and a drawer no one can see would eat the next Escape.
-        let Some(panel) = panel else {
-            self.drawer = None;
-            return Vec::new();
-        };
         let scrim = tracked(
             "drawer-scrim",
             div()
@@ -178,15 +184,25 @@ impl Navigation {
                 .left(zpx(left))
                 .occlude()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.drawer = None;
+                    this.set_drawer(None);
                     cx.notify();
                 })),
         )
         .into_any_element();
-        vec![
-            scrim,
-            tracked(format!("drawer:{}", open.name()), panel).into_any_element(),
-        ]
+        // A drawer with nothing to show draws no scrim and does not stay open: a lone scrim
+        // would swallow the page, and a drawer no one can see would eat the next Escape. The
+        // Library's is the exception: its nav comes from its own page, deferred over this scrim.
+        match (open, panel) {
+            (Drawer::Library, _) if self.library.page.is_some() => vec![scrim],
+            (_, Some(panel)) => vec![
+                scrim,
+                tracked(format!("drawer:{}", open.name()), panel).into_any_element(),
+            ],
+            _ => {
+                self.set_drawer(None);
+                Vec::new()
+            }
+        }
     }
 }
 
