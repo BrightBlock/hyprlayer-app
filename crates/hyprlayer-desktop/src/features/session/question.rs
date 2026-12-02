@@ -14,7 +14,7 @@ use hyprlayer_core::models::QuestionAnswers;
 use hyprlayer_ui::button::{web_button, Look, Scale};
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::input::{Input, InputState};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -128,6 +128,12 @@ impl Question {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type your answer…"));
             input.update(cx, |s, cx| s.focus(window, cx));
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&input, |this, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    this.advance(cx);
+                }
+            })
+            .detach();
             self.other.insert(key.clone(), input);
             if !q.multi_select {
                 self.selections.insert(key, Vec::new());
