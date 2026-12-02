@@ -335,7 +335,8 @@ impl GoalAside {
             display::place(&source.workstream, &source.project),
             source.services.clone(),
         );
-        self.pending = control.calls();
+        // A sheet control leaves an in-flight pause, resume or stop pending.
+        self.pending |= control.calls();
         cx.notify();
         display::run(
             control,

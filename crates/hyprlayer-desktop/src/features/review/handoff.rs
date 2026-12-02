@@ -375,7 +375,8 @@ impl GoalCard {
         let Some(goal) = self.shown(cx).cloned() else {
             return;
         };
-        self.pending = control.calls();
+        // A sheet control leaves an in-flight pause, resume or stop pending.
+        self.pending |= control.calls();
         cx.notify();
         let services = self.review.services.clone();
         display::run(
