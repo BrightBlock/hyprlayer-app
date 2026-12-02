@@ -20,7 +20,7 @@ use super::place::{grow, is_visible, place_coach, Placement};
 use super::steps::{self, Need, Side, Step, TourPath, TryIt};
 use super::{step_body, Frame, Search, Tour, Unmet};
 use crate::features::projects::add::Mode as AddMode;
-use crate::navigation::Route;
+use crate::features::settings::Section;
 
 const WIDTH: f32 = 344.0;
 const INTRO_WIDTH: f32 = 480.0;
@@ -261,10 +261,12 @@ impl Tour {
             Fix::OpenProject => self
                 .nav
                 .update(cx, |n, cx| n.add_project(AddMode::Disk, None, window, cx)),
-            // Settings has no deep links yet (G11d).
-            Fix::Binaries | Fix::AgentControl => {
-                self.nav.update(cx, |n, cx| n.go(Route::Settings, cx))
-            }
+            Fix::Binaries => self
+                .nav
+                .update(cx, |n, cx| n.open_settings(Section::Binaries, None, cx)),
+            Fix::AgentControl => self
+                .nav
+                .update(cx, |n, cx| n.open_settings(Section::AgentControl, None, cx)),
             Fix::ShowPanel => self.nav.update(cx, |n, cx| {
                 n.state.lead_panel_hidden = false;
                 n.save();
