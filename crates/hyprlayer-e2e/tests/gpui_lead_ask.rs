@@ -487,6 +487,7 @@ fn gpui_lead_ask() {
         json!({ "posted": quiet }),
     );
 
+    let from = notified(&shell.dump()).len();
     io.handle().block_on(async {
         lead_mcp
             .call(
@@ -497,11 +498,15 @@ fn gpui_lead_ask() {
     });
     let (noted, d) = shell.wait(SETTLE, |d| {
         lead(d)["note"] == json!({ "title": "Lead says", "body": "look here" })
+            && notified(d).len() > from
     });
+    let posted = notified_since(&d, from);
+    // Tauri's leadNoteBridge and agentControlBridge both take it: strip note and notification.
     j.guard(
-        "the Lead's own notify_user reaches the dock's strip",
-        noted,
-        json!({ "note": lead(&d)["note"] }),
+        "the Lead's own notify_user reaches the dock's strip and posts once",
+        noted
+            && matches!(posted.as_slice(), [(title, body)] if title.ends_with(": Lead says") && body == "look here"),
+        json!({ "note": lead(&d)["note"], "posted": posted }),
     );
     io.handle().block_on(async {
         for id in [child, watched] {

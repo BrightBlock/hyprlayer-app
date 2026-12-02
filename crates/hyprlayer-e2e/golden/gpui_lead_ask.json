@@ -233,13 +233,19 @@
           }
         },
         {
-          "guard": "the Lead's own notify_user reaches the dock's strip",
+          "guard": "the Lead's own notify_user reaches the dock's strip and posts once",
           "ok": true,
           "evidence": {
             "note": {
               "title": "Lead says",
               "body": "look here"
-            }
+            },
+            "posted": [
+              [
+                "Lead Engineer: Lead says",
+                "look here"
+              ]
+            ]
           }
         }
       ]
