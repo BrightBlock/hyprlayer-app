@@ -18,6 +18,8 @@ dunce = "1"
 sha2 = "0.10"
 tempfile = "3"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
+# The gh stub reads HEAD in-process.
+git2 = { version = "0.19", default-features = false }
 # The Cloud stub's URLs and its browser.
 reqwest = { version = "0.12", default-features = false }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"], optional = true }
@@ -69,6 +71,10 @@ name = "gpui_workstreams"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_workstream_dialogs"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_archive"
 required-features = ["gpui"]
 
@@ -113,6 +119,18 @@ name = "gpui_project_surfaces"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_add_project"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_project_remove"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_project_settings"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_lead_ask"
 required-features = ["gpui"]
 
@@ -138,6 +156,30 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_agent_tab"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_workshop"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_agents"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_system_agents"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_skills"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_prompts"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_prompt_run"
 required-features = ["gpui"]
 
 [[test]]

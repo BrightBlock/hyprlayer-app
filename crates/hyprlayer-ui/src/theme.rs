@@ -47,11 +47,11 @@ pub struct Tokens {
     pub diff_del: Hsla,
     pub brand: Hsla,
     pub brand_soft: Hsla,
-    /// `--color-commit`, for the engine glyphs that name it.
-    pub commit: Hsla,
     pub attention: Hsla,
     /// `--color-handoff`: a handoff doc's tone.
     pub handoff: Hsla,
+    pub ship: Hsla,
+    pub commit: Hsla,
     pub stages: Stages,
     pub nebula: Nebula,
     pub tints: Tints,
@@ -186,9 +186,10 @@ impl Tokens {
             diff_del: c(0xff7389),
             brand: c(0x60a5fa),
             brand_soft: c(0x7dd3fc),
-            commit: c(0x2dd4bf),
             attention: c(0xd4a056),
             handoff: c(0xfb923c),
+            ship: c(0x34d399),
+            commit: c(0x2dd4bf),
             stages: Stages::dark(),
             nebula: Nebula::of(hex7(NEBULA_DARK)),
             tints: Tints {
@@ -231,9 +232,10 @@ impl Tokens {
             diff_del: c(0xc4001f),
             brand: c(0x1d4ed8),
             brand_soft: c(0x7c3aed),
-            commit: c(0x0f766e),
             attention: c(0xb45309),
             handoff: c(0xc2410c),
+            ship: c(0x047857),
+            commit: c(0x0f766e),
             stages: Stages::light(),
             nebula: Nebula::of(hex7(NEBULA_LIGHT)),
             tints: Tints::light(),
@@ -437,6 +439,7 @@ impl Tokens {
             commit: c(if light { 0x0f766e } else { 0x2dd4bf }),
             attention: rgb3(attention),
             handoff: rgb3(hex3(if light { 0xc2410c } else { 0xfb923c })),
+            // A palette sets neither `--color-ship` nor `--color-commit`.
             stages: if light {
                 Stages::light()
             } else {
@@ -448,6 +451,7 @@ impl Tokens {
             } else {
                 Tints::derived(p)
             },
+            ..if light { Self::light() } else { Self::dark() }
         }
     }
 }
@@ -486,9 +490,16 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         colors.window_border = t.edge;
         colors.popover = t.panel;
         colors.popover_foreground = t.ink;
+        colors.primary = t.accent;
+        colors.primary_active = t.accent_hover;
+        colors.primary_foreground = t.accent_ink;
+        colors.primary_hover = t.accent_hover;
+        colors.button_primary = t.accent;
+        colors.button_primary_active = t.accent_hover;
+        colors.button_primary_foreground = t.accent_ink;
+        colors.button_primary_hover = t.accent_hover;
         colors.muted = t.panel_2;
-        // Input placeholders paint in it; Tauri's are `text-ink-dim/70` (`ui.tsx:170`).
-        colors.muted_foreground = t.ink_dim.opacity(0.7);
+        colors.muted_foreground = t.ink_dim;
         // `Dialog`'s scrim, `bg-surface/70` (`ui.tsx:658`); GPUI has no backdrop blur.
         colors.overlay = t.surface.opacity(0.7);
         theme.highlight_theme = code::highlight_theme(mode, &t);

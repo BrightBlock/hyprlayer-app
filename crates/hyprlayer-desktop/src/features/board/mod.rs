@@ -8,8 +8,10 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
+use hyprlayer_client::error::AppError;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
+use hyprlayer_core::CoreError;
 use hyprlayer_models::workstream::PrState;
 use hyprlayer_models::{GoalSource, ProjectSource, SessionState, Stage, WorkstreamStatus};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
@@ -20,11 +22,16 @@ use hyprlayer_ui::track::{menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use crate::error::UiError;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
 use crate::features::plan;
 use crate::features::projects::{git_chip, pr_items};
+use crate::features::settings::ui;
 use crate::navigation::Navigation;
 use crate::state::BoardView;
+
+mod blank;
+mod picker;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Column {
@@ -182,7 +189,7 @@ fn merged_today(archived: &[ArchivedWorkstreamView], project: &str) -> Vec<Archi
 }
 
 impl Navigation {
-    fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
+    pub(crate) fn project_workstreams(&self, project: &str, cx: &App) -> Vec<WorkstreamView> {
         let mut list: Vec<WorkstreamView> = self
             .workstreams
             .read(cx)
@@ -359,6 +366,14 @@ impl Navigation {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let known = self
+            .projects
+            .read(cx)
+            .last()
+            .map(|list| list.iter().any(|p| p.path == project));
+        if known == Some(false) {
+            return not_found(project, cx);
+        }
         let t = tokens(cx);
         let name = self
             .project(project, cx)
@@ -396,6 +411,9 @@ impl Navigation {
                 )
             };
         let active = self.project_workstreams(project, cx).len();
+        if active == 0 {
+            return self.render_blank(project, window, cx);
+        }
         let header = div()
             .h(zpx(48.0))
             .px(zpx(16.0))
@@ -405,14 +423,7 @@ impl Navigation {
             .gap(zpx(10.0))
             .border_b_1()
             .border_color(t.edge)
-            .child(tracked(
-                "board-title",
-                div()
-                    .relative()
-                    .typed(Type::H2)
-                    .text_color(t.ink)
-                    .child(name),
-            ))
+            .child(self.render_project_picker(project, name, window, cx))
             .children(self.render_lead_chip(project, cx))
             .child(div().flex_1())
             .child(
@@ -444,51 +455,46 @@ impl Navigation {
                     .font_weight(FontWeight::MEDIUM)
                     .on_click(cx.listener(|this, _, window, cx| this.new_workstream(window, cx))),
             ));
-        let body = if active == 0 {
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .typed(Type::Body)
-                .text_color(t.ink_4)
-                .child("No workstreams yet.")
-                .into_any_element()
-        } else {
-            match view {
-                BoardView::Board => self.render_columns(project, cx),
-                BoardView::Triage => self.render_triage(project, cx),
-                BoardView::Table => self.render_table(project, cx),
-            }
+        let body = match view {
+            BoardView::Board => self.render_columns(project, cx),
+            BoardView::Triage => self.render_triage(project, cx),
+            BoardView::Table => self.render_table(project, cx),
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(body))
-                    .children(self.render_lead_panel(project, cx)),
-            )
-            .children(self.render_lead_dock(project, window, cx))
-            .child(
-                div()
-                    .h(zpx(28.0))
-                    .px(zpx(16.0))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(t.edge)
-                    .typed(Type::Meta)
-                    .text_color(t.ink_4)
-                    .child(format!("{active} branches active")),
-            )
-            .into_any_element()
+        let dock = self.render_lead_dock(project, window, cx);
+        let overlay = self.render_lead_overlay(project, window, cx);
+        tracked(
+            "board-page",
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(header)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(div().flex_1().min_w_0().flex().flex_col().child(body)),
+                )
+                .child(
+                    div()
+                        .h(zpx(28.0))
+                        .px(zpx(16.0))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .border_t_1()
+                        .border_color(t.edge)
+                        .typed(Type::Meta)
+                        .text_color(t.ink_4)
+                        .child(format!("{active} branches active")),
+                )
+                .children(dock)
+                .children(overlay),
+        )
+        .into_any_element()
     }
 
     fn render_columns(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -691,8 +697,25 @@ impl Navigation {
                 )
             })
             .collect();
-        json!({ "view": self.state.board_view, "columns": columns })
+        let blank = self.project_workstreams(project, cx).is_empty();
+        json!({
+            "view": self.state.board_view,
+            "columns": columns,
+            "blank": blank.then(|| self.blank_dump(project, cx)),
+            "picker": self.picker_dump(project),
+        })
     }
+}
+
+/// `PageError` with `project_not_found`: a route to a project the server no longer maps.
+fn not_found(project: &str, cx: &App) -> AnyElement {
+    let error = UiError::from(AppError::from(CoreError::ProjectNotFound {
+        path: project.to_string(),
+    }));
+    div()
+        .p(zpx(32.0))
+        .child(ui::error_note("page-error", &error, None, cx))
+        .into_any_element()
 }
 
 /// `openGoalSheet` from a card: `planGoalTarget` finds no live session carrying the plan, since

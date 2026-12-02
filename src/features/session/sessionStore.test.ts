@@ -1493,7 +1493,7 @@ describe("answering an ask while the server is down", () => {
 
 describe("transcript sync: queue and reload", () => {
   const SELF = { clientId: "me", device: "my-mac" };
-  const OTHER = { clientId: "them", device: "jons-macbook-pro" };
+  const OTHER = { clientId: "them", device: "example-laptop" };
   const THEIRS: SessionEvent = { kind: "userMessage", text: "theirs", stage: null, author: OTHER };
   const reply = (text: string): SessionEvent => ({ kind: "assistantText", text, parentId: null });
   const row = (seq: number, event: SessionEvent) => ({ seq, kind: event.kind, event, createdAt: 1_700_000_000_000 + seq });
@@ -2480,7 +2480,7 @@ describe("reconnecting from the held cursor", () => {
   });
 
   it("keeps the cursor before another device's held turn, so a reconnect reads that turn once", async () => {
-    const OTHER = { clientId: "them", device: "jons-macbook-pro" };
+    const OTHER = { clientId: "them", device: "example-laptop" };
     const id = await startStreaming(turn(10));
     const theirs = [
       at(11, { kind: "userMessage", text: "theirs", stage: null, author: OTHER }),

@@ -42,6 +42,7 @@ pub struct System {
 
 /// The quit chord and the menu's actions, on the app so they work wherever focus sits.
 pub fn register(cx: &mut App) {
+    quit::register(cx);
     cx.on_action(|_: &Quit, cx| request_quit(cx));
     cx.on_action(|_: &RevealLogs, cx| reveal_logs(cx));
     cx.on_action(|_: &CopyDiagnostics, cx| copy_diagnostics(cx));
@@ -105,7 +106,7 @@ impl System {
             connection,
             io,
             settings,
-            quit: quit::Dialog::default(),
+            quit: quit::Dialog::new(cx),
             disk_access: None,
             notice_shown: false,
             focus: cx.focus_handle(),

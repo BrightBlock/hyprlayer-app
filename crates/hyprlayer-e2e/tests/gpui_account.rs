@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use hyprlayer_core::account::loopback::Loopback;
 use hyprlayer_desktop::config::Config;
+use hyprlayer_desktop::effects::{self, Op};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::cloud::{location, query, spawn_browse, Stub, CLIENT_ID, SUCCESS_PAGE};
 use hyprlayer_e2e::desktop::{painted, Shell};
@@ -415,6 +416,24 @@ fn gpui_account() {
         signed_off && back,
         json!({ "face": face(&d) }),
     );
+
+    j.step("a failed browser open during sign-in shows Couldn't open the browser");
+    open_popover(&mut shell);
+    shell.cx.update(|cx| effects::fail(Op::OpenUrl, true, cx));
+    shell.click("account:sign-in");
+    let (open_failed, d) = shell.wait(SETTLE, |d| {
+        op(d, "signIn") == "failed" && painted(d, "account:error")
+    });
+    shell.cx.update(|cx| effects::fail(Op::OpenUrl, false, cx));
+    let message = acct(&d)["error"]["message"].as_str().unwrap_or_default();
+    j.guard(
+        "sign-in surfaces Couldn't open the browser and does not stay waiting",
+        open_failed && message.starts_with("Couldn't open the browser"),
+        json!({ "message": message }),
+    );
+    shell.click("account:error:dismiss");
+    shell.key("escape");
+    let _ = shell.wait(PAINT, closed);
 
     j.step("a dropped server closes it and keeps it shut");
     open_popover(&mut shell);

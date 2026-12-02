@@ -4192,6 +4192,7 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
+ "url",
  "uuid",
  "windows-registry 0.6.1",
 ]
@@ -4203,6 +4204,7 @@ dependencies = [
  "base64 0.22.1",
  "dunce",
  "ghostty-vt",
+ "git2",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-apple",

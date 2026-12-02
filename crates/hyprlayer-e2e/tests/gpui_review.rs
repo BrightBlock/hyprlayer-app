@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
+use gpui::AppContext as _;
 use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewVerdict};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewView};
 use hyprlayer_desktop::io::Io;
@@ -168,8 +169,17 @@ fn gpui_review() {
             && view["selected"] == json!(README),
         json!({ "selected": view["selected"] }),
     );
+    // The status bar's session controls belong to the focused pane, which the review replaces.
+    let controls = |d: &Value| {
+        !d["shell"]["controls"].is_null()
+            || d["painted"].as_array().is_some_and(|p| {
+                p.iter()
+                    .any(|id| id.as_str().is_some_and(|id| id.starts_with("status:")))
+            })
+    };
+    let reviewing_controls = controls(&dump);
     shell.chord("ws.review");
-    let (closed, _) = shell.wait(SETTLE, |d| {
+    let (closed, closed_dump) = shell.wait(SETTLE, |d| {
         review(d).is_null() && !painted(d, "review-back")
     });
     shell.chord("ws.review");
@@ -183,6 +193,11 @@ fn gpui_review() {
         "the chord toggles the review over the panes, and ‹ Chat closes it, as no tab",
         closed && reopened && backed && chat && shown && review_tabs == 0,
         json!({ "closed": closed, "reopened": reopened, "back": backed && chat, "shown": shown, "review_tabs": review_tabs }),
+    );
+    j.guard(
+        "the status bar's session controls go while the review shows and come back over the panes",
+        !reviewing_controls && controls(&closed_dump) && !controls(&dump),
+        json!({ "reviewing": reviewing_controls, "panes": controls(&closed_dump), "reopened": controls(&dump) }),
     );
 
     j.step("select a file: its diff paints what an independent diff of the server's sides gives");
@@ -555,6 +570,33 @@ fn gpui_review() {
                 .iter()
                 .all(|c| c.state == ReviewCommentState::Saved),
         json!({ "rounds": after.rounds.len() }),
+    );
+    shell.click("review-submit");
+    let (reopened, _) = shell.wait(SETTLE, |d| painted(d, "review-verdict:comment"));
+    shell.click("review-verdict:comment");
+    let send_bounds = shell.bounds_of("review-submit-send");
+    let (button_fg_dark, button_bg_accent) = shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| {
+            let t = hyprlayer_ui::theme::tokens(cx);
+            let fg_ok = gpui_component::Theme::global(cx).button_primary_foreground == t.accent_ink;
+            let bg_ok = send_bounds.is_some_and(|b| {
+                let c = b.center().scale(window.scale_factor());
+                window.painted_quads().iter().any(|q| {
+                    q.bounds.contains(&c)
+                        && (q.background == gpui::Background::from(t.accent)
+                            || q.background == gpui::Background::from(t.accent.opacity(0.5)))
+                })
+            });
+            (fg_ok, bg_ok)
+        })
+        .unwrap_or((false, false));
+    shell.click("review-submit-cancel");
+    let (_, _) = shell.wait(SETTLE, |d| review(d)["submit"].is_null());
+    j.guard(
+        "disabled primary submit button uses Tauri accent and dark ink",
+        reopened && button_fg_dark && button_bg_accent,
+        json!({ "fgDark": button_fg_dark, "bgAccent": button_bg_accent }),
     );
 
     j.step(

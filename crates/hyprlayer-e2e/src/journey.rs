@@ -148,9 +148,9 @@ impl Journey {
                 golden.display()
             )
         });
-        if let Some((line, want, got)) = first_difference(&expected, &report) {
+        if let Some((line, want, got)) = report_difference(&expected, &report) {
             panic!(
-                "the report differs from its golden at line {line}\n  golden: {want}\n  actual: {got}\n\
+                "the report differs from its golden at canonical JSON line {line}\n  golden: {want}\n  actual: {got}\n\
                  artifact: {}\ngolden:   {}\nrerun with {BLESS}=1 if the change is intended",
                 dir.join("report.json").display(),
                 golden.display()
@@ -352,6 +352,20 @@ fn golden_path(scenario: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("golden")
         .join(format!("{scenario}.json"))
+}
+
+fn report_difference(expected: &str, actual: &str) -> Option<(usize, String, String)> {
+    let mut expected: Value = serde_json::from_str(expected).expect("the golden is valid JSON");
+    let mut actual: Value = serde_json::from_str(actual).expect("the report is valid JSON");
+    if expected == actual {
+        return None;
+    }
+    expected.sort_all_objects();
+    actual.sort_all_objects();
+    first_difference(
+        &serde_json::to_string_pretty(&expected).expect("encode the golden"),
+        &serde_json::to_string_pretty(&actual).expect("encode the report"),
+    )
 }
 
 fn first_difference(expected: &str, actual: &str) -> Option<(usize, String, String)> {

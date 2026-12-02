@@ -1,4 +1,5 @@
 pub mod account;
+pub mod agents;
 pub mod archive;
 pub mod board;
 pub mod changes;
@@ -11,14 +12,19 @@ pub mod library;
 pub mod open_in;
 pub mod plan;
 pub mod projects;
+pub mod prompts;
 pub mod quick_settings;
 pub mod review;
+pub mod scripts;
 pub mod search;
 pub mod session;
+pub mod session_extras;
 pub mod settings;
 pub mod statusbar;
 pub mod system;
 pub mod terminal;
+pub mod web;
+pub mod workshop;
 pub mod workstreams;
 
 /// Quick settings' links, each opened by the feature that owns its page (`main.tsx`'s seams).
@@ -26,6 +32,11 @@ pub fn register(cx: &mut gpui::App) {
     system::register(cx);
     use quick_settings::{register, Destination};
     use settings::Section;
+    register(
+        Destination::Workshop,
+        |n, _, cx| n.open_workshop(workshop::Section::default(), None, cx),
+        cx,
+    );
     register(
         Destination::Archived,
         |n, window, cx| n.open_archive(window, cx),
