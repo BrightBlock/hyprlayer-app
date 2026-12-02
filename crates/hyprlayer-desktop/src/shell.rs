@@ -263,7 +263,7 @@ fn bind(cx: &mut App) {
     use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     cx.set_menus([
         Menu::new("Hyprlayer").items([
-            MenuItem::action("Settings", crate::keymap::NavSettings),
+            MenuItem::action("Settings", crate::keymap::OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),

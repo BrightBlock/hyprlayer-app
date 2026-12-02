@@ -1,18 +1,24 @@
 //! Quick settings (`SettingsButton`, `SettingsPopover`) through the GPUI title bar: the gear and
 //! ⌘, open it, Escape and an outside press close it, appearance restyles, the machine toggles
 //! survive a relaunch, the server-backed rows land on an independent client, a failed save shows
-//! its note until dismissed, links navigate, open the tour, or wait for their feature, and a dropped server closes
+//! its note until dismissed, links navigate or open the tour, and a dropped server closes
 //! it for good. Needs `--features gpui`.
 
 use std::path::Path;
 use std::time::Duration;
 
+use gpui::AssetSource as _;
+use gpui_component::{IconName, IconNamed as _, Theme};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_ui::elevation;
+use hyprlayer_ui::icon::{svg_data, Assets, Key, Size};
+use hyprlayer_ui::popover;
+use hyprlayer_ui::theme::tokens;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const PAINT: Duration = Duration::from_secs(10);
@@ -30,8 +36,6 @@ const ROWS: [&str; 9] = [
     "quick-settings:link:keyboard",
     "quick-settings:link:all-settings",
 ];
-/// Workshop (G11c) registers when it lands.
-const WAITING: [&str; 1] = ["workshop"];
 
 fn qs(d: &Value) -> &Value {
     &d["shell"]["quickSettings"]
@@ -136,7 +140,36 @@ fn gpui_quick_settings() {
     let (ready, _) = shell.wait(SETTLE, |d| {
         d["connection"]["state"] == json!("connected") && painted(d, GEAR)
     });
+    let hovered = {
+        let bounds = shell
+            .cx
+            .read(|cx| hyprlayer_ui::track::Tracker::find(cx, GEAR));
+        if let Some(b) = bounds {
+            let mut vcx = gpui::VisualTestContext::from_window(shell.window.into(), &shell.cx);
+            vcx.simulate_mouse_move(b.center(), None, gpui::Modifiers::default());
+            shell
+                .cx
+                .executor()
+                .advance_clock(Duration::from_millis(700));
+            vcx.run_until_parked();
+        }
+        painted(&shell.dump(), "quick-settings:tooltip")
+    };
     let (shown, d) = open_popover(&mut shell);
+    let menu_keeps_open = shell.action("hyprlayer::OpenSettings") && open(&shell.dump());
+    shell.key("escape");
+    let _ = shell.wait(PAINT, closed);
+    let menu_opens = shell.action("hyprlayer::OpenSettings") && shell.wait(PAINT, open).0;
+    let sidebar_before = shell.dump()["shell"]["sidebarCollapsed"].as_bool();
+    let (_, sidebar_chord) = shell.chord("view.toggleProjectSidebar");
+    let sidebar_flipped = shell
+        .wait(PAINT, |d| {
+            d["shell"]["sidebarCollapsed"].as_bool() != sidebar_before
+        })
+        .0;
+    if sidebar_flipped {
+        shell.chord("view.toggleProjectSidebar");
+    }
     let (loaded, d) = if shown {
         shell.wait(SETTLE, |d| !qs(d)["server"].is_null() && counted(d))
     } else {
@@ -145,8 +178,8 @@ fn gpui_quick_settings() {
     let missing: Vec<&str> = ROWS.iter().copied().filter(|id| !painted(&d, id)).collect();
     j.guard(
         "it opens on a click with the gear marked open",
-        ready && shown && qs(&d)["expanded"] == json!(true),
-        json!({ "open": qs(&d)["open"], "expanded": qs(&d)["expanded"], "chord": qs(&d)["chord"].is_string() }),
+        ready && hovered && shown && menu_opens && menu_keeps_open && sidebar_chord && sidebar_flipped && qs(&d)["expanded"] == json!(true),
+        json!({ "open": qs(&d)["open"], "expanded": qs(&d)["expanded"], "chord": qs(&d)["chord"].is_string(), "tooltip": hovered, "menuOpens": menu_opens, "menuKeepsOpen": menu_keeps_open, "sidebarWhilePopoverFocused": sidebar_flipped }),
     );
     j.guard(
         "every row paints with the state a fresh profile has",
@@ -335,6 +368,70 @@ fn gpui_quick_settings() {
             "gearOpen": qs(&d)["expanded"],
         }),
     );
+    j.step("icons, muted text, input placeholders and shadows match Tauri");
+    let (
+        asset_stroke_15,
+        icon_xs_18,
+        icon_md_15,
+        vendored_xs_18,
+        vendored_md_15,
+        muted_full,
+        card_blur,
+        pop_blur,
+        popover_blur,
+    ) = shell.cx.read(|cx| {
+        let asset = Assets
+            .load(&IconName::Close.path())
+            .ok()
+            .flatten()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        let xs = String::from_utf8_lossy(svg_data(Key::Close, Size::Xs)).into_owned();
+        let md = String::from_utf8_lossy(svg_data(Key::Close, Size::Md)).into_owned();
+        let vxs = String::from_utf8_lossy(svg_data(Key::Projects, Size::Xs)).into_owned();
+        let vmd = String::from_utf8_lossy(svg_data(Key::Projects, Size::Md)).into_owned();
+        let t = tokens(cx);
+        (
+            asset.contains("stroke-width=\"1.5\"") && !asset.contains("stroke-width=\"2\""),
+            xs.contains("stroke-width=\"1.8\""),
+            md.contains("stroke-width=\"1.5\""),
+            vxs.contains("stroke-width=\"1.8\""),
+            vmd.contains("stroke-width=\"1.5\""),
+            Theme::global(cx).colors.muted_foreground == t.ink_dim
+                && t.ink_dim != t.ink_dim.opacity(0.7),
+            elevation::card(cx)
+                .first()
+                .map(|s| f32::from(s.blur_radius)),
+            elevation::pop(cx).first().map(|s| f32::from(s.blur_radius)),
+            popover::pop_shadow(true)
+                .first()
+                .map(|s| f32::from(s.blur_radius)),
+        )
+    });
+    j.guard(
+        "icon strokes follow Icon.tsx widths, muted_foreground stays full ink_dim after Input renders, and shadow blur uses half CSS px",
+        asset_stroke_15
+            && icon_xs_18
+            && icon_md_15
+            && vendored_xs_18
+            && vendored_md_15
+            && muted_full
+            && card_blur == Some(1.5)
+            && pop_blur == Some(10.0)
+            && popover_blur == Some(10.0),
+        json!({
+            "assetStroke15": asset_stroke_15,
+            "iconXs18": icon_xs_18,
+            "iconMd15": icon_md_15,
+            "vendoredXs18": vendored_xs_18,
+            "vendoredMd15": vendored_md_15,
+            "mutedFull": muted_full,
+            "cardBlur": card_blur,
+            "popBlur": pop_blur,
+            "popoverBlur": popover_blur,
+        }),
+    );
+
     shell.key("escape");
     shell.wait(PAINT, |d| !painted(d, "archive"));
 
@@ -359,23 +456,6 @@ fn gpui_quick_settings() {
     );
     shell.click("whats-new-dismiss");
     shell.wait(PAINT, |d| !painted(d, "whats-new"));
-
-    j.step("links whose feature hasn't landed stay put");
-    let (_, d) = open_popover(&mut shell);
-    let route = d["shell"]["route"].clone();
-    let disabled: Vec<bool> = WAITING
-        .iter()
-        .map(|to| link(&d, to)["enabled"] == json!(false))
-        .collect();
-    for to in WAITING {
-        shell.click(&format!("quick-settings:link:{to}"));
-    }
-    let d = shell.dump();
-    j.guard(
-        "Workshop is disabled; a click neither navigates nor closes",
-        disabled.iter().all(|d| *d) && d["shell"]["route"] == route && open(&d),
-        json!({ "disabled": disabled, "route": d["shell"]["route"], "open": open(&d) }),
-    );
 
     j.step("a dropped server closes it and keeps it shut");
     let killed = io.handle().block_on(server.kill());

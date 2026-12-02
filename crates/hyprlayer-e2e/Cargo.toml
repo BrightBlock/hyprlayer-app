@@ -179,6 +179,30 @@ name = "gpui_agent_tab"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_workshop"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_agents"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_system_agents"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_skills"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_prompts"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_prompt_run"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_docs"
 required-features = ["gpui"]
 

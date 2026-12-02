@@ -106,8 +106,8 @@ with `cargo build --release -p hyprlayer-desktop --features drive-bridge`.
 | `terminal-type {text}` | bytes to the active tab's PTY, bypassing the key path |
 | `project-settings {path}` | `ProjectSettingsDialog` for a project path, as a project row's menu opens it |
 | `drag {from, to, shift?}` and `scroll {from, lines, shift?}` | pointer events in window coordinates |
-| `resize {width, height}` | the window's size, for a check of resizing itself; never to force a frame, since the user sees the window jump |
-| `clipboard {text?}` | writes the text if given, answers the clipboard's |
+| `resize {width, height}` | the window's size, clamped to the app's minimum (`MIN_W`×`MIN_H`, 1180×620), for a check of resizing itself; never to force a frame, since the user sees the window jump |
+| `pick {path}` | the path the next prompt import or export file picker answers with, so a check gets past the native dialog |
 | `fonts` | each type token's family, weight, size, `H` advance in font units, and whether the running text system fell back |
 | `specimen {on?}` | shows every type token in place of the page, for a parity capture beside Tauri; answers the rows |
 | `fail {effect, on?}` | the recorder answers that effect (`copy`, `openPath`, `reveal`, `notify`…) as failed until turned off |

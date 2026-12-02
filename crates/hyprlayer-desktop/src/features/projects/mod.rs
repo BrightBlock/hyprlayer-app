@@ -268,7 +268,10 @@ impl Navigation {
                 }
             }));
         let panel = (!self.state.sidebar_collapsed
-            && !matches!(self.route, Route::Library | Route::Settings))
+            && !matches!(
+                self.route,
+                Route::Library | Route::Settings | Route::Workshop
+            ))
         .then(|| self.render_panel(cx));
         div().flex_none().flex().child(rail).children(panel)
     }

@@ -2,13 +2,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, App, Context, ElementId, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    actions, deferred, div, AnyElement, App, Context, ElementId, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::Sizable as _;
+use gpui_component::{FocusTrapElement as _, Sizable as _};
 use hyprlayer_ui::dialog::Size;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
@@ -30,19 +30,77 @@ const BODY: &str = "Agents, terminals, and scripts keep running on the server. N
 /// Above the hosts layer's 30, under the toast's 40, as in Root.tsx.
 const LAYER: usize = 35;
 
-#[derive(Default)]
+actions!(hyprlayer_quit, [TabNext, TabPrev]);
+
+pub(super) fn register(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", TabNext, Some("QuitDialog")),
+        KeyBinding::new("shift-tab", TabPrev, Some("QuitDialog")),
+    ]);
+}
+
+struct Controls {
+    dont_ask: FocusHandle,
+    cancel: FocusHandle,
+    confirm: FocusHandle,
+}
+
+impl Controls {
+    fn new(cx: &App) -> Self {
+        Self {
+            dont_ask: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            confirm: cx.focus_handle(),
+        }
+    }
+
+    fn cycle(&self, backward: bool, window: &mut Window, cx: &mut App) {
+        let order = [&self.dont_ask, &self.cancel, &self.confirm];
+        let at = order.iter().position(|h| h.is_focused(window));
+        let next = match (at, backward) {
+            (Some(i), false) => (i + 1) % order.len(),
+            (Some(i), true) => (i + order.len() - 1) % order.len(),
+            (None, false) => 0,
+            (None, true) => order.len() - 1,
+        };
+        order[next].focus(window, cx);
+    }
+}
+
 pub(super) struct Dialog {
     open: bool,
     dont_ask_again: bool,
     busy: bool,
     error: Option<UiError>,
-    /// Set by a request; the next frame focuses Quit, which `autoFocus` does.
+    /// Set by a request; the next frame focuses the dialog container without a visible ring.
     focus_pending: bool,
     /// What held focus before, which gets it back on close, as `useFocusTrap` restores it.
     opener: Option<FocusHandle>,
+    controls: Controls,
 }
 
 impl Dialog {
+    pub(super) fn new(cx: &App) -> Self {
+        Self {
+            open: false,
+            dont_ask_again: false,
+            busy: false,
+            error: None,
+            focus_pending: false,
+            opener: None,
+            controls: Controls::new(cx),
+        }
+    }
+
+    fn reset(&mut self, opener: Option<FocusHandle>) {
+        self.open = true;
+        self.dont_ask_again = false;
+        self.busy = false;
+        self.error = None;
+        self.focus_pending = true;
+        self.opener = opener;
+    }
+
     pub(super) fn dump(&self) -> Value {
         json!({
             "open": self.open,
@@ -87,12 +145,8 @@ impl System {
     }
 
     fn ask(&mut self, cx: &mut Context<Self>) {
-        self.quit = Dialog {
-            open: true,
-            focus_pending: true,
-            opener: self.quit.opener.take(),
-            ..Default::default()
-        };
+        let opener = self.quit.opener.take();
+        self.quit.reset(opener);
         cx.activate(true);
         cx.notify();
     }
@@ -150,7 +204,7 @@ impl System {
     ) -> AnyElement {
         if !self.quit.open {
             // In this frame, so a key pressed before the next one still reaches the shell.
-            if self.focus.is_focused(window) {
+            if self.focus.contains_focused(window, cx) {
                 let shell = self.nav.upgrade().map(|nav| nav.read(cx).focus_handle(cx));
                 if let Some(back) = self.quit.opener.take().or(shell) {
                     back.focus(window, cx);
@@ -159,7 +213,7 @@ impl System {
             return div().into_any_element();
         }
         if std::mem::take(&mut self.quit.focus_pending) {
-            if !self.focus.is_focused(window) {
+            if !self.focus.contains_focused(window, cx) {
                 self.quit.opener = window.focused(cx);
             }
             self.focus.focus(window, cx);
@@ -180,6 +234,7 @@ impl System {
                 })
             }
         };
+        let controls = &self.quit.controls;
         let checkbox = div()
             .id("quit:dont-ask")
             .relative()
@@ -189,9 +244,19 @@ impl System {
             .typed(Type::Ui)
             .text_color(t.ink_dim)
             .cursor_pointer()
+            .track_focus(&controls.dont_ask)
+            .when(!busy, |el| el.tab_index(0))
             .hover(move |s| s.text_color(t.ink))
+            .focus(move |s| s.text_color(t.ink))
             .tooltip(|window, cx| Tooltip::new(tooltip()).build(window, cx))
             .on_click(tick)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if !this.quit.busy && matches!(e.keystroke.key.as_str(), "space" | "enter") {
+                    this.quit.dont_ask_again = !this.quit.dont_ask_again;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
             .child(tracked(
                 "quit:dont-ask:box",
                 div()
@@ -239,6 +304,17 @@ impl System {
                 click(move |_, cx| this.update(cx, |s, cx| s.close_quit(cx))),
                 cx,
             )
+            .track_focus(&controls.cancel)
+            .when(!busy, |el| {
+                el.tab_index(0)
+                    .focus(move |s| s.border_color(t.accent).bg(t.panel_2))
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                        if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                            this.close_quit(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+            })
         };
         let confirm = {
             let this = this.clone();
@@ -249,6 +325,17 @@ impl System {
                 move |cx| this.update(cx, |s, cx| s.confirm_quit(cx)),
                 cx,
             )
+            .track_focus(&controls.confirm)
+            .when(!busy, |el| {
+                el.tab_index(0)
+                    .focus(move |s| s.border_color(t.bad_ink).bg(t.bad.opacity(0.15)))
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                        if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                            this.confirm_quit(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+            })
         };
         let body = div()
             .flex()
@@ -295,11 +382,23 @@ impl System {
         );
         deferred(
             div()
+                .id("quit:dialog-host")
                 .absolute()
                 .inset_0()
-                .track_focus(&self.focus)
+                .key_context("QuitDialog")
+                .focus_trap("quit-dialog:trap", &self.focus)
                 // Escape reaches the shell as `Dismiss`; the dialog takes it first.
                 .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.close_quit(cx)))
+                .on_action(cx.listener(|this, _: &TabNext, window, cx| {
+                    if !this.quit.busy {
+                        this.quit.controls.cycle(false, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &TabPrev, window, cx| {
+                    if !this.quit.busy {
+                        this.quit.controls.cycle(true, window, cx);
+                    }
+                }))
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     let pressed = matches!(e.keystroke.key.as_str(), "enter" | "space");
                     if pressed && this.focus.is_focused(window) {

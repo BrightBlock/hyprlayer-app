@@ -41,9 +41,12 @@
       "step": "ws.new opens the create dialog, and Create opens the new workstream",
       "guards": [
         {
-          "guard": "the chord opens the dialog",
+          "guard": "the chord opens the dialog centered and Enter leaves it open",
           "ok": true,
-          "evidence": {}
+          "evidence": {
+            "centered": true,
+            "stayedOpen": true
+          }
         },
         {
           "guard": "the workstream opens with one Agent tab",
@@ -531,6 +534,13 @@
     {
       "step": "search finds the workstream and Enter opens it",
       "guards": [
+        {
+          "guard": "a notification click opens its workstream",
+          "ok": true,
+          "evidence": {
+            "opened": true
+          }
+        },
         {
           "guard": "the workstream ranks first, and Enter opens it and closes the palette",
           "ok": true,

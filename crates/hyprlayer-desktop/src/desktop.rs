@@ -27,6 +27,7 @@ use crate::features::session::drafts::Drafts;
 use crate::features::session::kept::Kept;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
+use crate::features::settings::store::Settings;
 use crate::features::tour::Tour;
 use crate::features::{terminal, web};
 use crate::io::Io;
@@ -134,23 +135,23 @@ impl Desktop {
             &io,
             cx,
         );
+        let settings = {
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| Settings::new(connection, io, cx))
+        };
         let services = crate::services::Services {
             connection: connection.clone(),
             io: io.clone(),
             workstreams: workstreams.clone(),
             sessions: sessions.clone(),
+            settings,
         };
         crate::features::plan::register(services.clone(), cx);
         crate::features::review::register_lifecycle(services.clone(), &config_dir, &host, &io, cx);
         crate::features::goals::register(services.clone(), cx);
         let navigation = cx.new(|cx| {
-            let (c, p, w, s) = (
-                connection.clone(),
-                projects.clone(),
-                workstreams.clone(),
-                sessions.clone(),
-            );
-            let mut nav = Navigation::new(c, io.clone(), p, w, s, store, cx);
+            let (p, w, s) = (projects.clone(), workstreams.clone(), sessions.clone());
+            let mut nav = Navigation::new(services.clone(), p, w, s, store, cx);
             nav.omarchy = omarchy;
             nav
         });

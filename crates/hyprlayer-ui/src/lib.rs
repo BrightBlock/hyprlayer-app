@@ -10,6 +10,7 @@ pub mod editor;
 pub mod elevation;
 pub mod fonts;
 pub mod icon;
+pub mod input;
 pub mod markdown;
 pub mod note;
 pub mod popover;

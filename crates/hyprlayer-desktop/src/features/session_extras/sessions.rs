@@ -12,7 +12,6 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui::{Anchor, Focusable as _};
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::{Harness, SessionState, Stage};
@@ -21,6 +20,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_ui::button::{button as ui_button, Variant};
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::popover::popover;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};

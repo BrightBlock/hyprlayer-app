@@ -14,6 +14,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::lead::phase::DockPhase;
+use crate::keymap::ToggleProjectSidebar;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::SESSION;
 
@@ -57,11 +58,9 @@ impl Navigation {
         let toggle = tracked(
             "titlebar-sidebar",
             control("titlebar-sidebar", t)
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     if this.route != Route::Settings {
-                        this.state.sidebar_collapsed = !this.state.sidebar_collapsed;
-                        this.save();
-                        cx.notify();
+                        this.on_toggle_sidebar(&ToggleProjectSidebar, window, cx);
                     }
                 }))
                 .child(icon(Key::Sidebar, Size::Md)),
@@ -137,6 +136,7 @@ impl Navigation {
         let Route::Project { path, item } = self.route.clone() else {
             let section = match self.route {
                 Route::Library => "Library",
+                Route::Workshop => "Workshop",
                 Route::Settings => "Settings",
                 _ => "Home",
             };

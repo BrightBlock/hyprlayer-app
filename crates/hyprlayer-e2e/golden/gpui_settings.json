@@ -35,6 +35,162 @@
               "titleBar": "#0e0e14"
             }
           }
+        },
+        {
+          "guard": "Omarchy paints every UI token, component color, and terminal ANSI palette for tokyo-night",
+          "ok": true,
+          "evidence": {
+            "tokensMatch": true,
+            "componentMatch": true,
+            "terminalMatch": true,
+            "modeMatch": true,
+            "terminalDark": true,
+            "tokens": {
+              "surface": "#0e0e14",
+              "panel": "#13141c",
+              "panel2": "#1a1b26",
+              "edge": "#3b3e4f",
+              "edge2": "#2e313f",
+              "lineStrong": "#3b3e4f",
+              "ink": "#c0caf5",
+              "ink2": "#a2abd3",
+              "inkDim": "#747ca0",
+              "ink4": "#595f7c",
+              "accent": "#7aa2f7",
+              "accentHover": "#7094e1",
+              "accentInk": "#0e0e14",
+              "accentSoft": "#22293d",
+              "info": "#7aa2f7",
+              "ok": "#9ece6a",
+              "warn": "#e0af68",
+              "bad": "#ef5350",
+              "diffAdd": "#9ece6a",
+              "diffDel": "#ef5350",
+              "brand": "#7aa2f7",
+              "brandSoft": "#449dab"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "live Omarchy palette reload switches UI and terminal colors including light mode",
+      "guards": [
+        {
+          "guard": "live reload applies flexoki-light in light mode across UI tokens, chrome, and terminal colors",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "light",
+              "omarchy": "flexoki-light",
+              "choice": "omarchy",
+              "explicit": false,
+              "resolved": "omarchy",
+              "surface": "#fffcf0",
+              "panel": "#f2efe4",
+              "ink": "#100f0f",
+              "accent": "#205ea6",
+              "titleBar": "#fffcf0"
+            },
+            "colors": {
+              "tokensMatch": true,
+              "componentMatch": true,
+              "terminalMatch": true,
+              "modeMatch": true,
+              "terminalDark": false,
+              "tokens": {
+                "surface": "#fffcf0",
+                "panel": "#f2efe4",
+                "panel2": "#e6e4d9",
+                "edge": "#bbb9b1",
+                "edge2": "#cdcac1",
+                "lineStrong": "#bbb9b1",
+                "ink": "#100f0f",
+                "ink2": "#383735",
+                "inkDim": "#74736d",
+                "ink4": "#97958e",
+                "accent": "#205ea6",
+                "accentHover": "#000000",
+                "accentInk": "#fffcf0",
+                "accentSoft": "#e5e6e0",
+                "info": "#206eec",
+                "ok": "#69772f",
+                "warn": "#8d6f13",
+                "bad": "#ef0028",
+                "diffAdd": "#69772f",
+                "diffDel": "#ef0028",
+                "brand": "#205ea6",
+                "brandSoft": "#2d7b74"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "removing Omarchy reverts an unpicked theme to OS colors, and restoring re-applies Omarchy",
+      "guards": [
+        {
+          "guard": "uninstalling Omarchy returns an unpicked choice to system and paints OS colors",
+          "ok": true,
+          "evidence": {
+            "choice": "system",
+            "explicit": false,
+            "fallback": {
+              "modeMatch": true,
+              "tokensMatch": true,
+              "terminalMatch": true
+            }
+          }
+        },
+        {
+          "guard": "restoring Omarchy re-engages tokyo-night for an unpicked user",
+          "ok": true,
+          "evidence": {
+            "theme": {
+              "mode": "dark",
+              "omarchy": "tokyo-night",
+              "choice": "omarchy",
+              "explicit": false,
+              "resolved": "omarchy",
+              "surface": "#0e0e14",
+              "panel": "#13141c",
+              "ink": "#c0caf5",
+              "accent": "#7aa2f7",
+              "titleBar": "#0e0e14"
+            },
+            "colors": {
+              "tokensMatch": true,
+              "componentMatch": true,
+              "terminalMatch": true,
+              "modeMatch": true,
+              "terminalDark": true,
+              "tokens": {
+                "surface": "#0e0e14",
+                "panel": "#13141c",
+                "panel2": "#1a1b26",
+                "edge": "#3b3e4f",
+                "edge2": "#2e313f",
+                "lineStrong": "#3b3e4f",
+                "ink": "#c0caf5",
+                "ink2": "#a2abd3",
+                "inkDim": "#747ca0",
+                "ink4": "#595f7c",
+                "accent": "#7aa2f7",
+                "accentHover": "#7094e1",
+                "accentInk": "#0e0e14",
+                "accentSoft": "#22293d",
+                "info": "#7aa2f7",
+                "ok": "#9ece6a",
+                "warn": "#e0af68",
+                "bad": "#ef5350",
+                "diffAdd": "#9ece6a",
+                "diffDel": "#ef5350",
+                "brand": "#7aa2f7",
+                "brandSoft": "#449dab"
+              }
+            }
+          }
         }
       ]
     },
@@ -394,6 +550,24 @@
           "evidence": {
             "settled": true,
             "landed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "explicit Omarchy keeps its choice and falls back to OS colors when uninstalled",
+      "guards": [
+        {
+          "guard": "an explicit Omarchy selection retains its choice and renders OS colors after uninstall",
+          "ok": true,
+          "evidence": {
+            "choice": "omarchy",
+            "explicit": true,
+            "fallback": {
+              "modeMatch": true,
+              "tokensMatch": true,
+              "terminalMatch": true
+            }
           }
         }
       ]

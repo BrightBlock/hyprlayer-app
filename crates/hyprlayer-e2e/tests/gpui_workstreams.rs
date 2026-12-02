@@ -82,8 +82,34 @@ fn gpui_workstreams() {
     j.step("ws.new opens the create dialog, and Create opens the new workstream");
     let (keystroke, handled) = shell.chord("ws.new");
     let (open, _) = shell.wait(SETTLE, |d| painted(d, "create-submit"));
+    // Pressing Enter inside the input must leave the dialog open until submission succeeds.
+    shell.key("enter");
+    let (closed_on_enter, _) =
+        shell.wait(Duration::from_millis(500), |d| !painted(d, "create-submit"));
+    let stayed_open = !closed_on_enter;
+    // Settle the dialog's 250 ms SlideDown entrance animation across rendered frames before reading bounds.
+    for _ in 0..20 {
+        shell.cx.executor().advance_clock(Duration::from_millis(16));
+        shell.next_frames(1);
+    }
+    let vh: f32 = shell
+        .cx
+        .update_window(shell.window.into(), |_, w, _| {
+            w.viewport_size().height.into()
+        })
+        .unwrap_or_default();
+    let title_box = shell.bounds_of("create-title");
+    let submit_box = shell.bounds_of("create-submit");
+    let centered = title_box.zip(submit_box).is_some_and(|(top, bottom)| {
+        let mid = (f32::from(top.origin.y) + f32::from(bottom.bottom())) * 0.5;
+        vh > 0.0 && (mid - vh * 0.5).abs() < 80.0
+    });
     j.note("ws.new", json!(keystroke));
-    j.guard("the chord opens the dialog", handled && open, json!({}));
+    j.guard(
+        "the chord opens the dialog centered and Enter leaves it open",
+        handled && open && centered && stayed_open,
+        json!({ "centered": centered, "stayedOpen": stayed_open }),
+    );
     shell.type_text("GPUI tabs");
     // Create waits for the branch types, as Tauri's does.
     shell.wait(SETTLE, |d| {
@@ -394,6 +420,17 @@ fn gpui_workstreams() {
     );
 
     j.step("search finds the workstream and Enter opens it");
+    shell.chord("nav.dashboard");
+    let _ = shell.wait(SETTLE, |d| page(d) == "home");
+    hyprlayer_desktop::notify::click_workstream(&ws);
+    let (notified_open, _) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && route_ws(d).as_deref() == Some(ws.as_str())
+    });
+    j.guard(
+        "a notification click opens its workstream",
+        notified_open,
+        json!({ "opened": notified_open }),
+    );
     shell.chord("nav.dashboard");
     shell.chord("search.open");
     shell.type_text("GPUI tabs");
