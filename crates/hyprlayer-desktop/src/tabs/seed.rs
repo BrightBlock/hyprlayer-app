@@ -7,7 +7,7 @@ use gpui::{App, Context};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::{AppSettings, MultiplexerSettings};
 use hyprlayer_core::RuntimeEvent;
-use hyprlayer_models::{PtyAgent, SessionOrigin, UiRequest};
+use hyprlayer_models::{PtyAgent, PtyAgentState, SessionOrigin, UiRequest};
 use hyprlayer_proto::WireError;
 
 use crate::features::terminal::{agent_tab, attached_tab, TERMINAL};
@@ -56,7 +56,7 @@ async fn spawned(
             .filter(|a| a.session.origin == SessionOrigin::Agent && a.session.archived_at.is_none())
             .collect(),
         ptys.into_iter()
-            .filter(|p| p.spawned_by.is_some())
+            .filter(|p| p.spawned_by.is_some() && p.state != PtyAgentState::Exited)
             .collect(),
     ))
 }
@@ -291,11 +291,9 @@ impl Navigation {
         let Some(id) = running(&spec).map(str::to_string) else {
             return false;
         };
-        let Some(tabs) = self
-            .state
-            .tabs
-            .get_mut(workstream)
-            .filter(|t| !untouched(Some(t)))
+        let seeded = self.seeds.done.contains(workstream);
+        let Some(tabs) =
+            (self.state.tabs.get_mut(workstream)).filter(|t| seeded || !untouched(Some(t)))
         else {
             return false;
         };
