@@ -29,7 +29,7 @@ use serde_json::Value;
 use crate::error::UiError;
 use crate::features::files::editor::{Base, Head, Source, TextEditor};
 use crate::navigation::{Navigation, Route};
-use crate::query::Fetched;
+use crate::query::{Fetched, Query};
 use crate::tabs::kinds;
 
 mod blank;
@@ -57,6 +57,9 @@ use tab::DocPreviewTab;
 use model::Search;
 
 pub const DOC: &str = "doc";
+
+/// `useDocWebUrl`'s read for the open doc, with the shell's watch on it.
+type WebUrl = (Entity<Query<String, Option<String>>>, gpui::Subscription);
 
 /// Each popover anchor's bounds from the last frame, recorded at prepaint.
 pub(crate) type Anchors = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
@@ -142,11 +145,12 @@ pub(crate) fn spine(t: hyprlayer_ui::theme::Tokens) -> impl IntoElement {
 
 /// The title bar's crumb on the Library: `‹ project › Library › <box> › <doc>`.
 pub fn breadcrumb(nav: &Navigation, cx: &App) -> Option<Breadcrumb> {
+    let projects = nav.projects.read(cx).last().cloned().unwrap_or_default();
     nav.library
         .page
         .as_ref()
         .filter(|_| nav.route == Route::Library)
-        .map(|page| page.read(cx).breadcrumb(cx))
+        .map(|page| page.read(cx).breadcrumb(&projects, cx))
 }
 
 /// The doc open on the Library, for its title-bar actions.
@@ -247,6 +251,8 @@ pub struct Library {
     create: Option<WeakEntity<CreateDoc>>,
     /// `ThoughtsSyncStatus`'s, built on its first mount so nothing syncs until the bar shows it.
     status_sync: Option<Entity<ThoughtsSync>>,
+    /// The open doc's web-URL read, watched so the title bar's action paints when it lands.
+    web_url: Option<WebUrl>,
 }
 
 /// The editor a doc or file tab types into: the file tab itself, or a doc tab while editing.
@@ -363,6 +369,18 @@ impl Navigation {
         self.arrive_library(Some(project.path), cx);
     }
 
+    /// Off the Library its own sync follows nothing, as `Root.tsx` mounts `LibrarySyncButton`
+    /// only there: an off-page read that recovers would auto-sync a project nobody is looking at.
+    /// The status bar's form keeps following the shown project, which is Tauri's app-wide hook.
+    pub(crate) fn pause_library_sync(&mut self, cx: &mut Context<Self>) {
+        let sync = (self.route != Route::Library)
+            .then(|| self.library.page.as_ref().map(|p| p.read(cx).sync.clone()))
+            .flatten();
+        if let Some(sync) = sync {
+            sync.update(cx, |s, cx| s.follow(None, cx));
+        }
+    }
+
     /// The shown project is the Library's default scope (`setLastProject`).
     pub(crate) fn remember_project(&mut self, cx: &App) {
         let visited = self
@@ -387,13 +405,25 @@ impl Navigation {
             Some(page) => page.clone(),
             None => {
                 let page = cx.new(|cx| LibraryPage::new(nav, memory.clone(), window, cx));
-                // The title bar's sync button repaints with it.
+                // The title bar's sync button and crumb repaint with them.
                 let sync = page.read(cx).sync.clone();
                 cx.observe(&sync, |_, _, cx| cx.notify()).detach();
+                cx.observe(&page, |_, _, cx| cx.notify()).detach();
                 self.library.page = Some(page.clone());
                 page
             }
         };
+        // The crumb's "View on GitHub" waits on its own read, which lands after the doc's.
+        let web = page
+            .read(cx)
+            .shown()
+            .map(|detail| detail.read(cx).web_url.clone());
+        if self.library.web_url.as_ref().map(|(q, _)| q) != web.as_ref() {
+            self.library.web_url = web.map(|q| {
+                let observed = cx.observe(&q, |_, _, cx| cx.notify());
+                (q, observed)
+            });
+        }
         if let Some((search, from, doc)) = self.library.arrival.take() {
             page.update(cx, |p, cx| {
                 p.arrive(search, from, doc, memory, window, cx);

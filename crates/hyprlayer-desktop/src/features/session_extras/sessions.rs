@@ -561,6 +561,7 @@ impl AgentSessions {
                     adopted: true,
                     origin: None,
                     dismissed_docs: Vec::new(),
+                    docs: Vec::new(),
                 };
                 nav.update(cx, |n, cx| {
                     n.open_tab(&ws, spec, cx);

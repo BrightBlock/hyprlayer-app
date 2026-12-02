@@ -101,8 +101,11 @@ pub struct Transcript {
     open: HashSet<String>,
     /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
     sent_at: HashMap<String, f64>,
-    /// After "Show earlier", the row that keeps its place on screen.
+    /// The row that should keep its place on screen: after "Show earlier", or after a jump.
     anchor: Option<String>,
+    /// The column child to bring to the top on the next prepaint: `scroll_to_top_of_item` only
+    /// sees the scroller's own children, and the rows sit in a column inside it.
+    anchor_at: Rc<Cell<Option<usize>>>,
     /// Bumped per rebuild; `painted` is the one the last frame drew.
     built_at: u64,
     painted: u64,
@@ -165,6 +168,7 @@ impl Transcript {
             cwd,
             store: markdown::Store::default(),
             scroll: ScrollHandle::new(),
+            anchor_at: Rc::default(),
             built: Built::default(),
             queued: Vec::new(),
             can_withdraw: true,
@@ -517,6 +521,10 @@ impl Transcript {
         self.stuck = true;
         self.away = None;
         cx.notify();
+    }
+
+    pub fn model(&self) -> &Entity<SessionModel> {
+        &self.model
     }
 
     /// `newTurns`: another device's turns that landed since the user scrolled away.
@@ -2643,6 +2651,7 @@ impl Render for Transcript {
         let mut divider_child = None;
         let rows = std::mem::take(&mut self.built.rows);
         let mut children: Vec<AnyElement> = Vec::with_capacity(rows.len() + 4);
+        let mut anchored: Option<usize> = None;
         if older {
             children.push(
                 tracked(
@@ -2664,7 +2673,6 @@ impl Render for Transcript {
                 .into_any_element(),
             );
         }
-        let lead = children.len();
         let divider = self.divider.clone();
         let fresh_from = (self.fresh_until)
             .filter(|until| Instant::now() < *until)
@@ -2715,6 +2723,9 @@ impl Render for Transcript {
                 jump_at = Some(children.len());
             }
             let tracker = format!("row:{}", row.id);
+            if self.anchor.as_deref() == Some(row.id.as_str()) {
+                anchored = Some(children.len());
+            }
             let element = tracked(
                 tracker,
                 div()
@@ -2733,11 +2744,9 @@ impl Render for Transcript {
             .is_some_and(|r| matches!(r.body, Body::Assistant { .. }));
         children
             .extend(strips.map(|(_, n, results)| check_strip(n, &results, cx).into_any_element()));
-        if let Some(anchor) = self.anchor.take() {
-            if let Some(at) = rows.iter().position(|r| r.id == anchor) {
-                let divided = usize::from(divider.as_ref().is_some_and(|(d, _)| *d <= at));
-                self.scroll.scroll_to_top_of_item(lead + at + divided);
-            }
+        if let Some(at) = anchored {
+            self.anchor = None;
+            self.anchor_at.set(Some(at));
         }
         if let Some(goal) = goal.filter(|_| goal_before.is_none()) {
             children.push(goal.into_any_element());
@@ -2772,6 +2781,39 @@ impl Render for Transcript {
         if self.stuck {
             self.scroll.scroll_to_bottom();
         }
+        let (anchor_at, scroll) = (self.anchor_at.clone(), self.scroll.clone());
+        let (seen, model) = (self.divider_seen.clone(), self.model.clone());
+        let this = cx.entity().downgrade();
+        // Only on the frames that need it: the listener makes gpui measure every child.
+        let measure = anchor_at.get().is_some() || jump_at.is_some() || divider_child.is_some();
+        let column = div()
+            .mx_auto()
+            .w(relative(0.9))
+            .children(children)
+            .when(measure, |el| {
+                el.on_children_prepainted(move |bounds, window, cx| {
+                    if let Some(child) = anchor_at.take().and_then(|at| bounds.get(at).copied()) {
+                        let offset = scroll.offset();
+                        scroll.set_offset(gpui::point(
+                            offset.x,
+                            offset.y + scroll.bounds().top() - child.top(),
+                        ));
+                        // The offset lands on the next frame, and `refresh` is a no-op mid-draw.
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                    if let Some(at) = jump_at {
+                        center(&scroll, bounds.get(at), window);
+                    }
+                    let divider = divider_child.and_then(|at| bounds.get(at));
+                    if read_past(divider, scroll.bounds(), &seen) {
+                        let model = model.clone();
+                        cx.defer(move |cx| model.update(cx, |m, cx| m.clear_divider(cx)));
+                    }
+                })
+            });
         let fresh = self.new_turns();
         let scroller = div()
             .id("transcript")
@@ -2784,23 +2826,7 @@ impl Render for Transcript {
             // WebKit's 8px scrollbar takes its width from the content while it shows.
             .when(overflows, |el| el.pr(zpx(28.)))
             .text_color(t.ink)
-            .child(div().mx_auto().w(relative(0.9)).children(children).when(
-                jump_at.is_some() || divider_child.is_some(),
-                |el| {
-                    let (scroll, seen) = (self.scroll.clone(), self.divider_seen.clone());
-                    let model = self.model.clone();
-                    el.on_children_prepainted(move |bounds, window, cx| {
-                        if let Some(at) = jump_at {
-                            center(&scroll, bounds.get(at), window);
-                        }
-                        let divider = divider_child.and_then(|at| bounds.get(at));
-                        if read_past(divider, scroll.bounds(), &seen) {
-                            let model = model.clone();
-                            cx.defer(move |cx| model.update(cx, |m, cx| m.clear_divider(cx)));
-                        }
-                    })
-                },
-            ));
+            .child(column);
         let rem = window.rem_size();
         let len = move |v: f32| zpx(v).to_pixels(rem);
         // Tracked outside the scroller: its probe inside would add the padding to the content.
