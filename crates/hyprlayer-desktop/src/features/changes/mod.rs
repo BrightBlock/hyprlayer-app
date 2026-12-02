@@ -2091,12 +2091,15 @@ impl ChangesPanel {
             .map_or(String::new(), |pr| pr.base_ref_name.clone());
         let base_short = short_branch(&view.item.base_branch).to_string();
         let branch = view.git.branch.clone().unwrap_or(view.item.branch.clone());
-        let base_upstream = view.git.upstream.clone().filter(|_| branch == base_short);
-        let fast_forward = base_upstream.clone().filter(|u| u.ahead == 0);
-        let behind = match (&base_upstream, &fast_forward) {
-            (Some(_), Some(ff)) => ff.behind,
-            (Some(_), None) => 0,
-            (None, _) => view.git.base.behind,
+        // pull_upstream is `merge --ff-only`, so it only applies with nothing local to replay.
+        let fast_forward = view
+            .git
+            .upstream
+            .clone()
+            .filter(|u| u.ahead == 0 && u.behind > 0);
+        let base_behind = match branch == base_short {
+            true => 0,
+            false => view.git.base.behind,
         };
         let pulling = match fast_forward {
             Some(_) => self.calls.pull_branch.running(),
@@ -2132,48 +2135,49 @@ impl ChangesPanel {
             (Some(PrLookup::NotGitHub), None) | (None, None) => None,
             (Some(lookup), None) => Some(pr_unknown(lookup, &t)),
         };
-        let update = (behind > 0 && conflicts.is_none()).then(|| {
-            let ff = fast_forward.clone();
-            let title = match &ff {
-                Some(u) => fast_forward_label(&u.name, behind),
-                None => format!(
-                    "Update from {} , pulling {behind} new commit{} in",
-                    view.item.base_branch,
-                    plural(behind as usize)
-                ),
-            };
-            tracked(
-                "changes-update",
-                div()
-                    .id("changes-update")
-                    .relative()
-                    .flex()
-                    .h(zpx(28.0))
-                    .flex_none()
-                    .items_center()
-                    .gap(zpx(6.0))
-                    .rounded(zpx(6.0))
-                    .border_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .px(zpx(10.0))
-                    .typed(Type::Body)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.ink_dim)
-                    .tooltip(tip(title))
-                    .child(busy_glyph(pulling, Key::Pull, IconSize::Sm, &t))
-                    .child(if ff.is_some() { "Pull" } else { "Update" })
-                    .when(pulling, |b| b.opacity(0.6))
-                    .when(!pulling, |b| {
-                        b.cursor_pointer()
-                            .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
-                            .on_click(cx.listener(move |this, _, window, cx| match ff {
-                                Some(_) => this.pull_branch(window, cx),
-                                None => this.update_from_base(window, cx),
-                            }))
-                    }),
-            )
-        });
+        let update =
+            ((fast_forward.is_some() || base_behind > 0) && conflicts.is_none()).then(|| {
+                let ff = fast_forward.clone();
+                let title = match &ff {
+                    Some(u) => fast_forward_label(&u.name, u.behind),
+                    None => format!(
+                        "Update from {} , pulling {base_behind} new commit{} in",
+                        view.item.base_branch,
+                        plural(base_behind as usize)
+                    ),
+                };
+                tracked(
+                    "changes-update",
+                    div()
+                        .id("changes-update")
+                        .relative()
+                        .flex()
+                        .h(zpx(28.0))
+                        .flex_none()
+                        .items_center()
+                        .gap(zpx(6.0))
+                        .rounded(zpx(6.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel)
+                        .px(zpx(10.0))
+                        .typed(Type::Body)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.ink_dim)
+                        .tooltip(tip(title))
+                        .child(busy_glyph(pulling, Key::Pull, IconSize::Sm, &t))
+                        .child("Update")
+                        .when(pulling, |b| b.opacity(0.6))
+                        .when(!pulling, |b| {
+                            b.cursor_pointer()
+                                .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
+                                .on_click(cx.listener(move |this, _, window, cx| match ff {
+                                    Some(_) => this.pull_branch(window, cx),
+                                    None => this.update_from_base(window, cx),
+                                }))
+                        }),
+                )
+            });
         let up_to_date = matches!(self.calls.update.done(), Some(PullOutcome::UpToDate));
         let update_error = self.calls.update.failed().map(|e| {
             dismissible(
@@ -2181,6 +2185,15 @@ impl ChangesPanel {
                 e.message.clone(),
                 e.remedy.clone(),
                 cx.listener(|this, _, _, cx| this.dismiss(|c| &mut c.update, cx)),
+                cx,
+            )
+        });
+        let pull_error = self.calls.pull_branch.failed().map(|e| {
+            dismissible(
+                "changes-pull-branch-dismiss",
+                e.message.clone(),
+                e.remedy.clone(),
+                cx.listener(|this, _, _, cx| this.dismiss(|c| &mut c.pull_branch, cx)),
                 cx,
             )
         });
@@ -2239,6 +2252,7 @@ impl ChangesPanel {
                 )
             })
             .children(update_error)
+            .children(pull_error)
     }
 
     /// `BranchTargetRow`.
@@ -2309,25 +2323,36 @@ impl ChangesPanel {
                 .gap(zpx(4.0))
                 .rounded(zpx(6.0))
                 .border_1()
-                .border_color(t.edge)
-                .bg(t.panel)
+                .border_color(match retargeted {
+                    true => t.warn.opacity(0.4),
+                    false => t.edge,
+                })
+                .bg(match retargeted {
+                    true => t.warn.opacity(0.1),
+                    false => t.panel,
+                })
                 .px(zpx(8.0))
                 .h(zpx(25.0))
                 .typed(Type::Meta)
-                .text_color(t.ink)
+                .text_color(match retargeted {
+                    true => t.warn_ink,
+                    false => t.ink,
+                })
                 .tooltip(tip(base_title))
                 .when(setting, |b| b.opacity(0.6).child(spinner(IconSize::Xs, &t)))
                 .when(!setting, |b| {
-                    b.cursor_pointer().hover(move |s| s.bg(t.edge.opacity(0.5)))
-                })
-                .child(
-                    tail_first(if retargeted {
-                        pr_base.to_string()
-                    } else {
-                        base_short.clone()
+                    b.cursor_pointer().hover(move |s| {
+                        s.bg(match retargeted {
+                            true => t.warn.opacity(0.2),
+                            false => t.edge.opacity(0.5),
+                        })
                     })
-                    .when(retargeted, |d| d.text_color(t.warn_ink)),
-                )
+                })
+                .child(tail_first(if retargeted {
+                    pr_base.to_string()
+                } else {
+                    base_short.clone()
+                }))
                 .child(
                     div()
                         .flex_none()
@@ -2345,108 +2370,38 @@ impl ChangesPanel {
             .clone()
             .filter(|u| u.behind > 0 && (u.ahead > 0 || branch != base_short))
             .map(|u| {
-                let line = div()
+                let (label, title) = match u.ahead > 0 {
+                    true => (
+                        format!("↑{} ↓{}", u.ahead, u.behind),
+                        format!("Diverged from {}; rebase or merge in a terminal", u.name),
+                    ),
+                    false => (
+                        format!("↓{}", u.behind),
+                        format!(
+                            "{} commit{} behind {}; Update fast-forwards them in",
+                            u.behind,
+                            plural(u.behind as usize),
+                            u.name
+                        ),
+                    ),
+                };
+                div()
+                    .id("changes-upstream")
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap(zpx(8.0))
-                    .px(zpx(4.0))
-                    .typed(Type::UiSm)
-                    .text_color(t.warn_ink);
-                if u.ahead > 0 {
-                    line.child(
-                        div()
-                            .id("changes-upstream")
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .tabular()
-                            .tooltip(tip(format!(
-                                "Diverged from {}; rebase or merge in a terminal",
-                                u.name
-                            )))
-                            .child(format!("↑{} ↓{} vs {}", u.ahead, u.behind, u.name)),
-                    )
-                } else {
-                    let pulling = self.calls.pull_branch.running();
-                    line.child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .tabular()
-                            .child(format!("↓{} from {}", u.behind, u.name)),
-                    )
-                    .child(tracked(
-                        "changes-pull-branch",
-                        div()
-                            .id("changes-pull-branch")
-                            .relative()
-                            .size(zpx(28.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(zpx(6.0))
-                            .border_1()
-                            .border_color(t.edge)
-                            .bg(t.panel)
-                            .text_color(t.ink_dim)
-                            .tooltip(tip(fast_forward_label(&u.name, u.behind)))
-                            .child(busy_glyph(pulling, Key::Pull, IconSize::Sm, &t))
-                            .when(pulling, |b| b.opacity(0.6))
-                            .when(!pulling, |b| {
-                                b.cursor_pointer()
-                                    .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.pull_branch(window, cx)
-                                    }))
-                            }),
-                    ))
-                }
+                    .rounded(zpx(6.0))
+                    .border_1()
+                    .border_color(t.warn.opacity(0.4))
+                    .bg(t.warn.opacity(0.1))
+                    .px(zpx(6.0))
+                    .h(zpx(25.0))
+                    .typed(Type::Meta)
+                    .tabular()
+                    .text_color(t.warn_ink)
+                    .tooltip(tip(title))
+                    .child(label)
             });
-        let pull_error = self.calls.pull_branch.failed().map(|e| {
-            dismissible(
-                "changes-pull-branch-dismiss",
-                e.message.clone(),
-                e.remedy.clone(),
-                cx.listener(|this, _, _, cx| this.dismiss(|c| &mut c.pull_branch, cx)),
-                cx,
-            )
-        });
-        let retarget = retargeted.then(|| {
-            let target = format!("origin/{pr_base}");
-            div()
-                .flex()
-                .flex_col()
-                .gap(zpx(2.0))
-                .px(zpx(4.0))
-                .typed(Type::UiSm)
-                .line_height(Type::UiSm.leading(PROSE))
-                .child(
-                    div()
-                        .text_color(t.warn_ink)
-                        .child(format!("The PR targets {pr_base}, not {base_short}")),
-                )
-                .child(
-                    div().flex().child(tracked(
-                        "changes-use-pr-base",
-                        div()
-                            .id("changes-use-pr-base")
-                            .relative()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.accent)
-                            .child(format!("Use {target}"))
-                            .when(setting, |b| b.opacity(0.6))
-                            .when(!setting, |b| {
-                                b.cursor_pointer()
-                                    .hover(|s| s.underline())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.set_base(target.clone(), window, cx)
-                                    }))
-                            }),
-                    )),
-                )
-        });
         let base_error = self.calls.set_base.failed().map(|e| {
             dismissible(
                 "changes-set-base-dismiss",
@@ -2480,11 +2435,9 @@ impl ChangesPanel {
                             .max_w(relative(0.45))
                             .flex_none()
                             .child(base),
-                    ),
+                    )
+                    .children(upstream),
             )
-            .children(upstream)
-            .children(pull_error)
-            .children(retarget)
             .children(base_error)
     }
 
