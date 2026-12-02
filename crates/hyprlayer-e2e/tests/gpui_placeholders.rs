@@ -1,6 +1,7 @@
 //! Each input's placeholder ink against its Tauri class: `placeholder:text-ink-dim` on the Lead's
-//! ask bar, the archive filter and a question's own answer, `/50` on the search and prompt palettes
-//! and the script editor, and `ui.tsx`'s `/70` elsewhere. Needs `--features gpui`.
+//! ask bar, the archive filter, a question's own answer and the sessions popover's filters, `/50`
+//! on the search and prompt palettes and the script editor, and `ui.tsx`'s `/70` elsewhere. Needs
+//! `--features gpui`.
 
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,8 @@ const SEARCH: &str = "Search workstreams, documents, agents…";
 const PROMPTS: &str = "Run a prompt…";
 const SETUP: &str = "# install deps & prepare the worktree\nnpm install";
 const ANSWER: &str = "Type your answer…";
+const SESSIONS: &str = "Filter by title or prompt";
+const ARCHIVED: &str = "Filter by name or model";
 
 /// The placeholder's ink as a fraction of `ink-dim`, `None` when it isn't `ink-dim` at all.
 fn alpha(shell: &mut Shell, placeholder: &str) -> Option<f64> {
@@ -173,6 +176,19 @@ fn gpui_placeholders() {
     let toggled = other_row(&d).is_some_and(|id| shell.click(&id));
     let (full, evidence) = ink(&mut shell, ANSWER, 1.0);
     j.guard("ink-dim at full", asked && toggled && full, evidence);
+
+    j.step("the sessions popover's filters are full ink-dim, as AgentSessionsPopover's and ArchivedSessionsList's are");
+    shell.click("status-sessions");
+    let (open, _) = shell.wait(SETTLE, |d| painted(d, "sessions-popover"));
+    let (current, current_ink) = ink(&mut shell, SESSIONS, 1.0);
+    shell.click("sessions-view:archived");
+    let (archived, archived_ink) = ink(&mut shell, ARCHIVED, 1.0);
+    j.guard(
+        "ink-dim at full in both views",
+        open && current && archived,
+        json!({ "current": current_ink, "archived": archived_ink }),
+    );
+    shell.key("escape");
 
     shell.quit();
     drop(server);
