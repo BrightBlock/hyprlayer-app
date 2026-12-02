@@ -81,9 +81,9 @@ pub fn add_project(
     nav.add_project(mode, url, window, cx);
 }
 
-/// The onboarding wizard once it lands.
-fn open_onboarding(nav: &mut Navigation, cx: &mut Context<Navigation>) {
-    nav.note("Onboarding isn't available yet.", cx);
+/// The desktop opens the setup wizard, from step 1.
+fn open_onboarding(_: &mut Navigation, cx: &mut Context<Navigation>) {
+    cx.emit(crate::navigation::NavEvent::OpenSetup);
 }
 
 /// `/library?doc=<id>` once the Library lands; its placeholder can't show one doc yet.

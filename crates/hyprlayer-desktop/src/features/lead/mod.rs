@@ -9,9 +9,9 @@ pub mod state;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
@@ -201,6 +201,29 @@ impl Navigation {
         )
     }
 
+    /// `offerLeadDraft`: puts `text` in the project's ask field and focuses it.
+    pub fn offer_lead_draft(
+        &mut self,
+        project: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = match &self.lead_ask {
+            Some((p, ask)) if p == project => ask.clone(),
+            _ => {
+                let (nav, path) = (cx.entity().downgrade(), project.to_string());
+                let ask = cx.new(|cx| LeadAsk::new(nav, path.clone(), window, cx));
+                self.lead_ask = Some((path, ask.clone()));
+                ask
+            }
+        };
+        let input = ask.read(cx).input.clone();
+        input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
     pub fn message_lead(
         &mut self,
         project: String,
@@ -214,6 +237,9 @@ impl Navigation {
             move |c| async move { c.message_lead(project, text).await },
             move |this, result, window, cx| {
                 let sent = result.is_ok();
+                if sent {
+                    cx.emit(crate::navigation::NavEvent::LeadMessaged(path.clone()));
+                }
                 let _ = ask.update(cx, |a, cx| {
                     a.sending = false;
                     if sent {

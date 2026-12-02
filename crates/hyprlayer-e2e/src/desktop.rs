@@ -1,7 +1,7 @@
 //! The GPUI desktop in a `TestAppContext`, inside `gpui_component::Root` as the app runs it,
 //! attached to a sandbox's server. Keys and clicks go the way the drive bridge sends them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -26,6 +26,9 @@ use serde_json::Value;
 use crate::proxy::Proxy;
 use crate::Sandbox;
 
+/// The desktop's tour store, in its config dir.
+pub const TOUR_FILE: &str = "native-tour.json";
+
 /// An ssh for the desktop that reaches nothing and asks nothing of the user's `~/.ssh`;
 /// `program` is the test's `CARGO_BIN_EXE_fake-ssh`.
 pub fn unreachable_ssh(sandbox: &Sandbox, program: &str) -> SshSetup {
@@ -42,6 +45,8 @@ pub struct Shell {
     pub cx: TestAppContext,
     pub window: WindowHandle<Root>,
     pub desktop: Entity<Desktop>,
+    pub config_dir: PathBuf,
+    gate: bool,
     /// The desktop's link to the sandbox's server; `None` when `open_as` pointed it elsewhere.
     proxy: Option<Proxy>,
 }
@@ -50,7 +55,20 @@ pub fn mac() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Every tour seen through a version far ahead, so no scenario but the tour's own meets it.
+const SETTLED_TOUR: &str = r#"{"lastSeenVersion":"999.0.0","seen":[],"firstRun":{"status":"done","stepIds":[],"index":0},"whatsNew":{"status":"done","stepIds":[],"index":0},"projectPath":null}"#;
+
+/// A profile for a scenario about something else: its tour settled and setup's gate off.
+pub fn settle(config: Config) -> Config {
+    std::fs::write(config.paths.config.join(TOUR_FILE), SETTLED_TOUR).expect("settle the tour");
+    Config {
+        setup_gate: false,
+        ..config
+    }
+}
+
 impl Shell {
+    /// A profile whose tour is settled, with setup's gate off.
     pub fn open(io: &Io, sandbox: &Sandbox) -> Self {
         Self::open_with(io, sandbox, "proxy", None)
     }
@@ -65,30 +83,63 @@ impl Shell {
     ) -> Self {
         let proxy_dir = sandbox.root.join(proxy_name);
         let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
-        Self::launch(io, sandbox, proxy_dir, Some(proxy), omarchy)
+        Self::launch(io, sandbox, proxy_dir, Some(proxy), omarchy, false, true)
+    }
+
+    /// A first launch: no tour file, and setup opens on a missing CLI config.
+    pub fn open_fresh(io: &Io, sandbox: &Sandbox) -> Self {
+        let proxy_dir = sandbox.root.join("proxy");
+        let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+        Self::launch(io, sandbox, proxy_dir, Some(proxy), None, true, false)
     }
 
     /// Quits and starts the desktop again on the same profile, as a relaunch does.
     pub fn reopen(self, io: &Io, sandbox: &Sandbox) -> Self {
-        let Self { cx, proxy, .. } = self;
+        self.reopen_after(io, sandbox, |_| {})
+    }
+
+    /// `reopen`, with `between` run on the config dir while no client is up.
+    pub fn reopen_after(self, io: &Io, sandbox: &Sandbox, between: impl FnOnce(&Path)) -> Self {
+        let Self {
+            cx,
+            proxy,
+            gate,
+            config_dir,
+            ..
+        } = self;
         cx.update(|cx| cx.quit());
-        Self::launch(io, sandbox, sandbox.root.join("proxy"), proxy, None)
+        between(&config_dir);
+        Self::launch(
+            io,
+            sandbox,
+            sandbox.root.join("proxy"),
+            proxy,
+            None,
+            gate,
+            false,
+        )
     }
 
     /// `reopen`, but the quit runs the app's quit handlers as the platform's terminate does;
     /// the test platform's own `quit` skips them.
     pub fn relaunch(self, io: &Io, sandbox: &Sandbox) -> Self {
-        let Self { cx, proxy, .. } = self;
+        let Self {
+            cx, proxy, gate, ..
+        } = self;
         cx.quit();
-        Self::launch(io, sandbox, sandbox.root.join("proxy"), proxy, None)
+        let proxy_dir = sandbox.root.join("proxy");
+        Self::launch(io, sandbox, proxy_dir, proxy, None, gate, false)
     }
 
+    /// `tour` writes the settled tour file first.
     fn launch(
         io: &Io,
         sandbox: &Sandbox,
         proxy_dir: PathBuf,
         proxy: Option<Proxy>,
         omarchy: Option<PathBuf>,
+        gate: bool,
+        tour: bool,
     ) -> Self {
         let dir = sandbox.root.join("desktop");
         let paths = AppPaths {
@@ -105,6 +156,10 @@ impl Shell {
             )
             .expect("prepare the desktop's profile")
         };
+        let config = Config {
+            setup_gate: gate,
+            ..if tour { settle(config) } else { config }
+        };
         Self::start(io, config, proxy)
     }
 
@@ -116,7 +171,7 @@ impl Shell {
         name: &str,
         setup: impl FnOnce(Config) -> Config,
     ) -> Self {
-        let config = setup(Self::config_as(sandbox, name));
+        let config = settle(setup(Self::config_as(sandbox, name)));
         let proxy_dir = sandbox.root.join(format!("proxy-{name}"));
         let proxy = (config.target == Target::LocalProfile(proxy_dir.clone()))
             .then(|| Proxy::start(io.handle(), &proxy_dir, sandbox.socket()));
@@ -133,7 +188,7 @@ impl Shell {
     ) -> Self {
         let Self { cx, proxy, .. } = self;
         cx.update(|cx| cx.quit());
-        Self::start(io, setup(Self::config_as(sandbox, name)), proxy)
+        Self::start(io, settle(setup(Self::config_as(sandbox, name))), proxy)
     }
 
     fn config_as(sandbox: &Sandbox, name: &str) -> Config {
@@ -154,6 +209,7 @@ impl Shell {
     }
 
     fn start(io: &Io, config: Config, proxy: Option<Proxy>) -> Self {
+        let (config_dir, gate) = (config.paths.config.clone(), config.setup_gate);
         let mut cx = TestAppContext::single();
         cx.executor().allow_parking();
         cx.update(shell::init);
@@ -169,6 +225,8 @@ impl Shell {
             cx,
             window,
             desktop,
+            config_dir,
+            gate,
             proxy,
         }
     }
@@ -178,6 +236,10 @@ impl Shell {
         self.proxy
             .as_ref()
             .expect("a shell on the sandbox's server has a proxy")
+    }
+
+    pub fn tour_file(&self) -> PathBuf {
+        self.config_dir.join(TOUR_FILE)
     }
 
     pub fn dump(&mut self) -> Value {

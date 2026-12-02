@@ -1,0 +1,110 @@
+{
+  "scenario": "gpui_setup_offline",
+  "steps": [
+    {
+      "step": "with no CLI found, the CLI step offers installers and a manual route",
+      "guards": [
+        {
+          "guard": "the picker shows, with Next disabled",
+          "ok": true,
+          "evidence": {
+            "installed": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the server down, Install, Locate and Re-detect write nothing and say why",
+      "guards": [
+        {
+          "guard": "an install says it couldn't, where a package manager is found",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "a located path is refused with the reason",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "nothing was written, and the step is kept",
+          "ok": true,
+          "evidence": {
+            "step": 2
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the server back, the CLI is found and setup reaches the thoughts step",
+      "guards": [
+        {
+          "guard": "setup carries on",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "with the server down, Set up says why and keeps the step",
+      "guards": [
+        {
+          "guard": "the error shows with the wizard still at the thoughts step",
+          "ok": true,
+          "evidence": {
+            "error": "Not connected to the Hyprlayer server."
+          }
+        },
+        {
+          "guard": "the CLI config is untouched",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "with the server back, Set up finishes and first run starts",
+      "guards": [
+        {
+          "guard": "the wizard closes and first run opens",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the tour's server need waits for the server",
+      "guards": [
+        {
+          "guard": "with the server up, the project step asks for a project",
+          "ok": true,
+          "evidence": {
+            "notice": "This step needs a project, and none is open yet.",
+            "fix": "Open a project…"
+          }
+        },
+        {
+          "guard": "with it down, the step says the server isn't answering and offers Try again",
+          "ok": true,
+          "evidence": {
+            "notice": "The server isn’t answering. The tour waits here and picks up when it’s back."
+          }
+        },
+        {
+          "guard": "Try again looks again and keeps waiting",
+          "ok": true,
+          "evidence": {
+            "attempt": 1
+          }
+        },
+        {
+          "guard": "once the server is back the step moves on to its next need",
+          "ok": true,
+          "evidence": {
+            "notice": "This step needs a project, and none is open yet."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -14,7 +14,7 @@ use hyprlayer_client::geometry::{
 };
 use hyprlayer_client::supervisor;
 use hyprlayer_server::APP_IDENTIFIER;
-use hyprlayer_ui::icon::Assets;
+use hyprlayer_ui::art::Assets;
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
 
