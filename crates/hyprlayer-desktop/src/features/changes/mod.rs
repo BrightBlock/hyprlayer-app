@@ -64,6 +64,7 @@ use crate::features::session::tools::doc_title;
 use crate::features::session::transcript::harness_label;
 use crate::features::session::{ready, rows};
 use crate::features::settings::store::Settings;
+use crate::features::workshop::chrome::menu_item;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
 use crate::state::{AsideView, AsideWidth};
@@ -2398,17 +2399,18 @@ impl ChangesPanel {
             .content(move |_, _, cx| {
                 div().flex().flex_col().children(merge::METHODS.iter().map(
                     |&(method, key, label)| {
-                        let id = format!("changes-pr-merge:{key}");
                         let weak = weak.clone();
-                        tracked(
-                            id.clone(),
-                            row(SharedString::from(id), Tier::Compact, cx)
-                                .typed(Type::Ui)
-                                .on_click(move |_, window, cx| {
-                                    let _ = weak.update(cx, |p, cx| p.merge(method, window, cx));
-                                })
-                                .child(label),
+                        menu_item(
+                            format!("changes-pr-merge:{key}"),
+                            label,
+                            false,
+                            false,
+                            None,
+                            cx,
                         )
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |p, cx| p.merge(method, window, cx));
+                        })
                     },
                 ))
             })
