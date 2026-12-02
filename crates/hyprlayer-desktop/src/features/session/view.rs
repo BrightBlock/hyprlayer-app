@@ -120,6 +120,7 @@ impl SessionView {
                     ComposerEvent::Started(_)
                     | ComposerEvent::Goal(_)
                     | ComposerEvent::Clear
+                    | ComposerEvent::Library
                     | ComposerEvent::OpenDoc(_)
                     | ComposerEvent::DetachDoc(_) => {}
                 },

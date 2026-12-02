@@ -1,0 +1,101 @@
+{
+  "scenario": "gpui_doc_create",
+  "steps": [
+    {
+      "step": "doc.new opens the create dialog on the Library, with Tauri's defaults",
+      "guards": [
+        {
+          "guard": "the chord opens New thought: a note, user scope, the only git project",
+          "ok": true,
+          "evidence": {
+            "docType": "note",
+            "scope": "user",
+            "project": "$PROJECT"
+          }
+        },
+        {
+          "guard": "a blank title can't create, and every field paints",
+          "ok": true,
+          "evidence": {
+            "invalid": "title"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the global scope drops the project field, and Cancel closes the dialog",
+      "guards": [
+        {
+          "guard": "global hides Project",
+          "ok": true,
+          "evidence": {
+            "scope": "global"
+          }
+        },
+        {
+          "guard": "Cancel closes it",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "New thought opens the dialog, and Create writes the doc and opens it",
+      "guards": [
+        {
+          "guard": "the nav's New thought opens a fresh form",
+          "ok": true,
+          "evidence": {
+            "scope": "user"
+          }
+        },
+        {
+          "guard": "the filled form is valid",
+          "ok": true,
+          "evidence": {
+            "invalid": null,
+            "docType": "plan"
+          }
+        },
+        {
+          "guard": "the dialog closes and the Library lists and opens the new doc",
+          "ok": true,
+          "evidence": {
+            "selected": "$CREATED"
+          }
+        },
+        {
+          "guard": "the file on disk carries the form's title, type, ticket and tags",
+          "ok": true,
+          "evidence": {
+            "written": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the same title on the same day is refused with the server's error",
+      "guards": [
+        {
+          "guard": "the dialog stays open with an ErrorNote naming the remedy",
+          "ok": true,
+          "evidence": {
+            "code": "doc_exists"
+          }
+        },
+        {
+          "guard": "dismissing the note clears it and keeps the form",
+          "ok": true,
+          "evidence": {
+            "error": null
+          }
+        },
+        {
+          "guard": "Escape closes the dialog",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    }
+  ]
+}

@@ -16,6 +16,13 @@
             "title": "GPUI editor plan",
             "status": null
           }
+        },
+        {
+          "guard": "it opens in the preview, and Edit puts the same body in the editor, clean",
+          "ok": true,
+          "evidence": {
+            "status": null
+          }
         }
       ]
     },
@@ -96,7 +103,7 @@
       "step": "a dirty buffer outlives its tab",
       "guards": [
         {
-          "guard": "reopening the doc restores the unsaved edit over the same base",
+          "guard": "reopening the doc goes straight to the editor, restoring the unsaved edit over the same base",
           "ok": true,
           "evidence": {
             "status": "Unsaved"
@@ -105,14 +112,20 @@
       ]
     },
     {
-      "step": "view.toggleMarkdownPreview renders the body beside the editor, then hides it",
+      "step": "Done returns to the rendered preview, and the next Edit brings the unsaved edit back",
       "guards": [
         {
-          "guard": "the chord opens the preview next to the editor and closes it again",
+          "guard": "the preview shows the file, not the unsaved buffer",
           "ok": true,
           "evidence": {
-            "open": true,
-            "closed": false
+            "dirty": false
+          }
+        },
+        {
+          "guard": "Edit restores the buffer, still unsaved",
+          "ok": true,
+          "evidence": {
+            "status": "Unsaved"
           }
         }
       ]

@@ -121,7 +121,7 @@ fn chip(t: Tokens) -> gpui::Div {
 }
 
 /// `DocStatusPill`.
-fn status_pill(status: &str, cx: &App) -> AnyElement {
+pub(crate) fn status_pill(status: &str, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let known = DocStatus::try_parse(status);
     // `--color-tag-draft-bg`: a 12% warn mix in dark, a literal in light.
@@ -151,7 +151,7 @@ fn status_pill(status: &str, cx: &App) -> AnyElement {
 }
 
 /// `Field`: its label over the control.
-fn field(label: &'static str, control: impl IntoElement, t: Tokens) -> impl IntoElement {
+pub(super) fn field(label: &'static str, control: impl IntoElement, t: Tokens) -> impl IntoElement {
     div()
         .flex()
         .flex_col()

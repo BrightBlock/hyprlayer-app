@@ -268,6 +268,12 @@ impl LibraryPage {
         }
     }
 
+    /// New thought, defaulting to the scope's project.
+    pub(super) fn new_doc(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = self.search.project.clone();
+        let _ = self.nav.update(cx, |n, cx| n.new_doc(scope, window, cx));
+    }
+
     pub fn shown(&self) -> Option<&Entity<DocDetail>> {
         self.detail.as_ref().or(self.next.as_ref()).map(|(d, _)| d)
     }

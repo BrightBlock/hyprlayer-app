@@ -1,5 +1,5 @@
-//! The Library page (G11a) and the doc editor tab (`DocDetail`, `useDocSave`): a thoughts doc's
-//! body in the shared text editor, saved with its frontmatter untouched.
+//! The Library page (G11a), New thought (`CreateDocDialog`) and the `doc` tab (`DocPreviewTab`).
+//! A thoughts doc's body edits in the shared text editor, saved with its frontmatter untouched.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, point, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::frontmatter::FmPatch;
@@ -27,12 +27,14 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::Value;
 
 use crate::error::UiError;
-use crate::features::files::editor::{self, Base, Head, Source, TextEditor};
-use crate::navigation::{Navigation, Route, Services};
+use crate::features::files::editor::{Base, Head, Source, TextEditor};
+use crate::navigation::{Navigation, Route};
 use crate::query::Fetched;
-use crate::tabs::kinds::{self, TabKind, TabPlace};
+use crate::tabs::kinds;
 
 mod blank;
+mod card;
+mod create;
 mod detail;
 mod draft;
 mod list;
@@ -43,8 +45,12 @@ mod page;
 mod properties;
 mod rail;
 mod related;
+mod tab;
 
+use create::CreateDoc;
+pub(crate) use list::status_pill;
 pub use page::{Breadcrumb, LibraryPage};
+use tab::DocPreviewTab;
 
 use model::Search;
 
@@ -215,11 +221,23 @@ pub fn rail_toggle(nav: &Navigation, cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// What the shell keeps for the Library: its page, built on first show, and the search it opens on.
+/// What the shell keeps for the Library: its page, built on first show, the search it opens on,
+/// and New thought's form while its dialog holds it.
 #[derive(Default)]
 pub struct Library {
     pub page: Option<Entity<LibraryPage>>,
     arrival: Option<(Search, Option<String>, Option<String>)>,
+    create: Option<WeakEntity<CreateDoc>>,
+}
+
+/// The editor a doc or file tab types into: the file tab itself, or a doc tab while editing.
+pub fn text_editor(view: &AnyView, cx: &App) -> Option<Entity<TextEditor>> {
+    view.clone().downcast::<TextEditor>().ok().or_else(|| {
+        view.clone()
+            .downcast::<DocPreviewTab>()
+            .ok()
+            .and_then(|t| t.read(cx).text_editor().cloned())
+    })
 }
 
 impl Navigation {
@@ -252,6 +270,43 @@ impl Navigation {
             }
         };
         self.library.arrival = Some(arrival);
+    }
+
+    /// `navigate({ to: "/library", search: { doc, from } })`: the whole search resets, so the Library
+    /// shows every thought with `id` open; an unsaved doc on screen asks first.
+    pub fn show_doc(
+        &mut self,
+        id: String,
+        from: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self
+            .library
+            .page
+            .clone()
+            .filter(|p| self.route == Route::Library && p.read(cx).dirty(cx));
+        if let Some(page) = dirty {
+            return page.update(cx, |p, cx| p.select(Some(id), window, cx));
+        }
+        self.land_doc(id, from, cx);
+    }
+
+    /// `show_doc` without a window: an unsaved doc on screen asks once the page renders.
+    pub fn land_doc(&mut self, id: String, from: Option<String>, cx: &mut Context<Self>) {
+        self.go(Route::Library, cx);
+        self.library.arrival = Some((Search::default(), from, Some(id)));
+        cx.notify();
+    }
+
+    /// `doc.new` on the Library.
+    pub fn on_doc_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = self
+            .library
+            .page
+            .as_ref()
+            .and_then(|p| p.read(cx).search.project.clone());
+        self.new_doc(scope, window, cx);
     }
 
     /// `nav.projectDocs`: a git project's docs; a folder project has none.
@@ -313,15 +368,24 @@ impl Navigation {
     }
 
     pub(crate) fn library_dump(&self, cx: &App) -> Value {
-        self.library
-            .page
+        let create = self
+            .library
+            .create
             .as_ref()
-            .map_or(Value::Null, |p| p.read(cx).dump(cx))
+            .and_then(WeakEntity::upgrade)
+            .map_or(Value::Null, |f| f.read(cx).dump(cx));
+        match self.library.page.as_ref().map(|p| p.read(cx).dump(cx)) {
+            Some(Value::Object(mut page)) => {
+                page.insert("create".into(), create);
+                Value::Object(page)
+            }
+            other => other.unwrap_or(Value::Null),
+        }
     }
 }
 
 pub fn register(cx: &mut App) {
-    kinds::register(DOC, Kind, cx);
+    kinds::register(DOC, tab::Kind, cx);
 }
 
 /// Keyed by the id `get_doc` resolves: an indexed id or the doc's path.
@@ -415,29 +479,5 @@ impl Source for Doc {
 
     fn look(&self) -> Look {
         Look::Prose
-    }
-}
-
-struct Kind;
-
-impl TabKind for Kind {
-    fn open(&self, place: &TabPlace, window: &mut Window, cx: &mut App) -> AnyView {
-        let services = cx.global::<Services>().clone();
-        let source = Rc::new(Doc {
-            id: place.spec.key.clone().unwrap_or_default(),
-        });
-        let place = place.clone();
-        cx.new(|cx| TextEditor::new(source, services, Some(place), window, cx))
-            .into()
-    }
-
-    fn close(&self, _: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
-        if let Some(view) = view {
-            editor::stash(view, cx);
-        }
-    }
-
-    fn dump(&self, view: &AnyView, cx: &App) -> Value {
-        editor::dump(view, cx)
     }
 }

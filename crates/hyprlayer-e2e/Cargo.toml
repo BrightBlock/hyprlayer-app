@@ -249,3 +249,11 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_doc_detail"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_doc_create"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_doc_preview"
+required-features = ["gpui"]
