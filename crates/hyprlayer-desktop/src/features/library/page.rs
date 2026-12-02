@@ -32,6 +32,7 @@ use crate::query::{fetch, Query};
 
 use super::detail::{DetailEvent, DocDetail};
 use super::model::{doc_title, Filters, Memory, Search, LIST_MAX, LIST_MIN, LIST_W, NAV_W, PAGE};
+use super::sync::ThoughtsSync;
 use super::Anchors;
 
 type ListQuery = Entity<Query<ThoughtQuery, QueryResult>>;
@@ -141,6 +142,10 @@ pub struct LibraryPage {
     /// While dragging the list's edge: the press's x and the width then.
     drag: Option<(Pixels, f32)>,
     pub memory: Memory,
+    /// `LibrarySyncButton`'s, the Library's only auto-syncing one.
+    pub sync: Entity<ThoughtsSync>,
+    /// An arrival's auto-sync check, run once the sync follows this visit's project, not the last.
+    pub(super) revisit: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -187,6 +192,12 @@ impl LibraryPage {
                 }
             }),
         ];
+        // `refetchOnWindowFocus` for the sync status reads.
+        let refocus = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                super::sync::refetch_all(cx);
+            }
+        });
         let totals = query(
             (None, None),
             &[Topic::DocLists],
@@ -230,7 +241,9 @@ impl LibraryPage {
             arrived: false,
             drag: None,
             memory,
-            _subscriptions: subscriptions,
+            sync: cx.new(|_| ThoughtsSync::new()),
+            revisit: false,
+            _subscriptions: subscriptions.into_iter().chain([refocus]).collect(),
         }
     }
 
@@ -623,6 +636,25 @@ impl LibraryPage {
             .unwrap_or_default()
     }
 
+    /// `resolveSyncProjectPath`: the opener's project, else the scope's (or the last one), else the first.
+    fn sync_path(&self, cx: &App) -> Option<String> {
+        let projects = self.projects(cx);
+        let opener = self
+            .from
+            .as_ref()
+            .filter(|f| projects.iter().any(|p| &p.path == *f));
+        opener.cloned().or_else(|| {
+            let key = self
+                .search
+                .project
+                .as_ref()
+                .or(self.memory.last_project.as_ref());
+            key.and_then(|k| projects.iter().find(|p| &p.thoughts_project == k))
+                .or(projects.first())
+                .map(|p| p.path.clone())
+        })
+    }
+
     pub(super) fn project_label(&self, name: &str, cx: &App) -> String {
         self.projects(cx)
             .into_iter()
@@ -776,6 +808,7 @@ impl LibraryPage {
             "sortOpen": self.popup == Popup::Sort,
             "breadcrumb": self.breadcrumb(cx).dump(),
             "detail": self.shown().map(|d| d.read(cx).dump(cx)),
+            "sync": self.sync.read(cx).dump(cx),
         })
     }
 
@@ -906,6 +939,14 @@ impl Render for LibraryPage {
         if let Some(doc) = self.arriving.take() {
             cx.defer_in(window, move |page, window, cx| page.select(doc, window, cx));
         }
+        let path = self.sync_path(cx);
+        let revisit = std::mem::take(&mut self.revisit);
+        self.sync.update(cx, |s, cx| {
+            s.follow(path, cx);
+            if revisit {
+                s.revisit(cx);
+            }
+        });
         let page = if self.blank(cx) {
             self.render_blank(cx)
         } else {
