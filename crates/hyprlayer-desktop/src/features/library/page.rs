@@ -89,8 +89,15 @@ impl Breadcrumb {
 /// Only a save the prompt started moves on when it lands; any other close leaves it asking.
 #[derive(Clone, Debug, PartialEq)]
 enum Prompt {
-    Asking(Option<String>),
-    Saving(Option<String>),
+    Asking(Target),
+    Saving(Target),
+}
+
+/// Where the blocked navigation was going: another doc, or another project's Library.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Target {
+    Doc(Option<String>),
+    Project(Option<String>),
 }
 
 pub struct LibraryPage {
@@ -258,7 +265,7 @@ impl LibraryPage {
         self.detail.as_ref().or(self.next.as_ref()).map(|(d, _)| d)
     }
 
-    fn dirty(&self, cx: &App) -> bool {
+    pub(super) fn dirty(&self, cx: &App) -> bool {
         self.detail
             .as_ref()
             .is_some_and(|(d, _)| d.read(cx).dirty(cx))
@@ -270,7 +277,7 @@ impl LibraryPage {
             return;
         }
         if self.dirty(cx) {
-            self.ask(id, window, cx);
+            self.ask(Target::Doc(id), window, cx);
             return;
         }
         self.show(id, true, window, cx);
@@ -311,13 +318,18 @@ impl LibraryPage {
     ) {
         match event {
             DetailEvent::Ready if self.next.as_ref().is_some_and(|(d, _)| d == detail) => {
-                self.detail = self.next.take();
+                // The shown doc stays editable while the next one reads, so it may be dirty now.
+                if !self.dirty(cx) {
+                    self.detail = self.next.take();
+                } else if self.pending.is_none() {
+                    self.ask(Target::Doc(self.selected.clone()), window, cx);
+                }
             }
             DetailEvent::Saved => {
                 if let Some(Prompt::Saving(target)) = self.pending.clone() {
                     self.pending = None;
                     window.close_dialog(cx);
-                    self.show(target, true, window, cx);
+                    self.proceed(target, window, cx);
                 }
             }
             DetailEvent::Ready => {}
@@ -338,7 +350,7 @@ impl LibraryPage {
     }
 
     /// The `useBlocker` prompt: Save, then go; Discard, then go; or stay.
-    fn ask(&mut self, target: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.pending = Some(Prompt::Asking(target));
         let page = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -357,14 +369,14 @@ impl LibraryPage {
             let stay = {
                 let page = page.clone();
                 move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                    page.update(cx, |p, _| p.pending = None);
+                    page.update(cx, |p, cx| p.stay(cx));
                     window.close_dialog(cx);
                 }
             };
             let closed = {
                 let page = page.clone();
                 move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                    page.update(cx, |p, _| p.pending = None);
+                    page.update(cx, |p, cx| p.stay(cx));
                 }
             };
             sized(dialog, Size::Md, window)
@@ -426,10 +438,41 @@ impl LibraryPage {
                 detail.update(cx, |d, cx| d.save(window, cx));
             }
             _ => {
+                if discard {
+                    // Or the next read's landing would ask about the discarded edits again.
+                    self.detail = None;
+                }
                 window.close_dialog(cx);
-                self.show(target, true, window, cx);
+                self.proceed(target, window, cx);
             }
         }
+    }
+
+    /// Cancel: a doc that read while the prompt was up is dropped, and the shown doc stays selected.
+    fn stay(&mut self, cx: &mut Context<Self>) {
+        if self.pending.take().is_none() {
+            return;
+        }
+        if let (Some(_), Some((shown, _))) = (&self.next, &self.detail) {
+            self.selected = Some(shown.read(cx).id.clone());
+            self.next = None;
+            self.remember_doc(cx);
+        }
+        cx.notify();
+    }
+
+    fn proceed(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::Doc(id) if id == self.selected && self.next.is_some() => {
+                self.detail = self.next.take();
+            }
+            Target::Doc(id) => self.show(id, true, window, cx),
+            Target::Project(name) => {
+                self.detail = None;
+                self.update(cx, |s| s.project = name);
+            }
+        }
+        cx.notify();
     }
 
     /// Changes the search, re-keys the reads, and remembers it as `useLibraryScope` does.

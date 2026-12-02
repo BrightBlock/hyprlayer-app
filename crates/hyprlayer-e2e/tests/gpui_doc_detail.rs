@@ -566,6 +566,64 @@ fn gpui_doc_detail() {
     shell.click(&doc_row);
     shell.wait(SETTLE, |d| showing(d, &doc));
 
+    j.step("an edit made while the next doc reads asks before the doc is dropped");
+    let raced = shell.click_then_type(&linked_row, "fm-project", "racing");
+    let (asked, d) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    j.guard(
+        "the next doc's landing asks, and the edited doc stays open",
+        raced && asked && showing(&d, &doc) && detail(&d)["dirty"] == json!(true),
+        json!({ "asked": asked, "shown": detail(&d)["id"], "dirty": detail(&d)["dirty"] }),
+    );
+    shell.key("escape");
+    let (stayed, d) = shell.wait(SETTLE, |d| !painted(d, "doc-unsaved"));
+    j.guard(
+        "Cancel keeps the edited doc selected, still unsaved",
+        stayed
+            && showing(&d, &doc)
+            && library(&d)["selected"] == json!(doc)
+            && detail(&d)["dirty"] == json!(true),
+        json!({ "selected": library(&d)["selected"], "dirty": detail(&d)["dirty"] }),
+    );
+
+    j.step("changing the project with unsaved changes asks first");
+    let scope = library(&d)["scope"].as_str().map(str::to_string);
+    let pick = |shell: &mut Shell, to: Option<&str>| {
+        shell.click("library-all-projects");
+        shell.wait(SETTLE, |d| painted(d, "library-picker"));
+        shell.click(&format!("library-picker:{}", to.unwrap_or("all")));
+    };
+    // Any other scope: "all" from a project, or the project from "all".
+    let other = scope.is_none().then_some("demo");
+    pick(&mut shell, other);
+    let (asked, d) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    j.guard(
+        "the prompt holds the project and the doc",
+        asked && library(&d)["scope"] == json!(scope) && showing(&d, &doc),
+        json!({ "asked": asked, "scope": library(&d)["scope"] }),
+    );
+    shell.key("escape");
+    let (stayed, d) = shell.wait(SETTLE, |d| !painted(d, "doc-unsaved"));
+    j.guard(
+        "Cancel keeps the project and the unsaved edit",
+        stayed && library(&d)["scope"] == json!(scope) && detail(&d)["dirty"] == json!(true),
+        json!({ "scope": library(&d)["scope"], "dirty": detail(&d)["dirty"] }),
+    );
+    pick(&mut shell, other);
+    shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    shell.click("doc-unsaved-discard");
+    let (moved, d) = shell.wait(SETTLE, |d| {
+        !painted(d, "doc-unsaved") && library(d)["scope"] != json!(scope)
+    });
+    j.guard(
+        "Discard changes the project, closes the doc and leaves the file alone",
+        moved && library(&d)["selected"].is_null() && !read(&path).contains("racing"),
+        json!({ "scope": library(&d)["scope"], "selected": library(&d)["selected"] }),
+    );
+    pick(&mut shell, scope.as_deref());
+    shell.wait(SETTLE, |d| library(d)["scope"] == json!(scope));
+    shell.click(&doc_row);
+    shell.wait(SETTLE, |d| showing(d, &doc));
+
     j.step("the open doc is remembered with the last search");
     shell = shell.relaunch(&io, &sandbox);
     shell.wait(SETTLE, |d| painted(d, "rail-library"));
