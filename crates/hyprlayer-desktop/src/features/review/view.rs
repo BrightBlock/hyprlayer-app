@@ -24,7 +24,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{self, basename, dirname, Chip};
 use super::slots::{act, badge, item, tag, Tone};
-use super::ReviewTab;
+use super::{coverage, ReviewTab, Showing};
 use crate::features::changes::{self, ship};
 use crate::state::DiffMode;
 
@@ -93,19 +93,24 @@ impl Render for ReviewTab {
         if self.goto.is_some() && self.data(cx).is_some() {
             cx.defer_in(window, |tab, window, cx| tab.arrive(window, cx));
         }
+        self.watch_live(cx);
         let weak = cx.weak_entity();
         let cx: &App = cx;
         let t = tokens(cx);
         let query = self.review.read(cx);
+        let plan = self.plan_read(cx);
+        let plan_tab = plan.as_ref().filter(|_| self.showing == Showing::Plan);
         let body = match query.last() {
             None => match query.error() {
-                Some(e) => div()
-                    .p(zpx(16.))
-                    .typed(Type::Body)
-                    .text_color(t.bad_ink)
-                    .child(e.message.clone())
-                    .into_any_element(),
+                Some(e) => error_text(&e.message, &t),
                 None => loading(&t),
+            },
+            Some(_) if plan_tab.is_some() => match plan_tab.and_then(|p| self.coverage(p, cx)) {
+                Some(cards) => coverage::render(&cards, &weak, cx),
+                None => match plan_tab.and_then(|p| p.error.as_ref()) {
+                    Some(e) => error_text(&e.message, &t),
+                    None => loading(&t),
+                },
             },
             Some(review) if review.files.files.is_empty() => empty("No changes yet", &t),
             Some(review) => div()
@@ -123,7 +128,10 @@ impl Render for ReviewTab {
             .flex_col()
             .bg(t.surface)
             .child(self.header(&weak, cx))
-            .children(query.last().map(|r| files_strip(r.files.files.len(), &t)))
+            .children(query.last().map(|r| {
+                let plan = plan.as_ref().map(ReviewTab::plan_label);
+                strip(r.files.files.len(), plan, self.showing, &weak, &t)
+            }))
             .child(body)
     }
 }
@@ -815,8 +823,56 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
     .into_any_element()
 }
 
-/// `TabStrip` with its one `Files N` tab; the Plan tab isn't ported.
-fn files_strip(count: usize, t: &Tokens) -> impl IntoElement {
+fn error_text(message: &str, t: &Tokens) -> AnyElement {
+    div()
+        .p(zpx(16.))
+        .typed(Type::Body)
+        .text_color(t.bad_ink)
+        .child(message.to_string())
+        .into_any_element()
+}
+
+/// `TabStrip`: `Files N`, and `Plan done/total` once the implement session names a plan.
+fn strip(
+    count: usize,
+    plan: Option<String>,
+    showing: Showing,
+    weak: &WeakEntity<ReviewTab>,
+    t: &Tokens,
+) -> impl IntoElement {
+    let (ink, ink_dim, panel_2) = (t.ink, t.ink_dim, t.panel_2);
+    let tab = |key: &'static str, label: String, count: Option<String>, to: Showing| {
+        let id = format!("review-tab:{key}");
+        let active = showing == to;
+        tracked(
+            id.clone(),
+            div()
+                .id(SharedString::from(id))
+                .relative()
+                .flex()
+                .gap(zpx(4.))
+                .px(zpx(8.))
+                .py(zpx(4.))
+                .rounded(zpx(6.))
+                .typed(Type::Ui)
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .map(|d| match active {
+                    true => d.bg(panel_2).text_color(ink),
+                    false => d.text_color(ink_dim).hover(move |s| s.text_color(ink)),
+                })
+                .child(label)
+                .children(count.map(|c| div().tabular().text_color(ink_dim).child(c)))
+                .on_click(act(weak, move |tab, _, cx| tab.show(to, cx))),
+        )
+    };
+    let plan = plan.map(|label| {
+        let (name, count) = match label.split_once(' ') {
+            Some((name, count)) => (name.to_string(), Some(count.to_string())),
+            None => (label, None),
+        };
+        tab("plan", name, count, Showing::Plan)
+    });
     div()
         .h(zpx(36.))
         .flex_none()
@@ -827,25 +883,13 @@ fn files_strip(count: usize, t: &Tokens) -> impl IntoElement {
         .border_b_1()
         .border_color(t.edge)
         .bg(t.panel)
-        .child(
-            div()
-                .flex()
-                .gap(zpx(4.))
-                .px(zpx(8.))
-                .py(zpx(4.))
-                .rounded(zpx(6.))
-                .bg(t.panel_2)
-                .typed(Type::Ui)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.ink)
-                .child("Files")
-                .child(
-                    div()
-                        .tabular()
-                        .text_color(t.ink_dim)
-                        .child(count.to_string()),
-                ),
-        )
+        .child(tab(
+            "files",
+            "Files".into(),
+            Some(count.to_string()),
+            Showing::Files,
+        ))
+        .children(plan)
 }
 
 /// `closeReview`: back to the chat.

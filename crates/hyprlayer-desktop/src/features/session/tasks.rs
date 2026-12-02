@@ -59,9 +59,13 @@ pub struct Task {
 
 /// A JS `Map`'s order: setting a key keeps its place, a new or deleted-then-set one goes last.
 #[derive(Default)]
-struct Tracked(Vec<(String, Task)>);
+pub(crate) struct Tracked(Vec<(String, Task)>);
 
 impl Tracked {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &Task)> {
+        self.0.iter().map(|(k, t)| (k.as_str(), t))
+    }
+
     fn get(&self, key: &str) -> Option<&Task> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, t)| t)
     }
@@ -112,20 +116,21 @@ fn ok_result(result: Option<&ToolResult>) -> Option<&str> {
     result.filter(|r| !r.is_error).map(|r| r.content.as_str())
 }
 
-/// `applyTrackingTool` with `newBatchClears`.
-fn apply(
+/// `applyTrackingTool`; `clears` is its `newBatchClears`.
+pub(crate) fn apply(
     tasks: &mut Tracked,
     name: &str,
     input: &str,
     result: Option<&ToolResult>,
     tool_use_id: &str,
+    clears: bool,
 ) {
     let parsed: Option<Map<String, Value>> = serde_json::from_str(input).ok();
     let input = parsed.as_ref();
     match name {
         "TaskCreate" => {
             let all_done = tasks.0.iter().all(|(_, t)| t.status == Status::Completed);
-            if !tasks.0.is_empty() && all_done {
+            if clears && !tasks.0.is_empty() && all_done {
                 tasks.0.clear();
             }
             let id = ok_result(result)
@@ -222,7 +227,7 @@ pub fn plan_tasks(items: &[TranscriptItem]) -> Vec<Task> {
         } = &item.kind
         {
             if !(name == "TodoWrite" && parent_id.is_some()) {
-                apply(&mut tasks, name, input, result.as_ref(), tool_use_id);
+                apply(&mut tasks, name, input, result.as_ref(), tool_use_id, true);
             }
         }
     }
