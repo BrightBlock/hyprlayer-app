@@ -2,6 +2,7 @@
 //! status bar's Resume. One entity, owned by the desktop and drawn over the shell.
 
 pub mod place;
+pub mod release_notes;
 pub mod selection;
 pub mod steps;
 pub mod store;
@@ -19,7 +20,8 @@ use crate::connection::{Connection, Status as Link};
 use crate::io::Io;
 use crate::navigation::{NavEvent, Navigation, Route};
 use crate::query::Query;
-use selection::{card_content, launch_plan, path_steps, Launch};
+use release_notes::ReleaseNotesStore;
+use selection::{card_content, launches_first_run, path_steps};
 use steps::{Anchor, Need, Reveal, Signal, Step, TourPath};
 use store::{ActiveTour, Status, TourStore};
 
@@ -133,6 +135,7 @@ struct Frame {
 
 pub struct Tour {
     store: TourStore,
+    notes: ReleaseNotesStore,
     nav: Entity<Navigation>,
     connection: Entity<Connection>,
     bootstrap: Entity<Query<(), BootstrapResult>>,
@@ -167,6 +170,7 @@ impl Tour {
         ];
         Self {
             store: TourStore::load(config_dir, APP_VERSION, io),
+            notes: ReleaseNotesStore::load(config_dir, io),
             nav,
             connection,
             bootstrap,
@@ -188,7 +192,7 @@ impl Tour {
         }
     }
 
-    /// After the first live read with the CLI configured: first run starts, or the card opens.
+    /// After the first live read with the CLI configured: first run starts, and the release notes card decides.
     fn launch(&mut self, cx: &mut Context<Self>) {
         if self.decided || self.suspended {
             return;
@@ -200,20 +204,11 @@ impl Tour {
             return;
         }
         self.decided = true;
-        let s = &self.store.state;
-        let plan = launch_plan(
-            self.store.stored_at_launch,
-            s.last_seen_version.as_deref(),
-            &s.seen,
-            !bootstrap.projects.is_empty(),
-            s.first_run.status,
-        );
-        let under_way = matches!(s.whats_new.status, Status::Active | Status::Paused);
-        match plan {
-            Some(Launch::FirstRun) => self.take_the_tour(cx),
-            Some(Launch::WhatsNew) if !under_way => self.store.open_card(),
-            _ => {}
+        let stored = self.store.stored_at_launch;
+        if launches_first_run(stored, !bootstrap.projects.is_empty()) {
+            self.take_the_tour(cx);
         }
+        self.notes.decide(release_notes::bundled(), stored);
         cx.notify();
     }
 
@@ -231,6 +226,17 @@ impl Tour {
     /// Help › What's new: the card, replaying the newest version's steps once nothing is new.
     pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
         self.update_store(cx, |s| s.open_card());
+    }
+
+    fn dismiss_release_notes(&mut self, cx: &mut Context<Self>) {
+        self.notes.dismiss();
+        cx.notify();
+    }
+
+    /// The card waits while the tour or its card is up.
+    fn release_notes_shown(&self) -> Option<&hyprlayer_models::ReleaseNotes> {
+        let busy = self.suspended || self.store.card_open || self.store.active().is_some();
+        self.notes.open.as_ref().filter(|_| !busy)
     }
 
     pub fn resume(&mut self, cx: &mut Context<Self>) {
@@ -483,6 +489,16 @@ impl Tour {
                 steps::skipped(s).map(|reason| json!({ "id": s.id, "reason": reason }))
             }).collect::<Vec<_>>(),
             "storedAtLaunch": self.store.stored_at_launch,
+            "releaseNotes": {
+                "seenVersion": self.notes.seen_version(),
+                "open": self.notes.open.as_ref().map(|e| e.version.clone()),
+                "shown": self.release_notes_shown().map(|e| json!({
+                    "label": view::release_label(e),
+                    "summary": e.summary,
+                    "notes": e.notes.iter().take(release_notes::SHOWN_NOTES).collect::<Vec<_>>(),
+                    "seeAll": e.notes.len() > release_notes::SHOWN_NOTES,
+                })),
+            },
             "decided": self.decided,
             "suspended": self.suspended,
         })

@@ -1,4 +1,4 @@
-//! `CoachMark`, `WhatsNewCard` and `TourResumeButton`, drawn over the shell.
+//! `CoachMark`, `WhatsNewCard`, `ReleaseNotesCard` and `TourResumeButton`, drawn over the shell.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -17,6 +17,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::place::{grow, is_visible, place_coach, Placement};
+use super::release_notes::SHOWN_NOTES;
 use super::steps::{self, Need, Side, Step, TourPath, TryIt};
 use super::{step_body, Frame, Search, Tour, Unmet};
 use crate::features::projects::add::Mode as AddMode;
@@ -80,6 +81,10 @@ pub(super) fn card_label(c: &super::selection::CardContent) -> String {
     } else {
         format!("New since {}", c.since).to_uppercase()
     }
+}
+
+pub(super) fn release_label(e: &hyprlayer_models::ReleaseNotes) -> String {
+    format!("What’s new in v{}", e.version).to_uppercase()
 }
 
 fn label(path: TourPath, index: usize, total: usize) -> String {
@@ -1016,6 +1021,124 @@ impl Tour {
         )
     }
 
+    fn render_release_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let entry = self.release_notes_shown()?.clone();
+        let t = tokens(cx);
+        let title = if entry.summary.is_empty() {
+            format!("Hyprlayer {}", entry.version)
+        } else {
+            entry.summary.clone()
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .pt(zpx(12.0))
+            .pr(zpx(8.0))
+            .pl(zpx(16.0))
+            .child(
+                div()
+                    .typed(Type::Label)
+                    .text_color(t.ink_dim)
+                    .child(release_label(&entry)),
+            )
+            .child(div().flex_1())
+            .child(tracked(
+                "release-notes-dismiss",
+                close_button("release-notes-dismiss", t).on_click(
+                    cx.listener(|this, _, _, cx| this.dismiss_release_notes(cx)),
+                ),
+            ));
+        let heading = div()
+            .flex()
+            .items_start()
+            .gap(zpx(10.0))
+            .px(zpx(16.0))
+            .pt(zpx(8.0))
+            .pb(zpx(12.0))
+            .child(
+                div()
+                    .size(zpx(28.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.ink)
+                    .text_color(t.ink)
+                    .child(icon(Key::Update, IconSize::Sm)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .pt(zpx(2.0))
+                    .typed(Type::H3)
+                    .text_color(t.ink)
+                    .child(title),
+            );
+        let notes = entry.notes.iter().take(SHOWN_NOTES).map(|note| {
+            div()
+                .flex()
+                .gap(zpx(8.0))
+                .border_t_1()
+                .border_color(t.edge_2)
+                .py(zpx(8.0))
+                .typed(Type::Meta)
+                .text_color(t.ink_2)
+                .child(div().flex_none().text_color(t.ink_dim).child("•"))
+                .child(div().min_w_0().child(note.clone()))
+        });
+        let see_all = (entry.notes.len() > SHOWN_NOTES).then(|| {
+            let nav = self.nav.clone();
+            div().pr(zpx(12.0)).pb(zpx(12.0)).pl(zpx(8.0)).child(tracked(
+                "release-notes-all",
+                text_button("release-notes-all", 28.0, t)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dismiss_release_notes(cx);
+                        nav.update(cx, |n, cx| n.open_settings(Section::General, None, cx));
+                    }))
+                    .child("See all changes"),
+            ))
+        });
+        Some(
+            tracked(
+                "release-notes",
+                card_frame(t, cx)
+                    .id("release-notes")
+                    .track_focus(&self.card_focus)
+                    .occlude()
+                    .absolute()
+                    .right(zpx(16.0))
+                    .bottom(zpx(STATUS_BAR + 12.0))
+                    .w(zpx(CARD_WIDTH))
+                    .flex()
+                    .flex_col()
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                        if e.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.dismiss_release_notes(cx);
+                        }
+                    }))
+                    .child(header)
+                    .child(heading)
+                    .when(!entry.notes.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .pr(zpx(12.0))
+                                .pb(zpx(4.0))
+                                .pl(zpx(16.0))
+                                .flex()
+                                .flex_col()
+                                .children(notes),
+                        )
+                    })
+                    .children(see_all),
+            )
+            .into_any_element(),
+        )
+    }
+
     /// Shown in the status bar only while a tour is paused and none is active.
     pub fn resume_button(tour: &Entity<Self>, cx: &App) -> Option<AnyElement> {
         let this = tour.read(cx);
@@ -1156,7 +1279,9 @@ impl Render for Tour {
             self.shown = None;
             return root;
         }
-        let card = self.render_card(cx);
+        let card = self
+            .render_card(cx)
+            .or_else(|| self.render_release_card(cx));
         // A closed card can't keep focus, or the shell's chords stop reaching it.
         if card.is_none() && self.card_focus.is_focused(window) {
             let shell = self.nav.read(cx).focus_handle(cx);
