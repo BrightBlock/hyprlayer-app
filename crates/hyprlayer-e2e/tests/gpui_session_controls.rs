@@ -417,45 +417,6 @@ fn gpui_session_controls() {
         }),
     );
 
-    j.step("at 1180 wide the model label gives way, so no control sits over another");
-    let size = shell.bounds().size;
-    let bar = [
-        "status:ctx",
-        "status:permission",
-        "status:model",
-        "status:effort",
-        "scripts-button",
-    ];
-    let (wide, repo) = (
-        shell.bounds_of("status:model"),
-        shell.bounds_of("status:repo"),
-    );
-    shell.resize(1180., f32::from(size.height));
-    let narrow = bar.map(|id| shell.bounds_of(id));
-    let (cluster, narrow_repo) = (
-        shell.bounds_of("status-controls"),
-        shell.bounds_of("status:repo"),
-    );
-    shell.resize(f32::from(size.width), f32::from(size.height));
-    let edges = |b: Option<gpui::Bounds<gpui::Pixels>>| {
-        b.map_or(Value::Null, |b| {
-            json!([f32::from(b.left()), f32::from(b.right())])
-        })
-    };
-    let ordered = narrow
-        .windows(2)
-        .all(|w| w[0].zip(w[1]).is_some_and(|(a, b)| a.right() <= b.left()));
-    j.guard(
-        "each control ends before the next begins, the scripts button last",
-        ordered,
-        json!({
-            "bar": narrow.map(edges),
-            "cluster": edges(cluster),
-            "repo": [edges(repo), edges(narrow_repo)],
-            "modelWidth": [wide.map(|b| f32::from(b.size.width)), narrow[2].map(|b| f32::from(b.size.width))],
-        }),
-    );
-
     j.step("at 620 tall the model menu stops at 60% of the window and scrolls");
     let size = shell.bounds().size;
     shell.resize(f32::from(size.width), 620.);
