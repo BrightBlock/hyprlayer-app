@@ -58,6 +58,7 @@ use crate::connection::Connection;
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 use crate::format;
 use crate::io::Io;
+use crate::tabs::tree::HANDOFF;
 
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
 pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
@@ -228,6 +229,8 @@ pub enum ComposerEvent {
     TurnEnded(f64),
     /// `onDismissHandoffNudge`: the tab keeps the nudge away until its next session.
     DismissNudge,
+    /// `handleClearAndResume`: clear with no confirm, then draft `/resume_handoff`.
+    ClearAndResume,
 }
 
 /// One `AttachedDoc` as its chip shows it.
@@ -760,7 +763,7 @@ impl Composer {
         }
     }
 
-    fn text(&self, cx: &App) -> String {
+    pub fn text(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
     }
 
@@ -1556,25 +1559,49 @@ impl Composer {
         cx.notify();
     }
 
+    /// `handoffDoc`: the tab's attached handoff, which a started session reads too.
+    pub fn handoff_doc(&self, cx: &App) -> Option<String> {
+        let docs = self.docs.as_ref()?(self.stage, cx);
+        (docs.into_iter())
+            .find(|d| d.role == HANDOFF && !d.suggested)
+            .map(|d| d.path)
+    }
+
     fn handoff(&self, cx: &App) -> Option<handoff::Banner> {
         self.session.as_ref()?;
-        handoff::suggest(self.entry(cx)?, self.nudge_dismissed)
+        handoff::banner(self.entry(cx)?, self.handoff_doc(cx), self.nudge_dismissed)
     }
 
     fn handoff_view(&self, banner: handoff::Banner, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let model = self.session.clone();
-        let create = Box::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-            if let Some(model) = &model {
-                model.update(cx, |m, cx| {
-                    m.send_message(handoff::COMMAND.into(), Vec::new(), None, false, cx)
-                });
+        let act: handoff::Handler = match &banner {
+            handoff::Banner::Ready(_) => {
+                Box::new(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
+                    cx.emit(ComposerEvent::ClearAndResume)
+                }))
+            }
+            handoff::Banner::Suggest { .. } => {
+                let model = self.session.clone();
+                Box::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    if let Some(model) = &model {
+                        model.update(cx, |m, cx| {
+                            m.send_message(handoff::COMMAND.into(), Vec::new(), None, false, cx)
+                        });
+                    }
+                })
+            }
+        };
+        let ready = match &banner {
+            handoff::Banner::Ready(path) => Some(path.clone()),
+            handoff::Banner::Suggest { .. } => None,
+        };
+        let dismiss = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| match &ready {
+            Some(path) => cx.emit(ComposerEvent::DetachDoc(path.clone())),
+            None => {
+                this.set_nudge_dismissed(true, cx);
+                cx.emit(ComposerEvent::DismissNudge);
             }
         });
-        let dismiss = cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-            this.set_nudge_dismissed(true, cx);
-            cx.emit(ComposerEvent::DismissNudge);
-        });
-        handoff::view(banner, create, Box::new(dismiss), tokens(cx)).into_any_element()
+        handoff::view(&banner, act, Box::new(dismiss), tokens(cx)).into_any_element()
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -2081,14 +2108,25 @@ impl Render for Composer {
                 .on_click(cx.listener(|this, _, window, cx| this.goal(window, cx)))
                 .child(icon(Key::Goal, Size::Md)),
         );
+        let ready = matches!(self.handoff(cx), Some(handoff::Banner::Ready(_)));
         let clear = started.then(|| {
+            let tip = match ready {
+                true => "Clear context and resume from the handoff doc",
+                false => "Clear context, ending this conversation to start fresh",
+            };
+            let button = match ready {
+                true => tile("composer:clear")
+                    .cursor_pointer()
+                    .text_color(t.warn_ink)
+                    .border_1()
+                    .border_color(t.warn.opacity(0.5))
+                    .hover(move |s| s.bg(t.warn.opacity(0.1))),
+                false => ghost("composer:clear"),
+            };
             tracked(
                 "composer:clear",
-                ghost("composer:clear")
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Clear context, ending this conversation to start fresh")
-                            .build(window, cx)
-                    })
+                button
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Clear)))
                     .child(icon(Key::Clear, Size::Md)),
             )

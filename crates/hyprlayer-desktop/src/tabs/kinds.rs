@@ -86,6 +86,10 @@ pub enum Change {
     Close,
     /// `detachDoc`: drop this path from the view's own tab's docs.
     DetachDoc(String),
+    /// Add a doc to the view's own tab, once.
+    AttachDoc(crate::tabs::tree::AttachedDoc),
+    /// Drop the view's own tab's docs of this role.
+    DropDocs(&'static str),
     /// The view's own tab holds no session any more (`resetSession`).
     Unbind,
 }

@@ -1070,6 +1070,18 @@ impl Navigation {
                     }
                     None
                 }
+                Change::AttachDoc(doc) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.attach_doc(doc);
+                    }
+                    None
+                }
+                Change::DropDocs(role) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.drop_role(role);
+                    }
+                    None
+                }
                 Change::Close => {
                     // `close` keeps the last tab, so a view closing itself leaves a fresh one.
                     if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {

@@ -318,6 +318,11 @@ impl Navigation {
 
     /// A tab's chips (`WorkstreamDocChips` over `shell.docs`): its own docs, then the mode's
     /// suggestion from `follow_written`'s memo, unless the tab carries or dismissed it.
+    pub fn tab_spec(&self, id: &str, tab: u32) -> Option<&crate::tabs::tree::TabSpec> {
+        let tabs = self.state.tabs.get(id)?;
+        tabs.tabs.iter().find(|t| t.id == tab).map(|t| &t.spec)
+    }
+
     pub fn tab_docs(&self, id: &str, tab: u32, stage: Stage) -> Vec<DocChip> {
         let Some(tabs) = self.state.tabs.get(id) else {
             return Vec::new();

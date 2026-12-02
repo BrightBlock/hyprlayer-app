@@ -13,6 +13,9 @@ pub struct AttachedDoc {
     pub role: String,
 }
 
+/// The role of a detected handoff doc, which leaves the tab once the next session starts.
+pub const HANDOFF: &str = "handoff";
+
 /// What a tab holds; a registered `TabKind` turns it into a view (`tabs::kinds`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSpec {
@@ -96,13 +99,31 @@ impl TabSpec {
     }
 
     /// `detachDoc`: an explicit doc is only dropped; a suggestion has nothing to drop, so its
-    /// path is remembered instead and it stays detached from this tab.
+    /// path is remembered instead and it stays detached from this tab. A handoff is detected
+    /// again from the transcript, so it is remembered too.
     pub fn detach_doc(&mut self, path: &str) {
-        let dropped = self.docs.iter().any(|d| d.path == path);
+        let removed = self
+            .docs
+            .iter()
+            .find(|d| d.path == path)
+            .map(|d| d.role.clone());
         self.docs.retain(|d| d.path != path);
-        if !dropped && !self.dismissed_docs.iter().any(|p| p == path) {
+        let remember = removed.is_none_or(|role| role == HANDOFF);
+        if remember && !self.dismissed_docs.iter().any(|p| p == path) {
             self.dismissed_docs.push(path.to_string());
         }
+    }
+
+    /// `onAttachHandoffDoc`: once per path.
+    pub fn attach_doc(&mut self, doc: AttachedDoc) {
+        if !self.docs.iter().any(|d| d.path == doc.path) {
+            self.docs.push(doc);
+        }
+    }
+
+    /// `onSessionStarted`: the session it started carries these, so the tab lets them go.
+    pub fn drop_role(&mut self, role: &str) {
+        self.docs.retain(|d| d.role != role);
     }
 }
 

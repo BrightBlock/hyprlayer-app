@@ -3,6 +3,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{div, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _};
 use gpui::{StatefulInteractiveElement as _, Styled as _, Window};
+use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::session::transcript::{is_terminal, ItemKind};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -16,21 +17,30 @@ use super::store::{self, SessionEntry};
 pub const COMMAND: &str = "/create_handoff";
 const THRESHOLD: f64 = 0.6;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Banner {
-    /// `contextPct`: only the harness's own report.
-    pub used: f64,
-    /// `/create_handoff` is queued or already sent.
-    pub requested: bool,
+#[derive(Clone, Debug, PartialEq)]
+pub enum Banner {
+    Suggest {
+        /// `contextPct`: only the harness's own report.
+        used: f64,
+        /// `/create_handoff` is queued or already sent.
+        requested: bool,
+    },
+    /// The tab carries this handoff doc.
+    Ready(String),
+}
+
+fn percent(used: f64) -> u32 {
+    (used * 100.).round() as u32
 }
 
 impl Banner {
-    fn percent(&self) -> u32 {
-        (self.used * 100.).round() as u32
-    }
-
     pub fn dump(&self) -> Value {
-        json!({ "mode": "suggest", "percent": self.percent(), "requested": self.requested })
+        match self {
+            Self::Suggest { used, requested } => {
+                json!({ "mode": "suggest", "percent": percent(*used), "requested": requested })
+            }
+            Self::Ready(path) => json!({ "mode": "ready", "path": path }),
+        }
     }
 }
 
@@ -38,12 +48,18 @@ fn is_command(text: &str) -> bool {
     text.trim() == COMMAND
 }
 
-/// `showHandoffSuggest`, for a started session's entry.
-pub fn suggest(entry: &SessionEntry, dismissed: bool) -> Option<Banner> {
+/// `showHandoffReady`, else `showHandoffSuggest`, for a started session's entry.
+pub fn banner(entry: &SessionEntry, doc: Option<String>, dismissed: bool) -> Option<Banner> {
     let view = &entry.view;
+    if is_terminal(view.state) {
+        return None;
+    }
+    if let Some(path) = doc {
+        return Some(Banner::Ready(path));
+    }
     let window = view.context_window.filter(|w| *w > 0)?;
     let used = f64::from(view.context_tokens?) / f64::from(window);
-    if dismissed || is_terminal(view.state) || used < THRESHOLD {
+    if dismissed || used < THRESHOLD {
         return None;
     }
     let unsent = store::unsent(entry);
@@ -52,23 +68,34 @@ pub fn suggest(entry: &SessionEntry, dismissed: bool) -> Option<Banner> {
             .items
             .iter()
             .any(|it| matches!(&it.kind, ItemKind::User { text, .. } if is_command(text)));
-    Some(Banner { used, requested })
+    Some(Banner::Suggest { used, requested })
 }
 
-type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-pub fn view(banner: Banner, act: Handler, dismiss: Handler, t: Tokens) -> impl IntoElement {
-    let (label, body) = match banner.requested {
-        true => (
+pub fn view(banner: &Banner, act: Handler, dismiss: Handler, t: Tokens) -> impl IntoElement {
+    let (label, body, disabled, dismiss_tip) = match banner {
+        Banner::Ready(_) => (
+            "Clear & resume",
+            "Handoff ready. Clear context to start a fresh session with the handoff attached."
+                .to_string(),
+            false,
+            "Dismiss, keep working in this session",
+        ),
+        Banner::Suggest { requested: true, .. } => (
             "Creating…",
             "Handoff queued. The agent writes it on the next turn.".to_string(),
+            true,
+            "Dismiss",
         ),
-        false => (
+        Banner::Suggest { used, .. } => (
             "Create handoff",
             format!(
                 "Context is filling up ({}%). Create a handoff doc and continue in a fresh session?",
-                banner.percent()
+                percent(*used)
             ),
+            false,
+            "Dismiss",
         ),
     };
     let warn = t.warn;
@@ -113,7 +140,7 @@ pub fn view(banner: Banner, act: Handler, dismiss: Handler, t: Tokens) -> impl I
                     .typed(Type::Ui)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(t.warn_ink)
-                    .map(|el| match banner.requested {
+                    .map(|el| match disabled {
                         true => el.opacity(0.5).cursor_not_allowed(),
                         false => el
                             .cursor_pointer()
@@ -135,6 +162,7 @@ pub fn view(banner: Banner, act: Handler, dismiss: Handler, t: Tokens) -> impl I
                     .cursor_pointer()
                     .text_color(t.ink_dim)
                     .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .tooltip(move |window, cx| Tooltip::new(dismiss_tip).build(window, cx))
                     .on_click(dismiss)
                     .child(icon(Key::Close, Size::Xs)),
             )),

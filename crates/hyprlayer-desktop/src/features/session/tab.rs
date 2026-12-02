@@ -49,6 +49,7 @@ use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
 use crate::tabs::tree::TabSpec;
+use crate::tabs::tree::{AttachedDoc, HANDOFF};
 
 type Sessions = Entity<Query<(), Vec<ActiveSession>>>;
 type Workstreams = Entity<Query<(), Vec<WorkstreamView>>>;
@@ -237,6 +238,8 @@ pub struct SessionTab {
     /// A tab with no session yet: its composer, whose first send starts one and which the
     /// session's view then keeps.
     pending: Option<Entity<Composer>>,
+    /// The handoff this tab last asked to attach, so a re-render doesn't ask again.
+    attached: Option<String>,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
     _model: Vec<Subscription>,
@@ -265,6 +268,7 @@ impl SessionTab {
             model: None,
             view: None,
             pending: None,
+            attached: None,
             _composer: Vec::new(),
             _sessions: sessions,
             _model: vec![workstreams],
@@ -355,6 +359,7 @@ impl SessionTab {
                     }
                     ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
                     ComposerEvent::DismissNudge => this.dismiss_nudge(cx),
+                    ComposerEvent::ClearAndResume => this.clear_and_resume(window, cx),
                     ComposerEvent::Sent | ComposerEvent::JumpTo(_) => {}
                 },
             ),
@@ -392,13 +397,14 @@ impl SessionTab {
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let entry = (self.model.as_ref())
+        let live = (self.model.as_ref())
             .and_then(|m| m.read(cx).entry())
-            .filter(|e| e.live && !is_terminal(e.view.state));
-        let Some(entry) = entry else {
+            .is_some_and(|e| e.live && !is_terminal(e.view.state));
+        if !live {
             return self.reset(window, cx);
-        };
-        let (id, message) = match detect_handoff_doc(&entry.view.items, &HashSet::new()) {
+        }
+        let handoff = self.composer(cx).and_then(|c| c.read(cx).handoff_doc(cx));
+        let (id, message) = match handoff {
             Some(_) => (
                 "clear-context:handoff",
                 "Clear this conversation and start fresh? The captured handoff doc will attach to the next session in this tab.",
@@ -436,6 +442,45 @@ impl SessionTab {
                     cx,
                 ))
         });
+    }
+
+    /// `handleClearAndResume`: no confirm, and an empty draft becomes `/resume_handoff`.
+    fn clear_and_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(window, cx);
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| {
+                if c.text(cx).trim().is_empty() {
+                    c.set_draft("/resume_handoff", window, cx);
+                }
+            });
+        }
+    }
+
+    /// `onAttachHandoffDoc`: the newest handoff the session wrote joins the tab's docs, unless
+    /// the tab dismissed it.
+    fn attach_handoff(&mut self, cx: &mut Context<Self>) {
+        let Some(nav) = self.shared.navigation.upgrade() else {
+            return;
+        };
+        let Some(entry) = self.model.as_ref().and_then(|m| m.read(cx).entry()) else {
+            return;
+        };
+        let (ws, tab) = (&self.place.workstream, self.place.tab);
+        let Some(spec) = nav.read(cx).tab_spec(ws, tab) else {
+            return;
+        };
+        let dismissed: HashSet<String> = spec.dismissed_docs.iter().cloned().collect();
+        let path = detect_handoff_doc(&entry.view.items, &dismissed)
+            .filter(|p| !spec.docs.iter().any(|d| &d.path == p))
+            .filter(|p| self.attached.as_ref() != Some(p));
+        if let Some(path) = path {
+            self.attached = Some(path.clone());
+            let doc = AttachedDoc {
+                path,
+                role: HANDOFF.into(),
+            };
+            kinds::request(&self.place, Change::AttachDoc(doc), cx);
+        }
     }
 
     pub fn clear_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -550,6 +595,8 @@ impl SessionTab {
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
+        self.attached = None;
+        kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
         self.shared.sessions.update(cx, |q, cx| q.invalidate(cx));
         self.open(row.clone(), window, cx);
     }
@@ -631,7 +678,10 @@ impl SessionTab {
         self.follow(&composer, window, cx);
         let transcript = view.read(cx).transcript.clone();
         self._model = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, _, cx| {
+                this.attach_handoff(cx);
+                cx.notify()
+            }),
             cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
                 let Some(nav) = this.shared.navigation.upgrade() else {
                     return;
