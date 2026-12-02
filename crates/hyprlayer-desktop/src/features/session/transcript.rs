@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, px, relative, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity,
-    EventEmitter, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Window,
+    div, img, relative, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollEvent,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::hover_card::HoverCard;
@@ -2122,7 +2122,7 @@ fn held_placeholder(t: Tokens) -> impl IntoElement {
 }
 
 impl Render for Transcript {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let older = self.built.start > 0;
         self.follow();
@@ -2246,6 +2246,8 @@ impl Render for Transcript {
             .when(overflows, |el| el.pr(zpx(28.)))
             .text_color(t.ink)
             .child(div().mx_auto().w(relative(0.9)).children(children));
+        let rem = window.rem_size();
+        let len = move |v: f32| zpx(v).to_pixels(rem);
         // Tracked outside the scroller: its probe inside would add the padding to the content.
         tracked("transcript", div().relative().flex_1().min_h_0().w_full())
             .child(scroller)
@@ -2255,9 +2257,9 @@ impl Render for Transcript {
                     .styles(|s| {
                         // `::-webkit-scrollbar`: 8px, a 2px transparent border round the thumb.
                         let thumb = |s: ScrollbarThumbStyle, c| {
-                            s.bg(c).width(px(4.)).inset(px(2.)).radius(px(9999.))
+                            s.bg(c).width(len(4.)).inset(len(2.)).radius(len(9999.))
                         };
-                        s.track(|s| s.bg(gpui::transparent_black()).width(px(8.)))
+                        s.track(|s| s.bg(gpui::transparent_black()).width(len(8.)))
                             .thumb(|s| thumb(s, t.panel_2))
                             .thumb_hover(|s| thumb(s, t.edge))
                             .thumb_active(|s| thumb(s, t.edge))

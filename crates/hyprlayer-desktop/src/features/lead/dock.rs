@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, radians, svg, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _,
+    div, radians, svg, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _,
     Context, DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
@@ -867,14 +867,14 @@ impl Navigation {
                 .with_animation(
                     id,
                     Animation::new(gentle).with_easing(ease_std),
-                    move |el, d| el.top(px(rise * (1.0 - d))),
+                    move |el, d| el.top(gpui::px(rise * (1.0 - d))),
                 )
                 .into_any_element(),
             DockPhase::Shrinking => panel
                 .with_animation(
                     id,
                     Animation::new(gentle).with_easing(ease_in),
-                    move |el, d| el.top(px(rise * d)),
+                    move |el, d| el.top(gpui::px(rise * d)),
                 )
                 .into_any_element(),
             _ => panel.into_any_element(),

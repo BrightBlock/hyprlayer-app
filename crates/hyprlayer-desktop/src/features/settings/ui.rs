@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, px, AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
+    deferred, div, AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
     EventEmitter, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window,
@@ -594,8 +594,8 @@ fn placement(trigger: Option<Bounds<Pixels>>, window: &Window) -> Placement {
         zpx(8.0).to_pixels(window.rem_size()),
     );
     // The tracker holds the trigger's padding box; its 1px border is outside it.
-    let below = window.viewport_size().height - b.bottom() - px(1.0) - gap - margin;
-    let above = b.top() - px(1.0) - gap - margin;
+    let below = window.viewport_size().height - b.bottom() - gpui::px(1.0) - gap - margin;
+    let above = b.top() - gpui::px(1.0) - gap - margin;
     let up = below < zpx(160.0).to_pixels(window.rem_size()) && above > below;
     let room = if up { above } else { below };
     let max_h = zpx(288.0)
@@ -717,7 +717,7 @@ pub fn select_as(
         let Placement { up, max_h } = m.place;
         // Rows are 30px, group headings about 22; index.css's 8px scrollbar takes from the rows.
         let content = 10.0 + 30.0 * (items.len() - headers) as f32 + 22.0 * headers as f32;
-        let tall = px(content) > max_h.unwrap_or(px(288.0));
+        let tall = gpui::px(content) > max_h.unwrap_or(gpui::px(288.0));
         // DropdownSelect's scrollIntoView runs while its maxHeight is still 0, so the pick lands on
         // top, as far as the list can scroll.
         if let Some(ix) = picked.filter(|_| m.reveal.replace(false)) {

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, point, px, relative, AnyElement, App, AppContext as _, Bounds, Context, Entity,
-    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    div, point, relative, AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
@@ -421,7 +421,7 @@ impl DocDetail {
             let margin = zpx(SCROLL_MARGIN).to_pixels(window.rem_size());
             let max = handle.max_offset().y;
             let offset = handle.offset();
-            let y = (offset.y - (line.top() - view.top()) + margin).clamp(-max, px(0.0));
+            let y = (offset.y - (line.top() - view.top()) + margin).clamp(-max, gpui::px(0.0));
             handle.set_offset(point(offset.x, y));
         }
     }

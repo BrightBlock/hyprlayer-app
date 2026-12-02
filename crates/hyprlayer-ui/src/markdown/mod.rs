@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    px, App, AppContext as _, Entity, FontWeight, Overflow, Rems, StyleRefinement, Styled as _,
+    App, AppContext as _, Entity, FontWeight, Overflow, Rems, StyleRefinement, Styled as _,
 };
 use gpui_component::text::{TextView, TextViewState, TextViewStyle};
 
@@ -67,7 +67,7 @@ pub fn view_typed(state: &Entity<TextViewState>, base: Type, cx: &App) -> TextVi
     let mut table = StyleRefinement::default()
         .typed(Type::Body)
         .bg(gpui::transparent_black())
-        .rounded(px(0.));
+        .rounded(gpui::px(0.));
     table.overflow.x = Some(Overflow::Scroll);
     let style = TextViewStyle::default()
         // The second argument is the 14px heading base, not the rem size; the compat style takes
@@ -80,7 +80,7 @@ pub fn view_typed(state: &Entity<TextViewState>, base: Type, cx: &App) -> TextVi
                 _ => Type::Body,
             }
             .size()
-            .to_pixels(px(BASE_REM))
+            .to_pixels(gpui::px(BASE_REM))
         })
         .code_block(code_block)
         .table(table)

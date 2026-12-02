@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _,
+    div, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
@@ -358,7 +358,7 @@ impl Navigation {
                         .top_0()
                         .bottom_0()
                         .right_0()
-                        .w(px(1.0))
+                        .w(zpx(1.0))
                         .bg(t.edge),
                 ),
         )
