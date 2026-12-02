@@ -3,6 +3,7 @@
 //! and discard run only on a click, and discard asks first. A folder workstream shows Files and Memory.
 
 mod commit;
+mod merge;
 pub mod ship;
 
 use std::cmp::Reverse;
@@ -26,7 +27,9 @@ use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::claude::memory::MemoryKeyCheck;
 use hyprlayer_core::gitops::{CommitEntry, DirEntry, GitFileEntry, WorktreeGitStatus};
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_core::pr::{PrLookup, PrLookupFailure, PrState, PrStatus};
+use hyprlayer_core::pr::{
+    ChecksState, MergeMethod, PrLookup, PrLookupFailure, PrState, PrStatus, ReviewDecision,
+};
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::{ProjectMemory, WorkstreamBases};
@@ -58,6 +61,7 @@ use crate::features::session::tab::SessionTab;
 use crate::features::session::tools::doc_title;
 use crate::features::session::transcript::harness_label;
 use crate::features::session::{ready, rows};
+use crate::features::settings::store::Settings;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
 use crate::state::{AsideView, AsideWidth};
@@ -147,6 +151,7 @@ struct Calls {
     set_base: Call<()>,
     pull_branch: Call<PullOutcome>,
     update: Call<PullOutcome>,
+    merge: Call<()>,
 }
 
 type Slot<T> = fn(&mut Calls) -> &mut Call<T>;
@@ -230,6 +235,8 @@ pub struct ChangesPanel {
     /// Read while the target-branch menu is open, keyed by project.
     bases: Option<Read<String, WorkstreamBases>>,
     base_menu: bool,
+    merge_menu: bool,
+    settings: Entity<Settings>,
     calls: Calls,
     layout: Layout,
     /// `ChangeSection`'s collapsed folders, by side (staged) and path.
@@ -268,7 +275,9 @@ pub fn aside(
         let services = cx.global::<Services>().clone();
         let folder = view.item.worktree_mode == WorktreeMode::Folder;
         let (ws, sessions) = (workstream.to_string(), nav.sessions.clone());
-        nav.changes = Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, cx)));
+        let settings = nav.services.settings.clone();
+        nav.changes =
+            Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, settings, cx)));
     }
     if !shows(nav) {
         return None;
@@ -854,10 +863,12 @@ impl ChangesPanel {
         workstream: String,
         folder: bool,
         sessions: Read<(), Vec<ActiveSession>>,
+        settings: Entity<Settings>,
         cx: &mut Context<Self>,
     ) -> Self {
         release_commits(&sessions, cx);
         let mut subscriptions = vec![
+            cx.observe(&settings, |_, _, cx| cx.notify()),
             cx.subscribe(&services.connection, Self::on_notice),
             cx.observe(&sessions, |_, q, cx| release_commits(&q, cx)),
             cx.observe_global::<Commits>(|_, cx| cx.notify()),
@@ -930,12 +941,15 @@ impl ChangesPanel {
             memory: None,
             bases: None,
             base_menu: false,
+            merge_menu: false,
+            settings,
             calls: Calls {
                 fetch: Call::Idle,
                 refetch_bases: Call::Idle,
                 set_base: Call::Idle,
                 pull_branch: Call::Idle,
                 update: Call::Idle,
+                merge: Call::Idle,
             },
             layout: Layout::List,
             collapsed: BTreeSet::new(),
@@ -1155,6 +1169,58 @@ impl ChangesPanel {
             window,
             cx,
         );
+    }
+
+    /// `useMergePr`.
+    fn merge(&mut self, method: MergeMethod, window: &mut Window, cx: &mut Context<Self>) {
+        self.merge_menu = false;
+        self.mutate(
+            |c| &mut c.merge,
+            move |c, ws| async move { c.merge_workstream_pr(ws, method).await },
+            |this, ok, cx| {
+                if let Some(q) = this.pr.as_ref().filter(|_| ok) {
+                    q.update(cx, |q, cx| q.invalidate(cx));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// `addressPrFeedback`: the live Ship session's tab takes it, else a new Revise session's.
+    fn address(&mut self, feedback: ship::Feedback, number: u32, cx: &mut Context<Self>) {
+        let Some(client) = self.services.connection.read(cx).client() else {
+            self.toast(&UiError::disconnected(), cx);
+            return;
+        };
+        let ws = self.workstream.clone();
+        let nav = self.services.nav.clone();
+        let live = ship::newest(self.active(cx), Stage::Ship)
+            .filter(|s| !is_terminal(s.state))
+            .map(|s| s.id.clone());
+        if let Some(session) = &live {
+            let _ = nav.update(cx, |n, cx| n.select_agent_tab(&ws, session, "Ship", cx));
+        }
+        let sessions = self.sessions.clone();
+        let sent = self.services.io.spawn(ship::address(
+            client,
+            ws.clone(),
+            live,
+            feedback.instruction(number),
+        ));
+        cx.spawn(async move |_, cx| {
+            let sent = sent
+                .await
+                .unwrap_or_else(|_| Err(WireError::disconnected()));
+            cx.update(|cx| {
+                let _ = nav.update(cx, |n, cx| match sent {
+                    Ok(session) => n.select_agent_tab(&ws, &session, "Ship", cx),
+                    Err(e) => n.fail(&e.into(), cx),
+                });
+                sessions.update(cx, |q, cx| q.invalidate(cx));
+            });
+        })
+        .detach();
     }
 
     /// `useWorkstreamBases(projectPath, open)`: read afresh on every open.
@@ -1731,6 +1797,26 @@ impl ChangesPanel {
                 Committing::Rereading(_) => "rereading",
             }),
             "discarding": self.discarding,
+            "pr": self
+                .pr
+                .as_ref()
+                .and_then(|q| q.read(cx).last())
+                .and_then(PrLookup::known)
+                .map(|pr| {
+                    let rules = self.merge_rules(pr, cx);
+                    json!({
+                        "number": pr.number,
+                        "state": pr.state,
+                        "merge": {
+                            "can": rules.can,
+                            "queues": rules.queues,
+                            "label": rules.label(),
+                            "reason": rules.reason,
+                        },
+                        "merging": self.calls.merge.running(),
+                        "error": self.calls.merge.failed().map(|e| e.message.clone()),
+                    })
+                }),
             "ship": self.ship_gate(cx).map(|g| json!({
                 "livePr": g.live_pr,
                 "ready": g.ready,
@@ -1815,68 +1901,44 @@ fn pr_unknown(lookup: &PrLookup, t: &Tokens) -> AnyElement {
     }
 }
 
-/// `PrStatusBar`'s PR link, Closed and staleness; its actions are not ported yet.
-fn pr_bar(pr: &PrStatus, failure: Option<&PrLookupFailure>, t: &Tokens) -> Div {
-    let pill = |id: &'static str| {
-        div()
-            .id(id)
-            .relative()
-            .flex()
-            .h(zpx(28.0))
-            .flex_none()
-            .items_center()
-            .gap(zpx(6.0))
-            .rounded(zpx(6.0))
-            .border_1()
-            .px(zpx(10.0))
-            .typed(Type::Body)
-            .font_weight(FontWeight::MEDIUM)
-    };
-    let url = pr.url.clone();
-    let stale = failure.map(|cause| match cause {
-        PrLookupFailure::RateLimited { .. } => quota_low(ship::failure_text(cause), t),
-        cause => div()
-            .id("changes-pr-stale")
-            .typed(Type::UiSm)
-            .text_color(t.warn_ink)
-            .tooltip(tip("The last PR status GitHub returned"))
-            .child(format!("Stale: {}", ship::failure_text(cause)))
-            .into_any_element(),
-    });
+fn pr_pill(id: impl Into<SharedString>) -> Stateful<Div> {
+    let id = id.into();
     div()
+        .id(id)
+        .relative()
         .flex()
+        .h(zpx(28.0))
         .flex_none()
-        .flex_wrap()
         .items_center()
         .gap(zpx(6.0))
-        .child(tracked(
-            "changes-pr",
-            pill("changes-pr")
-                .border_color(t.edge)
-                .bg(t.edge.opacity(0.4))
-                .text_color(t.ink)
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.edge.opacity(0.7)))
-                .tooltip(tip(format!("{}\n{}", pr.title, pr.url)))
-                .on_click(move |_, _, cx| cx.open_url(&url))
-                .child(icon(Key::PullRequest, IconSize::Sm))
-                .child(format!("PR #{}", pr.number))
-                .child(
-                    div()
-                        .text_color(t.ink_dim)
-                        .child(icon(Key::External, IconSize::Xs)),
-                ),
-        ))
-        .when(pr.state == PrState::Closed, |el| {
-            el.child(
-                pill("changes-pr-closed")
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .text_color(t.ink_dim)
-                    .child("Closed"),
-            )
-        })
-        .children(stale)
+        .rounded(zpx(6.0))
+        .border_1()
+        .px(zpx(10.0))
+        .typed(Type::Body)
+        .font_weight(FontWeight::MEDIUM)
+}
+
+/// A tinted `PillButton`: `border-<tint>/40 bg-<tint>/10 text-<tint> hover:bg-<tint>/20`.
+fn tinted(
+    id: &'static str,
+    label: &'static str,
+    title: &'static str,
+    (tint, ink): (Hsla, Hsla),
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    tracked(
+        id,
+        pr_pill(id)
+            .border_color(tint.opacity(0.4))
+            .bg(tint.opacity(0.1))
+            .text_color(ink)
+            .cursor_pointer()
+            .hover(move |s| s.bg(tint.opacity(0.2)))
+            .tooltip(tip(title))
+            .on_click(on_click)
+            .child(label),
+    )
+    .into_any_element()
 }
 
 /// The target-branch menu, read from the panel on every frame it is open.
@@ -2129,6 +2191,200 @@ impl ChangesPanel {
         )
     }
 
+    fn automerge(&self, cx: &App) -> bool {
+        self.settings
+            .read(cx)
+            .view()
+            .is_some_and(|s| s.git.automerge)
+    }
+
+    fn merge_rules(&self, pr: &PrStatus, cx: &App) -> merge::Merge {
+        merge::merge(pr, self.automerge(cx), self.calls.merge.running())
+    }
+
+    /// `PrStatusBar`.
+    fn pr_bar(
+        &self,
+        pr: &PrStatus,
+        failure: Option<&PrLookupFailure>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = tokens(cx);
+        let rules = self.merge_rules(pr, cx);
+        let open = pr.state == PrState::Open;
+        let pending = self.calls.merge.running();
+        let number = pr.number;
+        let url = pr.url.clone();
+        let stale = failure.map(|cause| match cause {
+            PrLookupFailure::RateLimited { .. } => quota_low(ship::failure_text(cause), &t),
+            cause => div()
+                .id("changes-pr-stale")
+                .typed(Type::UiSm)
+                .text_color(t.warn_ink)
+                .tooltip(tip("The last PR status GitHub returned"))
+                .child(format!("Stale: {}", ship::failure_text(cause)))
+                .into_any_element(),
+        });
+        let fix_ci = (open && pr.checks.state == ChecksState::Failing).then(|| {
+            tinted(
+                "changes-pr-fix-ci",
+                "Fix CI",
+                "Hand the failing checks to the agent to fix on this branch",
+                (t.bad, t.bad),
+                cx.listener(move |this, _, _, cx| this.address(ship::Feedback::Ci, number, cx)),
+            )
+        });
+        let address =
+            (open && pr.review_decision == Some(ReviewDecision::ChangesRequested)).then(|| {
+                tinted(
+                    "changes-pr-address",
+                    "Address comments",
+                    "Hand the review feedback to the agent to address on this branch",
+                    (t.warn, t.warn_ink),
+                    cx.listener(move |this, _, _, cx| {
+                        this.address(ship::Feedback::Comments, number, cx)
+                    }),
+                )
+            });
+        let merge = open.then(|| self.merge_popover(&rules, pending, cx));
+        let archive = (pr.state == PrState::Merged).then(|| {
+            let (nav, ws) = (self.services.nav.clone(), self.workstream.clone());
+            tinted(
+                "changes-pr-archive",
+                "Archive",
+                "Merged. Removes this workstream's git worktree",
+                (t.stages.revise, t.stages.revise),
+                move |_, window, cx| {
+                    let _ = nav.update(cx, |n, cx| n.archive_dialog(&ws, window, cx));
+                },
+            )
+        });
+        let reason = (open && !rules.can && !pending).then(|| {
+            tracked(
+                "changes-pr-merge-reason",
+                div()
+                    .relative()
+                    .w_full()
+                    .typed(Type::UiSm)
+                    .line_height(Type::UiSm.leading(PROSE))
+                    .text_color(t.ink_dim)
+                    .child(rules.reason.clone()),
+            )
+        });
+        let error = self.calls.merge.failed().map(|e| {
+            tracked(
+                "changes-pr-merge-error",
+                div().relative().w_full().child(dismissible(
+                    "changes-pr-merge-dismiss",
+                    e.message.clone(),
+                    e.remedy.clone(),
+                    cx.listener(|this, _, _, cx| this.dismiss(|c| &mut c.merge, cx)),
+                    cx,
+                )),
+            )
+        });
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(zpx(6.0))
+            .child(tracked(
+                "changes-pr",
+                pr_pill("changes-pr")
+                    .border_color(t.edge)
+                    .bg(t.edge.opacity(0.4))
+                    .text_color(t.ink)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.edge.opacity(0.7)))
+                    .tooltip(tip(format!("{}\n{}", pr.title, pr.url)))
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .child(icon(Key::PullRequest, IconSize::Sm))
+                    .child(format!("PR #{}", pr.number))
+                    .child(
+                        div()
+                            .text_color(t.ink_dim)
+                            .child(icon(Key::External, IconSize::Xs)),
+                    ),
+            ))
+            .when(pr.state == PrState::Closed, |el| {
+                el.child(
+                    pr_pill("changes-pr-closed")
+                        .border_color(t.edge)
+                        .bg(t.panel)
+                        .text_color(t.ink_dim)
+                        .child("Closed"),
+                )
+            })
+            .children(stale)
+            .children(fix_ci)
+            .children(address)
+            .children(merge)
+            .children(archive)
+            .children(reason)
+            .children(error)
+    }
+
+    /// The Merge button and its methods menu.
+    fn merge_popover(
+        &self,
+        rules: &merge::Merge,
+        pending: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let button = pr_pill("changes-pr-merge")
+            .border_color(t.ship.opacity(0.5))
+            .bg(t.ship.opacity(0.15))
+            .text_color(t.ship)
+            .tooltip(tip(rules.reason.clone()))
+            .when(rules.can, |b| {
+                b.cursor_pointer()
+                    .hover(move |s| s.bg(t.ship.opacity(0.25)))
+            })
+            .when(!rules.can, |b| b.opacity(0.5))
+            .children(pending.then(|| spinner(IconSize::Xs, &t)))
+            .child(rules.label());
+        if !rules.can {
+            return tracked("changes-pr-merge", button).into_any_element();
+        }
+        let weak = cx.weak_entity();
+        let close = weak.clone();
+        popover("changes-pr-merge-menu")
+            .anchor(Anchor::TopRight)
+            .open(self.merge_menu)
+            .on_open_change(move |open, _, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.merge_menu = *open;
+                    cx.notify();
+                });
+            })
+            .min_w(zpx(176.0))
+            .p(zpx(4.0))
+            .rounded(zpx(6.0))
+            .border_color(t.edge)
+            .bg(t.panel)
+            .trigger(trigger(tracked("changes-pr-merge", button)))
+            .content(move |_, _, cx| {
+                div().flex().flex_col().children(merge::METHODS.iter().map(
+                    |&(method, key, label)| {
+                        let id = format!("changes-pr-merge:{key}");
+                        let weak = weak.clone();
+                        tracked(
+                            id.clone(),
+                            row(SharedString::from(id), Tier::Compact, cx)
+                                .typed(Type::Ui)
+                                .on_click(move |_, window, cx| {
+                                    let _ = weak.update(cx, |p, cx| p.merge(method, window, cx));
+                                })
+                                .child(label),
+                        )
+                    },
+                ))
+            })
+            .into_any_element()
+    }
+
     /// `GitPanel`'s "Pull Request" card.
     fn pr_card(&self, view: &WorkstreamView, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
@@ -2175,11 +2431,19 @@ impl ChangesPanel {
                             .text_color(t.accent)
                             .cursor_pointer()
                             .hover(|s| s.underline())
+                            .on_click({
+                                let (nav, ws) =
+                                    (self.services.nav.clone(), self.workstream.clone());
+                                move |_, window, cx| {
+                                    let _ =
+                                        nav.update(cx, |n, cx| n.attach_pr_dialog(&ws, window, cx));
+                                }
+                            })
                             .child("Attach an existing PR…"),
                     ))
                     .into_any_element(),
             ),
-            (_, Some(pr)) => Some(pr_bar(pr, failure.as_ref(), &t).into_any_element()),
+            (_, Some(pr)) => Some(self.pr_bar(pr, failure.as_ref(), cx).into_any_element()),
             (Some(PrLookup::NotGitHub), None) | (None, None) => None,
             (Some(lookup), None) => Some(pr_unknown(lookup, &t)),
         };
