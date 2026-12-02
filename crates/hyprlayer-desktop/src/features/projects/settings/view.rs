@@ -6,12 +6,12 @@ use gpui::{
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
 };
-use gpui_component::input::{Input, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::projects::{BackendHealthCheck, HealthStatus, ProjectInspection};
 use hyprlayer_core::ScriptKind;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;

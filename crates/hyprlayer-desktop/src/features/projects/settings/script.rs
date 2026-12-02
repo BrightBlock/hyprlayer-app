@@ -7,7 +7,8 @@ use gpui::{
     div, App, AppContext as _, Context, Div, Entity, FontStyle, HighlightStyle, Hsla, IntoElement,
     ParentElement as _, Styled as _, Window,
 };
-use gpui_component::input::{TextDecoration, Textarea, TextareaState};
+use gpui_component::input::TextDecoration;
+use hyprlayer_ui::input::{Textarea, TextareaState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;

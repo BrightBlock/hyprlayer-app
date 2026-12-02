@@ -2,17 +2,45 @@
 //! Only gpui-component's bundled Lucide subset is embedded; other Lucide glyphs are vendored in
 //! `assets/icons`.
 
-use crate::scale::zpx;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::scale::zpx;
 use gpui::{
-    svg, Easing, Hsla, IntoElement, Rems, Styled, Svg, TimedTransformation, Transformation,
+    svg, AssetSource, Easing, Hsla, IntoElement, Rems, SharedString, Styled, Svg,
+    TimedTransformation, Transformation,
 };
 use gpui_component::{Icon, IconName, IconNamed as _};
 
-pub use gpui_kit_assets::Assets;
+/// Wraps `gpui_kit_assets::Assets` so `gpui_component` controls default to Tauri's 1.5 stroke
+/// width instead of Lucide's bundled 2.
+pub struct Assets;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        gpui_kit_assets::Assets
+            .load(path)
+            .map(|maybe| maybe.map(|bytes| rewrite_stroke(bytes, "1.5")))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        gpui_kit_assets::Assets.list(path)
+    }
+}
+
+fn rewrite_stroke(bytes: Cow<'static, [u8]>, width: &str) -> Cow<'static, [u8]> {
+    match std::str::from_utf8(&bytes) {
+        Ok(text) if text.contains("stroke-width=\"2\"") => Cow::Owned(
+            text.replace("stroke-width=\"2\"", &format!("stroke-width=\"{width}\""))
+                .into_bytes(),
+        ),
+        _ => bytes,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Add,
     Agents,
@@ -48,6 +76,8 @@ pub enum Key {
     Image,
     Info,
     Lead,
+    LeadLocal,
+    LeadRemote,
     Library,
     Loading,
     Lock,
@@ -106,7 +136,13 @@ pub enum Key {
     Worktree,
     Sessions,
     SplitDown,
+    PanelBottom,
     Download,
+    Export,
+    Import,
+    Layers,
+    Narrow,
+    Widen,
     ArrowRight,
 }
 
@@ -129,6 +165,33 @@ impl Size {
             Self::Lg => 24.0,
         })
     }
+
+    fn stroke_width(self) -> &'static str {
+        match self {
+            Self::Xs => "1.8",
+            Self::Sm | Self::Md | Self::Rail | Self::Lg => "1.5",
+        }
+    }
+}
+
+/// SVG bytes for `key` at `size`, with stroke width matching `Icon.tsx` (`1.8` at `xs`, `1.5` above).
+/// Memoised because icons rebuild every frame; the set is bounded by keys × two widths.
+pub fn svg_data(key: Key, size: Size) -> &'static [u8] {
+    type Glyphs = HashMap<(Key, &'static str), &'static [u8]>;
+    static CACHE: LazyLock<Mutex<Glyphs>> = LazyLock::new(Default::default);
+    let width = size.stroke_width();
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.entry((key, width)).or_insert_with(|| {
+        let raw = match key.source() {
+            Source::Name(name) => gpui_kit_assets::Assets
+                .load(&name.path())
+                .ok()
+                .flatten()
+                .unwrap_or(Cow::Borrowed(&[])),
+            Source::Data(data) => Cow::Borrowed(data),
+        };
+        Box::leak(rewrite_stroke(raw, width).into_owned().into_boxed_slice())
+    })
 }
 
 /// Lucide glyphs the embedded subset lacks.
@@ -178,10 +241,18 @@ const SHIELD: &[u8] = include_bytes!("../assets/icons/shield.svg");
 const CIRCLE_HELP: &[u8] = include_bytes!("../assets/icons/circle-help.svg");
 const REPEAT: &[u8] = include_bytes!("../assets/icons/repeat.svg");
 const LAPTOP: &[u8] = include_bytes!("../assets/icons/laptop.svg");
+const SMARTPHONE: &[u8] = include_bytes!("../assets/icons/smartphone.svg");
 const TEXT: &[u8] = include_bytes!("../assets/icons/text.svg");
 const PEN_LINE: &[u8] = include_bytes!("../assets/icons/pen-line.svg");
+const PANEL_BOTTOM: &[u8] = include_bytes!("../assets/icons/panel-bottom.svg");
 const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
 const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
+const PUZZLE: &[u8] = include_bytes!("../assets/icons/puzzle.svg");
+const SHARE: &[u8] = include_bytes!("../assets/icons/share.svg");
+const IMPORT: &[u8] = include_bytes!("../assets/icons/import.svg");
+const LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
+const FOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/fold-horizontal.svg");
+const UNFOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/unfold-horizontal.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -218,7 +289,9 @@ impl Key {
             Self::Home => return Source::Data(LAMBDA),
             Self::Image => return Source::Data(IMAGE),
             Self::Info => IconName::Info,
-            Self::Lead => IconName::CircleUser,
+            Self::Lead => return Source::Data(LAMBDA),
+            Self::LeadLocal => return Source::Data(LAPTOP),
+            Self::LeadRemote => return Source::Data(SMARTPHONE),
             Self::Library => IconName::BookOpen,
             Self::Loading => IconName::LoaderCircle,
             Self::Lock => return Source::Data(LOCK),
@@ -258,7 +331,7 @@ impl Key {
             Self::Increase => IconName::Plus,
             Self::Keyboard => return Source::Data(KEYBOARD),
             Self::Notifications => IconName::Bell,
-            Self::Plugin => IconName::Cpu,
+            Self::Plugin => return Source::Data(PUZZLE),
             Self::Sliders => IconName::Settings2,
             Self::Hidden => IconName::EyeOff,
             Self::Visible => IconName::Eye,
@@ -277,26 +350,34 @@ impl Key {
             Self::Worktree => return Source::Data(GIT_FORK),
             Self::Sessions => return Source::Data(MESSAGES_SQUARE),
             Self::SplitDown => return Source::Data(ROWS_2),
+            Self::PanelBottom => return Source::Data(PANEL_BOTTOM),
             Self::Download => return Source::Data(DOWNLOAD),
+            Self::Export => return Source::Data(SHARE),
+            Self::Import => return Source::Data(IMPORT),
+            Self::Layers => return Source::Data(LAYERS),
+            Self::Narrow => return Source::Data(FOLD_HORIZONTAL),
+            Self::Widen => return Source::Data(UNFOLD_HORIZONTAL),
             Self::ArrowRight => IconName::ArrowRight,
         };
         Source::Name(name)
     }
 
-    fn glyph(self) -> Icon {
+    fn glyph(self, size: Size) -> Icon {
+        Icon::default().data(svg_data(self, size))
+    }
+
+    /// The asset-source path a named glyph loads from; `None` for embedded bytes.
+    pub fn asset_path(self) -> Option<gpui::SharedString> {
         match self.source() {
-            Source::Name(name) => Icon::new(name),
-            Source::Data(data) => Icon::default().data(data),
+            Source::Name(name) => Some(name.path()),
+            Source::Data(_) => None,
         }
     }
 
     /// The glyph as a bare `svg()`, for a timed transformation the window runs without
     /// re-rendering the view.
-    fn svg(self) -> Svg {
-        match self.source() {
-            Source::Name(name) => svg().path(name.path()),
-            Source::Data(data) => svg().data(data),
-        }
+    fn svg(self, size: Size) -> Svg {
+        svg().data(svg_data(self, size))
     }
 }
 
@@ -307,14 +388,14 @@ enum Source {
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Icon {
-    key.glyph().size(size.px())
+    key.glyph(size).size(size.px())
 }
 
 /// `<Spinner>`: the loading glyph turning once a second (`animate-spin`). The window turns it, so
 /// a spinning row never re-renders its view.
 pub fn spinner(size: Size, color: Hsla) -> impl IntoElement {
     Key::Loading
-        .svg()
+        .svg(size)
         .flex_shrink_0()
         .size(size.px())
         .text_color(color)
@@ -329,7 +410,7 @@ pub fn spinner(size: Size, color: Hsla) -> impl IntoElement {
 pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
     let pose =
         |scale: f32, alpha: f32| Transformation::scale(gpui::size(scale, scale)).with_alpha(alpha);
-    key.svg()
+    key.svg(size)
         .flex_shrink_0()
         .size(size.px())
         .text_color(color)

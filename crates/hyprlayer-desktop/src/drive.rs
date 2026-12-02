@@ -21,6 +21,8 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::sync::oneshot;
 
+use hyprlayer_client::geometry::{MIN_H, MIN_W};
+
 use crate::config::Config;
 use crate::desktop::Desktop;
 use crate::endpoint;
@@ -219,6 +221,14 @@ fn answer(
                 Err(e) => failed(&format!("{keystroke}: {e}")),
             }
         }
+        // The path the next file picker answers with, so a live check gets past it.
+        "pick" => match text(request, "path") {
+            Some(path) => {
+                crate::features::prompts::answer_next_pick(path.into(), cx);
+                json!({ "ok": true, "path": path })
+            }
+            None => failed("pick needs a path"),
+        },
         "state" => {
             let mut state = desktop.read(cx).dump(cx);
             state["visible"] = json!(window.update(cx, |_, w, _| w.is_visible()).unwrap_or(false));
@@ -243,7 +253,7 @@ fn answer(
             let identifier = identifier.to_string();
             return Answer::Later(Box::pin(async move {
                 let sent = tokio::task::spawn_blocking(move || {
-                    crate::notify::send(&identifier, &title, &body)
+                    crate::notify::send(&identifier, &title, &body, None)
                 })
                 .await;
                 match sent {
@@ -423,10 +433,12 @@ fn answer(
             let (Some(w), Some(h)) = (n("width"), n("height")) else {
                 return Answer::Now(failed("resize needs width and height"));
             };
+            // `window.resize` skips the window's minimum, so a script can't squash it below the app's.
+            let (w, h) = (w.max(gpui::px(MIN_W as f32)), h.max(gpui::px(MIN_H as f32)));
             let done = window
                 .update(cx, |_, window, _| window.resize(gpui::size(w, h)))
                 .is_ok();
-            json!({ "ok": done })
+            json!({ "ok": done, "width": f32::from(w), "height": f32::from(h) })
         }
         // The recorder's failure paths, for a live check of a failure toast or note.
         "fail" => {
@@ -453,7 +465,7 @@ fn answer(
             json!({ "ok": true })
         }
         other => failed(&format!(
-            "unknown op {other:?}; ops: ids, find, click, key, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, fail, quit, tasks"
+            "unknown op {other:?}; ops: ids, find, click, right_click, hover, key, pick, type, paste, state, capture, notify, terminal-spawn, terminal-open, terminal-type, drag, scroll, resize, clipboard, fonts, specimen, fail, quit, tasks"
         )),
     })
 }
@@ -556,9 +568,11 @@ fn drag(
         }),
         cx,
     );
-    // gpui starts a drag on the first move and reports it to `on_drag_move` from the next.
-    let midway = gpui::point((from.x + to.x) / 2., (from.y + to.y) / 2.);
-    [midway, to].into_iter().for_each(|position| {
+    // The first move only starts a GPUI drag; `on_drag_move` hears the moves after it.
+    let toward =
+        |a: gpui::Pixels, b: gpui::Pixels| a + (b - a).min(gpui::px(4.0)).max(gpui::px(-4.0));
+    let nudge = gpui::point(toward(from.x, to.x), toward(from.y, to.y));
+    for position in [nudge, to] {
         window.dispatch_event(
             PlatformInput::MouseMove(MouseMoveEvent {
                 position,
@@ -567,7 +581,7 @@ fn drag(
             }),
             cx,
         );
-    });
+    }
     window.dispatch_event(
         PlatformInput::MouseUp(MouseUpEvent {
             button,

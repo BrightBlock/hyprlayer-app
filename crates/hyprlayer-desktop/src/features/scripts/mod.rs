@@ -1,0 +1,452 @@
+//! The terminal and scripts dock (`ScriptDock.tsx`, `scriptsStore.ts`): Setup and Run with their
+//! output, the workstream's shells, under the page or in a right column, and its status bar button.
+
+mod dock;
+pub mod state;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
+    Subscription, WeakEntity, Window,
+};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_models::{RunPhase, ScriptKind};
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use serde_json::{json, Value};
+
+use crate::connection::{Connection, Notice};
+use crate::io::Io;
+use crate::keymap::{ScriptsRun, TerminalOpen, TerminalToggleFullscreen};
+use crate::navigation::Navigation;
+use crate::query::{fetch, Query};
+use dock::DockView;
+use state::{Dock, DockTab, Position};
+
+pub struct Scripts {
+    pub dock: Dock,
+    /// Workstreams whose Run is up, with the port it printed.
+    running: BTreeMap<String, Option<u16>>,
+    views: HashMap<String, Entity<DockView>>,
+    shell_name: Entity<Query<(), String>>,
+    nav: WeakEntity<Navigation>,
+    /// The shell's own focus, which a hidden terminal hands back.
+    shell_focus: FocusHandle,
+    connection: Entity<Connection>,
+    io: Io,
+    /// The height and pointer y a resize drag started from.
+    resizing: Option<(f32, Pixels)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Scripts {
+    pub fn new(
+        dock: Dock,
+        nav: WeakEntity<Navigation>,
+        shell_focus: FocusHandle,
+        connection: Entity<Connection>,
+        io: Io,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let shell_name = {
+            let (connection, io) = (connection.clone(), io.clone());
+            let read = fetch(|c: Arc<RpcClient>, ()| async move { c.default_shell_name().await });
+            cx.new(|cx| Query::new((), &[], read, connection, io, cx))
+        };
+        let subscriptions = vec![
+            cx.subscribe(&connection, |this, _, notice: &Notice, cx| match notice {
+                Notice::Connected | Notice::EventsMissed => this.hydrate(cx),
+                Notice::Runtime(event) => this.follow(event, cx),
+                Notice::Lost => {}
+            }),
+            cx.observe(&shell_name, |_, _, cx| cx.notify()),
+        ];
+        let mut this = Self {
+            dock,
+            running: BTreeMap::new(),
+            views: HashMap::new(),
+            shell_name,
+            nav,
+            shell_focus,
+            connection,
+            io,
+            resizing: None,
+            _subscriptions: subscriptions,
+        };
+        this.hydrate(cx);
+        this
+    }
+
+    /// `hydrateRunning`: the server's list, keeping any port already heard.
+    fn hydrate(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        let listed = self
+            .io
+            .spawn(async move { client.list_running_scripts().await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(ids)) = listed.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.running = ids
+                        .into_iter()
+                        .map(|id| {
+                            let port = this.running.get(&id).copied().flatten();
+                            (id, port)
+                        })
+                        .collect();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// `scriptRunBridge`: a Run's phase and port as the server reports them.
+    fn follow(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        if let RuntimeEvent::ScriptRunChanged {
+            workstream_id,
+            kind: ScriptKind::Run,
+            phase,
+            port,
+            ..
+        } = event
+        {
+            match phase {
+                RunPhase::Running => self.running.insert(workstream_id.clone(), *port),
+                RunPhase::Passed | RunPhase::Failed => self.running.remove(workstream_id),
+            };
+            cx.notify();
+        }
+    }
+
+    pub fn running(&self, ws: &str) -> bool {
+        self.running.contains_key(ws)
+    }
+
+    fn port(&self, ws: &str) -> Option<u16> {
+        self.running.get(ws).copied().flatten()
+    }
+
+    fn shell_name(&self, cx: &App) -> String {
+        self.shell_name
+            .read(cx)
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "shell".into())
+    }
+
+    fn view(
+        &mut self,
+        ws: &str,
+        project: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<DockView> {
+        if let Some(view) = self.views.get(ws) {
+            return view.clone();
+        }
+        let (scripts, nav) = (cx.weak_entity(), self.nav.clone());
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let (ws, project, focus) = (
+            ws.to_string(),
+            project.to_string(),
+            self.shell_focus.clone(),
+        );
+        let view = cx.new(|cx| {
+            DockView::new(
+                ws.clone(),
+                project,
+                scripts,
+                nav,
+                focus,
+                connection,
+                io,
+                window,
+                cx,
+            )
+        });
+        self.views.insert(ws, view.clone());
+        view
+    }
+
+    /// The shown workstream's dock while it is open.
+    fn mount(
+        &mut self,
+        ws: &str,
+        project: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.dock
+            .ws(ws)
+            .open()
+            .then(|| self.view(ws, project, window, cx).into_any_element())
+    }
+
+    pub fn update_ws(
+        &mut self,
+        ws: &str,
+        f: impl FnOnce(&mut state::WsDock),
+        cx: &mut Context<Self>,
+    ) {
+        f(self.dock.ws_mut(ws));
+        cx.notify();
+    }
+
+    /// `terminal.open` and the bar's button.
+    pub fn toggle(&mut self, ws: &str, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.view(ws, project, window, cx);
+        self.dock.ws_mut(ws).toggle();
+        let open = self.dock.ws(ws).open();
+        view.update(cx, |v, cx| v.shown(open, window, cx));
+        cx.notify();
+    }
+
+    /// `scripts.run`: stops a Run that is up, or opens the dock on Run and starts it.
+    pub fn run_or_stop(
+        &mut self,
+        ws: &str,
+        project: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.running(ws) {
+            self.stop(ws, cx);
+            return;
+        }
+        self.dock.ws_mut(ws).select(DockTab::Run);
+        let view = self.view(ws, project, window, cx);
+        view.update(cx, |v, cx| v.request_run(window, cx));
+        cx.notify();
+    }
+
+    pub fn stop(&mut self, ws: &str, cx: &mut Context<Self>) {
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        let ws = ws.to_string();
+        let stopped = self.io.spawn(async move { client.script_stop(ws).await });
+        let nav = self.nav.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Err(e)) = stopped.await {
+                let _ = nav.update(cx, |n, cx| n.fail(&e.into(), cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn toggle_maximized(
+        &mut self,
+        ws: &str,
+        project: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.view(ws, project, window, cx);
+        let before = self.dock.ws(ws);
+        let hidden = !before.open() || before.folded(self.dock.position);
+        self.dock.toggle_maximized(ws);
+        // Only a dock this opens or unfolds takes focus, as only that remounts in `ScriptDock`.
+        if hidden && self.dock.size == state::Size::Maximized {
+            view.update(cx, |v, cx| v.shown(true, window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn dump(&self, ws: Option<&str>, cx: &App) -> Value {
+        let dock = ws.map(|ws| match self.views.get(ws) {
+            Some(view) => view.read(cx).dump(&self.dock, self.running(ws), cx),
+            None => dock::state_dump(&self.dock.ws(ws), self.running(ws)),
+        });
+        json!({
+            "position": self.dock.position,
+            "height": self.dock.height,
+            "maximized": self.dock.size == state::Size::Maximized,
+            "running": !self.running.is_empty(),
+            "dock": dock,
+        })
+    }
+}
+
+impl Navigation {
+    fn dock_target(&self, cx: &App) -> Option<(String, String)> {
+        let ws = self.route.item()?;
+        let project = self.workstream(ws, cx)?.item.project_path;
+        Some((ws.to_string(), project))
+    }
+
+    pub fn on_terminal_open(
+        &mut self,
+        _: &TerminalOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_scripts_dock(window, cx);
+    }
+
+    /// `toggleScriptsDock`: a right dock lives in the changes aside, so a hidden aside opens with it.
+    fn toggle_scripts_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ws, project)) = self.dock_target(cx) else {
+            return;
+        };
+        let (open, right) = {
+            let s = self.scripts.read(cx);
+            (s.dock.ws(&ws).open(), s.dock.position == Position::Right)
+        };
+        let reveal = right && self.state.changes_hidden;
+        if !(open && reveal) {
+            self.scripts
+                .update(cx, |s, cx| s.toggle(&ws, &project, window, cx));
+        }
+        if reveal {
+            crate::features::changes::toggle(self, cx);
+        }
+    }
+
+    pub fn on_scripts_run(&mut self, _: &ScriptsRun, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((ws, project)) = self.dock_target(cx) {
+            self.scripts
+                .update(cx, |s, cx| s.run_or_stop(&ws, &project, window, cx));
+        }
+    }
+
+    pub fn on_dock_full_height(
+        &mut self,
+        _: &TerminalToggleFullscreen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((ws, project)) = self.dock_target(cx) {
+            self.scripts
+                .update(cx, |s, cx| s.toggle_maximized(&ws, &project, window, cx));
+        }
+    }
+
+    /// The panes with the dock under them, beside the changes aside, which holds the dock at
+    /// its foot when it sits right (and hides it with itself, as `rightDock && showAside`).
+    pub fn with_scripts_dock(
+        &mut self,
+        ws: &str,
+        panes: AnyElement,
+        aside: Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let width = self.aside_width.get();
+        let project = self
+            .workstream(ws, cx)
+            .map(|w| w.item.project_path)
+            .unwrap_or_default();
+        let (dock, position) = self.scripts.update(cx, |s, cx| {
+            (s.mount(ws, &project, window, cx), s.dock.position)
+        });
+        let (bottom, right) = match position {
+            Position::Bottom => (dock, None),
+            Position::Right => (None, dock),
+        };
+        let t = tokens(cx);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().flex().child(panes))
+                    .children(bottom),
+            )
+            .children(aside.map(move |aside| {
+                match right {
+                    None => aside,
+                    Some(dock) => tracked(
+                        "scripts-aside",
+                        div()
+                            .flex_none()
+                            .w(zpx(width))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(div().flex_1().min_h_0().flex().child(aside))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .border_l_1()
+                                    .border_color(t.edge)
+                                    .bg(t.panel)
+                                    .child(dock),
+                            ),
+                    )
+                    .into_any_element(),
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// `ScriptsDockButton`, on a workstream's page.
+    pub fn scripts_button(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ws = self.route.item()?;
+        let s = self.scripts.read(cx);
+        let (open, running) = (s.dock.ws(ws).open(), !s.running.is_empty());
+        let t = tokens(cx);
+        let dot = running.then(|| {
+            tracked(
+                "scripts-button:running",
+                div()
+                    .absolute()
+                    .top(zpx(2.0))
+                    .right(zpx(2.0))
+                    .size(zpx(6.0))
+                    .rounded_full()
+                    // `--color-ship` is the implement tone.
+                    .bg(t.stages.implement),
+            )
+        });
+        Some(
+            tracked(
+                "scripts-button",
+                div()
+                    .id("scripts-button")
+                    .relative()
+                    .flex_none()
+                    .w(zpx(26.0))
+                    .h(zpx(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(zpx(3.0))
+                    .cursor_pointer()
+                    .text_color(t.ink_dim)
+                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .when(open, |el| el.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_scripts_dock(window, cx)),
+                    )
+                    .child(icon(Key::Console, Size::Sm))
+                    .children(dot),
+            )
+            .into_any_element(),
+        )
+    }
+}
+
+impl From<ScriptKind> for DockTab {
+    fn from(kind: ScriptKind) -> Self {
+        match kind {
+            ScriptKind::Setup => Self::Setup,
+            ScriptKind::Run | ScriptKind::Archive => Self::Run,
+        }
+    }
+}

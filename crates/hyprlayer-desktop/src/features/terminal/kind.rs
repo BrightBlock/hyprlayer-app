@@ -1,5 +1,5 @@
-//! The `terminal` tab kind, and the shell's terminal commands: `terminal.open`, `scripts.run`
-//! and the font zoom.
+//! The `terminal` tab kind, and the terminals' font zoom. `terminal.open` and `scripts.run` are
+//! the scripts dock's.
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity, Focusable as _, Global, Window};
 use hyprlayer_models::ScriptKind;
@@ -9,7 +9,6 @@ use super::view::{Kind, TerminalView};
 use crate::appearance::TERMINAL_FONT_DEFAULT;
 use crate::connection::Connection;
 use crate::io::Io;
-use crate::keymap::{ScriptsRun, TerminalOpen};
 use crate::navigation::Navigation;
 use crate::tabs::kinds::{self, TabKind, TabPlace};
 use crate::tabs::tree::TabSpec;
@@ -42,6 +41,7 @@ pub fn key(kind: &Kind, terminal: Option<&str>) -> String {
         Kind::Agent { engine, .. } => format!("agent:{engine}"),
         Kind::Script { kind, .. } => format!("script:{}", kind.as_str()),
         Kind::Attach { terminal } => return format!("attach@{terminal}"),
+        Kind::Output { .. } => "output".to_string(),
     };
     match terminal {
         Some(terminal) => format!("{what}@{terminal}"),
@@ -117,7 +117,7 @@ impl TabKind for TerminalKind {
                 (Kind::Shell { workstream }, None)
             });
         let (connection, io, at) = (self.connection.clone(), self.io.clone(), place.clone());
-        cx.new(|cx| TerminalView::new(kind, terminal, at, connection, io, window, cx))
+        cx.new(|cx| TerminalView::new(kind, terminal, Some(at), connection, io, window, cx))
             .into()
     }
 
@@ -162,49 +162,6 @@ impl Navigation {
             adopted: false,
         };
         self.open_tab(workstream, spec, cx).is_some()
-    }
-
-    /// `terminal.open`: a shell tab, as the tabbed shell has no dock to toggle.
-    pub fn on_terminal_open(&mut self, _: &TerminalOpen, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(workstream) = self.route.item().map(str::to_string) {
-            let shell = Kind::Shell {
-                workstream: workstream.clone(),
-            };
-            self.open_terminal(&workstream, shell, cx);
-        }
-    }
-
-    /// `scripts.run`: stops the workstream's Run script while it runs, else opens its tab.
-    pub fn on_scripts_run(&mut self, _: &ScriptsRun, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workstream) = self.route.item().map(str::to_string) else {
-            return;
-        };
-        let id = workstream.clone();
-        self.rpc(
-            move |client| async move { client.get_script_runtime(id).await },
-            move |this, runtime, window, cx| match runtime {
-                Ok(runtime) if runtime.run_terminal_id.is_some() => this.rpc(
-                    move |client| async move { client.script_stop(workstream).await },
-                    |this, stopped, _, cx| {
-                        if let Err(e) = stopped {
-                            this.fail(&e, cx);
-                        }
-                    },
-                    window,
-                    cx,
-                ),
-                Ok(_) => {
-                    let run = Kind::Script {
-                        workstream: workstream.clone(),
-                        kind: ScriptKind::Run,
-                    };
-                    this.open_terminal(&workstream, run, cx);
-                }
-                Err(e) => this.fail(&e, cx),
-            },
-            window,
-            cx,
-        );
     }
 
     /// `terminal.zoom*` step Appearance's size, as `terminalFontSize.ts` does; it persists.

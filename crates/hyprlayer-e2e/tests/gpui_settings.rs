@@ -14,22 +14,131 @@ use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::features::settings::store::{self, Settings};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Navigation;
+use hyprlayer_desktop::{omarchy as desktop_omarchy, terminal_theme};
 use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_ui::theme::{mode as ui_mode, rgb_hex, tokens as ui_tokens, Mode as UiMode, Tokens};
 
 const SETTLE: Duration = Duration::from_secs(30);
+
+fn stage_omarchy_theme(dir: &Path, name: &str) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hyprlayer-core/tests/fixtures/omarchy")
+        .join(name)
+        .join("colors.toml");
+    std::fs::create_dir_all(dir.join("theme")).expect("stage the Omarchy dir");
+    std::fs::copy(&fixture, dir.join("theme").join("colors.toml")).expect("copy the palette");
+    std::fs::write(dir.join("theme.name"), format!("{name}\n")).expect("name the theme");
+}
 
 /// `tokyo-night` from core's vendored Omarchy fixtures, as `~/.local/state/omarchy/current`.
 fn stage_omarchy(sandbox: &Sandbox) -> std::path::PathBuf {
     let dir = sandbox.root.join("omarchy-current");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../hyprlayer-core/tests/fixtures/omarchy/tokyo-night/colors.toml");
-    std::fs::create_dir_all(dir.join("theme")).expect("stage the Omarchy dir");
-    std::fs::copy(&fixture, dir.join("theme").join("colors.toml")).expect("copy the palette");
-    std::fs::write(dir.join("theme.name"), "tokyo-night\n").expect("name the theme");
+    stage_omarchy_theme(&dir, "tokyo-night");
     dir
+}
+
+fn token_palette(t: Tokens) -> Value {
+    json!({
+        "surface": rgb_hex(t.surface),
+        "panel": rgb_hex(t.panel),
+        "panel2": rgb_hex(t.panel_2),
+        "edge": rgb_hex(t.edge),
+        "edge2": rgb_hex(t.edge_2),
+        "lineStrong": rgb_hex(t.line_strong),
+        "ink": rgb_hex(t.ink),
+        "ink2": rgb_hex(t.ink_2),
+        "inkDim": rgb_hex(t.ink_dim),
+        "ink4": rgb_hex(t.ink_4),
+        "accent": rgb_hex(t.accent),
+        "accentHover": rgb_hex(t.accent_hover),
+        "accentInk": rgb_hex(t.accent_ink),
+        "accentSoft": rgb_hex(t.accent_soft),
+        "info": rgb_hex(t.info),
+        "ok": rgb_hex(t.ok),
+        "warn": rgb_hex(t.warn),
+        "bad": rgb_hex(t.bad),
+        "diffAdd": rgb_hex(t.diff_add),
+        "diffDel": rgb_hex(t.diff_del),
+        "brand": rgb_hex(t.brand),
+        "brandSoft": rgb_hex(t.brand_soft),
+    })
+}
+
+fn omarchy_colors_report(shell: &Shell, palette: &omarchy::OmarchyTheme) -> (bool, Value) {
+    shell.cx.read(|cx| {
+        let installed = ui_tokens(cx);
+        let expected = desktop_omarchy::tokens(palette);
+        let actual_tokens = token_palette(installed);
+        let expected_tokens = token_palette(expected);
+        let tokens_match = actual_tokens == expected_tokens;
+
+        let colors = gpui_component::Theme::global(cx).colors;
+        let component_match = [
+            (colors.background, expected.surface),
+            (colors.foreground, expected.ink),
+            (colors.border, expected.edge),
+            (colors.title_bar, expected.surface),
+            (colors.title_bar_border, expected.edge),
+            (colors.window_border, expected.edge),
+            (colors.popover, expected.panel),
+            (colors.popover_foreground, expected.ink),
+            (colors.primary, expected.accent),
+            (colors.primary_active, expected.accent_hover),
+            (colors.primary_foreground, expected.accent_ink),
+            (colors.primary_hover, expected.accent_hover),
+            (colors.button_primary, expected.accent),
+            (colors.button_primary_active, expected.accent_hover),
+            (colors.button_primary_foreground, expected.accent_ink),
+            (colors.button_primary_hover, expected.accent_hover),
+            (colors.muted, expected.panel_2),
+            (colors.muted_foreground, expected.ink_dim),
+        ]
+        .into_iter()
+        .all(|(actual, exp)| rgb_hex(actual) == rgb_hex(exp));
+
+        let actual_terminal = shell.desktop.read(cx).connection.read(cx).terminal_theme();
+        let expected_terminal = desktop_omarchy::terminal(palette);
+        let terminal_match = actual_terminal == expected_terminal;
+        let mode_match = ui_mode(cx) == desktop_omarchy::mode(palette);
+
+        (
+            tokens_match && component_match && terminal_match && mode_match,
+            json!({
+                "tokensMatch": tokens_match,
+                "componentMatch": component_match,
+                "terminalMatch": terminal_match,
+                "modeMatch": mode_match,
+                "terminalDark": actual_terminal.dark,
+                "tokens": actual_tokens,
+            }),
+        )
+    })
+}
+
+fn os_fallback_report(shell: &Shell, mode_name: &str) -> (bool, Value) {
+    let expected_mode = if mode_name == "dark" {
+        UiMode::Dark
+    } else {
+        UiMode::Light
+    };
+    shell.cx.read(|cx| {
+        let mode_match = ui_mode(cx) == expected_mode;
+        let tokens_match =
+            token_palette(ui_tokens(cx)) == token_palette(Tokens::for_mode(expected_mode));
+        let terminal_match = shell.desktop.read(cx).connection.read(cx).terminal_theme()
+            == terminal_theme::for_mode(expected_mode);
+        (
+            mode_match && tokens_match && terminal_match,
+            json!({
+                "modeMatch": mode_match,
+                "tokensMatch": tokens_match,
+                "terminalMatch": terminal_match,
+            }),
+        )
+    })
 }
 
 fn select_all() -> &'static str {
@@ -130,6 +239,81 @@ fn gpui_settings() {
             && theme(&d)["resolved"] == json!("omarchy")
             && theme(&d)["surface"].as_str().map(str::to_lowercase) == omarchy_surface,
         json!({ "theme": theme(&d) }),
+    );
+    let (tokyo_ok, tokyo_evidence) = omarchy_colors_report(&shell, &palette);
+    j.guard(
+        "Omarchy paints every UI token, component color, and terminal ANSI palette for tokyo-night",
+        tokyo_ok,
+        tokyo_evidence,
+    );
+
+    j.step("live Omarchy palette reload switches UI and terminal colors including light mode");
+    stage_omarchy_theme(&omarchy_dir, "flexoki-light");
+    let flexoki_palette = omarchy::status(Some(&omarchy_dir))
+        .theme
+        .expect("flexoki-light fixture resolves");
+    let (reloaded, d) = shell.wait(SETTLE, |d| {
+        theme(d)["omarchy"] == json!("flexoki-light") && theme(d)["mode"] == json!("light")
+    });
+    let (flexoki_ok, flexoki_evidence) = omarchy_colors_report(&shell, &flexoki_palette);
+    j.guard(
+        "live reload applies flexoki-light in light mode across UI tokens, chrome, and terminal colors",
+        reloaded
+            && flexoki_ok
+            && theme(&d)["choice"] == json!("omarchy")
+            && theme(&d)["explicit"] == json!(false)
+            && theme(&d)["resolved"] == json!("omarchy")
+            && theme(&d)["surface"] == json!("#fffcf0")
+            && theme(&d)["panel"] == json!("#f2efe4")
+            && theme(&d)["ink"] == json!("#100f0f")
+            && theme(&d)["accent"] == json!("#205ea6")
+            && theme(&d)["titleBar"] == json!("#fffcf0"),
+        json!({
+            "theme": theme(&d),
+            "colors": flexoki_evidence,
+        }),
+    );
+
+    j.step(
+        "removing Omarchy reverts an unpicked theme to OS colors, and restoring re-applies Omarchy",
+    );
+    std::fs::remove_file(omarchy_dir.join("theme.name")).expect("uninstall Omarchy theme");
+    let (removed, d) = shell.wait(SETTLE, |d| {
+        theme(d)["omarchy"].is_null() && theme(d)["choice"] == json!("system")
+    });
+    let unpicked_os = if theme(&d)["mode"] == json!("dark") {
+        "dark"
+    } else {
+        "light"
+    };
+    let (os_ok, os_evidence) = os_fallback_report(&shell, unpicked_os);
+    j.guard(
+        "uninstalling Omarchy returns an unpicked choice to system and paints OS colors",
+        removed
+            && os_ok
+            && theme(&d)["explicit"] == json!(false)
+            && theme(&d)["resolved"] == json!(unpicked_os),
+        json!({
+            "choice": theme(&d)["choice"],
+            "explicit": theme(&d)["explicit"],
+            "fallback": os_evidence,
+        }),
+    );
+    stage_omarchy_theme(&omarchy_dir, "tokyo-night");
+    let (restored, d) = shell.wait(SETTLE, |d| {
+        theme(d)["omarchy"] == json!("tokyo-night") && theme(d)["choice"] == json!("omarchy")
+    });
+    let (restored_ok, restored_evidence) = omarchy_colors_report(&shell, &palette);
+    j.guard(
+        "restoring Omarchy re-engages tokyo-night for an unpicked user",
+        restored
+            && restored_ok
+            && theme(&d)["explicit"] == json!(false)
+            && theme(&d)["resolved"] == json!("omarchy"),
+        json!({
+            "theme": theme(&d),
+            "colors": restored_evidence,
+        }),
     );
 
     j.step("the settings chord's All settings opens Settings on General");
@@ -310,7 +494,7 @@ fn gpui_settings() {
         })
     });
     shell.quit();
-    let mut shell = Shell::open_with(&io, &sandbox, "proxy-2", Some(omarchy_dir));
+    let mut shell = Shell::open_with(&io, &sandbox, "proxy-2", Some(omarchy_dir.clone()));
     let (relaunched, d) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
     j.guard(
         "the relaunched shell opens Solarized at 120% with Large text, not Omarchy",
@@ -357,6 +541,43 @@ fn gpui_settings() {
             && after.full_disk_access_notice_dismissed
             && !after.binary_overrides.contains_key(&BinaryKind::Ollama),
         json!({ "settled": settled, "landed": middle.get() }),
+    );
+
+    j.step("explicit Omarchy keeps its choice and falls back to OS colors when uninstalled");
+    shell.click("settings-nav:appearance");
+    let (appearance_open, _) = shell.wait(SETTLE, |d| painted(d, "settings:theme:omarchy"));
+    let picked = shell.click("settings:theme:omarchy");
+    let (omarchy_active, d) = shell.wait(SETTLE, |d| {
+        theme(d)["choice"] == json!("omarchy")
+            && theme(d)["explicit"] == json!(true)
+            && theme(d)["resolved"] == json!("omarchy")
+    });
+    let (active_ok, _) = omarchy_colors_report(&shell, &palette);
+    std::fs::remove_file(omarchy_dir.join("theme.name")).expect("remove Omarchy theme.name");
+    let (dropped, d_drop) = shell.wait(SETTLE, |d| theme(d)["omarchy"].is_null());
+    let drop_os = if theme(&d_drop)["mode"] == json!("dark") {
+        "dark"
+    } else {
+        "light"
+    };
+    let (drop_ok, drop_evidence) = os_fallback_report(&shell, drop_os);
+    j.guard(
+        "an explicit Omarchy selection retains its choice and renders OS colors after uninstall",
+        appearance_open
+            && picked
+            && omarchy_active
+            && active_ok
+            && dropped
+            && drop_ok
+            && theme(&d)["resolved"] == json!("omarchy")
+            && theme(&d_drop)["choice"] == json!("omarchy")
+            && theme(&d_drop)["explicit"] == json!(true)
+            && theme(&d_drop)["resolved"] == json!(drop_os),
+        json!({
+            "choice": theme(&d_drop)["choice"],
+            "explicit": theme(&d_drop)["explicit"],
+            "fallback": drop_evidence,
+        }),
     );
 
     j.step("the CLI's config is never written");
@@ -549,7 +770,8 @@ fn settings_store_of(shell: &Shell) -> Entity<Settings> {
             .read(cx)
             .navigation
             .read(cx)
-            .settings_store
+            .services
+            .settings
             .clone()
     })
 }
@@ -557,7 +779,7 @@ fn settings_store_of(shell: &Shell) -> Entity<Settings> {
 fn settings_store(shell: &mut Shell) -> (Entity<Navigation>, Entity<Settings>) {
     shell.cx.read(|cx| {
         let nav = shell.desktop.read(cx).navigation.clone();
-        let store = nav.read(cx).settings_store.clone();
+        let store = nav.read(cx).services.settings.clone();
         (nav, store)
     })
 }

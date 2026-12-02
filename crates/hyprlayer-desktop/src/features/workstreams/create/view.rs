@@ -7,12 +7,12 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, Window,
 };
 use gpui_component::dialog::Cancel;
-use gpui_component::input::Input;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::WindowExt as _;
 use hyprlayer_ui::dialog::{sized, title, Size};
 use hyprlayer_ui::fonts::MONO;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::input::Input;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;

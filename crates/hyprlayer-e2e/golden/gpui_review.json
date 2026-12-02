@@ -268,6 +268,14 @@
           "evidence": {
             "rounds": 1
           }
+        },
+        {
+          "guard": "disabled primary submit button uses Tauri accent and dark ink",
+          "ok": true,
+          "evidence": {
+            "fgDark": true,
+            "bgAccent": true
+          }
         }
       ]
     },

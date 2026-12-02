@@ -293,6 +293,8 @@ impl HostList {
             .as_ref()
             .is_some_and(|c| !c.ok && c.code.as_deref() == Some(NO_SERVER));
         let testing = hosts.testing.as_deref() == Some(destination.as_str());
+        // `Hosts::test` runs one probe at a time, so no other row offers a dead Test.
+        let testing_any = hosts.testing.is_some();
         let id = |part: &str| SharedString::from(format!("host-{part}:{destination}"));
         let editing = self.editing.get(&i);
         let base = div()
@@ -412,7 +414,7 @@ impl HostList {
                 });
                 let test = {
                     let (hosts, host) = (self.hosts.clone(), to_host(&row.1, &row.0));
-                    let enabled = !destination.is_empty() && !testing && !installing_any;
+                    let enabled = !destination.is_empty() && !testing_any && !installing_any;
                     if testing {
                         div()
                             .size(zpx(24.0))

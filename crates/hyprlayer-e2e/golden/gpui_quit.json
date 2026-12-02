@@ -218,6 +218,21 @@
           }
         }
       ]
+    },
+    {
+      "step": "Tab and Shift-Tab cycle the quit dialog's controls",
+      "guards": [
+        {
+          "guard": "Tab advances through checkbox and Cancel; Shift-Tab wraps back to Quit",
+          "ok": true,
+          "evidence": {
+            "tabToDontAsk": true,
+            "tabToCancel": true,
+            "shiftTabToConfirm": true,
+            "quits": 7
+          }
+        }
+      ]
     }
   ]
 }

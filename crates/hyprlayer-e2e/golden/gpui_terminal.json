@@ -291,10 +291,10 @@
       ]
     },
     {
-      "step": "a script tab runs the project's Run script, and a second one reattaches to it",
+      "step": "a script tab runs the project's Run script, and an attach tab shows the same run",
       "guards": [
         {
-          "guard": "the script's output paints, and the second tab shows the same run",
+          "guard": "the script's output paints, and the attach tab shows the same run",
           "ok": true,
           "evidence": {
             "ran": true,
@@ -308,7 +308,7 @@
       "step": "terminal chords go through the shell's keymap, from inside a terminal tab",
       "guards": [
         {
-          "guard": "zoom steps every terminal's font and refits it; terminal.open opens a focused shell",
+          "guard": "zoom steps every terminal's font and refits it; a new shell tab takes focus",
           "ok": true,
           "evidence": {
             "zoomed": true,
@@ -396,6 +396,138 @@
           "evidence": {
             "fresh": true,
             "error": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "terminal.open shows the dock on its first shell, which takes typing",
+      "guards": [
+        {
+          "guard": "the dock opens on terminal 1, and its shell takes the keys",
+          "ok": true,
+          "evidence": {
+            "hidden_before": true,
+            "shown": true,
+            "typed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "terminal.open hides it from inside its shell; chords still land; it reopens on that shell",
+      "guards": [
+        {
+          "guard": "the chord and the status bar button toggle it, and a hidden shell keeps no focus",
+          "ok": true,
+          "evidence": {
+            "hidden": true,
+            "chord_landed": true,
+            "same_shell": true,
+            "button": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "scripts.run opens the dock on Run and starts it; the bar, the tab and the port show it",
+      "guards": [
+        {
+          "guard": "the Run script paints in the dock, marked running in the bar and on its tab",
+          "ok": true,
+          "evidence": {
+            "started": true
+          }
+        },
+        {
+          "guard": "Open :port opens the port the script printed",
+          "ok": true,
+          "evidence": {
+            "url": "http://localhost:43210"
+          }
+        }
+      ]
+    },
+    {
+      "step": "scripts.run again stops it, and the dots go",
+      "guards": [
+        {
+          "guard": "the Run exits in place and nothing reads as running",
+          "ok": true,
+          "evidence": {
+            "stopped": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Setup runs from its tab, then shows its status and output, which Clear empties",
+      "guards": [
+        {
+          "guard": "Run setup runs it live, then the tab shows it passed with its output; Clear empties it",
+          "ok": true,
+          "evidence": {
+            "setup_tab": true,
+            "passed": true,
+            "cleared": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a new shell opens selected; closing it selects Run, which shows the stopped run's output",
+      "guards": [
+        {
+          "guard": "the closed shell's PTY ends, and Run shows the output the stopped run left",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "selected_run": true,
+            "attachable": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "on the right it is a 420 wide column; it folds to its header and maximizes to 760",
+      "guards": [
+        {
+          "guard": "the column is 420 wide with a 36 tall header; folded it is the header; maximized 760",
+          "ok": true,
+          "evidence": {
+            "width": 420.0,
+            "header": 36.0,
+            "folded": 37.0,
+            "maximized": 760.0
+          }
+        }
+      ]
+    },
+    {
+      "step": "at the bottom its edge resizes it between 140 and 760, and the size persists",
+      "guards": [
+        {
+          "guard": "320 tall with a 42 tall header by default; the edge takes it to 380 and floors it at 140, saved",
+          "ok": true,
+          "evidence": {
+            "default": 320.0,
+            "header": 42.0,
+            "dragged_up": 380.0,
+            "floor": 140.0,
+            "saved": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "full height on a dock that already shows leaves focus where it was",
+      "guards": [
+        {
+          "guard": "the chord neither moves focus into the dock's shell nor types into it",
+          "ok": true,
+          "evidence": {
+            "shell_shown": true,
+            "focus_stayed": true
           }
         }
       ]

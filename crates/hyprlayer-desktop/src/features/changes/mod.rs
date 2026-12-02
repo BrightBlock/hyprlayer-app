@@ -423,12 +423,7 @@ fn plan_panel(
     let path = plan_path(nav, cx)?;
     let project = nav.workstream(workstream, cx)?.item.project_path;
     if (nav.plan_aside.as_ref()).is_none_or(|(ws, at, _)| ws != workstream || *at != path) {
-        let services = crate::services::Services {
-            connection: nav.connection.clone(),
-            io: nav.io.clone(),
-            workstreams: nav.workstreams.clone(),
-            sessions: nav.sessions.clone(),
-        };
+        let services = nav.services();
         let view = plan::aside(services, workstream, &project, &path, cx);
         nav.plan_aside = Some((workstream.to_string(), path, view));
     }
@@ -1247,7 +1242,7 @@ impl ChangesPanel {
             .services
             .nav
             .upgrade()
-            .and_then(|n| n.read(cx).settings_store.read(cx).view());
+            .and_then(|n| n.read(cx).services.settings.read(cx).view());
         harness_label(settings.and_then(|s| commit::launch_opts(&s).harness))
     }
 
