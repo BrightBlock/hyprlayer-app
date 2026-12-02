@@ -155,7 +155,8 @@ fn gpui_plan_library() {
     shell.click(&project_row);
     shell.wait(SETTLE, |d| painted(d, &ws_row));
     shell.click(&ws_row);
-    let outside_chip = format!("plan-chip:{outside_path}");
+    // A `reference` doc takes the doc chip.
+    let outside_chip = format!("doc-chip:{outside_path}");
     show_agent(&mut shell);
     shell.wait(SETTLE, |d| painted(d, &outside_chip));
     shell.click(&outside_chip);
