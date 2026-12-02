@@ -766,6 +766,7 @@ impl Navigation {
     /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.
     fn follow_project(&mut self, cx: &mut Context<Self>) {
         self.remember_project(cx);
+        self.pause_library_sync(cx);
         self.lead.stop_host();
         let Some(path) = self.route.project_path().map(str::to_string) else {
             self.lead_queue = None;

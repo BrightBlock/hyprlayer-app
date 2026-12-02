@@ -120,6 +120,25 @@
       ]
     },
     {
+      "step": "leaving the Library stops its own sync",
+      "guards": [
+        {
+          "guard": "off the page its form follows nothing, so no recovered read can auto-sync it",
+          "ok": true,
+          "evidence": {
+            "sync": {
+              "hidden": true,
+              "syncing": false,
+              "label": "thoughts",
+              "pending": false,
+              "noRemote": false
+            },
+            "following": false
+          }
+        }
+      ]
+    },
+    {
       "step": "the status bar's form follows the shown project",
       "guards": [
         {

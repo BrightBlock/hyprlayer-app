@@ -363,6 +363,18 @@ impl Navigation {
         self.arrive_library(Some(project.path), cx);
     }
 
+    /// Off the Library its own sync follows nothing, as `Root.tsx` mounts `LibrarySyncButton`
+    /// only there: an off-page read that recovers would auto-sync a project nobody is looking at.
+    /// The status bar's form keeps following the shown project, which is Tauri's app-wide hook.
+    pub(crate) fn pause_library_sync(&mut self, cx: &mut Context<Self>) {
+        let sync = (self.route != Route::Library)
+            .then(|| self.library.page.as_ref().map(|p| p.read(cx).sync.clone()))
+            .flatten();
+        if let Some(sync) = sync {
+            sync.update(cx, |s, cx| s.follow(None, cx));
+        }
+    }
+
     /// The shown project is the Library's default scope (`setLastProject`).
     pub(crate) fn remember_project(&mut self, cx: &App) {
         let visited = self

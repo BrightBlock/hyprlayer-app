@@ -220,11 +220,19 @@ fn gpui_thoughts_sync() {
     );
     std::fs::remove_file(&lock).expect("unlock the index");
 
-    j.step("the status bar's form follows the shown project");
+    j.step("leaving the Library stops its own sync");
     shell.click("rail-projects");
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
+    let (stopped, d) = shell.wait(SETTLE, |d| sync(d)["path"].is_null());
+    j.guard(
+        "off the page its form follows nothing, so no recovered read can auto-sync it",
+        stopped && sync(&d)["hidden"] == json!(true),
+        json!({ "sync": shown(sync(&d)), "following": !sync(&d)["path"].is_null() }),
+    );
+
+    j.step("the status bar's form follows the shown project");
     let (shown_status, d) = shell.wait(SETTLE, |d| painted(d, "status-thoughts"));
     j.guard(
         "on a git project the bar mounts the form itself, labelled, with the repo's status",
