@@ -1,4 +1,5 @@
 import { STEPS, type TourPath, type TourStep } from "./steps";
+import type { TourStatus } from "./tourStore";
 
 /** Numeric dotted compare; a pre-release or build suffix is ignored. */
 export function compareVersions(a: string, b: string): number {
@@ -34,9 +35,22 @@ export function whatsNewSteps(
   );
 }
 
-/** First run starts on its own only on a new install with no projects; what's new is the release notes card. */
-export function launchesFirstRun({ stored, hasProjects }: { stored: boolean; hasProjects: boolean }): boolean {
+/** A new install with no projects owes first run; what's new is the release notes card. */
+export function owesFirstRun({ stored, hasProjects }: { stored: boolean; hasProjects: boolean }): boolean {
   return !stored && !hasProjects;
+}
+
+/** An owed first run starts once a project exists, unless Help already ran the tour. */
+export function startsOwedFirstRun({
+  owed,
+  hasProjects,
+  status,
+}: {
+  owed: boolean;
+  hasProjects: boolean;
+  status: TourStatus;
+}): boolean {
+  return owed && hasProjects && status === "new";
 }
 
 /** The version a finished what's-new run records, so the same steps don't come back on the next launch. */

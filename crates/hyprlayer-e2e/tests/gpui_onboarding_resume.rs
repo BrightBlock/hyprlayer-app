@@ -81,7 +81,7 @@ fn gpui_onboarding_resume() {
         json!({ "storedAtLaunch": d["tour"]["storedAtLaunch"] }),
     );
 
-    j.step("finishing setup on the relaunch opens the what's-new card, not first run");
+    j.step("finishing setup on the relaunch opens the release notes card, not first run");
     let reached = to_cli(&mut shell);
     std::fs::rename(&held, &cli).expect("put the CLI config back");
     let (ready, _) = shell.wait(SETTLE, |d| setup(d)["config"] == json!("ready"));
@@ -101,12 +101,12 @@ fn gpui_onboarding_resume() {
         json!({}),
     );
     let (card, d) = shell.wait(SETTLE, |d| {
-        d["tour"]["decided"] == json!(true) && painted(d, "whats-new")
+        d["tour"]["decided"] == json!(true) && painted(d, "release-notes")
     });
     j.guard(
-        "the card opens with what shipped since the last release before the tour",
-        card,
-        json!({ "card": d["tour"]["card"] }),
+        "the card opens with this version's notes, since a stored profile is an upgrade",
+        card && !painted(&d, "whats-new"),
+        json!({ "open": d["tour"]["releaseNotes"]["open"].is_string() }),
     );
     j.guard(
         "and first run waits for Help",

@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 
 use super::steps::{self, Step, TourPath, PRE_TOUR_VERSION};
+use super::store::Status;
 
 /// Numeric dotted compare; a pre-release or build suffix is ignored.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
@@ -43,9 +44,14 @@ pub fn whats_new_steps(last_seen: &str, seen: &[String]) -> Vec<&'static Step> {
         .collect()
 }
 
-/// First run starts on its own only on a new install with no projects; what's new is the release notes card.
-pub fn launches_first_run(stored: bool, has_projects: bool) -> bool {
+/// A new install with no projects owes first run; what's new is the release notes card.
+pub fn owes_first_run(stored: bool, has_projects: bool) -> bool {
     !stored && !has_projects
+}
+
+/// An owed first run starts once a project exists, unless Help already ran the tour.
+pub fn starts_owed_first_run(owed: bool, has_projects: bool, status: Status) -> bool {
+    owed && has_projects && status == Status::New
 }
 
 /// The version a finished what's-new run records, so the same steps don't come back.

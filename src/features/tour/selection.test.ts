@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { compareVersions, launchesFirstRun, pathSteps, seenThrough, whatsNewSteps } from "./selection";
+import { compareVersions, owesFirstRun, pathSteps, seenThrough, startsOwedFirstRun, whatsNewSteps } from "./selection";
 import { PRE_TOUR_VERSION, STEPS, type TourStep } from "./steps";
 
 const step = (id: string, since: string, feature = id): TourStep => ({
@@ -45,14 +45,21 @@ describe("whatsNewSteps", () => {
   });
 });
 
-describe("launchesFirstRun", () => {
-  it("starts first run on a new install with no projects", () => {
-    expect(launchesFirstRun({ stored: false, hasProjects: false })).toBe(true);
+describe("first run", () => {
+  it("is owed to a new install with no projects", () => {
+    expect(owesFirstRun({ stored: false, hasProjects: false })).toBe(true);
   });
 
-  it("leaves an upgrade, or an install with projects, alone", () => {
-    expect(launchesFirstRun({ stored: true, hasProjects: false })).toBe(false);
-    expect(launchesFirstRun({ stored: false, hasProjects: true })).toBe(false);
+  it("isn't owed to an upgrade, or an install with projects", () => {
+    expect(owesFirstRun({ stored: true, hasProjects: false })).toBe(false);
+    expect(owesFirstRun({ stored: false, hasProjects: true })).toBe(false);
+  });
+
+  it("starts only once a project exists, and not after Help ran it", () => {
+    expect(startsOwedFirstRun({ owed: true, hasProjects: false, status: "new" })).toBe(false);
+    expect(startsOwedFirstRun({ owed: true, hasProjects: true, status: "new" })).toBe(true);
+    expect(startsOwedFirstRun({ owed: true, hasProjects: true, status: "skipped" })).toBe(false);
+    expect(startsOwedFirstRun({ owed: false, hasProjects: true, status: "new" })).toBe(false);
   });
 });
 

@@ -1045,9 +1045,8 @@ impl Tour {
             .child(div().flex_1())
             .child(tracked(
                 "release-notes-dismiss",
-                close_button("release-notes-dismiss", t).on_click(
-                    cx.listener(|this, _, _, cx| this.dismiss_release_notes(cx)),
-                ),
+                close_button("release-notes-dismiss", t)
+                    .on_click(cx.listener(|this, _, _, cx| this.dismiss_release_notes(cx))),
             ));
         let heading = div()
             .flex()
@@ -1091,15 +1090,19 @@ impl Tour {
         });
         let see_all = (entry.notes.len() > SHOWN_NOTES).then(|| {
             let nav = self.nav.clone();
-            div().pr(zpx(12.0)).pb(zpx(12.0)).pl(zpx(8.0)).child(tracked(
-                "release-notes-all",
-                text_button("release-notes-all", 28.0, t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dismiss_release_notes(cx);
-                        nav.update(cx, |n, cx| n.open_settings(Section::General, None, cx));
-                    }))
-                    .child("See all changes"),
-            ))
+            div()
+                .pr(zpx(12.0))
+                .pb(zpx(12.0))
+                .pl(zpx(8.0))
+                .child(tracked(
+                    "release-notes-all",
+                    text_button("release-notes-all", 28.0, t)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dismiss_release_notes(cx);
+                            nav.update(cx, |n, cx| n.open_settings(Section::General, None, cx));
+                        }))
+                        .child("See all changes"),
+                ))
         });
         Some(
             tracked(

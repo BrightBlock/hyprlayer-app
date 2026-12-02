@@ -1,5 +1,6 @@
 //! Setup on a profile with no CLI config: the wizard replaces the shell, walks name, CLI, agents
-//! and thoughts, writes the config only through the CLI, then first run starts. Needs `--features gpui`.
+//! and thoughts, and writes the config only through the CLI; first run waits for a project. Needs
+//! `--features gpui`.
 
 use std::time::Duration;
 
@@ -175,18 +176,21 @@ fn gpui_onboarding() {
         json!({ "user": config["thoughts"]["user"] }),
     );
 
-    j.step("a profile with no projects and no tour store starts first run");
-    let (started, d) = shell.wait(SETTLE, |d| d["tour"]["active"]["step"] == json!("fr.intro"));
+    j.step(
+        "a profile with no projects and no tour store owes first run, which waits for a project",
+    );
+    let (decided, d) = shell.wait(SETTLE, |d| d["tour"]["decided"] == json!(true));
     j.guard(
-        "first run opens at its intro",
-        started
+        "no tour shows while there are no projects",
+        decided
             && d["tour"]["storedAtLaunch"] == json!(false)
-            && d["tour"]["active"]["total"] == json!(4)
-            && painted(&d, "tour-coach"),
-        json!({ "active": { "step": d["tour"]["active"]["step"], "index": d["tour"]["active"]["index"], "total": d["tour"]["active"]["total"] } }),
+            && d["tour"]["firstRunOwed"] == json!(true)
+            && d["tour"]["active"].is_null()
+            && !painted(&d, "tour-coach"),
+        json!({ "firstRunOwed": d["tour"]["firstRunOwed"], "active": d["tour"]["active"] }),
     );
 
-    j.step("an unreadable tour store starts first run over, as no store does");
+    j.step("an unreadable tour store counts as absent");
     let file = shell.tour_file();
     let mut shell = shell.reopen_after(&io, &sandbox, |_| {
         // The last launch's writer may still be saving; corrupt the file only once it has.
@@ -194,7 +198,7 @@ fn gpui_onboarding() {
             std::fs::read_to_string(&file)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .is_some_and(|v| v["firstRun"]["status"] == json!("active"))
+                .is_some_and(|v| v["firstRunOwed"] == json!(true))
                 || {
                     std::thread::sleep(Duration::from_millis(50));
                     false
@@ -204,11 +208,12 @@ fn gpui_onboarding() {
     });
     let (decided, d) = shell.wait(SETTLE, |d| d["tour"]["decided"] == json!(true));
     j.guard(
-        "first run opens at its intro, with the store counted as absent",
+        "first run is owed again, and still waits",
         decided
-            && d["tour"]["active"]["step"] == json!("fr.intro")
-            && d["tour"]["storedAtLaunch"] == json!(false),
-        json!({ "active": d["tour"]["active"]["step"], "storedAtLaunch": d["tour"]["storedAtLaunch"] }),
+            && d["tour"]["storedAtLaunch"] == json!(false)
+            && d["tour"]["firstRunOwed"] == json!(true)
+            && d["tour"]["active"].is_null(),
+        json!({ "firstRunOwed": d["tour"]["firstRunOwed"], "storedAtLaunch": d["tour"]["storedAtLaunch"] }),
     );
     j.guard(
         "the what's-new card stays closed",
@@ -219,6 +224,29 @@ fn gpui_onboarding() {
         "the unreadable file is kept aside",
         file.with_extension("json.bad").is_file(),
         json!({}),
+    );
+
+    j.step("adding the first project starts first run");
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let project = io
+        .handle()
+        .block_on(j.call(
+            &client,
+            Request::ImportLocalFolder {
+                path: sandbox.as_given(&repo).display().to_string(),
+                directory_name: None,
+            },
+        ))
+        .expect("import a project");
+    let (started, d) = shell.wait(SETTLE, |d| d["tour"]["active"]["step"] == json!("fr.intro"));
+    j.guard(
+        "first run opens at its intro, and is no longer owed",
+        started
+            && project["path"].is_string()
+            && d["tour"]["active"]["total"] == json!(4)
+            && d["tour"]["firstRunOwed"] == json!(false)
+            && painted(&d, "tour-coach"),
+        json!({ "active": { "step": d["tour"]["active"]["step"], "index": d["tour"]["active"]["index"], "total": d["tour"]["active"]["total"] } }),
     );
 
     shell.quit();

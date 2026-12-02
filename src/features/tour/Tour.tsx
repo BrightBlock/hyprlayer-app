@@ -3,16 +3,16 @@ import { useEffect, useRef } from "react";
 
 import { useBootstrap } from "@/lib/queries";
 import { log } from "@/lib/log";
-import { launchesFirstRun, pathSteps } from "./selection";
+import { owesFirstRun, pathSteps, startsOwedFirstRun } from "./selection";
 import { useCommand } from "@/lib/keybindings/registry";
 import { resumeTheTour, showWhatsNew, takeTheTour } from "./actions";
 import { TourHost } from "./TourHost";
 import { ReleaseNotesCard } from "./ReleaseNotesCard";
 import { decideReleaseNotes } from "./releaseNotes";
 import { WhatsNewCard } from "./WhatsNewCard";
-import { setAppVersion, startTour, TOUR_STORED_AT_LAUNCH, useTourStore } from "./tourStore";
+import { oweFirstRun, setAppVersion, startTour, TOUR_STORED_AT_LAUNCH, useTourStore } from "./tourStore";
 
-/** Decides once per launch, after setup, whether first run starts or the release notes card opens. */
+/** After setup: the release notes card decides once per launch, and first run waits for a project. */
 export function useTourLaunch(suspended: boolean): void {
   const bootstrap = useBootstrap().data;
   const version = useTourStore((s) => s.appVersion);
@@ -25,12 +25,19 @@ export function useTourLaunch(suspended: boolean): void {
   }, []);
 
   useEffect(() => {
-    if (decided.current || suspended || !version || !bootstrap || bootstrap.config.state !== "ready") return;
-    decided.current = true;
-    if (launchesFirstRun({ stored: TOUR_STORED_AT_LAUNCH, hasProjects: bootstrap.projects.length > 0 })) {
+    if (suspended || !version || !bootstrap || bootstrap.config.state !== "ready") return;
+    const hasProjects = bootstrap.projects.length > 0;
+    if (!decided.current) {
+      decided.current = true;
+      if (owesFirstRun({ stored: TOUR_STORED_AT_LAUNCH, hasProjects })) oweFirstRun(true);
+      decideReleaseNotes();
+    }
+    const { firstRunOwed, firstRun } = useTourStore.getState();
+    if (!firstRunOwed || !hasProjects) return;
+    oweFirstRun(false);
+    if (startsOwedFirstRun({ owed: firstRunOwed, hasProjects, status: firstRun.status })) {
       startTour("firstRun", pathSteps("firstRun"));
     }
-    decideReleaseNotes();
   }, [suspended, version, bootstrap]);
 }
 

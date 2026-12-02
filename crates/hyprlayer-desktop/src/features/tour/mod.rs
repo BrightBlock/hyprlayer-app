@@ -21,7 +21,7 @@ use crate::io::Io;
 use crate::navigation::{NavEvent, Navigation, Route};
 use crate::query::Query;
 use release_notes::ReleaseNotesStore;
-use selection::{card_content, launches_first_run, path_steps};
+use selection::{card_content, owes_first_run, path_steps, starts_owed_first_run};
 use steps::{Anchor, Need, Reveal, Signal, Step, TourPath};
 use store::{ActiveTour, Status, TourStore};
 
@@ -160,7 +160,10 @@ impl Tour {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.observe(&nav, |_, _, cx| cx.notify()),
+            cx.observe(&nav, |this, _, cx| {
+                this.start_owed_first_run(cx);
+                cx.notify();
+            }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.observe(&bootstrap, |this, _, cx| {
                 this.launch(cx);
@@ -192,7 +195,8 @@ impl Tour {
         }
     }
 
-    /// After the first live read with the CLI configured: first run starts, and the release notes card decides.
+    /// After the first live read with the CLI configured: the release notes card decides, and a new
+    /// install's first run waits for a project.
     fn launch(&mut self, cx: &mut Context<Self>) {
         if self.decided || self.suspended {
             return;
@@ -205,11 +209,39 @@ impl Tour {
         }
         self.decided = true;
         let stored = self.store.stored_at_launch;
-        if launches_first_run(stored, !bootstrap.projects.is_empty()) {
-            self.take_the_tour(cx);
+        if owes_first_run(stored, !bootstrap.projects.is_empty()) {
+            self.store.owe_first_run(true);
         }
         self.notes.decide(release_notes::bundled(), stored);
+        self.start_owed_first_run(cx);
         cx.notify();
+    }
+
+    fn start_owed_first_run(&mut self, cx: &mut Context<Self>) {
+        if !self.decided || self.suspended || !self.store.state.first_run_owed {
+            return;
+        }
+        let listed = self
+            .nav
+            .read(cx)
+            .projects
+            .read(cx)
+            .last()
+            .map(|p| !p.is_empty());
+        let has_projects = listed.unwrap_or_else(|| {
+            self.bootstrap
+                .read(cx)
+                .last()
+                .is_some_and(|b| !b.projects.is_empty())
+        });
+        if !has_projects {
+            return;
+        }
+        let start = starts_owed_first_run(true, has_projects, self.store.state.first_run.status);
+        self.store.owe_first_run(false);
+        if start {
+            self.take_the_tour(cx);
+        }
     }
 
     pub fn active_step(&self) -> bool {
@@ -489,6 +521,7 @@ impl Tour {
                 steps::skipped(s).map(|reason| json!({ "id": s.id, "reason": reason }))
             }).collect::<Vec<_>>(),
             "storedAtLaunch": self.store.stored_at_launch,
+            "firstRunOwed": s.first_run_owed,
             "releaseNotes": {
                 "seenVersion": self.notes.seen_version(),
                 "open": self.notes.open.as_ref().map(|e| e.version.clone()),
