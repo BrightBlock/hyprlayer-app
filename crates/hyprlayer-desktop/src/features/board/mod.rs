@@ -353,8 +353,7 @@ impl Navigation {
         }
     }
 
-    /// `usePlanPath`: Tauri reads a plan attached to one of the workstream's tabs; GPUI tabs carry
-    /// no docs, so its first open plan tab stands in.
+    /// The workstream's open session tabs, by session id.
     fn session_tabs<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a str> {
         self.state
             .tabs
@@ -374,6 +373,8 @@ impl Navigation {
         keys.update(cx, |k, cx| sessions.iter().for_each(|s| k.want(s, cx)));
     }
 
+    /// `usePlanPath`: Tauri reads a plan attached to one of the workstream's tabs; GPUI tabs carry
+    /// no docs, so its first open plan tab stands in.
     fn carried_plan(&self, id: &str) -> Option<String> {
         self.state
             .tabs

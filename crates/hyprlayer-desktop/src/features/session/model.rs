@@ -286,7 +286,10 @@ impl SessionModel {
         steer: bool,
         cx: &mut Context<Self>,
     ) -> Delivery {
-        self.resume_on_send = self.armed.take();
+        // A reply still waiting on its resume keeps the goal it carries.
+        if let Some(goal) = self.armed.take() {
+            self.resume_on_send = Some(goal);
+        }
         let delivery = self.send_message(text, attachments, prompt_name, steer, cx);
         match delivery {
             Delivery::Taken => {
@@ -298,7 +301,8 @@ impl SessionModel {
                     });
                 }
             }
-            Delivery::Dropped => self.resume_on_send = None,
+            // `takeArmedResume` skips a dropped send, so the goal stays armed.
+            Delivery::Dropped => self.armed = self.resume_on_send.take(),
             Delivery::Resuming => {}
         }
         delivery
@@ -975,6 +979,10 @@ impl SessionModel {
             Effect::Watch => self.watch.update(cx, |w, _| w.schedule()),
             Effect::FlashSynced { device } => self.after(SYNCED_FLASH, Msg::Unflash(device)),
             Effect::Returned(messages) => {
+                // A handed-back reply re-arms its goal for the next composer send only.
+                if let Some(goal) = self.resume_on_send.take() {
+                    self.armed = Some(goal);
+                }
                 self.returned.extend(messages);
                 cx.emit(SessionNotice::Returned);
             }

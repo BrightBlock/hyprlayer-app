@@ -680,6 +680,8 @@ impl LifecycleSteps {
                 if let Some(resend) = seams.resend {
                     resend(&place, *round, message.clone(), *comments, cx);
                 }
+                // The delivery's busy state shows from the next render on.
+                cx.notify();
             }
         }
     }
