@@ -6,14 +6,18 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, Styled as _,
-    Subscription, WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::runtime::projects::{ConfigSummary, ProjectView};
+use hyprlayer_ui::button::{web_button, Look, Scale};
+use hyprlayer_ui::dialog::{sized, title, Size};
+use hyprlayer_ui::note::error_note;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -21,10 +25,12 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use crate::events::Topic;
+use crate::features::files::Save;
 use crate::features::settings::ui::Menus;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Query};
 
+use super::detail::{DetailEvent, DocDetail};
 use super::model::{doc_title, Filters, Memory, Search, LIST_MAX, LIST_MIN, LIST_W, NAV_W, PAGE};
 use super::Anchors;
 
@@ -80,12 +86,33 @@ impl Breadcrumb {
     }
 }
 
+/// Only a save the prompt started moves on when it lands; any other close leaves it asking.
+#[derive(Clone, Debug, PartialEq)]
+enum Prompt {
+    Asking(Target),
+    Saving(Target),
+}
+
+/// Where the blocked navigation was going: another doc, or another project's Library.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Target {
+    Doc(Option<String>),
+    Project(Option<String>),
+}
+
 pub struct LibraryPage {
     pub(super) nav: WeakEntity<Navigation>,
     pub search: Search,
     /// The project path the Library was opened from, for the back crumb.
     pub from: Option<String>,
     pub selected: Option<String>,
+    /// The doc on screen, and the next one while its first read is in flight (`keepPreviousData`).
+    detail: Option<(Entity<DocDetail>, Subscription)>,
+    next: Option<(Entity<DocDetail>, Subscription)>,
+    /// The unsaved-changes prompt and the doc it would open.
+    pending: Option<Prompt>,
+    /// The doc an arrival asked for over unsaved changes; the next render asks.
+    arriving: Option<Option<String>>,
     pages: u32,
     list: Option<(Search, u32, ListQuery)>,
     /// The last list read, shown while a new key loads (`keepPreviousData`).
@@ -117,11 +144,11 @@ pub struct LibraryPage {
     _subscriptions: Vec<Subscription>,
 }
 
-fn query<K: Clone + Send + 'static, T: Send + 'static>(
+pub(super) fn query<K: Clone + Send + 'static, T: Send + 'static, V: 'static>(
     key: K,
     topics: &'static [Topic],
     read: crate::query::Fetch<K, T>,
-    cx: &mut Context<LibraryPage>,
+    cx: &mut Context<V>,
 ) -> Entity<Query<K, T>> {
     let services = cx.global::<Services>().clone();
     let entity = cx.new(|cx| Query::new(key, topics, read, services.connection, services.io, cx));
@@ -177,6 +204,10 @@ impl LibraryPage {
             search: Search::default(),
             from: None,
             selected: None,
+            detail: None,
+            next: None,
+            pending: None,
+            arriving: None,
             pages: 1,
             list: None,
             stale: None,
@@ -203,11 +234,12 @@ impl LibraryPage {
         }
     }
 
-    /// Entering the page: `search` and `from` as the opener chose them.
+    /// Entering the page: `search`, `from` and the open doc as the opener chose them.
     pub fn arrive(
         &mut self,
         search: Search,
         from: Option<String>,
+        doc: Option<String>,
         memory: Memory,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -226,6 +258,228 @@ impl LibraryPage {
             .update(cx, |s, cx| s.set_value(tag, window, cx));
         self.pages = 1;
         self.sync(cx);
+        // Arriving runs inside the shell's render, so it neither prompts nor saves the memory it read.
+        if doc != self.selected {
+            if self.dirty(cx) {
+                self.arriving = Some(doc);
+            } else {
+                self.show(doc, false, window, cx);
+            }
+        }
+    }
+
+    pub fn shown(&self) -> Option<&Entity<DocDetail>> {
+        self.detail.as_ref().or(self.next.as_ref()).map(|(d, _)| d)
+    }
+
+    pub(super) fn dirty(&self, cx: &App) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|(d, _)| d.read(cx).dirty(cx))
+    }
+
+    /// Every way a doc opens: a row, the arrows, a related link, arriving. Unsaved changes ask first.
+    pub fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if id == self.selected {
+            return;
+        }
+        if self.dirty(cx) {
+            self.ask(Target::Doc(id), window, cx);
+            return;
+        }
+        self.show(id, true, window, cx);
+    }
+
+    fn show(
+        &mut self,
+        id: Option<String>,
+        remember: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = id.clone();
+        if remember {
+            self.remember_doc(cx);
+        }
+        match id {
+            None => {
+                self.detail = None;
+                self.next = None;
+            }
+            Some(id) => {
+                let page = cx.weak_entity();
+                let detail = cx.new(|cx| DocDetail::new(id, page, window, cx));
+                let sub = cx.subscribe_in(&detail, window, Self::on_detail);
+                self.next = Some((detail, sub));
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_detail(
+        &mut self,
+        detail: &Entity<DocDetail>,
+        event: &DetailEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DetailEvent::Ready if self.next.as_ref().is_some_and(|(d, _)| d == detail) => {
+                // The shown doc stays editable while the next one reads, so it may be dirty now.
+                if !self.dirty(cx) {
+                    self.detail = self.next.take();
+                } else if self.pending.is_none() {
+                    self.ask(Target::Doc(self.selected.clone()), window, cx);
+                }
+            }
+            DetailEvent::Saved => {
+                if let Some(Prompt::Saving(target)) = self.pending.clone() {
+                    self.pending = None;
+                    window.close_dialog(cx);
+                    self.proceed(target, window, cx);
+                }
+            }
+            DetailEvent::Ready => {}
+        }
+        cx.notify();
+    }
+
+    /// `useLibraryScope`'s doc: with the last search, and with its project's.
+    fn remember_doc(&mut self, cx: &mut Context<Self>) {
+        self.memory.last_doc = self.selected.clone();
+        if let Some(project) = self.search.project.clone() {
+            match &self.selected {
+                Some(id) => self.memory.doc_by_project.insert(project, id.clone()),
+                None => self.memory.doc_by_project.remove(&project),
+            };
+        }
+        self.persist(cx);
+    }
+
+    /// The `useBlocker` prompt: Save, then go; Discard, then go; or stay.
+    pub(super) fn ask(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending = Some(Prompt::Asking(target));
+        let page = cx.entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let t = tokens(cx);
+            let shown = page.read(cx).detail.as_ref().map(|(d, _)| d.clone());
+            let (saving, error) = shown.map_or((false, None), |d| {
+                let editor = d.read(cx).editor.read(cx);
+                (editor.saving(), editor.error().cloned())
+            });
+            let go = |discard: bool| {
+                let page = page.clone();
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    page.update(cx, |p, cx| p.answer(discard, window, cx));
+                }
+            };
+            let stay = {
+                let page = page.clone();
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    page.update(cx, |p, cx| p.stay(cx));
+                    window.close_dialog(cx);
+                }
+            };
+            let closed = {
+                let page = page.clone();
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    page.update(cx, |p, cx| p.stay(cx));
+                }
+            };
+            sized(dialog, Size::Md, window)
+                .on_close(closed)
+                .title(title("Unsaved changes"))
+                .child(tracked(
+                    "doc-unsaved",
+                    div()
+                        .relative()
+                        .typed(Type::Body)
+                        .line_height(gpui::relative(1.65))
+                        .text_color(t.ink_dim)
+                        .child("This document has unsaved changes."),
+                ))
+                .children(error.map(|e| error_note(e.message, e.remedy, cx)))
+                .footer(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_end()
+                        .gap(zpx(8.0))
+                        .child(tracked(
+                            "doc-unsaved-cancel",
+                            web_button("doc-unsaved-cancel", "Cancel", Look::Ghost, Scale::Md, cx)
+                                .when(!saving, |b| b.on_click(stay)),
+                        ))
+                        .child(tracked(
+                            "doc-unsaved-discard",
+                            web_button(
+                                "doc-unsaved-discard",
+                                "Discard",
+                                Look::Ghost,
+                                Scale::Md,
+                                cx,
+                            )
+                            .when(saving, |b| b.opacity(0.5))
+                            .when(!saving, |b| b.on_click(go(true))),
+                        ))
+                        .child(tracked(
+                            "doc-unsaved-save",
+                            web_button("doc-unsaved-save", "Save", Look::Primary, Scale::Md, cx)
+                                .font_weight(FontWeight::MEDIUM)
+                                .when(saving, |b| b.opacity(0.5))
+                                .when(!saving, |b| b.on_click(go(false))),
+                        )),
+                )
+        });
+    }
+
+    fn answer(&mut self, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let target = match self.pending.take() {
+            Some(Prompt::Asking(t) | Prompt::Saving(t)) => t,
+            None => return,
+        };
+        match (discard, self.detail.as_ref().map(|(d, _)| d.clone())) {
+            // A save that landed while the prompt was up leaves nothing to save.
+            (false, Some(detail)) if detail.read(cx).dirty(cx) => {
+                self.pending = Some(Prompt::Saving(target));
+                detail.update(cx, |d, cx| d.save(window, cx));
+            }
+            _ => {
+                if discard {
+                    // Or the next read's landing would ask about the discarded edits again.
+                    self.detail = None;
+                }
+                window.close_dialog(cx);
+                self.proceed(target, window, cx);
+            }
+        }
+    }
+
+    /// Cancel: a doc that read while the prompt was up is dropped, and the shown doc stays selected.
+    fn stay(&mut self, cx: &mut Context<Self>) {
+        if self.pending.take().is_none() {
+            return;
+        }
+        if let (Some(_), Some((shown, _))) = (&self.next, &self.detail) {
+            self.selected = Some(shown.read(cx).id.clone());
+            self.next = None;
+            self.remember_doc(cx);
+        }
+        cx.notify();
+    }
+
+    fn proceed(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::Doc(id) if id == self.selected && self.next.is_some() => {
+                self.detail = self.next.take();
+            }
+            Target::Doc(id) => self.show(id, true, window, cx),
+            Target::Project(name) => {
+                self.detail = None;
+                self.update(cx, |s| s.project = name);
+            }
+        }
+        cx.notify();
     }
 
     /// Changes the search, re-keys the reads, and remembers it as `useLibraryScope` does.
@@ -235,8 +489,12 @@ impl LibraryPage {
         if self.search == before {
             return;
         }
-        if self.search.project != before.project {
+        // A new scope closes the doc, unless that would drop its unsaved changes.
+        if self.search.project != before.project && !self.dirty(cx) {
             self.selected = None;
+            self.detail = None;
+            self.next = None;
+            self.memory.last_doc = None;
         }
         self.pages = 1;
         self.scroll.set_offset(Point::default());
@@ -402,6 +660,7 @@ impl LibraryPage {
         self.result(cx)?.items.iter().find(|d| &d.id == id)
     }
 
+    /// The doc's crumb comes from the loaded doc, so one opened outside the list still has it.
     pub fn breadcrumb(&self, cx: &App) -> Breadcrumb {
         let back = self.from.as_ref().and_then(|path| {
             self.projects(cx)
@@ -409,10 +668,11 @@ impl LibraryPage {
                 .find(|p| &p.path == path)
                 .map(|p| (p.path, p.mapped_name))
         });
+        let loaded = self.shown().and_then(|d| d.read(cx).title(cx));
         Breadcrumb {
             back,
             boxed: self.search.library_box().label,
-            doc: self.selected_doc(cx).map(doc_title),
+            doc: loaded.or_else(|| self.selected_doc(cx).map(doc_title)),
         }
     }
 
@@ -509,6 +769,7 @@ impl LibraryPage {
             "filtersOpen": self.popup == Popup::Filters,
             "sortOpen": self.popup == Popup::Sort,
             "breadcrumb": self.breadcrumb(cx).dump(),
+            "detail": self.shown().map(|d| d.read(cx).dump(cx)),
         })
     }
 
@@ -608,8 +869,11 @@ impl LibraryPage {
             .into_any_element()
     }
 
-    /// `EmptyState "Select a document"`; the doc detail is layer 2's (G11a), which replaces this.
+    /// The open doc, else `EmptyState "Select a document"`.
     fn render_detail(&self, cx: &App) -> AnyElement {
+        if let Some(detail) = self.shown() {
+            return detail.clone().into_any_element();
+        }
         let t = tokens(cx);
         div()
             .size_full()
@@ -633,6 +897,9 @@ impl LibraryPage {
 
 impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(doc) = self.arriving.take() {
+            cx.defer_in(window, move |page, window, cx| page.select(doc, window, cx));
+        }
         let page = if self.blank(cx) {
             self.render_blank(cx)
         } else {
@@ -644,6 +911,11 @@ impl Render for LibraryPage {
                 .relative()
                 .size_full()
                 .key_context("Library")
+                .on_action(cx.listener(|this, _: &Save, window, cx| {
+                    if let Some((detail, _)) = &this.detail {
+                        detail.update(cx, |d, cx| d.save(window, cx));
+                    }
+                }))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     if this.drag.take().is_some() {
                         this.persist(cx);

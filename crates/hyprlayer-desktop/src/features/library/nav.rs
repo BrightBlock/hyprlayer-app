@@ -20,7 +20,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::model::{Group, BOXES};
-use super::page::{Anchor, LibraryPage, Popup};
+use super::page::{Anchor, LibraryPage, Popup, Target};
 use super::{anchor_point, probe, scroll_area, spine};
 use crate::features::search::fuzzy;
 use crate::keymap::format_chord;
@@ -187,8 +187,18 @@ impl LibraryPage {
         rows.into_iter().chain(current).collect()
     }
 
-    pub(super) fn set_project(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        self.update(cx, |s| s.project = name);
+    /// `setProject` closes the doc, so unsaved changes ask first, as `useBlocker` does.
+    pub(super) fn set_project(
+        &mut self,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dirty(cx) && name != self.search.project {
+            self.ask(Target::Project(name), window, cx)
+        } else {
+            self.update(cx, |s| s.project = name)
+        }
     }
 
     fn toggle_pin(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -233,7 +243,7 @@ impl LibraryPage {
         })
     }
 
-    fn picker_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn picker_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (options, _, _) = self.picker_options(cx);
         if options.is_empty() {
             return;
@@ -252,7 +262,7 @@ impl LibraryPage {
             }
             "enter" => {
                 let name = options[at].as_ref().map(|p| p.name.clone());
-                self.set_project(name, cx);
+                self.set_project(name, window, cx);
                 self.close(cx);
             }
             "escape" => self.close(cx),
@@ -438,9 +448,9 @@ impl LibraryPage {
                         t,
                         cx,
                     )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.set_project(Some(name.clone()), cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_project(Some(name.clone()), window, cx)
+                    })),
                 )
                 .into_any_element()
             })
@@ -580,8 +590,8 @@ impl LibraryPage {
                                         cx.notify();
                                     }
                                 }))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_project(name.clone(), cx);
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_project(name.clone(), window, cx);
                                     this.close(cx);
                                 }))
                                 .child(leading)
