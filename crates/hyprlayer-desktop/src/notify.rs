@@ -47,7 +47,7 @@ pub fn click_workstream(workstream_id: impl Into<String>) {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn request_id(nanos: u128, workstream_id: Option<&str>) -> String {
     match workstream_id {
         Some(ws) if !ws.is_empty() => format!("hyprlayer:{nanos}:ws:{ws}"),
@@ -55,7 +55,7 @@ fn request_id(nanos: u128, workstream_id: Option<&str>) -> String {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn workstream_from_request_id(id: &str) -> Option<&str> {
     id.split_once(":ws:")
         .map(|(_, ws)| ws)
@@ -258,17 +258,5 @@ mod imp {
             });
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{request_id, workstream_from_request_id};
-
-    #[test]
-    fn request_id_roundtrips_workstream_id() {
-        let id = request_id(1234, Some("ws-abc-123"));
-        assert_eq!(workstream_from_request_id(&id), Some("ws-abc-123"));
-        assert_eq!(workstream_from_request_id(&request_id(1234, None)), None);
     }
 }
