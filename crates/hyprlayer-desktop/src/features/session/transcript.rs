@@ -5,14 +5,14 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, relative, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity,
-    EventEmitter, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Task, Window,
+    div, img, relative, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
+    ClipboardItem, Context, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, ScrollEvent, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::hover_card::HoverCard;
@@ -96,6 +96,8 @@ pub struct Transcript {
     divider_seq: Option<i64>,
     /// The divider has been in view: leaving through the top now reads it past.
     divider_seen: Rc<Cell<bool>>,
+    /// `useFreshFromSeq`: rows from the divider on glide in until then.
+    fresh_until: Option<Instant>,
     open: HashSet<String>,
     /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
     sent_at: HashMap<String, f64>,
@@ -170,6 +172,7 @@ impl Transcript {
             local_rev: 0,
             divider_seq: None,
             divider_seen: Rc::default(),
+            fresh_until: None,
             open: HashSet::new(),
             sent_at: HashMap::new(),
             anchor: None,
@@ -235,6 +238,7 @@ impl Transcript {
         let divider_seq = entry.divider.as_ref().map(|d| d.seq);
         if divider_seq != self.divider_seq {
             self.divider_seen.set(false);
+            self.fresh_until = divider_seq.map(|_| Instant::now() + FRESH);
         }
         self.divider_seq = divider_seq;
         self.queued = entry.queued.clone();
@@ -2613,6 +2617,9 @@ impl Render for Transcript {
         }
         let lead = children.len();
         let divider = self.divider.clone();
+        let fresh_from = (self.fresh_until)
+            .filter(|until| Instant::now() < *until)
+            .and(divider.as_ref().map(|(at, _)| *at));
         let card = self.ready.read(cx).card().cloned();
         let workstream = self.ready.read(cx).workstream().clone();
         let before = card.as_ref().and(self.ready_before.clone());
@@ -2659,16 +2666,17 @@ impl Render for Transcript {
                 jump_at = Some(children.len());
             }
             let tracker = format!("row:{}", row.id);
-            children.push(
-                tracked(
-                    tracker,
-                    div()
-                        .relative()
-                        .mt(zpx(gap(i.checked_sub(1).map(|p| &rows[p]), row)))
-                        .child(element),
-                )
-                .into_any_element(),
+            let element = tracked(
+                tracker,
+                div()
+                    .relative()
+                    .mt(zpx(gap(i.checked_sub(1).map(|p| &rows[p]), row)))
+                    .child(element),
             );
+            children.push(match fresh_from.is_some_and(|at| i >= at) {
+                true => sync_in(&row.id, element),
+                false => element.into_any_element(),
+            });
         }
         children
             .extend(strips.map(|(_, n, results)| check_strip(n, &results, cx).into_any_element()));
@@ -2757,6 +2765,28 @@ impl Render for Transcript {
             )
             .when(fresh > 0, |el| el.child(latest_pill(fresh, cx)))
     }
+}
+
+const FRESH: Duration = Duration::from_millis(400);
+
+/// `animate-sync-in`: a one-shot rise and fade, eased as `cubic-bezier(0.16,1,0.3,1)`.
+fn sync_in(id: &str, row: impl IntoElement) -> AnyElement {
+    let ease = |t: f32| {
+        if t >= 1. {
+            1.
+        } else {
+            1. - 2f32.powf(-10. * t)
+        }
+    };
+    div()
+        .relative()
+        .child(row)
+        .with_animation(
+            SharedString::from(format!("sync-in:{id}")),
+            Animation::new(Duration::from_millis(280)).with_easing(ease),
+            |el, d| el.opacity(d).top(zpx(4. * (1. - d))),
+        )
+        .into_any_element()
 }
 
 /// `SyncDivider`'s observer: the divider was in `view`, then left it through the top. A pin to the
