@@ -32,6 +32,7 @@ pub fn tab() -> TabSpec {
         adopted: false,
         origin: None,
         dismissed_docs: Vec::new(),
+        docs: Vec::new(),
     }
 }
 

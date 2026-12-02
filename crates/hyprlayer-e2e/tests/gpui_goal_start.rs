@@ -178,24 +178,21 @@ fn start_working(
     Some(session.id)
 }
 
-/// Plan chips sit in the unstarted composer, so a chip click first shows the agent tab.
-fn show_agent(shell: &mut Shell) {
-    let agent = tab_ids(&shell.dump(), |t| {
-        t["kind"] == "session" && t["key"].is_null()
-    });
-    if let Some(tab) = agent.first() {
-        shell.click(tab);
-    }
+/// Shows `tab`, the one seeded with `plan`, and answers its chip.
+fn show_plan_tab(shell: &mut Shell, tab: u32, plan: &str) -> String {
+    let chip = format!("plan-chip:{plan}");
+    shell.show_tab(tab);
+    shell.wait(SETTLE, |d| painted(d, &chip));
+    chip
 }
 
-/// Opens a workstream from the sidebar, then its plan from the composer's chip, ready to approve.
-fn open_plan(shell: &mut Shell, ws: &str, chip: &str) -> (bool, Value) {
+/// Opens a workstream from the sidebar, then its plan from the chip of the tab carrying it.
+fn open_plan(shell: &mut Shell, ws: &str, tab: u32, plan: &str) -> (bool, Value) {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
-    show_agent(shell);
-    shell.wait(SETTLE, |d| painted(d, chip));
-    shell.click(chip);
+    let chip = show_plan_tab(shell, tab, plan);
+    shell.click(&chip);
     shell.wait(SETTLE, |d| {
         let v = view(d, "plan");
         v["mode"] == "draft" && v["approve"] == json!({ "shown": true, "blocked": null })
@@ -241,9 +238,15 @@ fn gpui_goal_start() {
     let project_row = format!("projects:{project}");
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
+    // One tab per workstream carrying its plan, as approving one seeds its stage tab; each
+    // workstream is listed first, since a tab opens on the row the sidebar knows.
+    shell.wait(SETTLE, |d| painted(d, &format!("workstreams:{ws_a}")));
+    shell.wait(SETTLE, |d| painted(d, &format!("workstreams:{ws_b}")));
+    let tab_a = shell.seed_doc_tab(&ws_a, &[(&plan_a, "plan")]);
+    let tab_b = shell.seed_doc_tab(&ws_b, &[(&plan_b, "plan")]);
 
     j.step("only a plan-stage session mid-turn holds the plan's approval");
-    let (ready, _) = open_plan(&mut shell, &ws_a, &format!("plan-chip:{plan_a}"));
+    let (ready, _) = open_plan(&mut shell, &ws_a, tab_a, &plan_a);
     let chat = start_working(
         &io,
         &mut j,
@@ -328,7 +331,7 @@ fn gpui_goal_start() {
     // From here every turn waits for a release, so the goals stay running and only the
     // released turn ends.
     control(&sandbox, "hold", "");
-    let (ready, _) = open_plan(&mut shell, &ws_b, &format!("plan-chip:{plan_b}"));
+    let (ready, _) = open_plan(&mut shell, &ws_b, tab_b, &plan_b);
     shell.click("plan-build-mode:until");
     let (derived, _) = shell.wait(SETTLE, |d| {
         view(d, "plan")["until"]["commands"]
@@ -413,9 +416,8 @@ fn gpui_goal_start() {
     j.step("the goal sheet's submit starts a goal and closes its tab");
     let row = format!("workstreams:{ws_a}");
     shell.click(&row);
-    show_agent(&mut shell);
-    shell.wait(SETTLE, |d| painted(d, &format!("plan-chip:{plan_a}")));
-    shell.click(&format!("plan-chip:{plan_a}"));
+    let chip = show_plan_tab(&mut shell, tab_a, &plan_a);
+    shell.click(&chip);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["goalAction"] == "Run plan until met"
     });
@@ -466,9 +468,8 @@ fn gpui_goal_start() {
         .unwrap_or_default();
     let row = format!("workstreams:{ws_b}");
     shell.click(&row);
-    show_agent(&mut shell);
-    shell.wait(SETTLE, |d| painted(d, &format!("plan-chip:{plan_b}")));
-    shell.click(&format!("plan-chip:{plan_b}"));
+    let chip = show_plan_tab(&mut shell, tab_b, &plan_b);
+    shell.click(&chip);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["goalAction"]
             .as_str()

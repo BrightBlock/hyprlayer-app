@@ -389,6 +389,30 @@ impl Shell {
             .sum()
     }
 
+    /// An unstarted agent tab carrying `docs` as `(path, role)`, the way `openPlanStageTab` seeds
+    /// a stage tab with the plan it was started for. Answers the tab's id; a plan's chip is
+    /// `plan-chip:<path>`, any other doc's `doc-chip:<path>`.
+    pub fn seed_doc_tab(&mut self, workstream: &str, docs: &[(&str, &str)]) -> u32 {
+        let spec = docs.iter().fold(
+            hyprlayer_desktop::tabs::tree::TabSpec::agent("Agent"),
+            |spec, (path, role)| spec.with_doc(path, role),
+        );
+        let ws = workstream.to_string();
+        self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))
+            .unwrap_or_default()
+    }
+
+    /// Shows the tab `id` holds in the first pane, by its pill.
+    pub fn show_tab(&mut self, id: u32) -> bool {
+        self.click(&format!("tab:1:{id}"))
+    }
+
+    /// Answers the "Open" dialog now waiting with `paths`, for the composer's Add files.
+    pub fn pick_paths(&mut self, paths: Vec<PathBuf>) {
+        self.cx.simulate_path_prompt_response(move |_| Some(paths));
+        self.cx.run_until_parked();
+    }
+
     /// The test platform's clipboard text.
     pub fn clipboard_text(&mut self) -> Option<String> {
         self.cx.read_from_clipboard().and_then(|c| c.text())
