@@ -35,15 +35,7 @@ function fastForwardLabel(upstream: string, behind: number): string {
   return `Pull ${upstream}, fast-forwarding ${behind} commit${behind === 1 ? "" : "s"} in`;
 }
 
-function BranchTargetRow({
-  view,
-  prBase,
-  pullBranch,
-}: {
-  view: WorkstreamView;
-  prBase: string;
-  pullBranch: ReturnType<typeof usePullWorkstreamBranch>;
-}) {
+function BranchTargetRow({ view, prBase }: { view: WorkstreamView; prBase: string }) {
   const [open, setOpen] = useState(false);
   const setBase = useSetWorkstreamBase(view.item.id);
   const bases = useWorkstreamBases(view.item.projectPath, open);
@@ -85,7 +77,11 @@ function BranchTargetRow({
             type="button"
             onClick={() => setOpen((o) => !o)}
             disabled={setBase.isPending}
-            className="inline-flex max-w-full items-center gap-1 rounded-md border border-edge bg-panel px-2 py-1 text-meta text-ink hover:bg-edge/50 disabled:opacity-60"
+            className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1 text-meta disabled:opacity-60 ${
+              retargeted
+                ? "border-warn/40 bg-warn/10 text-warn-ink hover:bg-warn/20"
+                : "border-edge bg-panel text-ink hover:bg-edge/50"
+            }`}
             title={
               retargeted
                 ? `The PR targets ${prBase}; this workstream targets ${view.item.baseBranch} , click to change`
@@ -94,10 +90,7 @@ function BranchTargetRow({
             aria-label="Change target branch"
           >
             {setBase.isPending && <Spinner size="xs" />}
-            <TailFirst
-              className={retargeted ? "text-warn-ink" : ""}
-              text={retargeted ? prBase : baseShort}
-            />
+            <TailFirst text={retargeted ? prBase : baseShort} />
             <Icon name="chevronDown" size="xs" className="shrink-0 text-ink-dim" />
           </button>
           {open && (
@@ -154,54 +147,21 @@ function BranchTargetRow({
             </>
           )}
         </div>
-      </div>
-      {upstream && upstream.behind > 0 && (upstream.ahead > 0 || branch !== baseShort) && (
-        <div className="flex items-center gap-2 px-1 text-ui-sm text-warn-ink">
-          {upstream.ahead > 0 ? (
-            <span
-              className="min-w-0 flex-1 truncate tabular-nums"
-              title={`Diverged from ${upstream.name}; rebase or merge in a terminal`}
-              aria-label={`Diverged from ${upstream.name}; rebase or merge in a terminal`}
-            >
-              ↑{upstream.ahead} ↓{upstream.behind} vs {upstream.name}
-            </span>
-          ) : (
-            <>
-              <span className="min-w-0 flex-1 truncate tabular-nums">
-                ↓{upstream.behind} from {upstream.name}
-              </span>
-              <button
-                type="button"
-                disabled={pullBranch.isPending}
-                onClick={() => pullBranch.mutate()}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-edge bg-panel text-ink-dim hover:bg-edge/50 hover:text-ink disabled:opacity-60"
-                title={fastForwardLabel(upstream.name, upstream.behind)}
-                aria-label={`Pull ${upstream.name}`}
-              >
-                {pullBranch.isPending ? <Spinner size="sm" /> : <Icon name="pull" size="sm" />}
-              </button>
-            </>
-          )}
-        </div>
-      )}
-      {pullBranch.isError && (
-        <ErrorNote error={pullBranch.error} onDismiss={() => pullBranch.reset()} />
-      )}
-      {retargeted && (
-        <div className="space-y-0.5 px-1 text-ui-sm leading-prose [overflow-wrap:anywhere]">
-          <p className="text-warn-ink">
-            The PR targets {prBase}, not {baseShort}
-          </p>
-          <button
-            type="button"
-            disabled={setBase.isPending}
-            onClick={() => setBase.mutate(`origin/${prBase}`)}
-            className="text-left font-medium text-accent hover:underline disabled:opacity-60"
+        {upstream && upstream.behind > 0 && (upstream.ahead > 0 || branch !== baseShort) && (
+          <span
+            className="inline-flex shrink-0 items-center rounded-md border border-warn/40 bg-warn/10 px-1.5 py-1 text-meta tabular-nums text-warn-ink"
+            title={
+              upstream.ahead > 0
+                ? `Diverged from ${upstream.name}; rebase or merge in a terminal`
+                : `${upstream.behind} commit${upstream.behind === 1 ? "" : "s"} behind ${
+                    upstream.name
+                  }; Update fast-forwards them in`
+            }
           >
-            Use origin/{prBase}
-          </button>
-        </div>
-      )}
+            {upstream.ahead > 0 ? `↑${upstream.ahead} ↓${upstream.behind}` : `↓${upstream.behind}`}
+          </span>
+        )}
+      </div>
       {setBase.isError && <ErrorNote error={setBase.error} onDismiss={() => setBase.reset()} />}
     </div>
   );
@@ -231,18 +191,18 @@ export function GitPanel({ view }: { view: WorkstreamView | null }) {
   const [attachTarget, setAttachTarget] = useState<WorkstreamView | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<WorkstreamView | null>(null);
   const pull = useUpdateFromBase(view?.item.id ?? "");
+  const pullBranch = usePullWorkstreamBranch(view?.item.id ?? "");
   useEffect(() => {
     pull.reset();
+    pullBranch.reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view?.item.id]);
-  const pullBranch = usePullWorkstreamBranch(view?.item.id ?? "");
-  const baseUpstream =
-    view?.git.upstream &&
-    (view.git.branch ?? view.item.branch) === shortBranch(view.item.baseBranch)
-      ? view.git.upstream
-      : null;
-  const fastForward = baseUpstream?.ahead === 0 ? baseUpstream : null;
-  const behind = baseUpstream ? (fastForward?.behind ?? 0) : (view?.git.base.behind ?? 0);
+  const onBase =
+    view !== null && (view.git.branch ?? view.item.branch) === shortBranch(view.item.baseBranch);
+  // pull_upstream is `merge --ff-only`, so it only applies with nothing local to replay.
+  const upstream = view?.git.upstream ?? null;
+  const fastForward = upstream && upstream.ahead === 0 && upstream.behind > 0 ? upstream : null;
+  const baseBehind = onBase ? 0 : (view?.git.base.behind ?? 0);
   const pulling = fastForward ? pullBranch.isPending : pull.isPending;
   const conflicts = pull.data?.kind === "conflicts" ? pull.data : null;
   const refresh = useFetchWorkstreamRemote(view?.item.id ?? "");
@@ -284,7 +244,6 @@ export function GitPanel({ view }: { view: WorkstreamView | null }) {
               <BranchTargetRow
                 view={view}
                 prBase={knownPr(actions.prLookup)?.baseRefName ?? ""}
-                pullBranch={pullBranch}
               />
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
@@ -302,7 +261,7 @@ export function GitPanel({ view }: { view: WorkstreamView | null }) {
                     <PrUnknown lookup={actions.prLookup} />
                   ) : null}
                 </div>
-                {behind > 0 && !conflicts && (
+                {(fastForward || baseBehind > 0) && !conflicts && (
                   <button
                     type="button"
                     disabled={pulling}
@@ -310,19 +269,14 @@ export function GitPanel({ view }: { view: WorkstreamView | null }) {
                     className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-edge bg-panel px-2.5 text-body font-medium text-ink-dim hover:bg-edge/50 hover:text-ink disabled:opacity-60"
                     title={
                       fastForward
-                        ? fastForwardLabel(fastForward.name, behind)
-                        : `Update from ${view.item.baseBranch} , pulling ${behind} new commit${
-                            behind === 1 ? "" : "s"
+                        ? fastForwardLabel(fastForward.name, fastForward.behind)
+                        : `Update from ${view.item.baseBranch} , pulling ${baseBehind} new commit${
+                            baseBehind === 1 ? "" : "s"
                           } in`
-                    }
-                    aria-label={
-                      fastForward
-                        ? fastForwardLabel(fastForward.name, behind)
-                        : `Update from ${view.item.baseBranch}`
                     }
                   >
                     {pulling ? <Spinner size="sm" /> : <Icon name="pull" size="sm" />}
-                    {fastForward ? "Pull" : "Update"}
+                    Update
                   </button>
                 )}
               </div>
@@ -337,6 +291,9 @@ export function GitPanel({ view }: { view: WorkstreamView | null }) {
                 <p className="px-1 text-ui-sm text-ink-dim">Already up to date.</p>
               )}
               {pull.isError && <ErrorNote error={pull.error} onDismiss={() => pull.reset()} />}
+              {pullBranch.isError && (
+                <ErrorNote error={pullBranch.error} onDismiss={() => pullBranch.reset()} />
+              )}
             </div>
 
             {(actions.canCommit || actions.canShip || actions.shipBlocked) && (

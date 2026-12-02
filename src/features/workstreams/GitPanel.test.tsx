@@ -199,25 +199,37 @@ describe("GitPanel branch row", () => {
 });
 
 describe("GitPanel base row", () => {
-  it("shows a draft's real base and fixes the mismatch in one click", () => {
+  it("names a draft's real base on the pill, with both branches in its tooltip", () => {
+    q.useWorkstreamBases.mockReturnValue({
+      data: { branches: ["origin/main", "origin/release"] },
+      isLoading: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    });
     renderPanel({ kind: "found", pr: pr({ isDraft: true, baseRefName: "release" }) });
-    expect(screen.getByLabelText("Change target branch").textContent).toContain("release");
-    expect(
-      screen.getByRole("button", { name: /merge/i }).getAttribute("title"),
-    ).toMatch(/^Draft/);
-    fireEvent.click(screen.getByRole("button", { name: "Use origin/release" }));
+    const base = screen.getByLabelText("Change target branch");
+    expect(base.textContent).toContain("release");
+    expect(base.getAttribute("title")).toBe(
+      "The PR targets release; this workstream targets origin/main , click to change",
+    );
+    expect(screen.getByRole("button", { name: /merge/i }).getAttribute("title")).toMatch(/^Draft/);
+    fireEvent.click(base);
+    fireEvent.click(screen.getByRole("button", { name: /^release/ }));
     expect(setBase).toHaveBeenCalledWith("origin/release");
+    q.useWorkstreamBases.mockReset();
   });
 
-  it("shows no mismatch when the PR targets the workstream's base", () => {
+  it("leaves the pill plain when the PR targets the workstream's base", () => {
     renderPanel({ kind: "found", pr: pr({ baseRefName: "main" }) });
-    expect(screen.queryByRole("button", { name: /^Use origin\// })).toBeNull();
+    expect(screen.getByLabelText("Change target branch").getAttribute("title")).toBe(
+      "Merge target: origin/main , click to change",
+    );
   });
 });
 
 describe("GitPanel ahead/behind", () => {
-  const updateFromBase = () => screen.queryByRole("button", { name: "Update from origin/main" });
-  const pullButton = () => screen.queryByRole("button", { name: /^Pull origin\// });
+  const update = () => screen.queryByRole("button", { name: "Update" });
+  const updateTitle = () => update()?.getAttribute("title") ?? null;
 
   it("labels the header with the branch it measures against, never 'base'", () => {
     renderPanel({ kind: "noPr" }, withGit({ base: { ahead: 1, behind: 0 } }));
@@ -226,7 +238,7 @@ describe("GitPanel ahead/behind", () => {
     expect(screen.queryByTitle(/ base$/)).toBeNull();
   });
 
-  it("offers Pull, not Update from base, for a teammate's push to the branch", () => {
+  it("fast-forwards the branch, not the base, for a teammate's push to the branch", () => {
     const pull = vi.fn();
     q.usePullWorkstreamBranch.mockReturnValueOnce({
       mutate: pull,
@@ -243,13 +255,15 @@ describe("GitPanel ahead/behind", () => {
         unpushed: 0,
       }),
     );
-    expect(screen.getByText("↓1 from origin/feat")).toBeTruthy();
-    expect(updateFromBase()).toBeNull();
-    fireEvent.click(pullButton()!);
+    expect(
+      screen.getByTitle("1 commit behind origin/feat; Update fast-forwards them in").textContent,
+    ).toBe("↓1");
+    expect(updateTitle()).toBe("Pull origin/feat, fast-forwarding 1 commit in");
+    fireEvent.click(update()!);
     expect(pull).toHaveBeenCalled();
   });
 
-  it("shows a diverged branch without a Pull that could only fail", () => {
+  it("shows a diverged branch without an Update that could only fail", () => {
     renderPanel(
       { kind: "noPr" },
       withGit({
@@ -258,10 +272,10 @@ describe("GitPanel ahead/behind", () => {
         unpushed: 1,
       }),
     );
-    expect(pullButton()).toBeNull();
+    expect(update()).toBeNull();
     expect(
       screen.getByTitle("Diverged from origin/feat; rebase or merge in a terminal").textContent,
-    ).toBe("↑1 ↓1 vs origin/feat");
+    ).toBe("↑1 ↓1");
   });
 
   it("offers Update from base once origin/main moves past a pushed branch", () => {
@@ -273,9 +287,9 @@ describe("GitPanel ahead/behind", () => {
         unpushed: 0,
       }),
     );
-    expect(updateFromBase()).toBeTruthy();
+    expect(updateTitle()).toBe("Update from origin/main , pulling 2 new commits in");
     expect(screen.getByTitle("2 commit(s) behind main").textContent).toBe("↓2");
-    expect(pullButton()).toBeNull();
+    expect(screen.queryByTitle(/behind origin\/feat/)).toBeNull();
   });
 
   it("says behind once and fast-forwards the upstream when the branch is its own base", () => {
@@ -305,18 +319,16 @@ describe("GitPanel ahead/behind", () => {
       }),
     );
     expect(screen.getByTitle("2 commit(s) behind main").textContent).toBe("↓2");
-    expect(screen.queryByText(/from origin\/main/)).toBeNull();
-    expect(updateFromBase()).toBeNull();
-    const buttons = screen.getAllByRole("button", { name: /^Pull origin\// });
+    expect(screen.queryByTitle(/behind origin\/main/)).toBeNull();
+    const buttons = screen.getAllByRole("button", { name: "Update" });
     expect(buttons).toHaveLength(1);
     expect(buttons[0].getAttribute("title")).toBe("Pull origin/main, fast-forwarding 2 commits in");
-    expect(buttons[0].getAttribute("aria-label")).toBe(buttons[0].getAttribute("title"));
     fireEvent.click(buttons[0]);
     expect(pull).toHaveBeenCalled();
     expect(merge).not.toHaveBeenCalled();
   });
 
-  it("keeps the diverged line, with no Pull, when the branch is its own base", () => {
+  it("keeps the diverged chip, with no Update, when the branch is its own base", () => {
     renderPanel(
       { kind: "noPr" },
       withGit({
@@ -326,16 +338,16 @@ describe("GitPanel ahead/behind", () => {
         unpushed: 1,
       }),
     );
-    expect(screen.getByText("↑1 ↓1 vs origin/main")).toBeTruthy();
-    expect(pullButton()).toBeNull();
-    expect(updateFromBase()).toBeNull();
+    expect(
+      screen.getByTitle("Diverged from origin/main; rebase or merge in a terminal").textContent,
+    ).toBe("↑1 ↓1");
+    expect(update()).toBeNull();
   });
 
-  it("shows a fresh, unpushed branch ahead of main with no Pull", () => {
+  it("shows a fresh, unpushed branch ahead of main with no Update", () => {
     renderPanel({ kind: "noPr" }, withGit({ base: { ahead: 1, behind: 0 }, upstream: null }));
     expect(screen.getByTitle("1 commit(s) ahead of main").textContent).toBe("↑1");
-    expect(pullButton()).toBeNull();
-    expect(screen.queryByText(/from origin\//)).toBeNull();
+    expect(update()).toBeNull();
   });
 });
 
