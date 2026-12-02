@@ -106,16 +106,18 @@ macro_rules! faces {
     };
 }
 
-const FACES: [&[u8]; 36] = faces![
+const FACES: [&[u8]; 38] = faces![
     "HyprlayerInter-Regular.ttf",
     "HyprlayerInter-Medium.ttf",
     "HyprlayerInter-SemiBold.ttf",
     "HyprlayerInter-Bold.ttf",
+    "HyprlayerInter-Italic.ttf",
     "HyprlayerInterM20-Bold.ttf",
     "HyprlayerInterM10-Bold.ttf",
     "HyprlayerJetBrainsMono-Regular.ttf",
     "HyprlayerJetBrainsMono-Medium.ttf",
     "HyprlayerJetBrainsMono-SemiBold.ttf",
+    "HyprlayerJetBrainsMono-Italic.ttf",
     "HyprlayerJetBrainsMonoP70-SemiBold.ttf",
     "HyprlayerJetBrainsMonoP20-SemiBold.ttf",
     "HyprlayerInstrumentSerif-Regular.ttf",
