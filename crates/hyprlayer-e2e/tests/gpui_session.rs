@@ -1727,6 +1727,81 @@ fn gpui_session() {
         }),
     );
 
+    j.step(
+        "switching back to a session with a doc plan shows that plan in the switch's first frame",
+    );
+    // Another implementing session in the workstream takes the aside onto its own plan.
+    let other_plan = shared.join("plans").join("other.md");
+    std::fs::write(
+        &other_plan,
+        "# Other plan\n\n## Phase 1: Only\n\n- [ ] Do it\n",
+    )
+    .expect("write the other plan");
+    let s_other = io.handle().block_on(async {
+        let (session, _prompt, _stream, events) = client
+            .start_stage_session_stream(
+                ws.clone(),
+                Stage::Implement,
+                "E2E_PLAN".into(),
+                vec![other_plan.display().to_string()],
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        drop(events);
+        session.id
+    });
+    j.alias(&s_other, "$SESSION_ASIDE_PEER");
+    let (peer, _) = run.open(&s_other);
+    run.settle(&s_other, at_rest);
+    let (on_other, _) = run.wait(SETTLE, |d| {
+        d["shell"]["aside"]["view"] == "plan" && d["shell"]["aside"]["plan"]["file"] == "other.md"
+    });
+    let home = run.dump()["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|p| {
+            (p["tabs"].as_array().into_iter().flatten())
+                .find(|t| t["key"] == s_aside)
+                .map(|t| format!("tab:{}:{}", p["id"], t["id"]))
+        })
+        .unwrap_or_default();
+    // Held replies keep the doc's read in flight, so the frame shows only what the panel held.
+    proxy.stalled.store(true, Ordering::Relaxed);
+    let switched = run.press(&home);
+    run.draw();
+    let d = run.dump();
+    proxy.stalled.store(false, Ordering::Relaxed);
+    let panel = d["shell"]["aside"]["plan"].clone();
+    j.guard(
+        "the panel reads the doc's phases on the first frame after the switch",
+        peer && on_other
+            && switched
+            && d["session"]["id"] == s_aside
+            && panel["file"] == "aside.md"
+            && panel["phases"].as_array().map(Vec::len) == Some(4),
+        json!({
+            "switched": switched,
+            "file": panel["file"],
+            "phases": panel["phases"].as_array().map(Vec::len),
+        }),
+    );
+    // Back on Changes, as the steps below expect.
+    run.press("aside-view:changes");
+    run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "changes");
+
     // mid_turn_messages
     restage(&claude, claude_stubs::MID_TURN);
     let (ws, worktree) = run.workstream(&mut j, &project, "Steer work");
@@ -2235,6 +2310,40 @@ fn gpui_session() {
                 })
     });
     let current = dump["extras"]["sessions"]["current"].clone();
+    // `onRowKey`: Down from the filter takes the rows, Up from the first gives the filter back.
+    let keys: Vec<Value> = current
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| r["key"].clone())
+        .collect();
+    run.press("sessions-filter");
+    let mut walk = vec![run.dump()["extras"]["sessions"]["cursor"].clone()];
+    for key in ["down", "down", "up", "up", "down", "end", "home"] {
+        run.key(key);
+        walk.push(run.dump()["extras"]["sessions"]["cursor"].clone());
+    }
+    let (first, second, last) = (
+        keys.first().cloned().unwrap_or_default(),
+        keys.get(1).cloned().unwrap_or_default(),
+        keys.last().cloned().unwrap_or_default(),
+    );
+    j.guard(
+        "the rows take the arrow keys from the filter and give them back from the top",
+        keys.len() >= 2
+            && walk
+                == [
+                    Value::Null,
+                    first.clone(),
+                    second,
+                    first.clone(),
+                    Value::Null,
+                    first.clone(),
+                    last,
+                    first,
+                ],
+        json!({ "walk": walk.iter().map(|k| keys.iter().position(|r| r == k)).collect::<Vec<_>>() }),
+    );
     let archive = format!("sessions-archive:{s9}");
     let archived = run.press(&archive)
         && run.wait(SETTLE, |d| !painted(d, &other)).0

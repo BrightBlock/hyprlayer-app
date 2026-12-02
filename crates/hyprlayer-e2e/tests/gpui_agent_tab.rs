@@ -472,6 +472,58 @@ fn gpui_agent_tab() {
         reopened && kept,
         json!({ "badge": mode_badge(&d) }),
     );
+    // `MenuPanel`: the keys start on the checked mode, walk without wrapping, and Escape gives
+    // typing back to the composer.
+    let cursor =
+        |d: &Value| start_view(d).map_or(Value::Null, |v| v["composer"]["modeCursor"].clone());
+    let opened = shell.click("composer:mode")
+        && shell
+            .wait(SETTLE, |d| painted(d, "composer:mode:research"))
+            .0;
+    let mut walk = vec![cursor(&shell.dump())];
+    for key in ["down", "down", "down", "down", "end", "home", "up"] {
+        shell.key(key);
+        walk.push(cursor(&shell.dump()));
+    }
+    shell.key("escape");
+    let (dismissed, _) = shell.wait(SETTLE, |d| !painted(d, "composer:mode:research"));
+    shell.type_text("E2E_KEYS");
+    let typed = start_text(&shell.dump());
+    shell.clear_field();
+    let entered = shell.click("composer:mode")
+        && shell
+            .wait(SETTLE, |d| painted(d, "composer:mode:research"))
+            .0
+        && shell.key("down")
+        && shell.key("enter");
+    let (planned, _) = shell.wait(SETTLE, |d| mode_badge(d).as_deref() == Some("plan"));
+    let back = shell.click("composer:mode")
+        && shell.wait(SETTLE, |d| painted(d, "composer:mode:plan")).0
+        && shell.key("up")
+        && shell.key("enter");
+    let (restored, _) = shell.wait(SETTLE, |d| mode_badge(d).as_deref() == Some("research"));
+    let expected = json!([
+        "composer:mode:research",
+        "composer:mode:plan",
+        "composer:mode:implement",
+        "composer:mode:validate",
+        "composer:mode:validate",
+        "composer:mode:validate",
+        "composer:mode:general",
+        "composer:mode:general",
+    ]);
+    j.guard(
+        "the mode menu's keys start on the checked mode, Enter picks, and Escape leaves typing in the composer",
+        opened
+            && json!(walk) == expected
+            && dismissed
+            && typed.as_deref() == Some("E2E_KEYS")
+            && entered
+            && planned
+            && back
+            && restored,
+        json!({ "walk": walk, "typed": typed, "planned": planned, "restored": restored }),
+    );
     shell.type_text("Map the auth flow");
     let goal = shell.click("composer:goal");
     let (sheet, d) = shell.wait(SETTLE, |d| tabs(d).iter().any(|(kind, _)| kind == "goal"));
@@ -640,6 +692,32 @@ fn gpui_agent_tab() {
     });
     let before = launches().len();
     let terminal = d["extras"]["pty"]["terminal"].clone();
+    // The permission menu takes the keys from its checked row, as the status cluster's do.
+    let keyed = shell.click("pty-permission")
+        && shell
+            .wait(SETTLE, |d| painted(d, "pty-permission:bypassPermissions"))
+            .0;
+    let mut walk = vec![shell.dump()["extras"]["pty"]["cursor"].clone()];
+    for key in ["down", "up", "up", "end"] {
+        shell.key(key);
+        walk.push(shell.dump()["extras"]["pty"]["cursor"].clone());
+    }
+    shell.key("escape");
+    let (shut, _) = shell.wait(SETTLE, |d| !painted(d, "pty-permission:bypassPermissions"));
+    j.guard(
+        "the PTY permission menu's keys start on the checked mode and walk without wrapping",
+        keyed
+            && shut
+            && json!(walk)
+                == json!([
+                    "pty-permission:default",
+                    "pty-permission:bypassPermissions",
+                    "pty-permission:default",
+                    "pty-permission:default",
+                    "pty-permission:bypassPermissions",
+                ]),
+        json!({ "walk": walk, "closed": shut }),
+    );
     let menu = shell.click("pty-permission")
         && shell
             .wait(SETTLE, |d| painted(d, "pty-permission:bypassPermissions"))
