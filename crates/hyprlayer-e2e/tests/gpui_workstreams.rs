@@ -495,6 +495,37 @@ fn gpui_workstreams() {
         clicked && between >= 2 && landed && asked == 0,
         json!({ "glided": between >= 2, "landed": landed, "redraws": asked }),
     );
+    // `scrollBy` during a smooth scroll steps on from that scroll's target, not from where it is.
+    let settle = |shell: &mut Shell| {
+        let last = std::cell::Cell::new(None);
+        shell
+            .wait(SETTLE, |d| last.replace(strip(d, "x")) == strip(d, "x"))
+            .1
+    };
+    let d = settle(&mut shell);
+    let (start, max) = (
+        strip(&d, "x").unwrap_or_default(),
+        strip(&d, "max").unwrap_or_default(),
+    );
+    let step = strip(&d, "width").unwrap_or_default() * 0.7;
+    let headed = (start + step).min(0.);
+    let back = shell.click(left);
+    shell.next_frames(2);
+    let (both, mid) = shell.wait(SETTLE, |d| painted(d, "tab-scroll-right:1"));
+    let midway = strip(&mid, "x").unwrap_or_default();
+    let forth = shell.click("tab-scroll-right:1");
+    let d = settle(&mut shell);
+    let landed = strip(&d, "x").unwrap_or_default();
+    let expected = (headed - step).max(-max);
+    j.guard(
+        "a right click while the left glide runs lands one step back from that glide's target",
+        back && both && forth && (midway - headed).abs() > 0.5 && (landed - expected).abs() < 0.5,
+        json!({
+            "midGlide": (midway - headed).abs() > 0.5,
+            "landedOnTarget": (landed - expected).abs() < 0.5,
+            "stoppedAtLeftTarget": (landed - headed).abs() < 0.5,
+        }),
+    );
     // Back to the four tabs the round-trip guard below expects.
     let shed = (0..8).all(|_| shell.chord("tab.close").1);
     let (shrunk, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);

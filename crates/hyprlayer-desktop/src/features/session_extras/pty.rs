@@ -1,63 +1,33 @@
-//! `PtySessionControls.tsx` with the status bar cluster it publishes to: a terminal agent's
-//! permission pill (the engine's bypass flag, applied by a relaunch), model, effort and restart.
+//! `PtySessionControls.tsx`: a terminal agent's controls as the status bar cluster's `Controls`,
+//! and what its picks and Restart do; claude's session-only changes ride on a relaunch.
 
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    div, Anchor, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity,
-};
+use gpui::{App, Context, Entity, Focusable as _, WeakEntity, Window};
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_models::{PtyAgent, PtyAgentState, PtyControlOutcome, PtyLaunchSession};
-use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::popover::popover;
-use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{tokens, Tokens};
-use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_core::codex::CodexModel;
+use hyprlayer_models::{
+    Harness, PermissionMode, PtyAgent, PtyAgentState, PtyControlOutcome, PtyLaunchSession,
+};
+use hyprlayer_ui::brand::Brand;
 use serde_json::{json, Value};
 
 use super::extras;
 use super::sessions;
-use super::widgets::Trigger;
-use crate::events::Topic;
+use crate::catalog::{
+    codex_effort_label, codex_efforts, efforts_for, model_display_name, visible_models,
+    ModelOption, EFFORTS, ULTRACODE,
+};
+use crate::features::goals::PERMISSIONS;
+use crate::features::statusbar::controls::{
+    Choice, ContextUse, Controls, Group, Item, Permission, Pick,
+};
 use crate::features::terminal::{AgentLaunch, TerminalView};
 use crate::navigation::{Navigation, Toast, Tone};
-use crate::query::{fetch, Query};
-use hyprlayer_core::claude::probe::ClaudeProbe;
-use hyprlayer_core::codex::probe::CodexProbe;
 
 const BYPASS: &str = "bypassPermissions";
 /// What the relaunch toggle can reach: the engine's bypass flag, on or off.
 const TOGGLE: [&str; 2] = ["default", BYPASS];
-
-/// `PERMISSION_MODES`: key, label, short, danger.
-const MODES: [(&str, &str, &str, bool); 6] = [
-    ("default", "Ask each time", "Ask", false),
-    ("acceptEdits", "Accept edits", "Edits", false),
-    ("plan", "Plan only", "Plan", false),
-    ("auto", "Auto", "Auto", false),
-    ("dontAsk", "Don't ask", "No ask", false),
-    (BYPASS, "Bypass permissions", "Bypass", true),
-];
-
-/// `EFFORTS`, less Ultracode: a Tab toggle in claude's /effort, which the driver never presses.
-const EFFORTS: [(&str, &str); 5] = [
-    ("low", "Low"),
-    ("medium", "Medium"),
-    ("high", "High"),
-    ("xhigh", "Extra high"),
-    ("max", "Max"),
-];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Menu {
-    Permission,
-    Model,
-    Effort,
-}
 
 /// What a relaunch carries over, since claude's session-only changes die with its process.
 #[derive(Clone, Debug, Default)]
@@ -78,24 +48,17 @@ fn checks_disk(engine: &str) -> bool {
 }
 
 /// `PTY_HARNESS`.
-fn harness(engine: &str) -> Option<&'static str> {
+fn harness(engine: &str) -> Option<Harness> {
     match engine {
-        "claude-code" => Some("claude"),
-        "codex" => Some("codex"),
+        "claude-code" => Some(Harness::Claude),
+        "codex" => Some(Harness::Codex),
         _ => None,
     }
 }
 
-fn mode(key: &str) -> (&'static str, &'static str, &'static str, bool) {
-    MODES
-        .iter()
-        .copied()
-        .find(|m| m.0 == key)
-        .unwrap_or(MODES[0])
-}
-
 /// The focused tab's agent: its view when this tab launched it, and the server's row.
-struct Focused {
+#[derive(Clone)]
+pub struct Focused {
     view: Option<Entity<TerminalView>>,
     launch: Option<AgentLaunch>,
     agent: Option<PtyAgent>,
@@ -107,9 +70,41 @@ impl Focused {
     fn adopted(&self) -> bool {
         self.view.is_none() || self.launch.is_none()
     }
+
+    /// The harness whose catalog its controls read, once it reports a model (`useClaudeProbe(reports)`).
+    pub fn reporting(&self) -> Option<Harness> {
+        let model = self.status().and_then(|s| s.model.as_ref());
+        harness(&self.engine).filter(|_| model.is_some())
+    }
+
+    /// The menus' owner: a switch to another agent closes an open one.
+    pub fn key(&self) -> String {
+        format!("pty:{}", self.terminal.as_deref().unwrap_or(&self.engine))
+    }
+
+    /// Back to the terminal after a pick, as the closed menu leaves it.
+    pub fn refocus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(view) = &self.view {
+            view.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    /// `keepSettings`: the reported model and effort, once a harness reports them.
+    fn keep(&self) -> Keep {
+        let reported = |v: Option<String>| v.filter(|_| self.reporting().is_some());
+        Keep {
+            model: reported(self.status().and_then(|s| s.model.clone())),
+            effort: reported(self.status().and_then(|s| s.effort.clone())),
+            permission_mode: None,
+        }
+    }
+
+    fn status(&self) -> Option<&hyprlayer_models::PtyAgentStatus> {
+        self.agent.as_ref().filter(|a| a.hooked).map(|a| &a.status)
+    }
 }
 
-fn focused(nav: &Navigation, cx: &App) -> Option<Focused> {
+pub fn focused(nav: &Navigation, cx: &App) -> Option<Focused> {
     let (ws, tabs) = nav.current_tabs()?;
     let tab = tabs.active_tab()?;
     if tab.spec.kind != crate::features::terminal::TERMINAL {
@@ -145,30 +140,25 @@ fn focused(nav: &Navigation, cx: &App) -> Option<Focused> {
     })
 }
 
-/// `PtySessionControls`' snapshot.
+/// `PtySessionControls`' snapshot of the permission pill.
 struct Snapshot {
     permission: Option<String>,
-    choices: Vec<&'static str>,
-    interactive: bool,
+    toggles: bool,
     /// `controls.interactive`: the bar can drive it and it isn't asking anything.
     drivable: bool,
-    planning: bool,
     toggle: String,
-    model: Option<String>,
-    effort: Option<String>,
     controllable: bool,
     claude: bool,
 }
 
 fn snapshot(f: &Focused) -> Snapshot {
-    let hooked = f.agent.as_ref().filter(|a| a.hooked);
-    let status = hooked.map(|a| &a.status);
+    let status = f.status();
     let reported = status.and_then(|s| s.permission_mode.clone());
     let controllable = status.is_some_and(|s| s.controllable) && f.terminal.is_some();
     let driven = controllable
         && reported
             .as_deref()
-            .is_some_and(|r| MODES.iter().any(|m| m.0 == r));
+            .is_some_and(|r| PermissionMode::try_parse(r).is_some());
     let toggles = !driven && (status.is_none() || reported.is_some()) && has_bypass(&f.engine);
     let bypass = f.launch.as_ref().is_some_and(|l| l.bypass);
     let toggle = match reported.as_deref() {
@@ -176,7 +166,6 @@ fn snapshot(f: &Focused) -> Snapshot {
         _ if bypass => BYPASS.to_string(),
         _ => "default".to_string(),
     };
-    let reports = harness(&f.engine).is_some() && status.is_some_and(|s| s.model.is_some());
     // A blocked agent is asking its user something, which a keystroke from the bar would answer.
     let drivable = controllable
         && f.agent.as_ref().is_some_and(|a| {
@@ -191,135 +180,251 @@ fn snapshot(f: &Focused) -> Snapshot {
             (false, true) => Some(toggle.clone()),
             _ => None,
         },
-        choices: if toggles {
-            TOGGLE.to_vec()
-        } else {
-            MODES.iter().map(|m| m.0).collect()
-        },
-        interactive: toggles || drivable,
+        toggles,
         drivable,
-        planning: status.is_some_and(|s| s.planning),
         toggle,
-        model: status.and_then(|s| s.model.clone()).filter(|_| reports),
-        effort: status.and_then(|s| s.effort.clone()).filter(|_| reports),
         controllable,
-        claude: harness(&f.engine) == Some("claude"),
+        claude: harness(&f.engine) == Some(Harness::Claude),
     }
 }
 
-type Probe<T> = Entity<Query<(), T>>;
+/// The catalogs a terminal agent's menus list, as the chat cluster reads them.
+#[derive(Clone, Copy)]
+pub struct Catalogs<'a> {
+    pub claude: &'a [ModelOption],
+    pub visible: Option<&'a [String]>,
+    pub codex: &'a [CodexModel],
+    pub selected_codex: &'a [String],
+}
+
+impl Catalogs<'_> {
+    /// `resolveCodexModelIds`.
+    fn codex_ids(&self) -> Vec<String> {
+        match self.selected_codex.is_empty() {
+            true => self.codex.iter().map(|m| m.id.clone()).collect(),
+            false => self.selected_codex.to_vec(),
+        }
+    }
+}
+
+fn tier_item(t: crate::catalog::Tier) -> Item {
+    Item {
+        key: t.key,
+        label: t.label,
+        hint: None,
+        brand: None,
+        disabled: None,
+        accent: false,
+        danger: false,
+    }
+}
+
+/// `PtySessionControls`' model and effort: the reported ones, over the harness's catalog.
+fn models(
+    model: &str,
+    effort: Option<&str>,
+    harness: Harness,
+    cat: Catalogs,
+) -> (Choice, Group, Option<(Choice, Vec<Item>)>) {
+    let row = |key: String, label: String, hint: Option<String>, brand: Brand| Item {
+        hint,
+        brand: Some(brand),
+        ..tier_item(crate::catalog::Tier { key, label })
+    };
+    let (choice, group, items, label) = match harness {
+        Harness::Codex => {
+            let items = cat
+                .codex_ids()
+                .into_iter()
+                .map(|id| row(format!("codex:{id}"), id, None, Brand::OpenAi))
+                .collect();
+            let supported = (cat.codex.iter())
+                .find(|m| m.id == model)
+                .map_or(&[][..], |m| m.supported_efforts.as_slice());
+            (
+                Choice {
+                    label: model.to_string(),
+                    active: format!("codex:{model}"),
+                },
+                Group {
+                    key: "codex",
+                    label: "Codex",
+                    brand: Brand::OpenAi,
+                    items,
+                    more: Vec::new(),
+                },
+                codex_efforts(supported)
+                    .into_iter()
+                    .map(tier_item)
+                    .collect(),
+                effort.map(|e| codex_effort_label(e).to_string()),
+            )
+        }
+        _ => {
+            let current = cat
+                .claude
+                .iter()
+                .find(|m| m.resolved_model.as_deref() == Some(model));
+            let items = visible_models(cat.visible, cat.claude)
+                .into_iter()
+                .map(|m| row(format!("claude:{}", m.key), m.label, m.hint, Brand::Claude))
+                .collect();
+            let tiers = match current {
+                Some(m) => efforts_for(m),
+                None => EFFORTS
+                    .iter()
+                    .map(|(k, l)| crate::catalog::Tier {
+                        key: k.to_string(),
+                        label: l.to_string(),
+                    })
+                    .collect(),
+            };
+            (
+                Choice {
+                    label: model_display_name(model).unwrap_or_else(|| model.to_string()),
+                    active: format!("claude:{}", current.map_or(model, |m| m.key.as_str())),
+                },
+                Group {
+                    key: "claude",
+                    label: "Claude Code",
+                    brand: Brand::Claude,
+                    items,
+                    more: Vec::new(),
+                },
+                // Ultracode is a Tab toggle in claude's /effort, which the driver never presses.
+                tiers
+                    .into_iter()
+                    .filter(|t| t.key != ULTRACODE)
+                    .map(tier_item)
+                    .collect(),
+                effort.and_then(|e| {
+                    EFFORTS
+                        .iter()
+                        .find(|(k, _)| *k == e)
+                        .map(|(_, l)| l.to_string())
+                }),
+            )
+        }
+    };
+    // An unknown key shows as the CLI wrote it, never as a fallback tier.
+    let effort = effort.map(|e| {
+        (
+            Choice {
+                label: label.unwrap_or_else(|| e.to_string()),
+                active: e.to_string(),
+            },
+            items,
+        )
+    });
+    (choice, group, effort)
+}
+
+/// The snapshot `PtySessionControls` publishes to the cluster.
+pub fn controls(f: &Focused, cat: Catalogs) -> Controls {
+    let s = snapshot(f);
+    let status = f.status();
+    let reported = f.reporting().zip(status.and_then(|s| s.model.as_deref()));
+    let (model, groups, effort) = match reported {
+        Some((h, model)) => {
+            let effort = status.and_then(|s| s.effort.as_deref());
+            let (choice, group, effort) = models(model, effort, h, cat);
+            (Some(choice), vec![group], effort)
+        }
+        None => (None, Vec::new(), None),
+    };
+    let planning = status.is_some_and(|s| s.planning);
+    Controls {
+        harness: harness(&f.engine),
+        interactive: s.drivable,
+        context: status.and_then(|s| s.context.as_ref()).and_then(|c| {
+            (c.window > 0).then_some(ContextUse {
+                tokens: c.tokens,
+                window: c.window,
+                reported: c.percent,
+            })
+        }),
+        permission: match planning {
+            true => Some(Permission {
+                mode: PermissionMode::Plan,
+                planning: true,
+            }),
+            false => (s.permission.as_deref())
+                .and_then(PermissionMode::try_parse)
+                .map(|mode| Permission {
+                    mode,
+                    planning: false,
+                }),
+        },
+        choices: s.toggles.then(|| {
+            TOGGLE
+                .iter()
+                .filter_map(|k| PermissionMode::try_parse(k))
+                .collect()
+        }),
+        model,
+        groups,
+        effort,
+        restart: true,
+    }
+}
+
+/// A cluster pick on the focused agent; `catalog` is what its model menu listed.
+pub fn pick(f: &Focused, pick: Pick, catalog: &[ModelOption], cx: &mut App) {
+    let Some(pty) = extras(cx).map(|e| e.pty.clone()) else {
+        return;
+    };
+    let (f, catalog) = (f.clone(), catalog.to_vec());
+    // Picked inside the shell's update; the controls read its route and post its toasts.
+    cx.defer(move |cx| pty.update(cx, |c, cx| pick_on(c, &f, pick, &catalog, cx)));
+}
+
+fn pick_on(
+    c: &mut PtyControls,
+    f: &Focused,
+    pick: Pick,
+    catalog: &[ModelOption],
+    cx: &mut Context<PtyControls>,
+) {
+    match pick {
+        Pick::Permission(mode) => c.pick_permission(f, mode.as_str(), cx),
+        Pick::Effort(key) => c.pick_effort(f, key, cx),
+        Pick::Model(namespaced) => {
+            let key = namespaced
+                .split_once(':')
+                .map_or(namespaced.as_str(), |(_, k)| k);
+            // claude's picker matches the model's name, so send the id it resolves to.
+            let option = catalog
+                .iter()
+                .find(|m| m.key == key)
+                .filter(|_| snapshot(f).claude);
+            let picked = option
+                .and_then(|m| m.resolved_model.clone().or_else(|| m.flag.clone()))
+                .unwrap_or_else(|| key.to_string());
+            // Read before the switch: claude moves effort to the new model's own when it switches.
+            let effort = f.status().and_then(|s| s.effort.clone()).filter(|e| {
+                option
+                    .and_then(|m| m.efforts.as_ref())
+                    .is_none_or(|efforts| efforts.contains(e))
+            });
+            c.pick_model(f, picked, effort, cx)
+        }
+    }
+}
+
+pub fn restart(f: &Focused, cx: &mut App) {
+    if let Some(pty) = extras(cx).map(|e| e.pty.clone()) {
+        let f = f.clone();
+        cx.defer(move |cx| pty.update(cx, |c, cx| c.restart(&f, cx)));
+    }
+}
 
 pub struct PtyControls {
     nav: WeakEntity<Navigation>,
-    open: Option<Menu>,
-    claude: Option<Probe<ClaudeProbe>>,
-    codex: Option<Probe<CodexProbe>>,
 }
 
 impl PtyControls {
     pub fn new(nav: WeakEntity<Navigation>) -> Self {
-        Self {
-            nav,
-            open: None,
-            claude: None,
-            codex: None,
-        }
-    }
-
-    /// Read once a hooked agent reports a model, as `useClaudeProbe(reports)` is.
-    fn probe(&mut self, engine: &str, cx: &mut Context<Self>) {
-        let Some((connection, io)) = extras(cx).map(|e| (e.connection.clone(), e.io.clone()))
-        else {
-            return;
-        };
-        match harness(engine) {
-            Some("claude") if self.claude.is_none() => {
-                self.claude = Some(cx.new(|cx| {
-                    Query::new(
-                        (),
-                        &[Topic::Binaries],
-                        fetch(|c: Arc<RpcClient>, ()| async move { c.claude_probe().await }),
-                        connection,
-                        io,
-                        cx,
-                    )
-                }));
-            }
-            Some("codex") if self.codex.is_none() => {
-                self.codex = Some(cx.new(|cx| {
-                    Query::new(
-                        (),
-                        &[Topic::Binaries],
-                        fetch(|c: Arc<RpcClient>, ()| async move { c.codex_probe().await }),
-                        connection,
-                        io,
-                        cx,
-                    )
-                }));
-            }
-            _ => {}
-        }
-    }
-
-    /// The model menu: the probe's catalog, and the reported model when it isn't in it.
-    fn models(
-        &self,
-        engine: &str,
-        current: &str,
-        cx: &App,
-    ) -> (String, Vec<(String, String, bool)>) {
-        let catalog: Vec<(String, String)> = match harness(engine) {
-            Some("claude") => self
-                .claude
-                .as_ref()
-                .and_then(|q| q.read(cx).last())
-                .map(|p| {
-                    p.models
-                        .iter()
-                        .filter(|m| !m.disabled)
-                        .map(|m| {
-                            let key = m
-                                .resolved_model
-                                .clone()
-                                .or_else(|| m.flag.clone())
-                                .unwrap_or_else(|| m.display_name.clone());
-                            (key, m.display_name.clone())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            Some("codex") => self
-                .codex
-                .as_ref()
-                .and_then(|q| q.read(cx).last())
-                .map(|p| {
-                    p.models
-                        .iter()
-                        .map(|m| (m.id.clone(), m.id.clone()))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        let label = catalog
-            .iter()
-            .find(|(k, _)| k == current)
-            .map_or_else(|| current.to_string(), |(_, l)| l.clone());
-        let mut items: Vec<(String, String, bool)> =
-            catalog.into_iter().map(|(k, l)| (k, l, false)).collect();
-        if !items.iter().any(|(k, _, _)| k == current) {
-            items.insert(0, (current.to_string(), current.to_string(), false));
-        }
-        (label, items)
-    }
-
-    fn set_open(&mut self, menu: Menu, open: bool, cx: &mut Context<Self>) {
-        self.open = match (open, self.open) {
-            (true, _) => Some(menu),
-            (false, Some(m)) if m == menu => None,
-            (false, other) => other,
-        };
-        cx.notify();
+        Self { nav }
     }
 
     fn toast(&self, message: &str, cx: &mut Context<Self>) {
@@ -413,27 +518,25 @@ impl PtyControls {
             );
             return;
         }
-        let keep = Keep {
-            model: s.model,
-            effort: s.effort,
-            permission_mode: None,
-        };
+        let keep = f.keep();
         self.relaunch(f, key == BYPASS, keep, cx);
     }
 
     /// `pickModel`: an unconfirmed switch relaunches with `--resume` and `--model`.
-    fn pick_model(&mut self, f: &Focused, model: String, cx: &mut Context<Self>) {
+    fn pick_model(
+        &mut self,
+        f: &Focused,
+        model: String,
+        effort: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(terminal) = f.terminal.clone() else {
             return;
         };
-        let s = snapshot(f);
         let keep = Keep {
             model: Some(model.clone()),
-            permission_mode: f
-                .agent
-                .as_ref()
-                .and_then(|a| a.status.permission_mode.clone()),
-            effort: s.effort,
+            permission_mode: f.status().and_then(|s| s.permission_mode.clone()),
+            effort,
         };
         let (view, launch, adopted) = (f.view.clone(), f.launch.clone(), f.adopted());
         let bypass = launch.as_ref().is_some_and(|l| l.bypass);
@@ -494,14 +597,9 @@ impl PtyControls {
             );
             return;
         }
-        let s = snapshot(f);
         let keep = Keep {
-            model: s.model,
-            effort: s.effort,
-            permission_mode: f
-                .agent
-                .as_ref()
-                .and_then(|a| a.status.permission_mode.clone()),
+            permission_mode: f.status().and_then(|s| s.permission_mode.clone()),
+            ..f.keep()
         };
         let bypass = f.launch.as_ref().is_some_and(|l| l.bypass);
         self.relaunch(f, bypass, keep, cx);
@@ -531,296 +629,27 @@ impl PtyControls {
     }
 }
 
-/// `BAR_BUTTON`.
-fn bar_button(
-    id: impl Into<SharedString>,
-    hover: impl FnOnce(gpui::StyleRefinement) -> gpui::StyleRefinement,
-) -> gpui::Stateful<gpui::Div> {
-    let id = id.into();
-    tracked(
-        id.clone(),
-        div()
-            .id(id)
-            .relative()
-            .h(zpx(24.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(zpx(6.))
-            .rounded(zpx(3.))
-            .px(zpx(6.))
-            .cursor_pointer()
-            .hover(hover),
-    )
-}
-
-fn divider(t: Tokens) -> impl IntoElement {
-    div().h(zpx(16.)).w(gpui::px(1.)).flex_none().bg(t.edge)
-}
-
-/// `OptionMenuList`: the current option is ink with a check, not a highlight.
-fn menu_rows(
-    prefix: &'static str,
-    items: Vec<(String, String, bool)>,
-    active: Option<&str>,
-    pick: impl Fn(String, &mut App) + Clone + 'static,
-    t: Tokens,
-) -> Vec<AnyElement> {
-    items
-        .into_iter()
-        .map(|(key, label, danger)| {
-            let current = active == Some(key.as_str());
-            let id = format!("{prefix}:{key}");
-            let pick = pick.clone();
-            tracked(
-                id.clone(),
-                div()
-                    .id(SharedString::from(id))
-                    .relative()
-                    .h(zpx(30.))
-                    .rounded(zpx(3.))
-                    .flex()
-                    .items_center()
-                    .gap(zpx(8.))
-                    .px(zpx(10.))
-                    .cursor_pointer()
-                    .text_color(if current { t.ink } else { t.ink_dim })
-                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                    .on_click(move |_, _, cx| pick(key.clone(), cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(danger, |el| el.text_color(t.bad_ink))
-                            .child(label),
-                    )
-                    .when(current, |el| {
-                        el.child(div().text_color(t.ink).child(icon(Key::Check, Size::Sm)))
-                    }),
-            )
-            .into_any_element()
-        })
-        .collect()
-}
-
-fn menu(
-    which: Menu,
-    open: Option<Menu>,
-    trigger: gpui::Stateful<gpui::Div>,
-    rows: impl Fn(&mut App) -> Vec<AnyElement> + 'static,
-    controls: &Entity<PtyControls>,
-) -> AnyElement {
-    let shown = open == Some(which);
-    let toggle = controls.downgrade();
-    popover(SharedString::from(format!("pty-menu:{which:?}")))
-        .anchor(Anchor::BottomRight)
-        .open(shown)
-        .on_open_change(move |open, _, cx| {
-            let _ = toggle.update(cx, |c, cx| c.set_open(which, *open, cx));
-        })
-        .p(zpx(4.))
-        .rounded(zpx(5.))
-        .min_w(zpx(176.))
-        .trigger(Trigger(trigger, shown))
-        .content(move |_, _, cx| div().flex().flex_col().typed(Type::Ui).children(rows(cx)))
-        .into_any_element()
-}
-
-/// The cluster for the focused terminal agent tab, ahead of the scripts button.
-pub fn controls(nav: &Navigation, cx: &mut App) -> Option<AnyElement> {
-    let f = focused(nav, cx)?;
-    let controls = extras(cx)?.pty.clone();
-    let open = controls.read(cx).open;
-    let s = snapshot(&f);
-    let t = tokens(cx);
-    let f = std::rc::Rc::new(f);
-    let picker = |f: &std::rc::Rc<Focused>| {
-        let (f, c) = (f.clone(), controls.downgrade());
-        move |action: fn(&mut PtyControls, &Focused, String, &mut Context<PtyControls>)| {
-            let (f, c) = (f.clone(), c.clone());
-            move |key: String, cx: &mut App| {
-                let _ = c.update(cx, |this, cx| {
-                    this.open = None;
-                    action(this, &f, key, cx);
-                    cx.notify();
-                });
-            }
-        }
-    };
-    let pill = s.permission.clone().map(|key| {
-        let (_, _, short, danger) = mode(if s.planning { "plan" } else { &key });
-        let trigger = bar_button("pty-permission", move |st| st.bg(t.edge))
-            .bg(t.accent_soft)
-            .px(zpx(8.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(t.ink)
-            .child(
-                div()
-                    .size(zpx(6.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(if danger { t.bad } else { t.ink }),
-            )
-            .child(short);
-        match s.interactive && !s.planning {
-            false => trigger.opacity(0.5).into_any_element(),
-            true => {
-                let items: Vec<(String, String, bool)> = s
-                    .choices
-                    .iter()
-                    .map(|k| {
-                        let (key, label, _, danger) = mode(k);
-                        (key.to_string(), label.to_string(), danger)
-                    })
-                    .collect();
-                let pick = picker(&f)(|this, f, key, cx| this.pick_permission(f, &key, cx));
-                let active = key.clone();
-                menu(
-                    Menu::Permission,
-                    open,
-                    trigger,
-                    move |cx| {
-                        menu_rows(
-                            "pty-permission",
-                            items.clone(),
-                            Some(&active),
-                            pick.clone(),
-                            tokens(cx),
-                        )
-                    },
-                    &controls,
-                )
-            }
-        }
-    });
-    if s.model.is_some() {
-        controls.update(cx, |c, cx| c.probe(&f.engine, cx));
-    }
-    let model = s.model.clone().map(|current| {
-        let (label, items) = controls.read(cx).models(&f.engine, &current, cx);
-        let trigger = bar_button("pty-model", move |st| st.bg(t.panel_2))
-            .min_w_0()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.ink)
-            .child(div().truncate().child(label.clone()))
-            .child(
-                div()
-                    .text_color(t.ink_4)
-                    .child(icon(Key::ChevronDown, Size::Xs)),
-            );
-        if !s.drivable {
-            return trigger.opacity(0.5).into_any_element();
-        }
-        let pick = picker(&f)(|this, f, key, cx| this.pick_model(f, key, cx));
-        menu(
-            Menu::Model,
-            open,
-            trigger,
-            move |cx| {
-                menu_rows(
-                    "pty-model",
-                    items.clone(),
-                    Some(&current),
-                    pick.clone(),
-                    tokens(cx),
-                )
-            },
-            &controls,
-        )
-    });
-    let effort = s.effort.clone().map(|key| {
-        let label = EFFORTS
-            .iter()
-            .find(|e| e.0 == key)
-            .map_or(key.clone(), |e| e.1.to_string());
-        let trigger = bar_button("pty-effort", move |st| st.bg(t.panel_2))
-            .pl(zpx(4.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.ink)
-            .child(icon(Key::Usage, Size::Xs).text_color(t.ink_dim))
-            .child(div().whitespace_nowrap().child(label))
-            .child(
-                div()
-                    .text_color(t.ink_4)
-                    .child(icon(Key::ChevronDown, Size::Xs)),
-            );
-        let items: Vec<(String, String, bool)> = EFFORTS
-            .iter()
-            .map(|(k, l)| (k.to_string(), l.to_string(), false))
-            .collect();
-        if !s.drivable {
-            return trigger.opacity(0.5).into_any_element();
-        }
-        let pick = picker(&f)(|this, f, key, cx| this.pick_effort(f, key, cx));
-        menu(
-            Menu::Effort,
-            open,
-            trigger,
-            move |cx| {
-                menu_rows(
-                    "pty-effort",
-                    items.clone(),
-                    Some(&key),
-                    pick.clone(),
-                    tokens(cx),
-                )
-            },
-            &controls,
-        )
-    });
-    let restart = {
-        let (f, c) = (f.clone(), controls.downgrade());
-        bar_button("pty-restart", move |st| st.bg(t.panel_2).text_color(t.ink))
-            .w(zpx(26.))
-            .px_0()
-            .justify_center()
-            .text_color(t.ink_dim)
-            .on_click(move |_, _, cx| {
-                let _ = c.update(cx, |this, cx| this.restart(&f, cx));
-            })
-            .child(icon(Key::Retry, Size::Sm))
-    };
-    Some(
-        tracked(
-            "pty-controls",
-            div()
-                .relative()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(zpx(12.))
-                .children(pill)
-                .when(model.is_some(), |el| {
-                    el.child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .children(model)
-                            .children(effort),
-                    )
-                })
-                .child(divider(t))
-                .child(restart),
-        )
-        .into_any_element(),
-    )
-}
-
 pub fn dump(nav: &Navigation, cx: &App) -> Value {
     let Some(f) = focused(nav, cx) else {
         return Value::Null;
     };
     let s = snapshot(&f);
+    let status = f.status();
+    let reports = f.reporting().is_some();
+    let efforts = (nav.pty_controls(&f, cx).effort)
+        .map(|(_, items)| items.into_iter().map(|i| i.key).collect::<Vec<_>>());
     json!({
         "engine": f.engine,
         "terminal": f.terminal,
         "permission": s.permission,
-        "choices": s.choices,
+        "choices": match s.toggles {
+            true => TOGGLE.to_vec(),
+            false => PERMISSIONS.iter().map(|m| m.as_str()).collect(),
+        },
         "bypass": f.launch.as_ref().map(|l| l.bypass),
-        "model": s.model,
-        "effort": s.effort,
+        "model": status.and_then(|s| s.model.clone()).filter(|_| reports),
+        "effort": status.and_then(|s| s.effort.clone()).filter(|_| reports),
+        "efforts": efforts,
         "adopted": f.adopted(),
     })
 }

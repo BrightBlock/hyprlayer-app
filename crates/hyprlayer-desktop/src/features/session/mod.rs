@@ -6,6 +6,7 @@ pub mod background;
 pub mod complete;
 pub mod composer;
 pub mod drafts;
+pub mod handoff;
 pub mod history;
 pub mod kept;
 pub mod live;

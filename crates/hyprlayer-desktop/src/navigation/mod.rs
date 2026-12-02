@@ -459,13 +459,16 @@ impl Navigation {
                 Notice::Connected => {
                     this.lost_at = None;
                     this._tick = None;
+                    this.reconcile_spawned(cx);
                     cx.notify();
                 }
                 Notice::Runtime(event) => {
                     this.follow_lead_note(event, cx);
                     this.notify_runtime(event, cx);
+                    this.follow_spawn(event, cx);
                 }
-                Notice::Lost | Notice::EventsMissed => {}
+                Notice::EventsMissed => this.reconcile_spawned(cx),
+                Notice::Lost => {}
             }),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
                 this.state.tasks_collapsed = tasks::collapsed(cx);
@@ -1055,6 +1058,9 @@ impl Navigation {
                             tab.spec.picks = picks;
                         }
                         tab.spec.mode = update.mode.or(tab.spec.mode);
+                        if let Some(dismissed) = update.nudge_dismissed {
+                            tab.spec.handoff_nudge_dismissed = dismissed;
+                        }
                     }
                     None
                 }
@@ -1073,6 +1079,18 @@ impl Navigation {
                 Change::DetachDoc(path) => {
                     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
                         tab.spec.detach_doc(&path);
+                    }
+                    None
+                }
+                Change::AttachDoc(doc) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.attach_doc(doc);
+                    }
+                    None
+                }
+                Change::DropDocs(role) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.drop_role(role);
                     }
                     None
                 }

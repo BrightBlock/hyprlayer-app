@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight,
+    div, relative, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
@@ -56,6 +56,28 @@ use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
 use crate::tabs::tree::{TabSpec, SESSION};
 
 pub struct PlanKind(pub Services);
+
+/// The last few plan docs read, newest first: a rebuilt panel starts from its copy, as
+/// react-query's cache gives `usePlan` the doc on the frame a tab switch remounts it.
+#[derive(Default)]
+struct ReadDocs(Vec<(String, Document)>);
+
+impl Global for ReadDocs {}
+
+const READ_DOCS: usize = 8;
+
+fn remember(path: &str, doc: Document, cx: &mut App) {
+    let docs = &mut cx.default_global::<ReadDocs>().0;
+    docs.retain(|(p, _)| p != path);
+    docs.insert(0, (path.to_string(), doc));
+    docs.truncate(READ_DOCS);
+}
+
+fn recall(path: &str, cx: &App) -> Option<Document> {
+    (cx.try_global::<ReadDocs>()?.0.iter())
+        .find(|(p, _)| p == path)
+        .map(|(_, doc)| doc.clone())
+}
 
 impl TabKind for PlanKind {
     fn open(&self, place: &TabPlace, _: &mut Window, cx: &mut App) -> AnyView {
@@ -350,6 +372,9 @@ impl PlanView {
                     fetch(|c: Arc<RpcClient>, path: String| async move { c.get_doc(path).await }),
                     cx,
                 );
+                if let Some(read) = recall(&path, cx) {
+                    doc.update(cx, |q, cx| q.set(read, cx));
+                }
                 let reparse = cx.observe(&doc, |this, _, cx| this.reparse(cx));
                 (Source::Doc(doc), reparse)
             }
@@ -427,7 +452,11 @@ impl PlanView {
     /// Once per distinct content, so a render never parses.
     fn reparse(&mut self, cx: &mut Context<Self>) {
         let content = match &self.source {
-            Source::Doc(doc) => doc.read(cx).last().map(|d| d.content.clone()),
+            Source::Doc(doc) => (doc.read(cx).last().cloned()).map(|d| {
+                let content = d.content.clone();
+                remember(&self.path, d, cx);
+                content
+            }),
             Source::Inline { .. } => self.inline_plan(cx).and_then(|plan| plan.text),
         };
         let parsed = content.and_then(|content| {
