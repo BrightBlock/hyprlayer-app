@@ -274,7 +274,11 @@
           "ok": true,
           "evidence": {
             "plan": "written.md",
-            "view": "plan"
+            "view": "plan",
+            "approve": {
+              "shown": true,
+              "blocked": "Waiting for the agent to present the plan"
+            }
           }
         }
       ]

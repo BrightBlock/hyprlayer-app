@@ -873,7 +873,11 @@ fn gpui_agent_tab() {
     j.guard(
         "its aside holds the plan it wrote, not the plan its prompt handed it",
         shown && switcher && followed && d["shell"]["aside"]["plan"]["file"] == json!("written.md"),
-        json!({ "plan": d["shell"]["aside"]["plan"]["file"], "view": d["shell"]["aside"]["view"] }),
+        json!({
+            "plan": d["shell"]["aside"]["plan"]["file"],
+            "view": d["shell"]["aside"]["view"],
+            "approve": d["shell"]["aside"]["plan"]["approve"],
+        }),
     );
 
     j.step("a closed adopted tab stays closed after a relaunch");

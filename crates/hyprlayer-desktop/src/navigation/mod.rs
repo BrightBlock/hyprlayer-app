@@ -1412,6 +1412,8 @@ impl Navigation {
     /// `useEscape`: the layer opened last closes first, so an overlay raised over a drawer takes
     /// Escape and the drawer stays.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        // A popover closed from inside its own render notifies nothing, so re-read before judging.
+        self.follow_popovers(cx);
         if self.newest_layer() == Some(Layer::Drawer) {
             self.set_drawer(None);
             return cx.notify();
@@ -1608,6 +1610,7 @@ impl Render for Navigation {
             // A drawer opened over a popover is the newer layer, and the popover holds focus, so
             // its own handler would take Escape first; Tauri's registry gives it to the drawer.
             .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                this.follow_popovers(cx);
                 if this.popover && this.newest_layer() == Some(Layer::Drawer) {
                     this.set_drawer(None);
                     cx.stop_propagation();
@@ -1619,6 +1622,7 @@ impl Render for Navigation {
             // newer layer keeps it, so the field's Escape runs and `Dismiss` reaches that layer.
             .capture_action(
                 cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
+                    this.follow_popovers(cx);
                     if this.newest_layer() == Some(Layer::Drawer) {
                         this.set_drawer(None);
                         cx.stop_propagation();
