@@ -630,6 +630,9 @@ fn gpui_session_followups() {
         .block_on(shared_thoughts(&mut j, &client, &project));
     let name = "2026-12-01-bash-handoff.md";
     let indexed = shared.join("handoffs").join(name);
+    // Linux's watcher misses a file written into a directory it hasn't watched yet.
+    std::fs::create_dir_all(indexed.parent().expect("a handoffs dir"))
+        .expect("make the handoffs dir");
     // The queued-send step's hold is on every session's third turn, which this is.
     goal_stub::clear(&sandbox, "hold");
     let command = format!("cat > thoughts/shared/handoffs/{name} <<'EOF'\n# Handoff\nEOF");
@@ -653,8 +656,6 @@ fn gpui_session_followups() {
     let (wrote, _) = shell.wait(START, |d| idle(d, 3));
     goal_stub::clear(&sandbox, "script");
     // The stub writes nothing, so the file lands as the index would see the agent's write.
-    std::fs::create_dir_all(indexed.parent().expect("a handoffs dir"))
-        .expect("make the handoffs dir");
     std::fs::write(&indexed, "# Handoff\n").expect("write the handoff");
     let indexed = indexed.to_string_lossy().to_string();
     let (ready, d) = shell.wait(SETTLE, |d| {
