@@ -32,6 +32,7 @@ use super::transcript::TranscriptEvent;
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
+use crate::features::plan;
 use crate::features::settings::{HarnessTab, Section};
 use crate::features::statusbar::controls::Picks;
 use crate::features::system::notifications;
@@ -283,6 +284,17 @@ impl SessionTab {
     }
 
     fn follow(&mut self, composer: &Entity<Composer>, window: &mut Window, cx: &mut Context<Self>) {
+        let (nav, ws) = (
+            self.shared.navigation.clone(),
+            self.place.workstream.clone(),
+        );
+        composer.update(cx, |c, _| {
+            c.set_docs(Rc::new(move |cx: &App| {
+                (nav.upgrade())
+                    .map(|n| n.read(cx).plan_chips(&ws, cx))
+                    .unwrap_or_default()
+            }))
+        });
         self._composer = Some(cx.subscribe_in(
             composer,
             window,
@@ -299,6 +311,9 @@ impl SessionTab {
                     window,
                     cx,
                 ),
+                ComposerEvent::OpenDoc(path) => {
+                    kinds::request(&this.place, Change::Open(plan::tab(path)), cx)
+                }
                 ComposerEvent::Sent => {}
             },
         ));

@@ -3,6 +3,7 @@
 //! draft per session, and the sync guard.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -216,7 +217,12 @@ pub enum ComposerEvent {
     Clear,
     /// `onBrowseDocs`: the tab opens "Attach context from library" for this composer.
     Library,
+    /// A doc chip's path, to open in its tab.
+    OpenDoc(String),
 }
+
+/// The workstream's docs as (path, title), read at render; an unstarted composer shows them.
+pub type DocSource = Rc<dyn Fn(&App) -> Vec<(String, String)>>;
 
 impl EventEmitter<ComposerEvent> for Composer {}
 
@@ -334,6 +340,7 @@ pub struct Composer {
     error: Option<String>,
     /// The remote rev a dismissed "new turns" strip covered.
     dismissed: Option<u64>,
+    docs: Option<DocSource>,
     /// The prompt walk, the text it put in, and the stack bar under the pointer.
     walk: Nav,
     recalled: Option<String>,
@@ -400,6 +407,7 @@ impl Composer {
             question: None,
             error: None,
             dismissed: None,
+            docs: None,
             walk: Nav::default(),
             recalled: None,
             hovered: None,
@@ -442,6 +450,10 @@ impl Composer {
         self.end_walk();
         self.clock = Clock::default();
         self.follow_model(cx);
+    }
+
+    pub fn set_docs(&mut self, docs: DocSource) {
+        self.docs = Some(docs);
     }
 
     pub fn set_harness(&mut self, harness: Harness) {
@@ -1794,7 +1806,7 @@ impl Render for Composer {
                         .children(items),
                 )
         });
-        let chips = (!self.attachments.is_empty()).then(|| {
+        let files = (!self.attachments.is_empty()).then(|| {
             let removes = (0..self.attachments.len()).map(|i| {
                 let id = format!("composer:attachment:{i}:remove");
                 tracked(
@@ -1825,6 +1837,23 @@ impl Render for Composer {
                         .gap(zpx(4.))
                         .text_color(t.ink_dim)
                         .children(removes),
+                )
+        });
+        let docs = match (&self.session, &self.docs) {
+            (None, Some(source)) => source(cx),
+            _ => Vec::new(),
+        };
+        let doc_chips = (!docs.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(zpx(6.))
+                .px(zpx(12.))
+                .pt(zpx(10.))
+                .children(
+                    docs.into_iter()
+                        .map(|(path, title)| doc_chip(path, title, &t, cx)),
                 )
         });
         let paste = cx.weak_entity();
@@ -2047,7 +2076,8 @@ impl Render for Composer {
                         .on_action(cx.listener(|this, _: &Escape, _, cx| this.interrupt(cx)))
                         .when_some(strip, |el, s| el.child(s))
                         .when_some(dropdown, |el, d| el.child(d))
-                        .when_some(chips, |el, c| el.child(c))
+                        .when_some(doc_chips, |el, c| el.child(c))
+                        .when_some(files, |el, c| el.child(c))
                         .child(
                             div()
                                 .flex()
@@ -2093,6 +2123,47 @@ impl Render for Composer {
                 )),
         )
     }
+}
+
+/// `WorkstreamDocChips`' chip, without detach: GPUI's tabs keep no per-tab doc list.
+fn doc_chip(
+    path: String,
+    title: String,
+    t: &Tokens,
+    cx: &mut Context<Composer>,
+) -> impl IntoElement {
+    let id = format!("plan-chip:{path}");
+    let (ink, ink_dim) = (t.ink, t.ink_dim);
+    tracked(
+        id.clone(),
+        div()
+            .id(SharedString::from(id))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(zpx(4.))
+            // `py-1` around a 16.875 line, plus the border.
+            .h(zpx(27.))
+            .pl(zpx(6.))
+            .pr(zpx(8.))
+            .max_w(zpx(224.))
+            .rounded(zpx(6.))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.panel_2)
+            .cursor_pointer()
+            .typed(Type::Ui)
+            .text_color(ink_dim)
+            .hover(move |s| s.text_color(ink))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComposerEvent::OpenDoc(path.clone()))))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.accent)
+                    .child(icon(mode_icon(Stage::Plan), Size::Xs)),
+            )
+            .child(div().min_w_0().truncate().child(title)),
+    )
 }
 
 fn stage_label(stage: Stage) -> &'static str {
