@@ -1286,10 +1286,6 @@ impl Navigation {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let (Route::Workshop, Some(page)) = (&self.route, &self.workshop) {
-            page.update(cx, |p, cx| p.toggle_nav(cx));
-            return;
-        }
         self.toggle_project_sidebar(cx);
     }
 
