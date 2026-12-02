@@ -56,7 +56,7 @@
         {
           "evidence": {
             "outcome": {
-              "lastReply": "counter is 2",
+              "lastReply": "<the session's latest reply>",
               "stalled": false,
               "state": "idle",
               "timedOut": false
@@ -73,7 +73,7 @@
         {
           "evidence": {
             "outcome": {
-              "lastReply": "counter is 3",
+              "lastReply": "<the session's latest reply>",
               "stalled": false,
               "state": "idle",
               "timedOut": false
@@ -100,7 +100,7 @@
             "afterFiveSeconds": true,
             "beforeTheDeadline": true,
             "outcome": {
-              "lastReply": "counter is 3",
+              "lastReply": "<the session's latest reply>",
               "stalled": true,
               "state": "idle",
               "timedOut": false
@@ -125,7 +125,7 @@
         {
           "evidence": {
             "outcome": {
-              "lastReply": "counter is 4",
+              "lastReply": "<the session's latest reply>",
               "stalled": false,
               "state": "idle",
               "timedOut": false
@@ -281,7 +281,7 @@
             "live": true,
             "oneResumedLaunch": true,
             "outcome": {
-              "lastReply": "counter is 18",
+              "lastReply": "<the session's latest reply>",
               "stalled": false,
               "state": "idle",
               "timedOut": false

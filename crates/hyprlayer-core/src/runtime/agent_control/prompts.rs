@@ -149,22 +149,30 @@ impl AgentControlService<'_> {
     ) -> Result<Vec<PendingPrompt>> {
         self.check_session(identity, session_id).await?;
         self.check_descendant(identity, session_id, false).await?;
+        let prompts = self.open_session_prompts(session_id).await?;
+        match prompts.is_empty() {
+            true => Err(not_found("that session isn't asking anything")),
+            false => Ok(prompts),
+        }
+    }
+
+    /// The asks a session waits on, as its log and live driver both show them.
+    pub(super) async fn open_session_prompts(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<PendingPrompt>> {
         let live = match self.runtime.sessions().live_driver(session_id).await {
             Some(driver) => driver.pending_requests(),
             None => Some(Vec::new()),
         };
         let log = self.runtime.sessions().log(session_id).await?;
-        let prompts: Vec<PendingPrompt> = open_asks(&log)
+        Ok(open_asks(&log)
             .into_iter()
             .filter(|p| {
                 live.as_ref()
                     .is_none_or(|ids| ids.iter().any(|id| id == prompt_id(p)))
             })
-            .collect();
-        match prompts.is_empty() {
-            true => Err(not_found("that session isn't asking anything")),
-            false => Ok(prompts),
-        }
+            .collect())
     }
 
     /// The numbered prompt a PTY agent the caller spawned shows.
@@ -175,24 +183,7 @@ impl AgentControlService<'_> {
     ) -> Result<ScreenPrompt> {
         let target = self.pty_target(identity, terminal_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
-        let screen = readable(&target)?;
-        if !asking(target.agent.state) {
-            return Err(not_found("that agent isn't asking anything"));
-        }
-        let shown = painted_prompt(&screen).await.ok_or_else(|| {
-            not_found("that agent's prompt has no numbered options; look with read_terminal")
-        })?;
-        Ok(ScreenPrompt {
-            kind: screen_ask(&target),
-            prompt_id: shown.id(),
-            tool: target.asks.last().cloned(),
-            text: shown.text,
-            options: shown
-                .options
-                .into_iter()
-                .map(|(number, label)| PromptOption { number, label })
-                .collect(),
-        })
+        shown_prompt(&target).await
     }
 
     pub async fn answer_prompt(
@@ -360,4 +351,26 @@ impl AgentControlService<'_> {
             ))),
         }
     }
+}
+
+/// The numbered prompt a hooked claude's screen shows while it asks.
+pub(super) async fn shown_prompt(target: &PtySnapshot) -> Result<ScreenPrompt> {
+    let screen = readable(target)?;
+    if !asking(target.agent.state) {
+        return Err(not_found("that agent isn't asking anything"));
+    }
+    let shown = painted_prompt(&screen).await.ok_or_else(|| {
+        not_found("that agent's prompt has no numbered options; look with read_terminal")
+    })?;
+    Ok(ScreenPrompt {
+        kind: screen_ask(target),
+        prompt_id: shown.id(),
+        tool: target.asks.last().cloned(),
+        text: shown.text,
+        options: shown
+            .options
+            .into_iter()
+            .map(|(number, label)| PromptOption { number, label })
+            .collect(),
+    })
 }
