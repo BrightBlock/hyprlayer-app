@@ -19,7 +19,7 @@ use hyprlayer_models::review::ReviewCommentState as CommentState;
 use hyprlayer_models::{Session, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{button, sm, with_icon, Variant};
+use hyprlayer_ui::button::{bare, button, sm, with_icon, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
@@ -296,10 +296,23 @@ pub fn ship_button(
 ) -> Option<AnyElement> {
     let (panel, gate) = super::ship_for(workstream, cx)?;
     let off = !gate.open();
+    // `Button busy`: a spinner ahead of the icon while a ship starts.
+    let busy = gate.shipping.then(|| {
+        tracked(
+            format!("{id}:spinner"),
+            div().relative().flex().child(hyprlayer_ui::icon::spinner(
+                IconSize::Xs,
+                tokens(cx).ink_dim,
+            )),
+        )
+    });
     Some(
         tracked(
             id,
-            sm(with_icon(id, Key::Ship, "Ship", variant, cx))
+            sm(bare(id, variant, cx))
+                .children(busy)
+                .child(icon(Key::Ship, IconSize::Sm))
+                .child("Ship")
                 .children(keymap::shown_chord("ws.ship", cx).map(|chord| {
                     div()
                         .typed(Type::Meta)

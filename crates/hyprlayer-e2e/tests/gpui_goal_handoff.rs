@@ -4,6 +4,7 @@
 //! reaching G10's Ship check and the review workspace. Needs `--features gpui`.
 #![cfg(unix)] // windows: the goal's checks are POSIX shell
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::goal::{Goal, GoalCheck, GoalDetail, GoalSpec, GoalStatus};
@@ -382,6 +383,33 @@ fn gpui_goal_handoff() {
             "enabled": handoff_list(&d, &validated.session_id, "enabled"),
             "panel": d["shell"]["changes"]["ship"],
             "shipCheck": checked,
+        }),
+    );
+
+    j.step("the hand-off's Ship shows busy while a ship starts");
+    let (ready, _) = shell.wait(SETTLE, |d| {
+        handoff_list(d, &validated.session_id, "enabled").contains(&"goal-handoff-ship".to_string())
+            && painted(d, "goal-handoff-ship")
+    });
+    let checked =
+        shell.click("goal-handoff-ship") && shell.wait(SETTLE, |d| painted(d, "ship-check-ship")).0;
+    shell.link().stalled.store(true, Relaxed);
+    let shipped = shell.click("ship-check-ship");
+    let (busy, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["changes"]["ship"]["shipping"] == true
+            && painted(d, "goal-handoff-ship:spinner")
+            && handoff_list(d, &validated.session_id, "busy") == ["goal-handoff-ship"]
+    });
+    shell.link().stalled.store(false, Relaxed);
+    let (done, _) = shell.wait(GOAL_WAIT, |d| {
+        d["shell"]["changes"]["ship"]["shipping"] == false
+    });
+    j.guard(
+        "Ship draws its spinner until the Ship session has started",
+        ready && checked && shipped && busy && done,
+        json!({
+            "ship": d["shell"]["changes"]["ship"],
+            "busy": handoff_list(&d, &validated.session_id, "busy"),
         }),
     );
 

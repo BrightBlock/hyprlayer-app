@@ -254,8 +254,9 @@ impl GoalCard {
             .then_some(goal.source_ref.as_ref())
             .flatten()
             .filter(|_| !validated);
-        let can_ship = crate::features::changes::ship_for(&self.place.workstream, cx)
-            .is_some_and(|(_, gate)| gate.open());
+        let gate = crate::features::changes::ship_for(&self.place.workstream, cx).map(|(_, g)| g);
+        let can_ship = gate.as_ref().is_some_and(|g| g.ready);
+        let shipping = gate.as_ref().is_some_and(|g| g.shipping);
         plan.map(|path| {
             Btn::new(
                 "goal-handoff-validate",
@@ -271,7 +272,8 @@ impl GoalCard {
                 .enabled(seams.open_review.is_some()),
             Btn::new("goal-handoff-ship", "Ship", Act::Ship)
                 .icon(Key::Ship)
-                .enabled(can_ship && seams.ship.is_some()),
+                .enabled(can_ship && seams.ship.is_some())
+                .busy(shipping),
         ])
         .collect()
     }
@@ -345,6 +347,7 @@ impl GoalCard {
             json!({
                 "buttons": buttons.iter().map(|b| b.id.clone()).collect::<Vec<_>>(),
                 "enabled": buttons.iter().filter(|b| b.enabled).map(|b| b.id.clone()).collect::<Vec<_>>(),
+                "busy": buttons.iter().filter(|b| b.busy).map(|b| b.id.clone()).collect::<Vec<_>>(),
                 "validating": self.validating,
             })
         });
