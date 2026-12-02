@@ -206,12 +206,10 @@ impl DocDetail {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(HEADINGS_DEBOUNCE).await;
                 let _ = this.update(cx, |this, cx| {
+                    // Recomputed even when the buffer is back to `shown`, or a deleted heading lingers.
                     if this.edits == edits && this.mode == Mode::Edit {
-                        let text = this.editor.read(cx).text(cx);
-                        if text != this.shown {
-                            this.outline = outline(&text);
-                            cx.notify();
-                        }
+                        this.outline = outline(&this.editor.read(cx).text(cx));
+                        cx.notify();
                     }
                 });
             })
@@ -341,6 +339,13 @@ impl DocDetail {
         self.mode = Mode::Edit;
         state.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            self.remember(cx, |_| {});
+            cx.notify();
+        }
     }
 
     fn exit_edit(&mut self, cx: &mut Context<Self>) {
@@ -937,11 +942,12 @@ impl Render for DocDetail {
                         }))
                         .on_mouse_up(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.drag = None;
-                                this.remember(cx, |_| {});
-                                cx.notify();
-                            }),
+                            cx.listener(|this, _, _, cx| this.end_drag(cx)),
+                        )
+                        // A release past the window's edge still ends the drag.
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.end_drag(cx)),
                         )
                 })
                 .child(column)
