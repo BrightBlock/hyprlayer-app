@@ -180,6 +180,12 @@ impl LibraryPage {
                 }
             }),
         ];
+        // `refetchOnWindowFocus` for the sync status reads.
+        let refocus = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                super::sync::refetch_all(cx);
+            }
+        });
         let totals = query(
             (None, None),
             &[Topic::DocLists],
@@ -223,7 +229,7 @@ impl LibraryPage {
             drag: None,
             memory,
             sync: cx.new(|_| ThoughtsSync::new()),
-            _subscriptions: subscriptions,
+            _subscriptions: subscriptions.into_iter().chain([refocus]).collect(),
         }
     }
 

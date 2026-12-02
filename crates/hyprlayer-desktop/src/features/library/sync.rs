@@ -73,6 +73,18 @@ fn status_query<V: 'static>(path: &str, cx: &mut Context<V>) -> StatusQuery {
     })
 }
 
+/// Every path's status, as `invalidateQueries(["thoughts-git-status"])` and a window refocus do.
+pub(super) fn refetch_all(cx: &mut App) {
+    let all: Vec<StatusQuery> = cx
+        .default_global::<Statuses>()
+        .0
+        .values()
+        .filter_map(WeakEntity::upgrade)
+        .collect();
+    all.iter()
+        .for_each(|q| q.update(cx, |q, cx| q.invalidate(cx)));
+}
+
 #[derive(Clone, Debug)]
 struct Failure {
     project: String,
@@ -228,15 +240,7 @@ impl ThoughtsSync {
                         })
                     }
                 }
-                // Every path's status, as `invalidateQueries(["thoughts-git-status"])` does.
-                let all: Vec<StatusQuery> = cx
-                    .default_global::<Statuses>()
-                    .0
-                    .values()
-                    .filter_map(WeakEntity::upgrade)
-                    .collect();
-                all.iter()
-                    .for_each(|q| q.update(cx, |q, cx| q.invalidate(cx)));
+                refetch_all(cx);
                 cx.notify();
             });
         })
@@ -328,9 +332,10 @@ impl ThoughtsSync {
         }
     }
 
-    fn glyph(&self, tone: Hsla) -> AnyElement {
+    fn glyph(&self, cx: &App) -> AnyElement {
         match () {
-            _ if self.syncing => spinner(Size::Sm, tone).into_any_element(),
+            // `<Spinner>` keeps its own `text-ink-dim`, even inside the flash's green.
+            _ if self.syncing => spinner(Size::Sm, tokens(cx).ink_dim).into_any_element(),
             _ if self.flash.is_some() => icon(Key::Check, Size::Sm).into_any_element(),
             _ => icon(Key::Sync, Size::Sm).into_any_element(),
         }
@@ -512,7 +517,7 @@ pub fn button(sync: &Entity<ThoughtsSync>, cx: &App) -> Option<AnyElement> {
                 .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
                 .on_click(move |_, _, cx| target.update(cx, |s, cx| s.sync_now(cx)))
         })
-        .child(s.glyph(v.tone))
+        .child(s.glyph(cx))
         .when(v.pending, |el| {
             el.child(pending_dot(t).right(zpx(2.0)).top(zpx(2.0)))
         });
@@ -555,7 +560,7 @@ pub fn status(sync: &Entity<ThoughtsSync>, compact: bool, cx: &App) -> Option<An
             div()
                 .relative()
                 .flex()
-                .child(s.glyph(v.tone))
+                .child(s.glyph(cx))
                 .when(v.pending, |el| {
                     el.child(pending_dot(t).right(zpx(-2.0)).top(zpx(-2.0)))
                 }),
