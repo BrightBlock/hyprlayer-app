@@ -13,12 +13,15 @@ pub mod plan;
 pub mod projects;
 pub mod quick_settings;
 pub mod review;
+pub mod scripts;
 pub mod search;
 pub mod session;
+pub mod session_extras;
 pub mod settings;
 pub mod statusbar;
 pub mod system;
 pub mod terminal;
+pub mod web;
 pub mod workstreams;
 
 /// Quick settings' links, each opened by the feature that owns its page (`main.tsx`'s seams).

@@ -1,0 +1,367 @@
+//! `LeadPanel.tsx`: the Lead's queue, the workstreams it drives, its stats and the host.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
+};
+use hyprlayer_models::workstream::PrState;
+use hyprlayer_models::LeadView;
+use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+
+use super::meters::{host_meters, host_rows};
+use crate::features::board::{column_of, Column};
+use crate::navigation::Navigation;
+
+const STEPS: [&str; 4] = ["plan", "build", "validate", "merged"];
+
+/// `reachedStep`: how far along plan → build → validate → merged the board puts it.
+fn reached_step(view: &WorkstreamView) -> usize {
+    match column_of(view, false) {
+        Column::Merged => STEPS.len(),
+        Column::Review => 2,
+        Column::Implementing => 1,
+        _ => 0,
+    }
+}
+
+fn has_open_pr(view: &WorkstreamView) -> bool {
+    match view.item.observed_pr {
+        Some(pr) => pr.state == PrState::Open,
+        None => view.item.pr_number.is_some(),
+    }
+}
+
+/// `prNumberOf`: a closed PR's number gives way to the attached one.
+fn pr_number(view: &WorkstreamView) -> Option<u32> {
+    view.item
+        .observed_pr
+        .filter(|p| p.state != PrState::Closed)
+        .map(|p| p.number)
+        .or(view.item.pr_number)
+}
+
+/// `Section`: a 36 pt heading with an optional count, and a rule below unless it comes last.
+fn section(
+    id: &'static str,
+    title: &str,
+    count: Option<String>,
+    last: bool,
+    body: impl IntoElement,
+    t: Tokens,
+) -> gpui::Div {
+    tracked(
+        id,
+        div()
+            .relative()
+            .flex_none()
+            .when(!last, |el| el.border_b_1().border_color(t.edge))
+            .child(
+                div()
+                    .h(zpx(36.0))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .px(zpx(12.0))
+                    .text_color(t.ink_dim)
+                    .child(div().typed(Type::Label).child(title.to_uppercase()))
+                    .children(count.map(|c| div().ml_auto().typed(Type::Meta).child(c))),
+            )
+            .child(body),
+    )
+}
+
+fn empty(text: &'static str, t: Tokens) -> impl IntoElement {
+    div()
+        .px(zpx(12.0))
+        .pb(zpx(12.0))
+        .typed(Type::Meta)
+        .text_color(t.ink_4)
+        .child(text)
+}
+
+/// `Stat` rows: the label left, the value right in tabular figures.
+fn stat_list(rows: Vec<(&'static str, String)>, t: Tokens) -> impl IntoElement {
+    div()
+        .px(zpx(12.0))
+        .pb(zpx(12.0))
+        .flex()
+        .flex_col()
+        .gap(zpx(6.0))
+        .typed(Type::Meta)
+        .children(rows.into_iter().map(|(label, value)| {
+            div()
+                .flex()
+                .justify_between()
+                .gap(zpx(16.0))
+                .child(div().text_color(t.ink_dim).child(label))
+                .child(div().text_color(t.ink).tabular().child(value))
+        }))
+}
+
+/// `DrivingRow`: the title, its PR, and the four-step progress strip.
+fn driving_row(view: &WorkstreamView, t: Tokens) -> AnyElement {
+    let reached = reached_step(view);
+    let id = format!("lead-running:{}", view.item.id);
+    tracked(
+        id,
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(zpx(8.0))
+            .border_t_1()
+            .border_color(t.edge_2)
+            .p(zpx(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .typed(Type::Body)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.ink)
+                            .child(view.item.title.clone()),
+                    )
+                    .children(pr_number(view).map(|n| {
+                        div()
+                            .flex_none()
+                            .typed(Type::Meta)
+                            .text_color(t.ink_4)
+                            .child(format!("#{n}"))
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(zpx(3.0))
+                    .children(STEPS.iter().enumerate().map(|(i, label)| {
+                        let bar = match i.cmp(&reached) {
+                            std::cmp::Ordering::Less => t.ok,
+                            std::cmp::Ordering::Equal => t.accent,
+                            std::cmp::Ordering::Greater => t.edge,
+                        };
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(zpx(4.0))
+                            .child(div().h(zpx(3.0)).rounded(zpx(1.0)).bg(bar))
+                            .child(
+                                div()
+                                    .typed(Type::Meta)
+                                    .text_color(if i == reached { t.ink } else { t.ink_4 })
+                                    .child(*label),
+                            )
+                    })),
+            ),
+    )
+    .into_any_element()
+}
+
+impl Navigation {
+    /// The queued items, each with its order arrows and remove.
+    fn queue_list(&self, project: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let items = self.queued(project, cx).unwrap_or_default();
+        if items.is_empty() {
+            return empty("Nothing queued", t).into_any_element();
+        }
+        let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+        let mut list = div()
+            .px(zpx(12.0))
+            .pb(zpx(12.0))
+            .flex()
+            .flex_col()
+            .gap(zpx(4.0));
+        for (at, item) in items.iter().enumerate() {
+            let key = format!("lead-queue:{}", item.id);
+            let mover = |delta: isize, key_icon: Key, id: &str, cx: &mut Context<Self>| {
+                let (ids, project) = (ids.clone(), project.to_string());
+                div()
+                    .id(SharedString::from(format!("lead-move:{id}:{delta}")))
+                    .text_color(t.ink_4)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let to = at as isize + delta;
+                        if to < 0 || to as usize >= ids.len() {
+                            return;
+                        }
+                        let mut order = ids.clone();
+                        order.swap(at, to as usize);
+                        this.reorder_lead_queue(&project, order, window, cx);
+                    }))
+                    .child(icon(key_icon, Size::Xs))
+            };
+            let (remove_id, project_path) = (item.id.clone(), project.to_string());
+            list = list.child(tracked(
+                key.clone(),
+                div()
+                    .id(SharedString::from(key))
+                    .relative()
+                    .p(zpx(8.0))
+                    .rounded(zpx(5.0))
+                    .border_1()
+                    .border_color(t.edge)
+                    .flex()
+                    .gap(zpx(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(mover(-1, Key::ArrowUp, &item.id, cx))
+                            .child(mover(1, Key::ArrowDown, &item.id, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .typed(Type::Body)
+                                    .text_color(t.ink)
+                                    .child(item.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .typed(Type::Meta)
+                                    .text_color(t.ink_dim)
+                                    .line_clamp(2)
+                                    .child(item.summary.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("lead-remove:{}", item.id)))
+                            .text_color(t.ink_4)
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(t.ink))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_lead_item(&project_path, &remove_id, window, cx)
+                            }))
+                            .child(icon(Key::Close, Size::Xs)),
+                    ),
+            ));
+        }
+        list.into_any_element()
+    }
+
+    /// The driven workstreams the project lists, in the board's order.
+    pub(super) fn driving(
+        &self,
+        project: &str,
+        lead: &LeadView,
+        cx: &gpui::App,
+    ) -> Vec<WorkstreamView> {
+        self.project_workstreams(project, cx)
+            .into_iter()
+            .filter(|w| lead.driving.contains(&w.item.id))
+            .collect()
+    }
+
+    pub(super) fn render_lead_panel(
+        &mut self,
+        project: &str,
+        lead: &LeadView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let queued = self.queued(project, cx).map_or(0, |q| q.len());
+        let views = self.project_workstreams(project, cx);
+        let driving = self.driving(project, lead, cx);
+        let others: Vec<&WorkstreamView> = views
+            .iter()
+            .filter(|w| Some(&w.item.id) != lead.workstream_id.as_ref())
+            .collect();
+        let max = self
+            .settings
+            .read(cx)
+            .last()
+            .map_or(0, |s| s.agent_control.lead().max_live_children);
+        let stat_rows = vec![
+            ("Agents", format!("{}/{max}", lead.live_children)),
+            ("Workstreams", others.len().to_string()),
+            (
+                "Open PRs",
+                others.iter().filter(|w| has_open_pr(w)).count().to_string(),
+            ),
+        ];
+        let host = self.host_stats(cx);
+        let queue = self.queue_list(project, cx);
+        let running = if driving.is_empty() {
+            empty("No workstreams running", t).into_any_element()
+        } else {
+            div()
+                .children(driving.iter().map(|w| driving_row(w, t)))
+                .into_any_element()
+        };
+        let host_section = host.map(|stats| {
+            let body = match stats.cpu_percent {
+                Some(cpu) => host_meters(&stats, cpu, cx),
+                None => stat_list(host_rows(&stats).into_iter().collect(), t).into_any_element(),
+            };
+            section(
+                "lead-host",
+                "Host",
+                Some(format!("{} cores", stats.cpus)),
+                true,
+                body,
+                t,
+            )
+        });
+        let stats_last = host_section.is_none();
+        div()
+            .id("lead-panel-scroll")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .child(section(
+                "lead-panel-queue",
+                "Queue",
+                Some(queued.to_string()),
+                false,
+                queue,
+                t,
+            ))
+            .child(section(
+                "lead-panel-running",
+                "Running",
+                Some(driving.len().to_string()),
+                false,
+                running,
+                t,
+            ))
+            .child(tracked(
+                "lead-panel-host",
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(section(
+                        "lead-panel-stats",
+                        "Stats",
+                        None,
+                        stats_last,
+                        stat_list(stat_rows, t),
+                        t,
+                    ))
+                    .children(host_section),
+            ))
+            .into_any_element()
+    }
+}

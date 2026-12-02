@@ -28,6 +28,7 @@ use hyprlayer_client::session::transcript::{
 };
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::models::{LogCursor, SessionLogEntry};
+use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, Stage};
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Desktop;
@@ -41,8 +42,11 @@ use hyprlayer_desktop::features::session::tools::Naming;
 use hyprlayer_desktop::features::session::transcript::harness_label;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::shell;
-use hyprlayer_e2e::agent_stub::{agent_env, env_var, set_level, tool_text, McpDriver};
+use hyprlayer_e2e::agent_stub::{
+    agent_env, env_var, set_level, tool_text, update_settings, McpDriver,
+};
 use hyprlayer_e2e::desktop::panes;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::proxy::Proxy;
@@ -76,6 +80,24 @@ while IFS= read -r line; do
   printf 'ready\n' >> README.md
   printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_BUILT"}]},"session_id":"%s"}\n' "$sid"
   printf '{"type":"result","subtype":"success","is_error":false,"result":"E2E_BUILT","session_id":"%s","num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$sid"
+done
+"##;
+/// The extras' turns: every message gets a plain reply.
+const EXTRAS_STUB: &str = r##"#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id|--resume) sid="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
+while IFS= read -r line; do
+  case "$line" in
+    *control_response*) continue ;;
+  esac
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_EXTRAS_REPLY"}]},"session_id":"%s"}\n' "$sid"
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid"
 done
 "##;
 const ORACLE_ID: &str = "e2e-oracle";
@@ -385,10 +407,11 @@ impl Run {
         self.cx.read_from_clipboard().and_then(|item| item.text())
     }
 
-    /// Opens or focuses a session's tab from the status bar's row once it is listed, and waits
-    /// for the attach.
+    /// Shows the session's workstream, opens or focuses its tab from the status bar's sessions
+    /// popover once it is listed, and waits for the attach.
     fn open(&mut self, id: &str) -> (bool, Value) {
         let (row, popover) = (format!("sessions:{id}"), "sessions-popover");
+        self.show_workstream_of(id);
         self.draw();
         if !painted(&self.dump(), popover) {
             self.press("status-sessions");
@@ -399,6 +422,42 @@ impl Run {
             d["session"]["id"] == id && d["session"]["link"] == "attached"
         });
         (clicked && attached, dump)
+    }
+
+    /// The page of the workstream `id` runs in, with the session's tab opened in the same update,
+    /// so the page's first sight adopts nothing and the tab is this desktop's own.
+    fn show_workstream_of(&mut self, id: &str) {
+        let oracle = self.oracle.clone();
+        let rows = self.io.handle().block_on(async move {
+            oracle
+                .list_active_sessions()
+                .await
+                .expect("list_active_sessions")
+        });
+        let Some(row) = rows.into_iter().find(|a| a.session.id == id) else {
+            return;
+        };
+        let (ws, stage) = (row.workstream.id.clone(), row.session.stage.as_str());
+        let route = Route::workstream(&row.workstream.project_path, &ws);
+        let desktop = self.desktop.clone();
+        let nav = self.cx.read(|cx| desktop.read(cx).navigation.clone());
+        nav.update(&mut self.cx, |n, cx| {
+            n.select_agent_tab(&ws, id, stage, cx);
+            n.go(route, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Whether the server lists `id` in `ws`, and with an archive stamp.
+    fn row(&self, ws: &str, id: &str) -> Option<bool> {
+        let (oracle, ws) = (self.oracle.clone(), ws.to_string());
+        let rows = self
+            .io
+            .handle()
+            .block_on(async move { oracle.list_sessions(ws).await.expect("list_sessions") });
+        rows.iter()
+            .find(|s| s.id == id)
+            .map(|s| s.archived_at.is_some())
     }
 
     fn log(&self, id: &str) -> Vec<SessionLogEntry> {
@@ -660,6 +719,11 @@ fn kinds(items: &[TranscriptItem]) -> Vec<&'static str> {
         .iter()
         .map(hyprlayer_desktop::features::session::model::kind)
         .collect()
+}
+
+/// The focused pane's tab strip badge id.
+fn badge(dump: &Value, kind: &str) -> String {
+    format!("badge-{kind}:{}", dump["extras"]["badges"]["pane"])
 }
 
 fn painted(dump: &Value, id: &str) -> bool {
@@ -1132,6 +1196,14 @@ fn gpui_session() {
         dump["watches"].as_u64().is_some_and(|n| n > 0),
         json!({}),
     );
+    let (present, dump) = run.wait(SETTLE, |d| {
+        d["extras"]["badges"]["presence"] == 2 && painted(d, &badge(d, "presence"))
+    });
+    j.guard(
+        "the tab strip's presence badge counts both clients",
+        present,
+        json!({ "clients": dump["extras"]["badges"]["presence"] }),
+    );
 
     j.step("an agent-spawned session's closed tab only detaches, and its reopen folds to the same items, hash for hash");
     restage_bin(&claude, Path::new(env!("CARGO_BIN_EXE_goal_claude")));
@@ -1145,12 +1217,28 @@ fn gpui_session() {
     j.alias(&child, "$CHILD");
     run.worktrees.insert(child.clone(), worktree);
     let (opened, _) = run.open(&child);
+    let (badged, badge_dump) = run.wait(SETTLE, |d| {
+        d["extras"]["badges"]["spawnedBy"].is_string() && painted(d, &badge(d, "spawned-by"))
+    });
+    let parent_row = io
+        .handle()
+        .block_on(run.oracle.list_sessions(ws.clone()))
+        .expect("list_sessions")
+        .into_iter()
+        .find(|s| s.id == parent);
+    let parent_name = parent_row.and_then(|s| s.title.or(s.preview));
     let closed = run.chord("tab.close") && run.dump()["session"].is_null();
     let live = run.live().contains(&child);
     j.guard(
         "tab.close's chord closes the spawned session's tab, and the server still runs it",
         opened && closed && live,
         json!({ "opened": opened, "closed": closed, "live": live }),
+    );
+    let from = badge_dump["extras"]["badges"]["spawnedBy"].as_str();
+    j.guard(
+        "its tab strip's badge names the session that spawned it",
+        badged && from.is_some() && from == parent_name.as_deref(),
+        json!({ "from": from }),
     );
     let (reopened, _) = run.open(&child);
     let again = run.settle(&child, at_rest);
@@ -1372,8 +1460,13 @@ fn gpui_session() {
     compare(&mut j, "ready.built", &built);
 
     j.step("the card's Ship is ready once the PR lookup settles, and its Review changes opens the review tab");
+    // `open` shows the page before the turn writes, so the panel's status trails the card.
     let (gated, dump) = run.wait(SETTLE, |d| {
-        painted(d, "ready-ship") && !d["shell"]["changes"]["ship"].is_null()
+        painted(d, "ready-ship")
+            && !d["shell"]["changes"]["ship"].is_null()
+            && d["shell"]["changes"]["unstaged"]
+                .as_array()
+                .is_some_and(|u| !u.is_empty())
     });
     let ship = dump["shell"]["changes"]["ship"].clone();
     let pressed = run.press("ready-review");
@@ -1776,6 +1869,144 @@ fn gpui_session() {
     );
     let looped = run.settle(&s6, at_rest);
     compare(&mut j, "auth.no_loop", &looped);
+
+    // session extras
+    restage(&claude, EXTRAS_STUB);
+    io.handle().block_on(update_settings(&mut j, &client, |s| {
+        s.prompts.custom.push(CustomPrompt {
+            id: "e2e-review".into(),
+            name: "Review diff".into(),
+            body: "Review the diff for {{input:focus}}".into(),
+            overrides: Default::default(),
+            chord: None,
+            pinned: true,
+        });
+        // Its slug is the first prompt's, so `/review-diff` would run that one instead.
+        s.prompts.custom.push(CustomPrompt {
+            id: "e2e-review-again".into(),
+            name: "Review diff".into(),
+            body: "E2E_CHIP_DIRECT run the checks".into(),
+            overrides: Default::default(),
+            chord: None,
+            pinned: true,
+        });
+    }));
+    let (ws, worktree) = run.workstream(&mut j, &project, "Extras");
+    let s8 = run.start(&mut j, &ws, Stage::General, "E2E_EXTRAS_FIRST", None);
+    run.worktrees.insert(s8.clone(), worktree.clone());
+    j.alias(&s8, "$SESSION_8");
+
+    j.step("a pinned prompt sits above the composer, and a click fills in its command");
+    let (opened, _) = run.open(&s8);
+    run.settle(&s8, at_rest);
+    let (chipped, dump) = run.wait(SETTLE, |d| painted(d, "prompt-chip:0"));
+    let pressed = run.press("prompt-chip:0");
+    let (filled, _) = run.wait(SETTLE, |d| {
+        d["session"]["composer"]["text"] == "/review-diff "
+    });
+    j.guard(
+        "the chip names the pinned prompt, and its click puts the command in the composer",
+        opened && chipped && pressed && filled,
+        json!({ "chips": dump["extras"]["chips"], "filled": filled }),
+    );
+    let all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    run.key(all);
+    run.key("backspace");
+
+    j.step(
+        "a pinned prompt whose command another prompt holds runs its own body, and the draft stays",
+    );
+    let drafted = run.type_text("E2E_DRAFT_KEPT");
+    let pressed = run.press("prompt-chip:1");
+    let ran = run.settle(&s8, |s| {
+        at_rest(s)
+            && s["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("E2E_CHIP_DIRECT"))
+                })
+            })
+    });
+    let sent = user_texts(&ran.live);
+    let draft = ran.dump["session"]["composer"]["text"].clone();
+    j.guard(
+        "the chip sends its prompt to the session, as pickPrompt's runCustomPrompt does, and leaves the draft",
+        drafted
+            && pressed
+            && sent.last().map(String::as_str) == Some("E2E_CHIP_DIRECT run the checks")
+            && draft == "E2E_DRAFT_KEPT",
+        json!({ "sent": sent.last(), "draft": draft }),
+    );
+    run.press("composer:input");
+    run.key(all);
+    run.key("backspace");
+    let typed = run.compose("/review-diff the parser");
+    let resolved = run.settle(&s8, |s| {
+        at_rest(s)
+            && s["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("Review diff"))
+                }) && rows.len() > 4
+            })
+    });
+    let sent = user_texts(&resolved.live);
+    j.guard(
+        "a typed /command runs its prompt with the argument filled in",
+        typed && sent.last().map(String::as_str) == Some("Review the diff for the parser"),
+        json!({ "sent": sent.last() }),
+    );
+
+    j.step("the sessions button lists the workstream's sessions; Archive, ⌘⇧A and Restore round-trip one");
+    let s9 = run.start(&mut j, &ws, Stage::General, "E2E_EXTRAS_OTHER", None);
+    run.worktrees.insert(s9.clone(), worktree);
+    j.alias(&s9, "$SESSION_9");
+    let other = format!("sessions:{s9}");
+    run.draw();
+    if !painted(&run.dump(), "sessions-popover") {
+        run.press("status-sessions");
+    }
+    let (listed, dump) = run.wait(SETTLE, |d| {
+        painted(d, &other)
+            && painted(d, &format!("sessions:{s8}"))
+            && d["extras"]["sessions"]["current"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter()
+                        .any(|r| r["key"] == s9.as_str() && r["archivable"] == true)
+                })
+    });
+    let current = dump["extras"]["sessions"]["current"].clone();
+    let archive = format!("sessions-archive:{s9}");
+    let archived = run.press(&archive)
+        && run.wait(SETTLE, |d| !painted(d, &other)).0
+        && run.row(&ws, &s9) == Some(true);
+    j.guard(
+        "the current list holds both, the open one marked, and Archive archives the other",
+        listed && archived,
+        json!({ "current": current, "archived": archived }),
+    );
+    let restore = format!("archived-restore:session:{s9}");
+    let toggled = run.chord("view.toggleArchivedAgents");
+    let (shown, dump) = run.wait(SETTLE, |d| {
+        d["extras"]["sessions"]["view"] == "archived" && painted(d, &restore)
+    });
+    let rows = dump["extras"]["sessions"]["archived"].clone();
+    let restored = run.press(&restore);
+    let (reopened, _) = run.wait(SETTLE, |d| {
+        d["session"]["id"] == s9.as_str() && !painted(d, "sessions-popover")
+    });
+    j.guard(
+        "⌘⇧A opens the archive, and Restore unarchives the session and opens its tab",
+        toggled && shown && restored && reopened && run.row(&ws, &s9) == Some(false),
+        json!({ "archived": rows, "reopened": reopened }),
+    );
 
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
