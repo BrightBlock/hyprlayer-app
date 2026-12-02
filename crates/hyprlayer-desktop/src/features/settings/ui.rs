@@ -13,7 +13,7 @@ use gpui::{
 };
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
-use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -582,6 +582,7 @@ pub struct Menus {
 struct Placement {
     up: bool,
     max_h: Option<Pixels>,
+    rem: Option<Pixels>,
 }
 
 /// `DropdownSelect`'s `GAP` and `MARGIN`: the list sits 4px off its trigger and 8px inside the window.
@@ -604,6 +605,7 @@ fn placement(trigger: Option<Bounds<Pixels>>, window: &Window) -> Placement {
     Placement {
         up,
         max_h: Some(max_h),
+        rem: Some(window.rem_size()),
     }
 }
 
@@ -714,10 +716,11 @@ pub fn select_as(
             })
             .collect();
         let m = menus.read(cx);
-        let Placement { up, max_h } = m.place;
+        let Placement { up, max_h, rem } = m.place;
+        let len = |v: f32| zpx(v).to_pixels(rem.unwrap_or(gpui::px(BASE_REM)));
         // Rows are 30px, group headings about 22; index.css's 8px scrollbar takes from the rows.
         let content = 10.0 + 30.0 * (items.len() - headers) as f32 + 22.0 * headers as f32;
-        let tall = gpui::px(content) > max_h.unwrap_or(gpui::px(288.0));
+        let tall = len(content) > max_h.unwrap_or(len(288.0));
         // DropdownSelect's scrollIntoView runs while its maxHeight is still 0, so the pick lands on
         // top, as far as the list can scroll.
         if let Some(ix) = picked.filter(|_| m.reveal.replace(false)) {
