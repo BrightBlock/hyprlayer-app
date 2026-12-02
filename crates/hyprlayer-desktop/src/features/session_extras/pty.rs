@@ -89,12 +89,11 @@ impl Focused {
         }
     }
 
-    /// `keepSettings`: the reported model and effort, once a harness reports them.
+    /// `keepSettings`: whatever model and effort a hooked agent reported.
     fn keep(&self) -> Keep {
-        let reported = |v: Option<String>| v.filter(|_| self.reporting().is_some());
         Keep {
-            model: reported(self.status().and_then(|s| s.model.clone())),
-            effort: reported(self.status().and_then(|s| s.effort.clone())),
+            model: self.status().and_then(|s| s.model.clone()),
+            effort: self.status().and_then(|s| s.effort.clone()),
             permission_mode: None,
         }
     }
