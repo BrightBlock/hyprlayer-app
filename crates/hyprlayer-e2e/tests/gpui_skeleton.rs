@@ -5,7 +5,8 @@
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, TestAppContext};
+use gpui::{AppContext as _, Entity, TestAppContext};
+use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_desktop::config::Config;
@@ -112,8 +113,13 @@ fn gpui_skeleton() {
     // The io thread wakes foreground tasks, which the test scheduler allows only once parking is.
     cx.executor().allow_parking();
     cx.update(shell::init);
-    let window = cx.add_window(|window, cx| Desktop::new(config, io.clone(), window, cx));
-    let desktop = window.root(&mut cx).expect("the window's root view");
+    let mut desktop = None;
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| Desktop::new(config, io.clone(), window, cx));
+        desktop = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let desktop = desktop.expect("the window builds its root view");
 
     j.step("the desktop attaches and lists the imported project");
     let (listed, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
@@ -259,10 +265,10 @@ fn gpui_skeleton() {
         |desktop: &Desktop, cx: &gpui::App| desktop.dump(cx)["attempting"] == json!(true);
     let started = retry.and_then(|bounds| {
         window
-            .update(&mut cx, |desktop, window, cx| {
-                let before = attempting(desktop, cx);
+            .update(&mut cx, |_, window, cx| {
+                let before = attempting(desktop.read(cx), cx);
                 drive::click(window, bounds.center(), cx);
-                !before && attempting(desktop, cx)
+                !before && attempting(desktop.read(cx), cx)
             })
             .ok()
     });
