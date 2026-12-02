@@ -630,6 +630,7 @@ fn gpui_transcript() {
             .join(&showcase)
             .join("hold"),
     );
+    goal_stub::control(&sandbox, "release", "");
     let (replied, _) = shell.wait(SETTLE, |d| {
         last_row(d).is_some_and(|id| row_of(d, &id)["kind"] == "assistant")
             && d["session"]["streaming"] != true
@@ -641,7 +642,13 @@ fn gpui_transcript() {
             && assistant_space
                 .zip(user_space)
                 .is_some_and(|(a, u)| (a - u - 12.).abs() <= 1.),
-        json!({ "assistant": assistant_space, "user": user_space }),
+        json!({
+            "held": held,
+            "userLast": user_last,
+            "replied": replied,
+            "assistant": assistant_space,
+            "user": user_space,
+        }),
     );
 
     j.step("a message from another agent shows its kind, and Open agent opens that agent's tab");
