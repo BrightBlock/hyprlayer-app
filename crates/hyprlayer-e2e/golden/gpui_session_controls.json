@@ -157,6 +157,29 @@
             "height": 372.0,
             "scrolled": true
           }
+        },
+        {
+          "guard": "after End the last row sits 4px above the bottom, rows are 158 wide beside the gutter, and a line sits above Harnesses",
+          "ok": true,
+          "evidence": {
+            "ended": true,
+            "inset": 4.0,
+            "row": 158.0,
+            "separator": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "at 1180 wide the model button gives way to its padding, as Tauri's truncates",
+      "guards": [
+        {
+          "guard": "the model button is narrower than its label at 1180, and never below its 12px padding",
+          "ok": true,
+          "evidence": {
+            "shrinks": true,
+            "floor": true
+          }
         }
       ]
     },

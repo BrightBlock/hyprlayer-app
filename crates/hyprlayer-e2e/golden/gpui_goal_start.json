@@ -134,6 +134,13 @@
             "stopped": true,
             "status": "stopped"
           }
+        },
+        {
+          "guard": "the chip's label truncates, so effort, the chip and the scripts button sit side by side",
+          "ok": true,
+          "evidence": {
+            "fits": true
+          }
         }
       ]
     },

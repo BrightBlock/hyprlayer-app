@@ -102,7 +102,8 @@ enum Act {
 #[derive(Clone, Debug)]
 enum Row {
     Heading(&'static str, Brand),
-    Separator,
+    /// The line above the group it names.
+    Separator(&'static str),
     Item {
         id: String,
         item: Item,
@@ -184,7 +185,7 @@ fn rows(menu: Menu, c: &Controls, expanded: &HashSet<&'static str>) -> Vec<Row> 
                     open,
                 });
                 (i > 0)
-                    .then_some(Row::Separator)
+                    .then_some(Row::Separator(g.key))
                     .into_iter()
                     .chain([Row::Heading(g.label, g.brand)])
                     .chain(g.items.iter().map(&item))
@@ -192,7 +193,9 @@ fn rows(menu: Menu, c: &Controls, expanded: &HashSet<&'static str>) -> Vec<Row> 
                     .chain(g.more.iter().filter(|_| open).map(&item))
                     .collect::<Vec<_>>()
             });
-            groups.chain([Row::Separator, Row::Harnesses]).collect()
+            groups
+                .chain([Row::Separator("harnesses"), Row::Harnesses])
+                .collect()
         }
         Menu::Context | Menu::Goal => Vec::new(),
     }
@@ -216,8 +219,18 @@ fn divider(t: Tokens) -> Div {
     div().h(zpx(16.)).w(zpx(1.)).flex_none().bg(t.edge)
 }
 
+/// The popover's trigger box, which otherwise holds a `min-w-0 shrink` button at its label's width.
+/// Floored at the button's 12px padding: CSS stops there, taffy shrinks it to nothing.
+pub(super) fn shrinks() -> gpui::StyleRefinement {
+    gpui::StyleRefinement::default()
+        .flex()
+        .min_w(zpx(12.))
+        .flex_shrink_1()
+}
+
+/// `MenuSeparator`; held at 1px, since a scrolling column would shrink an empty row to nothing.
 fn separator(t: Tokens) -> Div {
-    div().my(zpx(4.)).h(zpx(1.)).bg(t.edge)
+    div().flex_none().my(zpx(4.)).h(zpx(1.)).bg(t.edge)
 }
 
 fn dot(color: gpui::Hsla) -> Div {
@@ -403,7 +416,9 @@ fn on_act(nav: &Nav, tab: &Target, act: Act) -> impl Fn(&gpui::ClickEvent, &mut 
 fn row_element(row: &Row, focused: bool, nav: &Nav, tab: &Target, t: Tokens) -> AnyElement {
     match row {
         Row::Heading(label, brand) => heading(label, *brand, t).into_any_element(),
-        Row::Separator => separator(t).into_any_element(),
+        Row::Separator(above) => {
+            tracked(format!("status:model:separator:{above}"), separator(t)).into_any_element()
+        }
         Row::Item {
             id,
             item,
@@ -474,6 +489,8 @@ impl Panel {
             row_element(row, focused, &self.nav, &self.tab, t)
         });
         let (nav, tab, menu) = (self.nav.clone(), self.tab.clone(), self.menu);
+        // The classic scrollbar's 8px gutter, while the rows overflow.
+        let gutter = self.scroll.max_offset().y > Pixels::ZERO;
         tracked(
             format!("{}:menu", self.id),
             popover::panel(cx)
@@ -483,6 +500,10 @@ impl Panel {
                 .track_scroll(&self.scroll)
                 .overflow_y_scroll()
                 .when_some(max_h, |el, h| el.max_h(h))
+                .when(gutter, |el| el.pr(zpx(12.)))
+                // Bottom padding isn't scrolled to, so a spacer holds it. GPUI's extent counts the
+                // top padding twice (the probe starts above it) and the 2px border not at all: 2px nets 4.
+                .pb_0()
                 .on_key_down(move |e: &KeyDownEvent, window, cx| {
                     let m = e.keystroke.modifiers;
                     if m.control || m.platform || m.alt {
@@ -496,7 +517,8 @@ impl Panel {
                         cx.stop_propagation();
                     }
                 })
-                .children(children),
+                .children(children)
+                .child(div().flex_none().h(zpx(2.))),
         )
     }
 }
@@ -891,7 +913,12 @@ impl Navigation {
             _ => return false,
         };
         self.controls.cursor = rows[stops[to]].stop().map(|(id, _)| id);
-        self.controls.scroll.scroll_to_item(stops[to]);
+        // Home and End show the panel's 4px padding past the first and last rows.
+        match key {
+            "home" => self.controls.scroll.set_offset(gpui::Point::default()),
+            "end" => self.controls.scroll.scroll_to_bottom(),
+            _ => self.controls.scroll.scroll_to_item(stops[to]),
+        }
         cx.notify();
         true
     }
@@ -1056,6 +1083,7 @@ impl Navigation {
         }
         let panel = self.menu_panel(Menu::Model, "status:model", c, tab, cx);
         self.menu(Menu::Model, "status:model", trigger, Some(&panel.focus), cx)
+            .trigger_style(shrinks())
             .min_w(zpx(176.))
             .max_w(zpx(352.))
             // `max-h-[60vh]` on the panel's border box, which scrolls whole.
