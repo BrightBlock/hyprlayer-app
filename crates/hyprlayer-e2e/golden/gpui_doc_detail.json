@@ -76,6 +76,41 @@
       ]
     },
     {
+      "step": "the title bar's panels toggle folds the doc's rail",
+      "guards": [
+        {
+          "guard": "with a doc open the bar carries the toggle, and it hides the rail",
+          "ok": true,
+          "evidence": {
+            "toggle": true,
+            "rail": false,
+            "painted": false
+          }
+        },
+        {
+          "guard": "a second press brings it back",
+          "ok": true,
+          "evidence": {
+            "rail": true,
+            "painted": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "with a remote the bar offers View on GitHub, linking the doc's blob",
+      "guards": [
+        {
+          "guard": "the open doc's crumb carries View on GitHub at its blob on the branch",
+          "ok": true,
+          "evidence": {
+            "painted": true,
+            "linked": true
+          }
+        }
+      ]
+    },
+    {
       "step": "Edit raw shows the frontmatter block in place of the properties",
       "guards": [
         {

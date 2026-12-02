@@ -38,6 +38,9 @@ pub const SCREEN_FRAMES: &str = "screen_frames";
 /// and tells each frame stream's client whether it owns the size (`resized.owner`).
 pub const SIZE_OWNER: &str = "size_owner";
 
+/// A hello feature: the server fetches and caches GitHub owner avatars, and answers `get_repo_avatar`.
+pub const REPO_AVATARS: &str = "repo_avatars";
+
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
@@ -48,6 +51,7 @@ pub struct Features {
     pub terminal_size: bool,
     pub screen_frames: bool,
     pub size_owner: bool,
+    pub repo_avatars: bool,
 }
 
 impl Features {
@@ -59,6 +63,7 @@ impl Features {
         terminal_size: true,
         screen_frames: true,
         size_owner: true,
+        repo_avatars: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -72,6 +77,7 @@ impl Features {
             terminal_size: has(TERMINAL_SIZE),
             screen_frames: has(SCREEN_FRAMES),
             size_owner: has(SIZE_OWNER),
+            repo_avatars: has(REPO_AVATARS),
         }
     }
 
@@ -84,6 +90,7 @@ impl Features {
             (self.terminal_size, TERMINAL_SIZE),
             (self.screen_frames, SCREEN_FRAMES),
             (self.size_owner, SIZE_OWNER),
+            (self.repo_avatars, REPO_AVATARS),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

@@ -82,6 +82,7 @@ pub use runtime::agent_control::pty_controls::PtyControlService;
 pub use runtime::agent_control::{AgentControlEndpoint, AgentControlService};
 pub use runtime::agents::AgentService;
 pub use runtime::attachments::AttachmentService;
+pub use runtime::avatars::AvatarService;
 pub use runtime::goals::GoalService;
 pub use runtime::library::LibraryService;
 pub use runtime::projects::ProjectService;

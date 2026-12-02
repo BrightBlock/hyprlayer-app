@@ -462,14 +462,15 @@ impl GoalView {
                         },
                     },
                 };
-                let planned = start.plan.is_some()
-                    && matches!(
+                let planned = start.plan.clone().filter(|_| {
+                    matches!(
                         &target,
                         GoalTarget::NewSession {
                             stage: Stage::Implement,
                             ..
                         }
-                    );
+                    )
+                });
                 self.services.call(
                     move |c| async move {
                         c.start_goal(StartGoalRequest {
@@ -481,12 +482,12 @@ impl GoalView {
                     move |this, result, cx| {
                         match result {
                             Ok(goal) => {
-                                let title = if planned { "Implement" } else { "Goal" };
-                                let tab = TabSpec {
-                                    kind: SESSION.into(),
-                                    key: Some(goal.session_id),
-                                    title: title.into(),
-                                    ..Default::default()
+                                // `openGoalSession`: a planned implement run's tab carries its plan.
+                                let session = goal.session_id;
+                                let tab = match &planned {
+                                    Some(plan) => TabSpec::keyed(SESSION, session, "Implement")
+                                        .with_doc(plan, "plan"),
+                                    None => TabSpec::keyed(SESSION, session, "Goal"),
                                 };
                                 kinds::request(&this.place, Change::Open(tab), cx);
                                 this.close(cx);

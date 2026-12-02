@@ -330,6 +330,14 @@ stands. The manifest rule still holds with the shell running core's sign-in loop
 listener that answers the browser's redirect is not an HTTP client, and every request to
 Cognito or the Cloud API is the server's, through `ProviderHttp`.)*
 
+*(Amended 2026-12-01 — `ProviderHttp` now GETs to bytes as well, for `AvatarService`:
+the GPUI client cannot load `github.com/<owner>.png` from an `img` tag the way the
+webview does, so the server fetches it and answers `get_repo_avatar`. The 2026-09-16
+amendment's "`ProviderHttp` … cannot carry a binary" no longer holds, so the
+`provision.rs` `curl` exception now stands on that amendment's other reason alone:
+provisioning is SSH-to-another-machine and lives in the shell by construction. The
+grown surface is one method on one port, for a concern core does own.)*
+
 **Core.** No `tauri::` or `tauri_specta::` imports in `hyprlayer-core` or
 `hyprlayer-models` — move the Tauri type into `src-tauri` and convert at the
 boundary. Core modules outside `runtime/` do not import `crate::runtime`; they take

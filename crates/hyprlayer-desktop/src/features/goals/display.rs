@@ -274,14 +274,7 @@ pub fn place(workstream: &str, project: &str) -> TabPlace {
         workstream: workstream.to_string(),
         project: project.to_string(),
         tab: 0,
-        spec: TabSpec {
-            kind: String::new(),
-            key: None,
-            title: String::new(),
-            adopted: false,
-            origin: None,
-            dismissed_docs: Vec::new(),
-        },
+        spec: TabSpec::default(),
     }
 }
 

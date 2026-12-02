@@ -1,10 +1,13 @@
 //! The sidebar (`Root.tsx`'s rail and project panel) and Open Project.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    div, img, px, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, Image,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use hyprlayer_core::repos::RepoPathStatus;
@@ -159,16 +162,20 @@ fn git_chip_view(t: Tokens, view: &WorkstreamView) -> Option<AnyElement> {
     }
 }
 
-/// `RepoAvatar`'s letter tile; a GitHub owner's picture needs an image fetch GPUI doesn't do yet.
-fn avatar(name: &str, size: f32, t: Tokens) -> impl IntoElement {
+/// The size asked of the server, drawn at both 16 and 22 so one read serves every row.
+pub(crate) const AVATAR_PX: u32 = 64;
+
+/// `RepoAvatar`'s fallback: the project's initial on a filled square.
+fn letter_tile(name: &str, size: f32, radius: f32, t: Tokens) -> Div {
     let letter = name
         .chars()
         .next()
         .map_or_else(|| "?".to_string(), |c| c.to_uppercase().to_string());
     div()
+        .relative()
         .flex_none()
         .size(zpx(size))
-        .rounded(zpx(6.0))
+        .rounded(zpx(radius))
         .flex()
         .items_center()
         .justify_center()
@@ -177,6 +184,40 @@ fn avatar(name: &str, size: f32, t: Tokens) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.ink_dim)
         .child(letter)
+}
+
+/// `RepoAvatar`: the owner's picture once it is in hand, else the letter tile,
+/// tracked as `<kind>-avatar:<key>` and `<kind>-avatar-letter:<key>`. The radius
+/// goes on the `img`, which paints with its own corner radii, not the wrapper's.
+fn avatar(
+    name: &str,
+    picture: Option<Arc<Image>>,
+    size: f32,
+    radius: f32,
+    kind: &str,
+    key: &str,
+    t: Tokens,
+) -> AnyElement {
+    let Some(picture) = picture else {
+        return tracked(
+            format!("{kind}-avatar-letter:{key}"),
+            letter_tile(name, size, radius, t),
+        )
+        .into_any_element();
+    };
+    let owned = name.to_string();
+    let fallback = move || letter_tile(&owned, size, radius, t).into_any_element();
+    tracked(
+        format!("{kind}-avatar:{key}"),
+        div().relative().flex_none().size(zpx(size)).child(
+            img(picture)
+                .size(zpx(size))
+                .rounded(zpx(radius))
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(fallback),
+        ),
+    )
+    .into_any_element()
 }
 
 /// The location icon: a worktree's branch, the main checkout, or the main checkout branched off base.
@@ -248,7 +289,7 @@ impl Navigation {
                                     n.go(Route::project(&p.path), cx);
                                     // Compact, the panel is a drawer, so the button opens that.
                                     if n.compact() {
-                                        n.drawer = Some(Drawer::Project);
+                                        n.set_drawer(Some(Drawer::Project));
                                     }
                                 }
                             }
@@ -414,6 +455,15 @@ impl Navigation {
             return Vec::new();
         }
         let collapsed = self.state.pins_collapsed;
+        // The rows' closure cannot take `&mut self`, so the reads start here.
+        let mut pictures: HashMap<String, Option<Arc<Image>>> = HashMap::new();
+        for w in &pinned {
+            let path = &w.item.project_path;
+            if !pictures.contains_key(path) {
+                let picture = self.avatar_of(projects.iter().find(|p| &p.path == path), cx);
+                pictures.insert(path.clone(), picture);
+            }
+        }
         let header = div()
             .id("pins-header")
             .w_full()
@@ -444,6 +494,7 @@ impl Navigation {
             .child("PINNED");
         let rows = pinned.into_iter().filter(|_| !collapsed).map(|w| {
             let id = w.item.id.clone();
+            let picture = pictures.get(&w.item.project_path).cloned().flatten();
             let project = projects
                 .iter()
                 .find(|p| p.path == w.item.project_path)
@@ -483,7 +534,7 @@ impl Navigation {
                                 t.ink_dim.opacity(0.4)
                             }),
                     )
-                    .child(avatar(&project, 16.0, t))
+                    .child(avatar(&project, picture, 16.0, 4.0, "pin", &w.item.id, t))
                     .child(
                         div()
                             .flex_none()
@@ -528,6 +579,7 @@ impl Navigation {
     ) -> Vec<AnyElement> {
         let t = tokens(cx);
         let path = project.path.clone();
+        let picture = self.avatar_of(Some(project), cx);
         let lead_ws = self.lead_for(&path, cx).and_then(|l| l.workstream_id);
         let rows: Vec<(usize, &WorkstreamView)> = tree(&path, all)
             .into_iter()
@@ -624,7 +676,15 @@ impl Navigation {
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .child(avatar(&project.mapped_name, 22.0, t))
+                    .child(avatar(
+                        &project.mapped_name,
+                        picture,
+                        22.0,
+                        6.0,
+                        "project",
+                        &path,
+                        t,
+                    ))
                     .child(
                         div()
                             .min_w_0()

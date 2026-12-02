@@ -176,6 +176,12 @@ impl Navigation {
                 .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
         };
         let sessions = crate::features::session_extras::sessions::button(self.route.item(), cx);
+        let compact = self.compact();
+        let thoughts = self.thoughts_sync_status(compact, cx);
+        // `SyncStatus`'s `divided`: the server item leads with a rule only when thoughts shows.
+        let divider = thoughts
+            .is_some()
+            .then(|| div().flex_none().h(zpx(16.0)).w(zpx(1.0)).bg(t.edge));
         let server = tracked(
             "status",
             bar_button("status")
@@ -289,6 +295,8 @@ impl Navigation {
                     .border_color(t.edge)
                     // A floor under the aside, not a width: a long server label still fits.
                     .when_some(floor, |el, w| el.min_w(zpx(w - 12.0)))
+                    .children(thoughts)
+                    .children(divider)
                     // `SyncStatus` leads with the sessions button, flush against it.
                     .child(div().flex().items_center().children(sessions).child(server))
                     .children(update),

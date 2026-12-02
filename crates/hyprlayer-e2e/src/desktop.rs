@@ -389,6 +389,54 @@ impl Shell {
             .sum()
     }
 
+    /// An unstarted agent tab carrying `docs` as `(path, role)`, the way `openPlanStageTab` seeds
+    /// a stage tab with the plan it was started for. Answers the tab's id; a plan's chip is
+    /// `plan-chip:<path>`, any other doc's `doc-chip:<path>`.
+    pub fn seed_doc_tab(&mut self, workstream: &str, docs: &[(&str, &str)]) -> u32 {
+        let spec = docs.iter().fold(
+            hyprlayer_desktop::tabs::tree::TabSpec::agent("Agent"),
+            |spec, (path, role)| spec.with_doc(path, role),
+        );
+        let ws = workstream.to_string();
+        self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))
+            .unwrap_or_default()
+    }
+
+    /// Opens `path`'s plan tab, as the aside's Plan switcher does; a chip opens the Library.
+    /// One tab per path, as `Change::Open` gives: a second would hide behind the first.
+    pub fn open_plan_tab(&mut self, workstream: &str, path: &str) -> u32 {
+        let dump = self.dump();
+        let open = (dump["shell"]["tabs"]["panes"]
+            .as_array()
+            .into_iter()
+            .flatten())
+        .flat_map(|pane| pane["tabs"].as_array().into_iter().flatten())
+        .find(|tab| tab["kind"] == "plan" && tab["key"].as_str() == Some(path))
+        .and_then(|tab| tab["id"].as_u64());
+        if let Some(id) = open {
+            let id = id as u32;
+            self.show_tab(id);
+            return id;
+        }
+        let (ws, spec) = (
+            workstream.to_string(),
+            hyprlayer_desktop::features::plan::tab(path),
+        );
+        self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))
+            .unwrap_or_default()
+    }
+
+    /// Shows the tab `id` holds in the first pane, by its pill.
+    pub fn show_tab(&mut self, id: u32) -> bool {
+        self.click(&format!("tab:1:{id}"))
+    }
+
+    /// Answers the "Open" dialog now waiting with `paths`, for the composer's Add files.
+    pub fn pick_paths(&mut self, paths: Vec<PathBuf>) {
+        self.cx.simulate_path_prompt_response(move |_| Some(paths));
+        self.cx.run_until_parked();
+    }
+
     /// The test platform's clipboard text.
     pub fn clipboard_text(&mut self) -> Option<String> {
         self.cx.read_from_clipboard().and_then(|c| c.text())
