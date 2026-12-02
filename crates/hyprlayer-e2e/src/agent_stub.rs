@@ -558,6 +558,9 @@ done
 /// `codex-hooked-thread` at `SessionStart`; stdin lines: `work`, `ask`, `esc` (`Interrupt`), `exit`,
 /// `rollout` (a turn's `turn_context` and `token_count` into `rollout.jsonl`, then a `Stop` naming
 /// it) and `plan` (`thread_settings_applied` for sol, high effort and Plan, then a `Stop`).
+/// `--stub-trust` first shows codex 0.169's folder-trust prompt, firing no hook: "1. Trust and
+/// continue" is highlighted, ↓/↑ move, and Enter confirms, logging `trust` and going on, or `no` and exiting.
+/// In a linked worktree it notes, as codex does, that trust applies to the repository root.
 pub const PTY_CODEX: &str = r#"#!/bin/sh
 base="$(dirname "$0")/../agent-control"
 mkdir -p "$base"
@@ -598,6 +601,34 @@ hook() {
   if [ "$out" = "{}" ]; then echo ok >> "$dir/acks.log"; else printf 'bad:%s\n' "$out" >> "$dir/acks.log"; fi
 }
 ev() { printf '{"session_id":"%s","turn_id":"turn-1","hook_event_name":"%s"%s}' "$sid" "$1" "$2"; }
+case " $* " in *" --stub-trust "*)
+  stty -icanon -echo min 1 time 0
+  esc=$(printf '\033'); cr=$(printf '\r'); lf=$(printf '\nx'); lf=${lf%x}; yes=1
+  root=""
+  [ -f .git ] && root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+  trust_screen() {
+    a="  "; b="  "
+    if [ -n "$yes" ]; then a="\342\200\272 "; else b="\342\200\272 "; fi
+    printf "\033[2J\033[H\n  Folder access\n  %s\n\n" "$PWD"
+    [ -z "$root" ] || printf "  Note: You\342\200\231re in a subdirectory of a Git project. Trusting will apply to the repository root:\n  %s\n\n" "$root"
+    printf "  Trust this folder? Codex can read, edit, and run files here.\n\n$a""1. Trust and continue\n$b""2. Quit\n\n  enter continue \302\267 esc quit\n"
+  }
+  trust_screen
+  while :; do
+    c=$(dd bs=1 count=1 2>/dev/null; printf x); c=${c%x}
+    case "$c" in
+      "") exit 0 ;;
+      "$esc") seq=$(dd bs=1 count=2 2>/dev/null)
+        case "$seq" in "[B") yes="" ;; "[A") yes=1 ;; esac
+        trust_screen ;;
+      "$cr"|"$lf")
+        [ -n "$yes" ] || { printf 'no\n' >> "$dir/stdin.log"; exit 0; }
+        printf 'trust\n' >> "$dir/stdin.log"; break ;;
+    esac
+  done
+  printf '\033[2J\033[H\342\200\272 '
+  stty echo ;;
+esac
 stty -icanon min 1 time 0
 hook SessionStart "$(ev SessionStart ',"source":"startup"')"
 while IFS= read -r line; do
@@ -626,6 +657,40 @@ while IFS= read -r line; do
       hook SessionEnd "$(ev SessionEnd ',"reason":"exit"')"
       exit 0 ;;
   esac
+done
+"#;
+
+/// Antigravity's TUI, which runs no hooks: its folder-trust prompt first ("Yes, I trust this
+/// folder" highlighted with `>`, its path wrapped at 40 columns, ↓/↑ move, Enter logs `trust`
+/// and goes on, or `no` and exits), then each line read to `stdin.log` in its launch dir.
+pub const PTY_AGY: &str = r#"#!/bin/sh
+dir="$(dirname "$0")/../agent-control/${HYPRLAYER_TERMINAL_ID:-agy}"
+mkdir -p "$dir"
+for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv"
+stty -icanon -echo min 1 time 0
+esc=$(printf '\033'); cr=$(printf '\r'); lf=$(printf '\nx'); lf=${lf%x}; yes=1
+trust_screen() {
+  a="  "; b="  "
+  if [ -n "$yes" ]; then a="> "; else b="> "; fi
+  printf '\033[2J\033[HAccessing workspace:\n\n%s\n\nDo you trust the contents of this project?\n\n%sYes, I trust this folder\n%sNo, exit\n\n  enter Confirm\n' "$(printf '%s' "$PWD" | fold -w 40)" "$a" "$b"
+}
+trust_screen
+while :; do
+  c=$(dd bs=1 count=1 2>/dev/null; printf x); c=${c%x}
+  case "$c" in
+    "") exit 0 ;;
+    "$esc") seq=$(dd bs=1 count=2 2>/dev/null)
+      case "$seq" in "[B") yes="" ;; "[A") yes=1 ;; esac
+      trust_screen ;;
+    "$cr"|"$lf")
+      [ -n "$yes" ] || { printf 'no\n' >> "$dir/stdin.log"; exit 0; }
+      printf 'trust\n' >> "$dir/stdin.log"; break ;;
+  esac
+done
+printf '\033[2J\033[H> '
+stty -icanon min 1 time 0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$dir/stdin.log"
 done
 "#;
 

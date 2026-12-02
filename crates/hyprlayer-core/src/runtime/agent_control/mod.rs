@@ -4,6 +4,7 @@ pub(crate) mod codex_remote;
 pub mod inject;
 mod leads;
 pub(crate) mod links;
+pub(crate) mod notices;
 pub mod prompts;
 pub mod pty_agents;
 pub mod pty_controls;
@@ -594,7 +595,15 @@ impl AgentControlService<'_> {
     pub fn report_signal(&self, token: &str, signal: &AgentSignal) {
         match self.runtime.agent_tokens.lookup(token).map(|i| i.caller) {
             Some(AgentCaller::Terminal { terminal_id }) => {
+                let before = self
+                    .runtime
+                    .pty_agents
+                    .snapshot(&terminal_id)
+                    .map(|s| s.agent.state);
                 self.runtime.pty_agents.apply(&terminal_id, signal);
+                if let Some(before) = before {
+                    notices::on_pty_signal(self.runtime, &terminal_id, before, signal);
+                }
                 if signal.event == "PostToolUse" && !signal.written_paths.is_empty() {
                     self.credit_writes(&terminal_id, signal.written_paths.clone());
                 }
