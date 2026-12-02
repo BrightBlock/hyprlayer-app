@@ -261,13 +261,13 @@ selection() {
   if grep -qx full <<<"$sel"; then echo full; else echo "$sel"; fi
 }
 
-# ghostty-vt's build script needs the Zig mise.toml pins, for the server and the tests alike.
-zig=$(mise which zig 2>/dev/null) && export PATH="${zig%/*}:$PATH"
+. "$root/scripts/zig.sh"
 
 cmd=${1:-}
 shift || true
 case $cmd in
   affected)
+    hl_zig "$root"
     b=$(base)
     sel=$(selection "$b")
     [[ -z $sel ]] && { say "no scenario covers this branch's changes"; exit 0; }
@@ -275,6 +275,7 @@ case $cmd in
     run "$b" $sel -- "$@"
     ;;
   full)
+    hl_zig "$root"
     if [[ $(uname -s) == Darwin && ${E2E_HOST:-} != local ]]; then
       remote_full "$(base)" "$@"
     else
@@ -298,7 +299,7 @@ case $cmd in
       exit \$s"
     ;;
   check) load_map && say "$map: ${#globs[@]} paths, all tracked" ;;
-  server) shared_server "$(base)" ;;
-  __build) build_locked "$1" ;;
+  server) hl_zig "$root" && shared_server "$(base)" ;;
+  __build) hl_zig "$root" && build_locked "$1" ;;
   *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

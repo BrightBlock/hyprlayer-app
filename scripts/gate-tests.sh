@@ -4,6 +4,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+. scripts/zig.sh
+hl_zig "$PWD"
 # The container E2E tier reaches a Linux host over real SSH, the path remote
 # users take; check for Docker before the long steps rather than after.
 if ! docker info >/dev/null 2>&1; then
@@ -27,6 +29,8 @@ for pid in $(pgrep -f 'tauri(\.js)? dev' || true); do
   fi
 done
 step() { local start=$SECONDS; "$@"; echo "  ⏱ $*: $((SECONDS - start))s"; }
+# shared_terminal_screen renders with @xterm/headless, and the test host's synced tree has no node_modules.
+step pnpm install --frozen-lockfile --silent
 # tauri-build refuses to compile the app without the externalBin sidecar, and
 # src-tauri/binaries/ is gitignored, so a clean checkout has none.
 step node scripts/build-server-sidecar.mjs --debug

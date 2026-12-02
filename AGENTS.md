@@ -30,8 +30,11 @@ A new scenario, or one that starts covering a new area, adds its lines to `affec
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).
 `pnpm lint` runs `scripts/check-private.mjs`, which rejects private host, user and path names in tracked files.
 
-**Docker runs on the Linux test host.** The Mac has no Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at
-it (x86_64) for the shell; the verify skill's `container.sh` and `verify.sh` do it themselves.
+**Docker: the Linux test host for tests, the Mac's Docker Desktop for release builds.** The gate's Rust half, the
+container tier (`scripts/e2e.sh containers`), the verify skill's `container.sh` and `win-clippy` use the test host's
+Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at it (x86_64) for the shell; `container.sh` and
+`verify.sh` do it themselves. `release-local.sh`'s Windows and Linux legs (`scripts/builders/run.sh`), its Linux
+`--smoke`, and `stage-server-binary.sh`'s Linux build use the Mac's local Docker Desktop (arm64, cross-compiling).
 A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first.
 `scripts/remote-host.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
 `scripts/smoke.sh codex|opencode [test filter]` runs core's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
@@ -41,7 +44,9 @@ TLA+ runs only when its skill's trigger files are touched, and each `verify-*/ch
 (`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides).
 
 Every Rust build compiles `crates/ghostty-vt`, whose build script needs Zig 0.16.0:
-`mise install` reads the pin in `mise.toml`, or set `ZIG` to the binary.
+`mise install` reads the pin in `mise.toml`, or set `ZIG` to the binary. The scripts that build Rust put the pinned
+Zig first on PATH themselves (`scripts/zig.sh`), whatever the shell's default, and seed Zig's package cache from
+`vendor/zig-pkg`, so the build fetches nothing. After updating `vendor/libghostty-vt`, run `scripts/vendor-zig-pkg.sh`.
 
 When a clippy lint is wrong for the code (a `#[tauri::command]` whose arity *is* the
 IPC contract), add `#[allow(clippy::...)]` with a comment saying why rather than

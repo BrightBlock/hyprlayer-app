@@ -9,7 +9,7 @@ LABEL=hyprlayer-verify
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/crates/hyprlayer-server/Cargo.toml" | head -1)
 die() { echo "container.sh: $*" >&2; exit 1; }
 
-# The Mac has no Docker of its own: its containers run on the Linux test host unless DOCKER_HOST says otherwise.
+# On macOS the test containers run on the Linux test host unless DOCKER_HOST says otherwise.
 [ "$(uname -s)" != Darwin ] || [ -n "${DOCKER_HOST:-}" ] || eval "$("$ROOT/scripts/remote-host.sh" env)"
 case ${DOCKER_HOST:-} in
   ssh://*) REMOTE=1 DEST=${DOCKER_HOST#ssh://} DEST=${DEST%:*} ;;
