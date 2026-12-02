@@ -192,6 +192,35 @@
           }
         }
       ]
+    },
+    {
+      "step": "a plan written mid-turn opens the aside while the person is idle on Changes",
+      "guards": [
+        {
+          "guard": "the aside takes the plan it just wrote, and reads the file",
+          "ok": true,
+          "evidence": {
+            "view": "plan",
+            "file": "later.md"
+          }
+        }
+      ]
+    },
+    {
+      "step": "once the person picks Changes, a later plan leaves the aside alone",
+      "guards": [
+        {
+          "guard": "the segment is offered for the new plan, and the aside stays on the Changes it was left on",
+          "ok": true,
+          "evidence": {
+            "segments": [
+              "plan",
+              "changes"
+            ],
+            "view": "changes"
+          }
+        }
+      ]
     }
   ]
 }
