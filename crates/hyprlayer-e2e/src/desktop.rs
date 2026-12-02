@@ -28,6 +28,7 @@ use crate::Sandbox;
 
 /// The desktop's tour store, in its config dir.
 pub const TOUR_FILE: &str = "native-tour.json";
+pub const RELEASE_NOTES_FILE: &str = "native-release-notes.json";
 
 /// An ssh for the desktop that reaches nothing and asks nothing of the user's `~/.ssh`;
 /// `program` is the test's `CARGO_BIN_EXE_fake-ssh`.
@@ -240,6 +241,10 @@ impl Shell {
 
     pub fn tour_file(&self) -> PathBuf {
         self.config_dir.join(TOUR_FILE)
+    }
+
+    pub fn release_notes_file(&self) -> PathBuf {
+        self.config_dir.join(RELEASE_NOTES_FILE)
     }
 
     pub fn dump(&mut self) -> Value {

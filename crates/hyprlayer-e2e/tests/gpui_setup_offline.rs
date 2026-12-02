@@ -3,10 +3,11 @@
 
 use std::time::Duration;
 
-use gpui::Entity;
+use gpui::{AppContext as _, Entity};
 use hyprlayer_desktop::desktop::Setup;
 use hyprlayer_desktop::features::onboarding::Onboarding;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::keymap::HelpTour;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 
@@ -165,17 +166,25 @@ fn gpui_setup_offline() {
         json!({}),
     );
 
-    j.step("with the server back, Set up finishes and first run starts");
+    j.step("with the server back, Set up finishes, and first run waits for a project until Help starts it");
     drop(server);
     let mut server = io.handle().block_on(Server::start(&sandbox));
     shell.wait(RECONNECT, |d| state(d) == "connected");
     shell.click("setup-error-dismiss");
     shell.click("setup-submit");
     let (closed, _) = shell.wait(SETTLE, |d| d["setup"].is_null());
+    let (owed, d) = shell.wait(SETTLE, |d| {
+        d["tour"]["decided"] == json!(true) && d["tour"]["firstRunOwed"] == json!(true)
+    });
+    let waiting = d["tour"]["active"].is_null();
+    let window = shell.window;
+    let _ = shell.cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(HelpTour), cx)
+    });
     let (started, _) = shell.wait(SETTLE, |d| d["tour"]["active"]["step"] == json!("fr.intro"));
     j.guard(
-        "the wizard closes and first run opens",
-        closed && started,
+        "the wizard closes with no tour, and Help › Take the tour opens first run",
+        closed && owed && waiting && started,
         json!({}),
     );
 

@@ -89,15 +89,18 @@ fn gpui_tour() {
     let mut shell = Shell::open_fresh(&io, &sandbox);
 
     j.step("Help › Take the tour starts first run at its intro");
-    let (card, _) = shell.wait(SETTLE, |d| painted(d, "whats-new") && painted(d, &row));
+    let (card, _) = shell.wait(SETTLE, |d| {
+        d["tour"]["decided"] == json!(true) && painted(d, &row)
+    });
     let picked = help_tour(&mut shell);
     let (intro, d) = shell.wait(SETTLE, |d| at(d, "fr.intro") && painted(d, "tour-coach"));
     j.guard(
-        "the intro shows unanchored over the scrim, and the what's-new card closes",
+        "the intro shows unanchored over the scrim, with no card open",
         card && picked
             && intro
             && tour(&d)["view"]["intro"] == json!(true)
-            && !painted(&d, "whats-new"),
+            && !painted(&d, "whats-new")
+            && !painted(&d, "release-notes"),
         json!({ "active": active(&d), "anchored": tour(&d)["view"]["anchored"] }),
     );
     j.guard(

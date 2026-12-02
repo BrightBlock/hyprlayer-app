@@ -102,7 +102,8 @@ impl ReleaseNotesService<'_> {
     }
 }
 
-fn parse(body: &str) -> Result<Vec<ReleaseNotes>, String> {
+/// The newest entries of a `changelog.json` body.
+pub fn parse(body: &str) -> Result<Vec<ReleaseNotes>, String> {
     serde_json::from_str::<Changelog>(body)
         .map(|changelog| {
             changelog

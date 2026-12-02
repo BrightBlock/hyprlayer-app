@@ -162,6 +162,7 @@ pub enum Key {
     LinkDoc,
     PanelBottom,
     Download,
+    Update,
     Export,
     Import,
     Layers,
@@ -285,6 +286,7 @@ const INBOX: &[u8] = include_bytes!("../assets/icons/inbox.svg");
 const FILE_TEXT: &[u8] = include_bytes!("../assets/icons/file-text.svg");
 const PANEL_BOTTOM: &[u8] = include_bytes!("../assets/icons/panel-bottom.svg");
 const DOWNLOAD: &[u8] = include_bytes!("../assets/icons/download.svg");
+const CIRCLE_ARROW_UP: &[u8] = include_bytes!("../assets/icons/circle-arrow-up.svg");
 const CHART: &[u8] = include_bytes!("../assets/icons/chart-no-axes-column-increasing.svg");
 const PUZZLE: &[u8] = include_bytes!("../assets/icons/puzzle.svg");
 const SHARE: &[u8] = include_bytes!("../assets/icons/share.svg");
@@ -411,6 +413,7 @@ impl Key {
             Self::LinkDoc => return Source::Data(LINK_2),
             Self::PanelBottom => return Source::Data(PANEL_BOTTOM),
             Self::Download => return Source::Data(DOWNLOAD),
+            Self::Update => return Source::Data(CIRCLE_ARROW_UP),
             Self::Export => return Source::Data(SHARE),
             Self::Import => return Source::Data(IMPORT),
             Self::Layers => return Source::Data(LAYERS),
