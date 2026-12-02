@@ -245,6 +245,84 @@
       ]
     },
     {
+      "step": "a tab's mode suggests the newest doc of the kind the workstream's sessions wrote",
+      "guards": [
+        {
+          "guard": "a general tab suggests nothing, whatever the workstream wrote",
+          "ok": true,
+          "evidence": {
+            "wrote": true,
+            "chip": false,
+            "docs": []
+          }
+        },
+        {
+          "guard": "plan mode suggests the research doc, marked Suggested",
+          "ok": true,
+          "evidence": {
+            "tag": true,
+            "docs": [
+              "research?"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a dismissed suggestion stays dismissed on that tab alone, across a relaunch",
+      "guards": [
+        {
+          "guard": "the tab that dismissed it never shows it again, while a new plan tab is offered it",
+          "ok": true,
+          "evidence": {
+            "dismissed": false,
+            "offered": true,
+            "docs": [
+              "research?"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the tab's docs go out ahead of the user's own attachments, and its chips then stop",
+      "guards": [
+        {
+          "guard": "the chips and the attachment cards share one wrapper, 6 apart",
+          "ok": true,
+          "evidence": {
+            "gap": 6.0,
+            "indent": 0.0
+          }
+        },
+        {
+          "guard": "the suggested doc goes first, the picked file after it, and the chips leave the composer",
+          "ok": true,
+          "evidence": {
+            "sent": 2,
+            "docsBeforeStart": [
+              "research?"
+            ],
+            "chip": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "a plan session follows the plan it writes, not the one it was handed",
+      "guards": [
+        {
+          "guard": "its aside holds the plan it wrote, not the plan its prompt handed it",
+          "ok": true,
+          "evidence": {
+            "plan": "written.md",
+            "view": "plan",
+            "approve": true
+          }
+        }
+      ]
+    },
+    {
       "step": "a closed adopted tab stays closed after a relaunch",
       "guards": [
         {

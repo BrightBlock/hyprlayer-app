@@ -229,6 +229,55 @@
       ]
     },
     {
+      "step": "a written plan doc's card takes the doc's heading and the doc-with-lines icon",
+      "guards": [
+        {
+          "guard": "the card reads Saturating counter, not the file name, beside the docText icon",
+          "ok": true,
+          "evidence": {
+            "read": true,
+            "title": "Saturating counter",
+            "icon": "DocText"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a plan card's click to preview hint needs 340px of content, as Tauri's @container measures it",
+      "guards": [
+        {
+          "guard": "the hint shows on the wide card and hides on the narrow one, each by its content width",
+          "ok": true,
+          "evidence": {
+            "wide": {
+              "card": 418.0,
+              "hint": true
+            },
+            "narrow": {
+              "card": 354.0,
+              "hint": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a final assistant message leaves Tauri's 12px more under it than a final user message",
+      "guards": [
+        {
+          "guard": "under the final reply sits 12px more than under the final user message",
+          "ok": true,
+          "evidence": {
+            "held": true,
+            "userLast": true,
+            "replied": true,
+            "assistant": 32.0,
+            "user": 20.0
+          }
+        }
+      ]
+    },
+    {
       "step": "a message from another agent shows its kind, and Open agent opens that agent's tab",
       "guards": [
         {
@@ -306,6 +355,19 @@
             "seen": true,
             "kept": true,
             "after": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "the slash menu's row under the pointer is its active row, as Tauri's onMouseEnter makes it",
+      "guards": [
+        {
+          "guard": "hovering the second row makes it the active one",
+          "ok": true,
+          "evidence": {
+            "listed": true,
+            "active": 1
           }
         }
       ]

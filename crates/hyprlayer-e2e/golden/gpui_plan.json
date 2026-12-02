@@ -2,14 +2,22 @@
   "scenario": "gpui_plan",
   "steps": [
     {
-      "step": "the unstarted agent tab's composer shows the plan's chip",
+      "step": "a tab's composer shows the docs that tab carries, not the workstream's",
       "guards": [
         {
-          "guard": "the plan attached as the workstream's plan has a composer chip",
+          "guard": "the workstream's attached plan is no chip until a tab carries it",
           "ok": true,
           "evidence": {
             "page": "workstream",
-            "chip": true
+            "chip": false
+          }
+        },
+        {
+          "guard": "a tab seeded with a plan, as approving one seeds its stage tab, shows that plan alone",
+          "ok": true,
+          "evidence": {
+            "seeded": true,
+            "other": false
           }
         }
       ]
@@ -25,7 +33,7 @@
           }
         },
         {
-          "guard": "closing the detached tab leaves the first with its chip",
+          "guard": "closing the detached tab leaves the other with its chip",
           "ok": true,
           "evidence": {
             "chip": true
@@ -34,13 +42,14 @@
       ]
     },
     {
-      "step": "the chip opens the plan in draft, and opening it writes nothing",
+      "step": "the plan opens in draft, and opening it writes nothing",
       "guards": [
         {
           "guard": "the plan tab is active, named by the plan's title once read",
           "ok": true,
           "evidence": {
             "titles": [
+              "Agent",
               "Agent",
               "Counter plan"
             ],
@@ -513,6 +522,7 @@
           "evidence": {
             "titles": [
               "Agent",
+              "Agent",
               "Counter plan"
             ],
             "active": "plan"
@@ -538,7 +548,7 @@
               [
                 "session",
                 null,
-                "Agent 4"
+                "Agent 5"
               ]
             ]
           }
@@ -546,16 +556,35 @@
       ]
     },
     {
-      "step": "a second plan with the same file name gets its own chip and opens its own tab",
+      "step": "a chip reads its own label and role, whatever its doc's own tab is titled",
       "guards": [
         {
-          "guard": "two chips, and the second opens a tab for its own path beside the first",
+          "guard": "the plan's chip says `counter`, not the title of its open tab, and research gets a chip",
           "ok": true,
           "evidence": {
-            "planTabs": [
-              "$PLAN",
-              "$OTHER_PLAN"
+            "chips": [
+              "counter:plan",
+              "auth-notes:research"
+            ],
+            "titles": [
+              "Agent 5",
+              "Agent",
+              "Counter plan",
+              "Agent"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a second plan with the same file name gets its own chip and opens its own doc",
+      "guards": [
+        {
+          "guard": "two chips, and the second opens the Library at its own path, not the first's",
+          "ok": true,
+          "evidence": {
+            "page": "library",
+            "selected": "$OTHER_PLAN"
           }
         }
       ]

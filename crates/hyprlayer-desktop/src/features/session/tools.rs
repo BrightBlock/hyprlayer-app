@@ -752,6 +752,34 @@ pub fn is_plan_path(path: &str) -> bool {
     path.ends_with(".md") && matches!(dirs.next(), Some("plans" | "plan"))
 }
 
+/// `docKindForPath`: which doc a markdown path is, by its directory. `changes::doc_kind` is the
+/// docs card's looser variant, which counts anything under `plans/`.
+pub fn doc_kind(path: &str) -> Option<&'static str> {
+    let slashed = path.replace('\\', "/");
+    if !slashed.ends_with(".md") {
+        return None;
+    }
+    if slashed.contains("/research/") {
+        Some("research")
+    } else if is_plan_path(&slashed) {
+        Some("plan")
+    } else if slashed.contains("/handoffs/") || slashed.contains("/handoff/") {
+        Some("handoff")
+    } else {
+        None
+    }
+}
+
+/// `docFromTool` for an edit tool: the doc a `Write`, `Edit` or `MultiEdit` wrote. A `Read` is no
+/// write, and a shell redirect needs the thoughts index this client has no copy of.
+pub fn written_doc(name: &str, input: &str) -> Option<(String, &'static str)> {
+    if !["Write", "Edit", "MultiEdit"].contains(&name) {
+        return None;
+    }
+    let path = file_path(name, input)?;
+    doc_kind(&path).map(|kind| (path, kind))
+}
+
 /// `docTitle`: a doc's file name without its date prefix.
 pub fn doc_title(path: &str) -> String {
     static DATE: LazyLock<Regex> =

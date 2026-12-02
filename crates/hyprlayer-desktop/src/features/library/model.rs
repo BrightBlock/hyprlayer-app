@@ -17,6 +17,8 @@ pub const PAGE: u32 = 50;
 const MIN_TEXT: usize = 3;
 pub const NAV_W: f32 = 208.0;
 pub const LIST_W: f32 = 344.0;
+/// `SIDE_PANEL_MIN`: the list's fixed width in the narrow layout.
+pub const SIDE_PANEL_MIN: f32 = 220.0;
 pub const LIST_MIN: f32 = 280.0;
 pub const LIST_MAX: f32 = 480.0;
 

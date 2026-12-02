@@ -21,24 +21,6 @@ fn tabs(dump: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// Plan chips sit in the unstarted composer, so a chip click first shows the agent tab.
-fn show_agent(shell: &mut Shell) {
-    let dump = shell.dump();
-    let tab = dump["shell"]["tabs"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|p| {
-            let tabs = p["tabs"].as_array().into_iter().flatten();
-            tabs.filter(|t| t["kind"] == "session" && t["key"].is_null())
-                .map(move |t| format!("tab:{}:{}", p["id"], t["id"]))
-        })
-        .next();
-    if let Some(tab) = tab {
-        shell.click(&tab);
-    }
-}
-
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
     tabs(dump)
         .into_iter()
@@ -108,34 +90,26 @@ fn gpui_plan_library() {
     let mut shell = Shell::open(&io, &sandbox);
     shell.resize(1400.0, 900.0);
 
-    j.step("a thoughts plan's tab offers Open in Library");
+    j.step("a plan chip opens the Library at its doc, with the project to go back to");
     let project_row = format!("projects:{project}");
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     let ws_row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &ws_row));
     shell.click(&ws_row);
+    // A tab carrying both docs, as a plan-stage tab carries its plan; chips are per tab.
+    let carrier = shell.seed_doc_tab(&ws, &[(&plan_path, "plan"), (&outside_path, "reference")]);
+    shell.show_tab(carrier);
     let chip = format!("plan-chip:{plan_path}");
     shell.wait(SETTLE, |d| painted(d, &chip));
     shell.click(&chip);
-    let (ready, d) = shell.wait(SETTLE, |d| {
-        view(d, "plan")["indexed"] == json!(true) && painted(d, "plan-open-doc")
-    });
-    j.guard(
-        "the indexed plan's header carries the Open in Library action",
-        ready,
-        json!({ "indexed": view(&d, "plan")["indexed"], "action": painted(&d, "plan-open-doc") }),
-    );
-
-    j.step("Open in Library lands on the doc with the project to go back to");
-    shell.click("plan-open-doc");
     let (landed, d) = shell.wait(SETTLE, |d| {
         d["shell"]["route"]["page"] == json!("library")
             && library(d)["selected"] == json!(plan_id)
             && library(d)["detail"]["loaded"] == json!(true)
     });
     j.guard(
-        "the Library opens unscoped with the plan selected and loaded",
+        "the chip opens the Library unscoped with the plan selected and loaded",
         landed && library(&d)["scope"].is_null() && library(&d)["box"] == json!("all"),
         json!({ "route": d["shell"]["route"], "selected": library(&d)["selected"], "scope": library(&d)["scope"] }),
     );
@@ -149,6 +123,31 @@ fn gpui_plan_library() {
         json!({ "breadcrumb": library(&d)["breadcrumb"] }),
     );
 
+    j.step("the plan's own tab still offers Open in Library");
+    shell.click("rail-projects");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    shell.wait(SETTLE, |d| painted(d, &ws_row));
+    shell.click(&ws_row);
+    shell.open_plan_tab(&ws, &plan_path);
+    let (ready, d) = shell.wait(SETTLE, |d| {
+        view(d, "plan")["indexed"] == json!(true) && painted(d, "plan-open-doc")
+    });
+    j.guard(
+        "the indexed plan's header carries the Open in Library action",
+        ready,
+        json!({ "indexed": view(&d, "plan")["indexed"], "action": painted(&d, "plan-open-doc") }),
+    );
+    shell.click("plan-open-doc");
+    let (again, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("library") && library(d)["selected"] == json!(plan_id)
+    });
+    j.guard(
+        "it lands on the same doc",
+        again,
+        json!({ "route": d["shell"]["route"], "selected": library(&d)["selected"] }),
+    );
+
     j.step("a plan outside thoughts opens as a doc tab");
     shell.click("rail-projects");
     shell.wait(SETTLE, |d| painted(d, &project_row));
@@ -157,9 +156,9 @@ fn gpui_plan_library() {
     shell.click(&ws_row);
     // A `reference` doc takes the doc chip.
     let outside_chip = format!("doc-chip:{outside_path}");
-    show_agent(&mut shell);
+    shell.show_tab(carrier);
     shell.wait(SETTLE, |d| painted(d, &outside_chip));
-    shell.click(&outside_chip);
+    shell.open_plan_tab(&ws, &outside_path);
     let (file, d) = shell.wait(SETTLE, |d| {
         tabs(d)
             .iter()
