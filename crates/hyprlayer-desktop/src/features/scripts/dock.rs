@@ -1,0 +1,1532 @@
+//! One workstream's dock (`ScriptDock`): the header, and the body its tab shows.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    canvas, deferred, div, linear_color_stop, linear_gradient, point, px, AnyElement, App,
+    AppContext as _, Context, Div, DragMoveEvent, EmptyView, Entity, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_models::{RunPhase, ScriptKind, ScriptRuntime, ScriptStatus};
+use hyprlayer_ui::fonts;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::{zpx, BASE_REM};
+use hyprlayer_ui::theme::{tokens, Tokens};
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
+use serde_json::{json, Value};
+
+use super::state::{Dock, DockTab, Position, Shown, WsDock};
+use super::Scripts;
+use crate::connection::Connection;
+use crate::events::Topic;
+use crate::features::terminal::{Kind, Lifecycle, TerminalView};
+use crate::io::Io;
+use crate::keymap;
+use crate::navigation::Navigation;
+use crate::query::{fetch, Query};
+
+const MAC: bool = cfg!(target_os = "macos");
+
+type Output = Entity<Query<(String, ScriptKind), Option<String>>>;
+
+/// A script shown live (`ScriptDock`'s `view`).
+struct Run {
+    kind: ScriptKind,
+    view: Entity<TerminalView>,
+    terminal: Option<String>,
+    exited: bool,
+    /// Attached to a Run already up, so failing means it ended (`onDead`).
+    attached: bool,
+    _life: Subscription,
+}
+
+/// What the body shows; render and the dump read the same answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Body {
+    Hidden,
+    Shell(u32),
+    Script,
+    Output,
+    Idle,
+    Setup,
+}
+
+impl Body {
+    fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Hidden => None,
+            Self::Shell(_) => Some("terminal"),
+            Self::Script => Some("script"),
+            Self::Output => Some("output"),
+            Self::Idle => Some("idle"),
+            Self::Setup => Some("setup"),
+        }
+    }
+}
+
+/// The Run button's menu; `Closed` keeps the press that closed it, so that press doesn't reopen it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Menu {
+    Open,
+    Closed(Option<Point<Pixels>>),
+}
+
+struct Resize;
+
+pub struct DockView {
+    ws: String,
+    scripts: WeakEntity<Scripts>,
+    nav: WeakEntity<Navigation>,
+    shell_focus: FocusHandle,
+    connection: Entity<Connection>,
+    io: Io,
+    settings: Entity<Query<String, ScriptSettings>>,
+    runtime: Entity<Query<String, ScriptRuntime>>,
+    setup_output: Output,
+    run_output: Output,
+    /// Output hidden by Clear until a read that started after it lands, by the fetch count then.
+    cleared: HashMap<ScriptKind, u64>,
+    run: Option<Run>,
+    /// The last Run terminal the runtime reported, so only a change attaches.
+    live: Option<String>,
+    shells: HashMap<u32, (Entity<TerminalView>, Subscription)>,
+    outputs: HashMap<ScriptKind, (String, Entity<TerminalView>)>,
+    /// `scripts.run` waits for the scripts to load (`pendingRun`).
+    pending: bool,
+    menu: Menu,
+    focus_next: bool,
+    tabs_scroll: ScrollHandle,
+    /// (left, right) clipped, as last drawn.
+    tabs_overflow: (bool, bool),
+    _subscriptions: Vec<Subscription>,
+}
+
+fn output_query(
+    ws: &str,
+    kind: ScriptKind,
+    connection: &Entity<Connection>,
+    io: &Io,
+    cx: &mut Context<DockView>,
+) -> Output {
+    let read = fetch(
+        |c: Arc<RpcClient>, (ws, kind): (String, ScriptKind)| async move {
+            c.get_script_output(ws, kind).await
+        },
+    );
+    let (connection, io) = (connection.clone(), io.clone());
+    let key = (ws.to_string(), kind);
+    cx.new(|cx| Query::new(key, &[Topic::Scripts], read, connection, io, cx))
+}
+
+impl DockView {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        ws: String,
+        project: String,
+        scripts: WeakEntity<Scripts>,
+        nav: WeakEntity<Navigation>,
+        shell_focus: FocusHandle,
+        connection: Entity<Connection>,
+        io: Io,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = {
+            let (connection, io) = (connection.clone(), io.clone());
+            let read =
+                fetch(|c: Arc<RpcClient>, path: String| async move { c.get_scripts(path).await });
+            cx.new(|cx| Query::new(project, &[Topic::Bootstrap], read, connection, io, cx))
+        };
+        let runtime = {
+            let (connection, io) = (connection.clone(), io.clone());
+            let read =
+                fetch(
+                    |c: Arc<RpcClient>, ws: String| async move { c.get_script_runtime(ws).await },
+                );
+            cx.new(|cx| Query::new(ws.clone(), &[Topic::Scripts], read, connection, io, cx))
+        };
+        let setup_output = output_query(&ws, ScriptKind::Setup, &connection, &io, cx);
+        let run_output = output_query(&ws, ScriptKind::Run, &connection, &io, cx);
+        let subscriptions = vec![
+            cx.observe_in(&runtime, window, |this, _, window, cx| {
+                this.follow_live(window, cx);
+                cx.notify();
+            }),
+            cx.observe_in(&settings, window, |this, _, window, cx| {
+                this.drain(window, cx);
+                cx.notify();
+            }),
+            cx.observe(&setup_output, |_, _, cx| cx.notify()),
+            cx.observe(&run_output, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            ws,
+            scripts,
+            nav,
+            shell_focus,
+            connection,
+            io,
+            settings,
+            runtime,
+            setup_output,
+            run_output,
+            cleared: HashMap::new(),
+            run: None,
+            live: None,
+            shells: HashMap::new(),
+            outputs: HashMap::new(),
+            pending: false,
+            menu: Menu::Closed(None),
+            focus_next: false,
+            tabs_scroll: ScrollHandle::new(),
+            tabs_overflow: (false, false),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn command(&self, kind: ScriptKind, cx: &App) -> String {
+        self.settings
+            .read(cx)
+            .last()
+            .map(|s| match kind {
+                ScriptKind::Setup => s.setup.clone(),
+                ScriptKind::Run => s.run.clone(),
+                ScriptKind::Archive => s.archive.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    fn can_run(&self, kind: ScriptKind, cx: &App) -> bool {
+        !self.command(kind, cx).trim().is_empty()
+    }
+
+    fn status(&self, kind: ScriptKind, cx: &App) -> Option<ScriptStatus> {
+        self.runtime
+            .read(cx)
+            .last()?
+            .statuses
+            .iter()
+            .find(|s| s.kind == kind)
+            .cloned()
+    }
+
+    fn output_query(&self, kind: ScriptKind) -> &Output {
+        match kind {
+            ScriptKind::Setup => &self.setup_output,
+            ScriptKind::Run | ScriptKind::Archive => &self.run_output,
+        }
+    }
+
+    fn output(&self, kind: ScriptKind, cx: &App) -> Option<String> {
+        let q = self.output_query(kind).read(cx);
+        let hidden = self
+            .cleared
+            .get(&kind)
+            .is_some_and(|&at| !(q.fetches() > at && q.settled()));
+        q.last().cloned().flatten().filter(|_| !hidden)
+    }
+
+    fn port(&self, running: Option<u16>, cx: &App) -> Option<u16> {
+        running.or_else(|| self.runtime.read(cx).last().and_then(|r| r.port))
+    }
+
+    fn body(&self, ws: &WsDock, position: Position, cx: &App) -> Body {
+        if !ws.open() || ws.folded(position) {
+            return Body::Hidden;
+        }
+        match ws.tab {
+            DockTab::Terminal(n) => Body::Shell(n),
+            tab if self
+                .run
+                .as_ref()
+                .is_some_and(|r| DockTab::from(r.kind) == tab) =>
+            {
+                Body::Script
+            }
+            DockTab::Run if self.output(ScriptKind::Run, cx).is_some() => Body::Output,
+            DockTab::Run => Body::Idle,
+            DockTab::Setup => Body::Setup,
+        }
+    }
+
+    fn update_ws(&self, cx: &mut App, f: impl FnOnce(&mut WsDock)) {
+        let ws = self.ws.clone();
+        let _ = self.scripts.update(cx, |s, cx| s.update_ws(&ws, f, cx));
+    }
+
+    fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.shells
+            .values()
+            .map(|(v, _)| v)
+            .chain(self.run.as_ref().map(|r| &r.view))
+            .chain(self.outputs.values().map(|(_, v)| v))
+            .any(|v| v.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// A hidden terminal keeps focus otherwise, and no chord would reach the shell.
+    fn release_focus(&self, window: &mut Window, cx: &mut App) {
+        if self.holds_focus(window, cx) {
+            let focus = self.shell_focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+    }
+
+    /// The dock was shown or hidden; an exited run doesn't outlive it (`ScriptDock` unmounts).
+    pub fn shown(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open {
+            self.focus_next = true;
+        } else {
+            self.release_focus(window, cx);
+            self.drop_exited(None);
+        }
+        cx.notify();
+    }
+
+    fn drop_exited(&mut self, keep: Option<DockTab>) {
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.exited && keep != Some(DockTab::from(r.kind)))
+        {
+            self.run = None;
+        }
+    }
+
+    pub fn request_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending = true;
+        self.drain(window, cx);
+    }
+
+    fn drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending && self.settings.read(cx).last().is_some() {
+            self.pending = false;
+            self.launch(ScriptKind::Run, window, cx);
+        }
+    }
+
+    /// `start`: selects the script's tab, then runs it.
+    fn start(&mut self, kind: ScriptKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_run(kind, cx) {
+            self.update_ws(cx, |d| d.select(kind.into()));
+            self.launch(kind, window, cx);
+        }
+    }
+
+    fn launch(&mut self, kind: ScriptKind, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_run(kind, cx) {
+            return;
+        }
+        // Closes the replaced view's stream; a script PTY isn't the view's to kill.
+        if let Some(old) = self.run.take() {
+            old.view.update(cx, |v, cx| v.close(cx));
+        }
+        self.run = Some(self.script_view(kind, None, window, cx));
+        self.focus_next = true;
+        cx.notify();
+    }
+
+    fn script_view(
+        &mut self,
+        kind: ScriptKind,
+        terminal: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Run {
+        let script = Kind::Script {
+            workstream: self.ws.clone(),
+            kind,
+        };
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let attached = terminal.is_some();
+        let view = cx.new(|cx| {
+            TerminalView::new(script, terminal.clone(), None, connection, io, window, cx)
+        });
+        let life = cx.subscribe_in(&view, window, Self::on_run_life);
+        Run {
+            kind,
+            view,
+            terminal,
+            exited: false,
+            attached,
+            _life: life,
+        }
+    }
+
+    fn on_run_life(
+        &mut self,
+        view: &Entity<TerminalView>,
+        life: &Lifecycle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(run) = self.run.as_mut().filter(|r| r.view == *view) else {
+            return;
+        };
+        let gone = match life {
+            Lifecycle::Opened(terminal) => {
+                run.terminal = Some(terminal.clone());
+                false
+            }
+            Lifecycle::Failed if run.attached => true,
+            // `onExit`: Setup gives way to its status and output; Run stays, marked exited.
+            Lifecycle::Exited | Lifecycle::Failed => {
+                run.exited = true;
+                run.kind == ScriptKind::Setup
+            }
+        };
+        if gone {
+            if view.focus_handle(cx).contains_focused(window, cx) {
+                self.shell_focus.focus(window, cx);
+            }
+            self.run = None;
+        }
+        cx.notify();
+    }
+
+    /// `liveRunId`: a Run that someone started, or that outlived an exited view, attaches.
+    fn follow_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let live = self
+            .runtime
+            .read(cx)
+            .current(cx)
+            .and_then(|r| r.run_terminal_id.clone());
+        if live == self.live {
+            return;
+        }
+        self.live = live.clone();
+        let Some(live) = live else { return };
+        let attach = self
+            .run
+            .as_ref()
+            .is_none_or(|r| r.exited && r.terminal.as_deref() != Some(live.as_str()));
+        if attach {
+            self.run = Some(self.script_view(ScriptKind::Run, Some(live), window, cx));
+        }
+    }
+
+    fn select(&mut self, tab: DockTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_ws(cx, |d| d.select(tab));
+        self.drop_exited(Some(tab));
+        self.focus_next = matches!(tab, DockTab::Terminal(_))
+            || self
+                .run
+                .as_ref()
+                .is_some_and(|r| DockTab::from(r.kind) == tab);
+        if !self.focus_next {
+            self.release_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn add_shell(&mut self, cx: &mut Context<Self>) {
+        self.update_ws(cx, |d| {
+            d.add_shell();
+        });
+        self.focus_next = true;
+        cx.notify();
+    }
+
+    fn close_shell(&mut self, n: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.ws.clone();
+        let terminal = self
+            .scripts
+            .update(cx, |s, cx| {
+                let closed = s.dock.ws_mut(&ws).close_shell(n);
+                cx.notify();
+                closed
+            })
+            .ok()
+            .flatten();
+        match self.shells.remove(&n) {
+            Some((view, _)) => {
+                if view.focus_handle(cx).contains_focused(window, cx) {
+                    self.shell_focus.focus(window, cx);
+                }
+                view.update(cx, |v, cx| v.close(cx));
+            }
+            None => {
+                if let (Some(terminal), Some(client)) =
+                    (terminal, self.connection.read(cx).client())
+                {
+                    self.io.handle().spawn(async move {
+                        let _ = client.terminal_close(terminal).await;
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// `clearOutput`: forgets the kept output, and empties the shown run's screen.
+    fn clear(&mut self, kind: ScriptKind, cx: &mut Context<Self>) {
+        let shown = self.run.as_ref().filter(|r| r.kind == kind);
+        let live = shown.filter(|r| !r.exited).and_then(|r| r.terminal.clone());
+        match shown {
+            Some(r) if r.exited => self.run = None,
+            Some(r) => r.view.update(cx, |v, _| v.clear()),
+            None => {}
+        }
+        let query = self.output_query(kind).clone();
+        self.cleared.insert(kind, query.read(cx).fetches());
+        if let Some(client) = self.connection.read(cx).client() {
+            let ws = self.ws.clone();
+            let done = self
+                .io
+                .spawn(async move { client.script_clear_output(ws, kind, live).await });
+            cx.spawn(async move |_, cx| {
+                let _ = done.await;
+                query.update(cx, |q, cx| q.invalidate(cx));
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn stop(&self, cx: &mut App) {
+        let ws = self.ws.clone();
+        let _ = self.scripts.update(cx, |s, cx| s.stop(&ws, cx));
+    }
+
+    fn configure(&mut self, cx: &mut Context<Self>) {
+        self.menu = Menu::Closed(None);
+        let _ = self.nav.update(cx, |n, cx| {
+            n.note(
+                "Project settings, where scripts are edited, aren't in this client yet.",
+                cx,
+            )
+        });
+        cx.notify();
+    }
+
+    fn run_key(&self, cx: &App) -> Option<String> {
+        let overrides = self
+            .nav
+            .upgrade()
+            .and_then(|n| n.read(cx).settings_store.read(cx).view())
+            .map(|s| s.keybindings.overrides)
+            .unwrap_or_default();
+        let cmd = keymap::command("scripts.run")?;
+        keymap::effective_chord(cmd, &overrides, MAC).map(|c| keymap::format_chord(&c, MAC))
+    }
+
+    fn shell_view(
+        &mut self,
+        n: u32,
+        terminal: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
+        if let Some((view, _)) = self.shells.get(&n) {
+            return view.clone();
+        }
+        let shell = Kind::Shell {
+            workstream: self.ws.clone(),
+        };
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let view =
+            cx.new(|cx| TerminalView::new(shell, terminal, None, connection, io, window, cx));
+        let life = cx.subscribe(&view, move |this, _, life: &Lifecycle, cx| {
+            if let Lifecycle::Opened(terminal) = life {
+                let terminal = terminal.clone();
+                this.update_ws(cx, |d| d.set_terminal(n, terminal));
+            }
+        });
+        self.shells.insert(n, (view.clone(), life));
+        view
+    }
+
+    fn output_view(
+        &mut self,
+        kind: ScriptKind,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
+        if let Some((_, view)) = self.outputs.get(&kind).filter(|(t, _)| *t == text) {
+            return view.clone();
+        }
+        let output = Kind::Output { text: text.clone() };
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let view = cx.new(|cx| TerminalView::new(output, None, None, connection, io, window, cx));
+        self.outputs.insert(kind, (text, view.clone()));
+        view
+    }
+
+    fn resize(&mut self, y: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let scale = f32::from(window.rem_size()) / BASE_REM;
+        let _ = self.scripts.update(cx, |s, cx| {
+            if let Some((height, from)) = s.resizing {
+                s.dock.set_height(height + f32::from(from - y) / scale);
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn dump(&self, dock: &Dock, running: bool, cx: &App) -> Value {
+        let ws = dock.ws(&self.ws);
+        let body = self.body(&ws, dock.position, cx);
+        let view = match body {
+            Body::Shell(n) => self.shells.get(&n).map(|(v, _)| v),
+            Body::Script => self.run.as_ref().map(|r| &r.view),
+            Body::Output => self.outputs.get(&ScriptKind::Run).map(|(_, v)| v),
+            Body::Setup => self
+                .output(ScriptKind::Setup, cx)
+                .and_then(|_| self.outputs.get(&ScriptKind::Setup).map(|(_, v)| v)),
+            Body::Idle | Body::Hidden => None,
+        };
+        let mut dump = state_dump(&ws, running);
+        dump["body"] = json!(body.name());
+        dump["view"] = view.map_or(Value::Null, |v| v.read(cx).dump());
+        dump["status"] = json!(self.status(ScriptKind::Setup, cx).map(|s| s.phase));
+        dump
+    }
+}
+
+/// A workstream's dock before it has a view.
+pub fn state_dump(ws: &WsDock, running: bool) -> Value {
+    json!({
+        "shown": ws.shown,
+        "fold": ws.fold,
+        "tab": ws.tab,
+        "shells": ws.shells.iter().map(|s| s.n).collect::<Vec<_>>(),
+        "running": running,
+        "body": null,
+        "view": null,
+        "status": null,
+    })
+}
+
+/// Whether the strip hides pills off its (left, right) end.
+fn clipped(scroll: &ScrollHandle) -> (bool, bool) {
+    let (at, max) = (
+        -f32::from(scroll.offset().x),
+        f32::from(scroll.max_offset().x),
+    );
+    (at > 1.0, at < max - 1.0)
+}
+
+/// A 24px icon button (`grid h-6 w-6 rounded`).
+fn icon_button(id: &'static str, key: Key, t: Tokens) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .size(zpx(24.0))
+        .rounded(zpx(4.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(t.ink_dim)
+        .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+        .child(icon(key, Size::Sm))
+}
+
+fn kbd(chord: String, t: Tokens) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .rounded(zpx(3.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel.opacity(0.7))
+        .px(zpx(6.0))
+        .py(zpx(2.0))
+        .typed(Type::Meta)
+        .text_color(t.ink_dim)
+        .child(chord)
+}
+
+/// `Dot pulse`: the working tone with a ring of itself.
+fn running_dot(id: &'static str, t: Tokens) -> Div {
+    let working = t.stages.research;
+    // A spread shadow keeps the dot's 3px radius and draws a rounded square; the ring is its own circle.
+    tracked(
+        id,
+        div()
+            .relative()
+            .flex_none()
+            .size(zpx(6.0))
+            .child(
+                div()
+                    .absolute()
+                    .top(zpx(-3.0))
+                    .left(zpx(-3.0))
+                    .size(zpx(12.0))
+                    .rounded_full()
+                    .bg(working.opacity(0.25)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded_full()
+                    .bg(working),
+            ),
+    )
+}
+
+/// Bordered, panel-2 and rounded-md: the dock's text buttons.
+fn chip_button(id: &'static str, t: Tokens) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(zpx(6.0))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.panel_2)
+        .text_color(t.ink)
+        .cursor_pointer()
+        .hover(move |s| s.bg(t.edge.opacity(0.6)))
+}
+
+/// The xterm host: `absolute inset-2` over the surface.
+fn terminal_box(view: Entity<TerminalView>, t: Tokens) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .bg(t.surface)
+        .child(
+            div()
+                .absolute()
+                .top(zpx(8.0))
+                .left(zpx(8.0))
+                .right(zpx(8.0))
+                .bottom(zpx(8.0))
+                .overflow_hidden()
+                .child(view),
+        )
+}
+
+struct Shared {
+    dock: Dock,
+    running: bool,
+    port: Option<u16>,
+    shell_name: String,
+}
+
+impl DockView {
+    #[allow(clippy::too_many_arguments)]
+    fn pill(
+        &self,
+        key: String,
+        tab: DockTab,
+        active: bool,
+        glyph: Key,
+        label: SharedString,
+        extra: Option<AnyElement>,
+        close: Option<u32>,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = format!("scripts-dock:tab:{key}");
+        let close = close.map(|n| {
+            let close_id = format!("{id}:close");
+            tracked(
+                close_id.clone(),
+                div()
+                    .id(SharedString::from(close_id))
+                    .relative()
+                    .flex_none()
+                    .size(zpx(16.0))
+                    .rounded(zpx(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(t.ink_dim.opacity(0.7))
+                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_shell(n, window, cx)
+                    }))
+                    .child(icon(Key::Close, Size::Xs)),
+            )
+        });
+        let closable = close.is_some();
+        tracked(
+            id.clone(),
+            div()
+                .relative()
+                .flex_none()
+                .h(zpx(30.0))
+                .flex()
+                .items_center()
+                .rounded(zpx(8.0))
+                .border_1()
+                .typed(Type::Ui)
+                .whitespace_nowrap()
+                .when(closable, |el| el.pr(zpx(6.0)))
+                .map(|el| {
+                    if active {
+                        el.border_color(t.edge)
+                            .bg(t.panel_2)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.ink)
+                    } else {
+                        el.border_color(gpui::transparent_black())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.ink_dim)
+                            .hover(move |s| s.text_color(t.ink))
+                    }
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}:select")))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(6.0))
+                        .pl(zpx(12.0))
+                        .pr(zpx(if closable { 4.0 } else { 12.0 }))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.select(tab, window, cx)),
+                        )
+                        .child(
+                            div()
+                                .text_color(if active { t.accent } else { t.ink_dim })
+                                .child(icon(glyph, Size::Sm)),
+                        )
+                        .child(label)
+                        .children(extra),
+                )
+                .children(close),
+        )
+        .into_any_element()
+    }
+
+    fn render_header(
+        &mut self,
+        shared: &Shared,
+        ws: &WsDock,
+        right: bool,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let folded = ws.folded(shared.dock.position);
+        let minimize = tracked(
+            "scripts-dock:minimize",
+            icon_button(
+                "scripts-dock:minimize",
+                if folded {
+                    Key::ChevronRight
+                } else {
+                    Key::ChevronDown
+                },
+                t,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let folding = right && !folded;
+                this.update_ws(cx, |d| {
+                    if right {
+                        d.toggle_fold()
+                    } else {
+                        d.shown = Shown::Closed
+                    }
+                });
+                // Hiding or folding unmounts the body in `ScriptDock`; unfolding remounts and focuses it.
+                this.shown(right && !folding, window, cx);
+            })),
+        );
+        let position = tracked(
+            "scripts-dock:position",
+            icon_button(
+                "scripts-dock:position",
+                if right { Key::PanelBottom } else { Key::Panels },
+                t,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let _ = this.scripts.update(cx, |s, cx| {
+                    s.dock.toggle_position();
+                    cx.notify();
+                });
+            })),
+        );
+        let setup_status = self.status(ScriptKind::Setup, cx).map(|s| s.phase);
+        let scripts = [
+            (ScriptKind::Setup, "setup", Key::Tool, "Setup"),
+            (ScriptKind::Run, "run", Key::Run, "Run"),
+        ];
+        let mut strip: Vec<AnyElement> = scripts
+            .into_iter()
+            .map(|(kind, key, glyph, name)| {
+                let tab = DockTab::from(kind);
+                let extra = match kind {
+                    ScriptKind::Run => shared
+                        .running
+                        .then(|| running_dot("scripts-dock:tab:run:running", t).into_any_element()),
+                    _ => match setup_status {
+                        Some(RunPhase::Passed) => Some(
+                            div()
+                                .text_color(t.ok)
+                                .child(icon(Key::Check, Size::Xs))
+                                .into_any_element(),
+                        ),
+                        Some(RunPhase::Failed) => Some(
+                            div()
+                                .text_color(t.bad_ink)
+                                .child(icon(Key::Warning, Size::Xs))
+                                .into_any_element(),
+                        ),
+                        _ => None,
+                    },
+                };
+                self.pill(
+                    key.into(),
+                    tab,
+                    ws.tab == tab,
+                    glyph,
+                    name.into(),
+                    extra,
+                    None,
+                    t,
+                    cx,
+                )
+            })
+            .collect();
+        if !ws.shells.is_empty() {
+            strip.push(
+                div()
+                    .flex_none()
+                    .mx(zpx(4.0))
+                    .h(zpx(16.0))
+                    .w(zpx(1.0))
+                    .bg(t.edge)
+                    .into_any_element(),
+            );
+        }
+        let name: SharedString = shared.shell_name.clone().into();
+        for shell in &ws.shells {
+            let tab = DockTab::Terminal(shell.n);
+            strip.push(self.pill(
+                format!("terminal:{}", shell.n),
+                tab,
+                ws.tab == tab,
+                Key::Terminal,
+                name.clone(),
+                None,
+                Some(shell.n),
+                t,
+                cx,
+            ));
+        }
+        let new_terminal = tracked(
+            "scripts-dock:new-terminal",
+            icon_button("scripts-dock:new-terminal", Key::Add, t)
+                .on_click(cx.listener(|this, _, _, cx| this.add_shell(cx))),
+        );
+        let tabs = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(zpx(4.0))
+            .child(self.render_strip(strip, t, cx))
+            .child(new_terminal);
+
+        let active = match ws.tab {
+            DockTab::Setup => Some(ScriptKind::Setup),
+            DockTab::Run => Some(ScriptKind::Run),
+            DockTab::Terminal(_) => None,
+        };
+        let main = match active {
+            Some(ScriptKind::Setup) => ScriptKind::Setup,
+            _ => ScriptKind::Run,
+        };
+        let open_port = shared.port.filter(|_| shared.running).map(|port| {
+            tracked(
+                "scripts-dock:open-port",
+                chip_button("scripts-dock:open-port", t)
+                    .h(zpx(28.0))
+                    .px(zpx(10.0))
+                    .gap(zpx(6.0))
+                    .typed(Type::Ui)
+                    .on_click(move |_, _, cx| {
+                        crate::effects::open_link(format!("http://localhost:{port}"), cx)
+                    })
+                    .child(
+                        div()
+                            .text_color(t.ink_dim)
+                            .child(icon(Key::Globe, Size::Sm)),
+                    )
+                    .child("Open")
+                    .child(
+                        div()
+                            .font_family(fonts::MONO)
+                            .text_color(t.brand)
+                            .child(format!(":{port}")),
+                    ),
+            )
+        });
+        let clear = active.map(|kind| {
+            let can = self.run.as_ref().is_some_and(|r| r.kind == kind)
+                || self.output(kind, cx).is_some();
+            tracked(
+                "scripts-dock:clear",
+                icon_button("scripts-dock:clear", Key::Clear, t)
+                    .when(!can, |el| el.opacity(0.4).cursor_default())
+                    .when(can, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| this.clear(kind, cx)))
+                    }),
+            )
+        });
+        let run_split = self.render_run_split(shared, main, right, t, cx);
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(zpx(4.0))
+            .px(zpx(8.0))
+            .py(zpx(4.0))
+            .border_b_1()
+            .border_color(t.edge)
+            .child(minimize)
+            .child(position)
+            .child(tabs)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .children(open_port)
+                    .children(clear)
+                    .child(run_split),
+            )
+            .into_any_element()
+    }
+
+    /// `ScrollableTabStrip`: the pills scroll sideways, with a nudge at each clipped end.
+    fn render_strip(&mut self, strip: Vec<AnyElement>, t: Tokens, cx: &mut Context<Self>) -> Div {
+        let scroll = self.tabs_scroll.clone();
+        let overflow = clipped(&scroll);
+        self.tabs_overflow = overflow;
+        let nudge = |id: &'static str, right: bool| {
+            let scroll = scroll.clone();
+            tracked(
+                id,
+                div()
+                    .id(id)
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .map(|el| if right { el.right_0() } else { el.left_0() })
+                    .flex()
+                    .items_center()
+                    .pl(zpx(if right { 24.0 } else { 4.0 }))
+                    .pr(zpx(if right { 4.0 } else { 24.0 }))
+                    .bg(linear_gradient(
+                        if right { 270.0 } else { 90.0 },
+                        linear_color_stop(t.panel, 0.5),
+                        linear_color_stop(t.panel.opacity(0.0), 1.0),
+                    ))
+                    .text_color(t.ink_dim)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(move |_, window, cx| {
+                        let step = f32::from(scroll.bounds().size.width) * 0.7;
+                        let max = f32::from(scroll.max_offset().x);
+                        let at = -f32::from(scroll.offset().x);
+                        let to = if right { at + step } else { at - step }.clamp(0.0, max);
+                        scroll.set_offset(point(px(-to), px(0.0)));
+                        window.refresh();
+                        cx.stop_propagation();
+                    })
+                    .child(icon(
+                        if right {
+                            Key::ChevronRight
+                        } else {
+                            Key::ChevronLeft
+                        },
+                        Size::Md,
+                    )),
+            )
+        };
+        let (view, follow) = (cx.entity(), scroll.clone());
+        div()
+            .relative()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("scripts-dock:tabs")
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .track_scroll(&scroll)
+                    .child(div().flex().items_center().gap(zpx(4.0)).children(strip)),
+            )
+            .children(overflow.0.then(|| nudge("scripts-dock:tabs-left", false)))
+            .children(overflow.1.then(|| nudge("scripts-dock:tabs-right", true)))
+            // Overflow is known only after layout, so a change draws once more.
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, _, cx| {
+                        if clipped(&follow) != view.read(cx).tabs_overflow {
+                            view.update(cx, |_, cx| cx.notify());
+                        }
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
+    }
+
+    /// `RunSplit`: Run or Stop, and the menu that holds Configure.
+    fn render_run_split(
+        &mut self,
+        shared: &Shared,
+        main: ScriptKind,
+        compact: bool,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let running = shared.running;
+        let label = match main {
+            ScriptKind::Setup => "Run setup",
+            _ => "Run",
+        };
+        let enabled = running || self.can_run(main, cx);
+        let open = self.menu == Menu::Open;
+        let run_key = self.run_key(cx);
+        let button = tracked(
+            "scripts-dock:run",
+            div()
+                .id("scripts-dock:run")
+                .relative()
+                .flex_none()
+                .h(zpx(28.0))
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .px(zpx(if compact { 8.0 } else { 12.0 }))
+                .rounded_l(zpx(6.0))
+                .when(open, |el| el.rounded_bl(px(0.0)))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel_2)
+                .typed(Type::Ui)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if running { t.bad } else { t.ink })
+                .map(|el| {
+                    if enabled {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(t.edge.opacity(0.6)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if running {
+                                    this.stop(cx);
+                                } else {
+                                    this.start(main, window, cx);
+                                }
+                            }))
+                    } else {
+                        el.opacity(0.5).cursor_not_allowed()
+                    }
+                })
+                .child(if running {
+                    div().child(icon(Key::Stop, Size::Xs))
+                } else {
+                    div().text_color(t.ink_dim).child(icon(Key::Run, Size::Xs))
+                })
+                .when(!compact, |el| {
+                    el.child(if running { "Stop" } else { label })
+                        .children(run_key.map(|k| kbd(k, t)))
+                }),
+        );
+        let options = tracked(
+            "scripts-dock:options",
+            div()
+                .id("scripts-dock:options")
+                .relative()
+                .flex_none()
+                .h(zpx(28.0))
+                .px(zpx(6.0))
+                .flex()
+                .items_center()
+                .rounded_r(zpx(6.0))
+                .when(open, |el| el.rounded_br(px(0.0)))
+                .border_1()
+                .border_l_0()
+                .border_color(t.edge)
+                .bg(t.panel_2)
+                .text_color(t.ink_dim)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.edge.opacity(0.6)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        this.menu = match this.menu {
+                            Menu::Closed(Some(at)) if at == e.position => Menu::Closed(None),
+                            Menu::Closed(_) => Menu::Open,
+                            Menu::Open => Menu::Closed(None),
+                        };
+                        cx.notify();
+                    }),
+                )
+                .child(icon(Key::ChevronDown, Size::Xs)),
+        );
+        let menu = open.then(|| {
+            deferred(
+                div()
+                    .id("scripts-dock:menu")
+                    .absolute()
+                    .top_full()
+                    .right_0()
+                    .min_w_full()
+                    .occlude()
+                    .overflow_hidden()
+                    .rounded_b(zpx(6.0))
+                    .border_1()
+                    .border_t_0()
+                    .border_color(t.edge)
+                    .bg(t.panel_2)
+                    .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        this.menu = Menu::Closed(Some(e.position));
+                        cx.notify();
+                    }))
+                    .child(tracked(
+                        "scripts-dock:configure",
+                        div()
+                            .id("scripts-dock:configure")
+                            .relative()
+                            .w_full()
+                            .px(zpx(12.0))
+                            .py(zpx(6.0))
+                            .typed(Type::Ui)
+                            .text_color(t.ink)
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(t.edge.opacity(0.6)))
+                            .on_click(cx.listener(|this, _, _, cx| this.configure(cx)))
+                            .child("Configure"),
+                    )),
+            )
+            .with_priority(1)
+        });
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .child(button)
+            .child(options)
+            .children(menu)
+            .into_any_element()
+    }
+
+    fn render_idle(
+        &self,
+        empty: bool,
+        bg: gpui::Hsla,
+        run_key: Option<String>,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(zpx(12.0))
+            .p(zpx(24.0))
+            .bg(bg);
+        if empty {
+            return body
+                .child(
+                    div()
+                        .typed(Type::Body)
+                        .text_color(t.ink_dim)
+                        .child("No Run script configured for this project."),
+                )
+                .child(tracked(
+                    "scripts-dock:edit-scripts",
+                    chip_button("scripts-dock:edit-scripts", t)
+                        .px(zpx(12.0))
+                        .py(zpx(6.0))
+                        .gap(zpx(6.0))
+                        .typed(Type::Ui)
+                        .on_click(cx.listener(|this, _, _, cx| this.configure(cx)))
+                        .child("Edit scripts")
+                        .child(icon(Key::External, Size::Xs)),
+                ))
+                .into_any_element();
+        }
+        body.child(
+            div()
+                .text_color(t.ink_dim.opacity(0.4))
+                .child(icon(Key::Terminal, Size::Lg)),
+        )
+        .child(tracked(
+            "scripts-dock:start-run",
+            chip_button("scripts-dock:start-run", t)
+                .px(zpx(14.0))
+                .py(zpx(8.0))
+                .gap(zpx(8.0))
+                .typed(Type::Body)
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.start(ScriptKind::Run, window, cx)),
+                )
+                .child(div().text_color(t.ink_dim).child(icon(Key::Run, Size::Xs)))
+                .child("Start Run")
+                .children(run_key.map(|k| kbd(k, t))),
+        ))
+        .child(
+            div()
+                .typed(Type::Ui)
+                .text_color(t.ink_dim.opacity(0.7))
+                .child("Test your changes here."),
+        )
+        .into_any_element()
+    }
+
+    fn render_setup(
+        &mut self,
+        bg: gpui::Hsla,
+        t: Tokens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let status = self.status(ScriptKind::Setup, cx);
+        let text = match &status {
+            None => "Runs once when this workstream is created.".to_string(),
+            Some(s) if s.phase == RunPhase::Running => "Running…".to_string(),
+            Some(s) => {
+                let outcome = match (s.phase, s.exit_code) {
+                    (RunPhase::Passed, _) => "Passed".to_string(),
+                    (_, Some(code)) => format!("Failed (exit {code})"),
+                    _ => "Failed".to_string(),
+                };
+                format!("{outcome} · ran {}", crate::format::relative_time(s.at))
+            }
+        };
+        let glyph = status.as_ref().and_then(|s| match s.phase {
+            RunPhase::Passed => Some(div().text_color(t.ok).child(icon(Key::Check, Size::Xs))),
+            RunPhase::Failed => Some(
+                div()
+                    .text_color(t.bad_ink)
+                    .child(icon(Key::Warning, Size::Xs)),
+            ),
+            RunPhase::Running => None,
+        });
+        let loading = self.setup_output.read(cx).last().is_none();
+        let output = self
+            .output(ScriptKind::Setup, cx)
+            .map(|text| terminal_box(self.output_view(ScriptKind::Setup, text, window, cx), t));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.0))
+                    .border_b_1()
+                    .border_color(t.edge)
+                    .px(zpx(16.0))
+                    .py(zpx(8.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .children(glyph)
+                    .child(tracked(
+                        "scripts-dock:setup-status",
+                        div().relative().child(text),
+                    ))
+                    .child(tracked(
+                        "scripts-dock:setup-configure",
+                        div()
+                            .id("scripts-dock:setup-configure")
+                            .relative()
+                            .ml_auto()
+                            .h(zpx(24.0))
+                            .px(zpx(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(zpx(4.0))
+                            .rounded(zpx(4.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                            .on_click(cx.listener(|this, _, _, cx| this.configure(cx)))
+                            .child("Configure")
+                            .child(icon(Key::External, Size::Xs)),
+                    )),
+            )
+            .child(output.unwrap_or_else(|| {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(zpx(24.0))
+                    .typed(Type::Body)
+                    .text_color(t.ink_dim.opacity(0.7))
+                    .children((!loading).then_some("Setup hasn't run in this session yet."))
+            }))
+            .into_any_element()
+    }
+}
+
+impl Render for DockView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(shared) = self.scripts.upgrade().map(|s| {
+            let s = s.read(cx);
+            Shared {
+                dock: s.dock.clone(),
+                running: s.running(&self.ws),
+                port: s.port(&self.ws),
+                shell_name: s.shell_name(cx),
+            }
+        }) else {
+            return div().into_any_element();
+        };
+        let t = tokens(cx);
+        let ws = shared.dock.ws(&self.ws);
+        let right = shared.dock.position == Position::Right;
+        let bg = if right { t.panel } else { t.surface };
+        let folded = ws.folded(shared.dock.position);
+        let height = shared.dock.body_height();
+        let shared = Shared {
+            port: self.port(shared.port, cx),
+            ..shared
+        };
+        let body = self.body(&ws, shared.dock.position, cx);
+        let run_key = self.run_key(cx);
+        let (body_el, focus) = match body {
+            Body::Hidden => (None, None),
+            Body::Shell(n) => {
+                let terminal = ws
+                    .shells
+                    .iter()
+                    .find(|s| s.n == n)
+                    .and_then(|s| s.terminal.clone());
+                let view = self.shell_view(n, terminal, window, cx);
+                (
+                    Some(terminal_box(view.clone(), t).into_any_element()),
+                    Some(view),
+                )
+            }
+            Body::Script => {
+                let view = self.run.as_ref().map(|r| r.view.clone());
+                (
+                    view.clone().map(|v| terminal_box(v, t).into_any_element()),
+                    view,
+                )
+            }
+            Body::Output => {
+                let text = self.output(ScriptKind::Run, cx).unwrap_or_default();
+                let view = self.output_view(ScriptKind::Run, text, window, cx);
+                (Some(terminal_box(view, t).into_any_element()), None)
+            }
+            Body::Idle => {
+                let empty = !self.can_run(ScriptKind::Run, cx);
+                (Some(self.render_idle(empty, bg, run_key, t, cx)), None)
+            }
+            Body::Setup => (Some(self.render_setup(bg, t, window, cx)), None),
+        };
+        if self.focus_next {
+            if let Some(view) = focus {
+                self.focus_next = false;
+                let focus = view.focus_handle(cx);
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            } else if body != Body::Hidden {
+                self.focus_next = false;
+            }
+        }
+        let header_height = if right { 36.0 } else { 42.0 };
+        let header = self.render_header(&shared, &ws, right, t, cx);
+        let resize = (!folded).then(|| {
+            tracked(
+                "scripts-dock:resize",
+                div()
+                    .id("scripts-dock:resize")
+                    .absolute()
+                    .top(zpx(-3.0))
+                    .left_0()
+                    .right_0()
+                    .h(zpx(8.0))
+                    .occlude()
+                    .cursor_row_resize()
+                    .hover(move |s| s.bg(t.panel_2))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            let _ = this.scripts.update(cx, |s, _| {
+                                s.resizing = Some((s.dock.body_height(), e.position.y));
+                            });
+                        }),
+                    )
+                    .on_drag(Resize, |_, _, _, cx| cx.new(|_| EmptyView)),
+            )
+        });
+        tracked(
+            "scripts-dock",
+            div()
+                .id("scripts-dock")
+                .relative()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .when(!folded, |el| el.h(zpx(height)))
+                .on_drag_move::<Resize>(cx.listener(
+                    |this, e: &DragMoveEvent<Resize>, window, cx| {
+                        this.resize(e.event.position.y, window, cx)
+                    },
+                ))
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .border_t_1()
+                        .border_color(t.edge)
+                        .bg(bg)
+                        .child(tracked(
+                            "scripts-dock:header",
+                            div()
+                                .relative()
+                                .flex_none()
+                                .h(zpx(header_height))
+                                .child(header),
+                        ))
+                        .children(body_el.map(|el| {
+                            tracked(
+                                "scripts-dock:body",
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(el),
+                            )
+                        })),
+                )
+                .children(resize),
+        )
+        .into_any_element()
+    }
+}

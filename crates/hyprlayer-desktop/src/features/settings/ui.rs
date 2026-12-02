@@ -1,19 +1,21 @@
 //! The settings controls (`components/ui.tsx`'s `Card`, `SettingRow`, `Switch`, `DropdownSelect`,
 //! `SegmentedControl`, `NumberField`), each tracked under its id so the drive bridge can click it.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    deferred, div, px, AnyElement, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
+    EventEmitter, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
@@ -159,10 +161,15 @@ pub fn error_note(id: &str, error: &UiError, dismiss: Option<Click>, cx: &App) -
                 div()
                     .text_color(t.bad)
                     .when(dismiss.is_some(), |el| el.pr(zpx(20.0)))
-                    .child(error.message.clone()),
+                    .child(collapsed(&error.message)),
             )
-            .when_some(error.remedy.clone(), |el, remedy| {
-                el.child(div().mt(zpx(4.0)).text_color(t.ink_dim).child(remedy))
+            .when_some(error.remedy.as_deref(), |el, remedy| {
+                el.child(
+                    div()
+                        .mt(zpx(4.0))
+                        .text_color(t.ink_dim)
+                        .child(collapsed(remedy)),
+                )
             })
             .when_some(dismiss, |el, dismiss| {
                 el.child(dismiss_error(close, dismiss, cx))
@@ -280,6 +287,76 @@ pub fn icon_label_button(
     )
 }
 
+/// `Button variant="primary"`; `busy` leads with a spinner and drops the click, as `disabled` does.
+pub fn primary(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    busy: bool,
+    on: Click,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = tokens(cx);
+    let id = id.into();
+    tracked(
+        id.clone(),
+        div()
+            .id(ElementId::Name(id))
+            .relative()
+            .h(zpx(32.0))
+            .px(zpx(12.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(zpx(8.0))
+            .rounded(zpx(3.0))
+            .border_1()
+            .border_color(t.accent)
+            .bg(t.accent)
+            .typed(Type::Body)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(t.accent_ink)
+            .when(busy, |el| {
+                el.child(
+                    div()
+                        .text_color(t.ink_dim)
+                        .child(icon(Key::Loading, Size::Sm)),
+                )
+            })
+            .child(label.into())
+            .map(|el| {
+                if disabled || busy {
+                    el.opacity(0.5)
+                } else {
+                    el.cursor_pointer()
+                        .hover(move |s| s.bg(t.accent_hover))
+                        .on_click(move |_, window, cx| on(window, cx))
+                }
+            }),
+    )
+}
+
+/// `Field`: a dim label over its control.
+pub fn labeled(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .mb(zpx(4.0))
+                .typed(Type::Ui)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(tokens(cx).ink_dim)
+                .child(label.into()),
+        )
+        .child(control)
+}
+
+/// HTML's whitespace collapsing: a CLI's line breaks read as spaces, as the webview shows them.
+fn collapsed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// `Button`'s `size="sm"`.
 pub fn small(button: Stateful<Div>) -> Stateful<Div> {
     button
@@ -370,13 +447,25 @@ pub fn track(on: bool, cx: &App) -> Div {
 
 /// `SegmentedControl`'s default variant: one tracked `id:value` per option.
 pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: &App) -> Div {
+    let options: Vec<(&str, &str, bool)> = options.iter().map(|(v, l)| (*v, *l, false)).collect();
+    segmented_with(id, &options, value, on, cx)
+}
+
+/// `segmented` whose `(value, label, disabled)` options may be disabled: dimmed and deaf to clicks.
+pub fn segmented_with(
+    id: &str,
+    options: &[(&str, &str, bool)],
+    value: &str,
+    on: Pick,
+    cx: &App,
+) -> Div {
     let t = tokens(cx);
     div()
         .flex()
         .p(zpx(2.0))
         .rounded(zpx(3.0))
         .bg(t.panel_2)
-        .children(options.iter().map(|(v, label)| {
+        .children(options.iter().map(|(v, label, disabled)| {
             let selected = *v == value;
             let (on, v) = (on.clone(), v.to_string());
             let key: SharedString = format!("{id}:{v}").into();
@@ -389,18 +478,21 @@ pub fn segmented(id: &str, options: &[(&str, &str)], value: &str, on: Pick, cx: 
                     .py(zpx(2.0))
                     .rounded(zpx(2.0))
                     .typed(Type::Ui)
-                    .cursor_pointer()
                     .when(selected, |el| {
                         el.bg(t.panel)
                             .shadow_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.ink)
                     })
-                    .when(!selected, |el| {
-                        el.text_color(t.ink_2).hover(move |s| s.text_color(t.ink))
-                    })
+                    .when(!selected, |el| el.text_color(t.ink_2))
                     .child(label.to_string())
-                    .on_click(move |_, window, cx| on(&v, window, cx)),
+                    .map(|el| match disabled {
+                        true => el.opacity(0.5),
+                        false => el
+                            .cursor_pointer()
+                            .when(!selected, |el| el.hover(move |s| s.text_color(t.ink)))
+                            .on_click(move |_, window, cx| on(&v, window, cx)),
+                    }),
             )
         }))
 }
@@ -475,13 +567,47 @@ impl Choice {
     }
 }
 
-/// Which dropdown is open, one at a time across the page.
+/// Which dropdown is open, one at a time across the page, and where its list goes.
 #[derive(Default)]
 pub struct Menus {
     pub open: Option<SharedString>,
+    place: Placement,
+    scroll: ScrollHandle,
+    /// The list scrolls its pick into view once, on the first frame after it opens.
+    reveal: Cell<bool>,
 }
 
-/// `DropdownSelect`: opens downward at its trigger's width, sharing its border (`feedback_subtle_blended_ui`).
+/// `DropdownSelect`'s placement, measured from the trigger when the list opens.
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    up: bool,
+    max_h: Option<Pixels>,
+}
+
+/// `DropdownSelect`'s `GAP` and `MARGIN`: the list sits 4px off its trigger and 8px inside the window.
+fn placement(trigger: Option<Bounds<Pixels>>, window: &Window) -> Placement {
+    let Some(b) = trigger else {
+        return Placement::default();
+    };
+    let (gap, margin) = (
+        zpx(4.0).to_pixels(window.rem_size()),
+        zpx(8.0).to_pixels(window.rem_size()),
+    );
+    // The tracker holds the trigger's padding box; its 1px border is outside it.
+    let below = window.viewport_size().height - b.bottom() - px(1.0) - gap - margin;
+    let above = b.top() - px(1.0) - gap - margin;
+    let up = below < zpx(160.0).to_pixels(window.rem_size()) && above > below;
+    let room = if up { above } else { below };
+    let max_h = zpx(288.0)
+        .to_pixels(window.rem_size())
+        .min(room.max(zpx(120.0).to_pixels(window.rem_size())));
+    Placement {
+        up,
+        max_h: Some(max_h),
+    }
+}
+
+/// `DropdownSelect`: opens below its trigger, or above when there is no room, at least its width, sharing its border (`feedback_subtle_blended_ui`).
 /// The trigger is `id`, each option `id:value`; callers set its width, as Tauri's call sites do.
 pub fn select(
     id: impl Into<SharedString>,
@@ -516,23 +642,36 @@ pub fn select_as(
     let open = !disabled && menus.read(cx).open.as_ref() == Some(&id);
     let toggle = {
         let (menus, id) = (menus.clone(), id.clone());
-        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            let place = placement(Tracker::find(cx, &id), window);
             menus.update(cx, |m, cx| {
                 m.open = (m.open.as_ref() != Some(&id)).then(|| id.clone());
+                // A fresh offset per open, as each `DropdownSelect` mounts its own list.
+                (m.place, m.scroll) = (place, ScrollHandle::new());
+                m.reveal.set(m.open.is_some());
                 cx.notify();
             })
         }
     };
+    // `DropdownSelect`'s menu: a card 4px off the trigger, at least as wide, a check on the pick.
     let list = open.then(|| {
+        // The pick's child index: each group heading is a child before its first row.
+        let picked = choices
+            .iter()
+            .position(|c| c.value == value)
+            .map(|i| i + choices[..=i].iter().filter(|c| c.group.is_some()).count());
+        let headers = choices.iter().filter(|c| c.group.is_some()).count();
         let items: Vec<AnyElement> = choices
             .into_iter()
-            .flat_map(|c| {
+            .enumerate()
+            .flat_map(|(n, c)| {
                 let header = c.group.as_ref().map(|group| {
                     div()
                         .px(zpx(10.0))
-                        .pt(zpx(6.0))
+                        .pt(zpx(if n == 0 { 4.0 } else { 8.0 }))
+                        .pb(zpx(4.0))
                         .typed(Type::Label)
-                        .text_color(t.ink_4)
+                        .text_color(t.ink_dim)
                         .child(group.to_uppercase())
                         .into_any_element()
                 });
@@ -544,16 +683,21 @@ pub fn select_as(
                     div()
                         .id(ElementId::Name(key))
                         .relative()
-                        .h(zpx(28.0))
                         .px(zpx(10.0))
+                        .py(zpx(6.0))
                         .flex()
                         .items_center()
-                        .typed(Type::Ui)
-                        .text_color(if c.disabled { t.ink_4 } else { t.ink })
-                        .when(selected, |el| el.bg(t.accent_soft))
+                        .gap(zpx(8.0))
+                        .rounded(zpx(3.0))
+                        .typed(Type::Body)
+                        .text_color(match (c.disabled, selected) {
+                            (true, _) => t.ink_dim.opacity(0.5),
+                            (false, true) => t.ink,
+                            (false, false) => t.ink_dim,
+                        })
                         .when(!c.disabled, |el| {
                             el.cursor_pointer()
-                                .hover(move |s| s.bg(t.panel_2))
+                                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
                                 .on_click(move |_, window, cx| {
                                     menus.update(cx, |m, cx| {
                                         m.open = None;
@@ -562,38 +706,78 @@ pub fn select_as(
                                     on(&v, window, cx);
                                 })
                         })
-                        .child(c.label),
+                        .child(div().min_w_0().flex_1().truncate().child(c.label))
+                        .when(selected, |el| el.child(icon(Key::Check, Size::Sm))),
                 )
                 .into_any_element();
                 header.into_iter().chain([row])
             })
             .collect();
-        let menus = menus.clone();
+        let m = menus.read(cx);
+        let Placement { up, max_h } = m.place;
+        // Rows are 30px, group headings about 22; index.css's 8px scrollbar takes from the rows.
+        let content = 10.0 + 30.0 * (items.len() - headers) as f32 + 22.0 * headers as f32;
+        let tall = px(content) > max_h.unwrap_or(px(288.0));
+        // DropdownSelect's scrollIntoView runs while its maxHeight is still 0, so the pick lands on
+        // top, as far as the list can scroll.
+        if let Some(ix) = picked.filter(|_| m.reveal.replace(false)) {
+            m.scroll.scroll_to_top_of_item(ix);
+        }
+        let scroll = m.scroll.clone();
+        let (menus, trigger) = (menus.clone(), id.clone());
+        // Insets resolve against the trigger's padding box: the frame steps out over its 1px
+        // border, so the list is at least the trigger's border box wide, as `minWidth` is.
         deferred(
             div()
-                .id(ElementId::Name(format!("{id}:list").into()))
                 .absolute()
-                .top_full()
-                .left_0()
-                .min_w_full()
-                .whitespace_nowrap()
-                .max_h(zpx(280.0))
-                .overflow_y_scroll()
-                .occlude()
-                .bg(t.panel)
-                .border_1()
-                .border_t_0()
-                .border_color(t.edge)
-                .rounded_b(zpx(3.0))
-                .on_mouse_down_out(move |_, _, cx| {
-                    menus.update(cx, |m, cx| {
-                        m.open = None;
-                        cx.notify();
-                    })
+                .map(|el| match up {
+                    true => el.bottom_full().mb(zpx(5.0)),
+                    false => el.top_full().mt(zpx(5.0)),
                 })
-                .children(items),
+                .left(zpx(-1.0))
+                .right(zpx(-1.0))
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("{id}:list").into()))
+                        // Out of flow, a list wider than a narrow trigger grows past the frame.
+                        .absolute()
+                        .left_0()
+                        .map(|el| match up {
+                            true => el.bottom_0(),
+                            false => el.top_0(),
+                        })
+                        .min_w_full()
+                        .whitespace_nowrap()
+                        .map(|el| match max_h {
+                            Some(h) => el.max_h(h),
+                            None => el.max_h(zpx(288.0)),
+                        })
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .occlude()
+                        .p(zpx(4.0))
+                        .when(tall, |el| el.pr(zpx(12.0)))
+                        .bg(t.panel)
+                        .border_1()
+                        .border_color(t.edge)
+                        .rounded(zpx(5.0))
+                        .shadow_lg()
+                        // A press on the trigger is its own toggle, which closes the list.
+                        .on_mouse_down_out(move |e, _, cx| {
+                            let on_trigger = Tracker::find(cx, &trigger)
+                                .is_some_and(|b| b.contains(&e.position));
+                            if !on_trigger {
+                                menus.update(cx, |m, cx| {
+                                    m.open = None;
+                                    cx.notify();
+                                })
+                            }
+                        })
+                        .children(items),
+                ),
         )
-        .with_priority(1)
+        // gpui-base's POPUP_PRIORITY: dialogs defer at 10 and up, and a list in one must paint over it.
+        .with_priority(100)
     });
     tracked(
         id.clone(),
@@ -609,13 +793,7 @@ pub fn select_as(
             .gap(zpx(8.0))
             .border_1()
             .border_color(t.edge)
-            .map(|el| {
-                if open {
-                    el.rounded_t(zpx(3.0))
-                } else {
-                    el.rounded(zpx(3.0))
-                }
-            })
+            .rounded(zpx(3.0))
             .bg(t.panel_2)
             .typed(Type::Body)
             .text_color(t.ink)
@@ -707,20 +885,36 @@ impl Field {
 }
 
 impl Render for Field {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().w_full().child(input(&self.input, cx))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().w_full().child(input(&self.input, window, cx))
     }
 }
 
-/// `TextInput`'s box over gpui-component's `Input`.
-pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
+/// `TextInput`'s box over gpui-component's `Input`: focus is `focus:border-ink-dim/70`, never a ring (ADR-0006).
+pub fn input(state: &Entity<InputState>, window: &Window, cx: &App) -> Input {
     let t = tokens(cx);
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
     Input::new(state)
+        .focus_bordered(false)
         .rounded(zpx(3.0))
         .bg(t.panel_2)
-        .border_color(t.edge)
+        .border_color(if focused {
+            t.ink_dim.opacity(0.7)
+        } else {
+            t.edge
+        })
         .px(zpx(10.0))
         .text_size(Type::Body.size())
+}
+
+/// `TextInput className="text-meta"` on its own: py-1.5 and a border around one Meta line.
+pub fn meta_input(state: &Entity<InputState>, window: &Window, cx: &App) -> Input {
+    let meta = Type::Meta.spec();
+    // `Input::h` sizes only a multi-line input; the box's height is `Styled`'s.
+    <Input as gpui::Styled>::h(
+        input(state, window, cx).typed(Type::Meta),
+        zpx(meta.size * meta.line_height + 14.0),
+    )
 }
 
 /// A tracked wrapper so the bridge can focus a `Field` by id.

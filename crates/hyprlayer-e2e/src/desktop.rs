@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AppContext as _, Context, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, PlatformInput, TestAppContext, VisualTestContext, Window, WindowHandle,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, Window, WindowHandle,
 };
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
@@ -203,6 +204,21 @@ impl Shell {
         }
     }
 
+    /// Waits for a dialog closed outside a frame (an RPC callback) to unmount. Its exit timer runs
+    /// on the test clock and an idle window draws nothing, so each poll asks for a frame.
+    pub fn dismissed(&mut self, gone: impl Fn(&Value) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        std::iter::from_fn(|| {
+            (Instant::now() < deadline).then(|| {
+                let _ = self
+                    .cx
+                    .update_window(self.window.into(), |_, window, _| window.refresh());
+                self.wait(Duration::from_millis(100), &gone).0
+            })
+        })
+        .any(|done| done)
+    }
+
     /// A keystroke in GPUI's syntax; whether a binding handled it.
     pub fn key(&mut self, keystroke: &str) -> bool {
         let key = parse(keystroke);
@@ -250,34 +266,20 @@ impl Shell {
         clicked
     }
 
-    /// A right press at the element's centre, which opens its context menu.
+    /// Opens `id`'s context menu as a right-click does; the menu paints on the next frame.
     pub fn right_click(&mut self, id: &str) -> bool {
-        let Some(position) = self.bounds_of(id).map(|b| b.center()) else {
+        self.cx.run_until_parked();
+        let Some(bounds) = self.cx.read(|cx| Tracker::find(cx, id)) else {
             return false;
         };
-        let moved = self.hover(id);
-        let modifiers = Modifiers::default();
-        let pressed = self.cx.update_window(self.window.into(), |_, window, cx| {
-            for event in [
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Right,
-                    position,
-                    modifiers,
-                    click_count: 1,
-                    first_mouse: false,
-                }),
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Right,
-                    position,
-                    modifiers,
-                    click_count: 1,
-                }),
-            ] {
-                window.dispatch_event(event, cx);
-            }
-        });
+        let clicked = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::right_click(window, bounds.center(), cx)
+            })
+            .is_ok();
         self.cx.run_until_parked();
-        moved && pressed.is_ok()
+        clicked
     }
 
     /// Moves the pointer onto `id`'s centre, as a hover does.
@@ -428,6 +430,97 @@ impl Shell {
 
     pub fn quit(self) {
         self.cx.update(|cx| cx.quit());
+    }
+
+    fn input(&mut self, events: impl IntoIterator<Item = PlatformInput>) {
+        self.cx.run_until_parked();
+        let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+            for event in events {
+                window.dispatch_event(event, cx);
+            }
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// The pointer moves to `at`, in window coordinates, with no button down.
+    pub fn move_to(&mut self, at: Point<Pixels>) {
+        self.input([PlatformInput::MouseMove(MouseMoveEvent {
+            position: at,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        })]);
+    }
+
+    /// A left-button press at `from`, a move to `to` and the release there.
+    pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.input([
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: from,
+                pressed_button: None,
+                modifiers,
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: from,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: to,
+                modifiers,
+                click_count: 1,
+            }),
+        ]);
+    }
+
+    pub fn double_click(&mut self, at: Point<Pixels>) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.input((1..=2).flat_map(|click_count| {
+            [
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                }),
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: at,
+                    modifiers,
+                    click_count,
+                }),
+            ]
+        }));
+    }
+
+    /// A mouse wheel's `lines` at `at`; positive rolls away from the user.
+    pub fn scroll(&mut self, at: Point<Pixels>, lines: f32) {
+        self.input([PlatformInput::Scroll(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(gpui::point(0.0, lines)),
+            ..Default::default()
+        })]);
+    }
+
+    /// The window gains or loses the user's focus, as switching apps does.
+    pub fn set_active(&mut self, active: bool) {
+        if active {
+            let _ = self
+                .cx
+                .update_window(self.window.into(), |_, window, _| window.activate_window());
+        } else {
+            VisualTestContext::from_window(self.window.into(), &self.cx).deactivate_window();
+        }
+        self.cx.run_until_parked();
     }
 }
 

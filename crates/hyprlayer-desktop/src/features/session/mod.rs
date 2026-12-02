@@ -8,6 +8,7 @@ pub mod composer;
 pub mod drafts;
 pub mod history;
 pub mod kept;
+pub mod live;
 pub mod model;
 pub mod question;
 pub mod ready;

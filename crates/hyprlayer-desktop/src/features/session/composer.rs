@@ -9,19 +9,14 @@ use std::time::Duration;
 use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Div,
-    Entity, EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task as GpuiTask, WeakEntity,
-    Window,
+    div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity,
+    EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task as GpuiTask, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{
-    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
-};
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::Selectable;
 use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
@@ -32,9 +27,13 @@ use hyprlayer_core::skills::SlashCommand;
 use hyprlayer_models::{GoalSource, Harness, Stage, Workstream, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
+use hyprlayer_ui::button::primary as primary_button;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
-use hyprlayer_ui::popover::popover;
+use hyprlayer_ui::input::{
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
+};
+use hyprlayer_ui::popover::{self, popover, trigger as menu_tile};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -57,6 +56,9 @@ use crate::connection::Connection;
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 use crate::format;
 use crate::io::Io;
+
+/// Called while the composer is updated, so it is handed the stage rather than reading it.
+pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
 
 const FILE_LIMIT: u32 = 20;
 const CLIPBOARD_IMAGE: &str = "pasted-image.png";
@@ -93,27 +95,6 @@ pub(crate) fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
         _ => None,
     };
     tone.map_or((t.edge.opacity(0.6), t.ink_dim), |c| (c.opacity(0.1), c))
-}
-
-/// A tile a `Popover` opens from; its open state is the composer's, not the tile's.
-#[derive(IntoElement)]
-struct MenuTile(Stateful<Div>, bool);
-
-impl Selectable for MenuTile {
-    fn selected(mut self, selected: bool) -> Self {
-        self.1 = selected;
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        self.1
-    }
-}
-
-impl RenderOnce for MenuTile {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.0
-    }
 }
 
 /// `OptionMenuList`: the current option is ink with a check, not a highlight.
@@ -333,6 +314,8 @@ pub struct Composer {
     session: Option<Entity<SessionModel>>,
     /// The agent mode a start launches in; fixed once a session runs.
     stage: Stage,
+    /// What the tab's status-bar picks start on, read at the start; with none, Settings.
+    launch: Option<LaunchFor>,
     starting: bool,
     open: Popup,
     connection: Entity<Connection>,
@@ -400,6 +383,7 @@ impl Composer {
         let mut this = Self {
             session: None,
             stage,
+            launch: None,
             starting: false,
             open: Popup::None,
             connection,
@@ -924,10 +908,65 @@ impl Composer {
             self.deliver(text, None, steer, window, cx);
             return;
         };
-        let body = complete::effective_body(&prompt, &project).to_string();
         if complete::pending_arg(&prompt, &typed, &project).is_some() {
             return;
         }
+        self.run_prompt(
+            prompt,
+            typed,
+            window,
+            cx,
+            move |this, resolved, window, cx| this.deliver_prompt(resolved, steer, window, cx),
+        );
+    }
+
+    /// `pickPrompt`'s `runCustomPrompt`: a chip whose `/command` isn't its own sends its prompt
+    /// straight to the session, leaving the draft as it was.
+    pub fn run_pinned(
+        &mut self,
+        prompt: CustomPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(arg) = complete::pending_arg(&prompt, "", self.project()) {
+            self.error = Some(format!(
+                "{} takes an argument ({arg}), which this composer can't ask for yet.",
+                prompt.name
+            ));
+            cx.notify();
+            return;
+        }
+        self.run_prompt(
+            prompt,
+            String::new(),
+            window,
+            cx,
+            |this, resolved, window, cx| {
+                if resolved.text.trim().is_empty() {
+                    return;
+                }
+                this.error = None;
+                match this.session.clone() {
+                    Some(model) => model.update(cx, |m, cx| {
+                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx)
+                    }),
+                    None => this.start(resolved.text, Some(resolved.title), window, cx),
+                }
+            },
+        );
+    }
+
+    /// `resolveCustomPrompt`, reading the workstream's context only when the body names it.
+    fn run_prompt(
+        &mut self,
+        prompt: CustomPrompt,
+        typed: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, complete::Resolved, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let project = self.project().to_string();
+        let body = complete::effective_body(&prompt, &project).to_string();
         if complete::prompt_inputs(&body).len() > 1 {
             self.error = Some(format!(
                 "{} takes more than one argument, which this composer can't ask for yet.",
@@ -938,7 +977,7 @@ impl Composer {
         }
         if !complete::has_vars(&body) {
             let resolved = complete::resolve(&prompt, &typed, &project, None);
-            self.deliver_prompt(resolved, steer, window, cx);
+            done(self, resolved, window, cx);
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -955,7 +994,7 @@ impl Composer {
             let _ = this.update_in(cx, |this, window, cx| match context {
                 Ok(ctx) => {
                     let resolved = complete::resolve(&prompt, &typed, &project, Some(&ctx));
-                    this.deliver_prompt(resolved, steer, window, cx);
+                    done(this, resolved, window, cx);
                 }
                 Err(e) => {
                     this.error = Some(e.message);
@@ -1005,6 +1044,14 @@ impl Composer {
         cx.emit(ComposerEvent::Sent);
     }
 
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    pub fn set_launch(&mut self, launch: LaunchFor) {
+        self.launch = Some(launch);
+    }
+
     /// `handleStart`: the text and attachments stay until the start succeeds.
     fn start(
         &mut self,
@@ -1017,9 +1064,18 @@ impl Composer {
             return;
         };
         self.starting = true;
+        let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
         let docs = self.attachments.iter().map(|a| a.path.clone()).collect();
-        let reply = (self.io).spawn(start(client, workstream, stage, text, docs, prompt_name));
+        let reply = (self.io).spawn(start(
+            client,
+            workstream,
+            stage,
+            launch,
+            text,
+            docs,
+            prompt_name,
+        ));
         cx.spawn_in(window, async move |this, cx| {
             let result = reply
                 .await
@@ -1230,6 +1286,8 @@ impl Composer {
             manual: None,
             spec: None,
             target,
+            findings: Vec::new(),
+            with_validation: false,
         })));
         self.set_text("", 0, window, cx);
     }
@@ -1238,7 +1296,7 @@ impl Composer {
     fn menu_popover(
         &self,
         which: Popup,
-        tile: MenuTile,
+        tile: popover::Trigger,
         anchor: Anchor,
         cx: &mut Context<Self>,
     ) -> Popover {
@@ -1325,7 +1383,7 @@ impl Composer {
             .p(zpx(6.))
             .w(zpx(288.))
             .rounded(zpx(5.))
-            .trigger(MenuTile(chip, false))
+            .trigger(menu_tile(chip))
             .content(move |_, _, cx| {
                 let t = tokens(cx);
                 let items = rows.iter().map(|(task, elapsed)| {
@@ -1425,19 +1483,23 @@ impl Composer {
     fn notice_view(&self, notice: &Notice, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = tokens(cx);
         let model = self.session.clone();
-        let pull = move |label: &str, primary: bool, disabled: bool| {
+        let pull = move |label: &str, primary: bool, disabled: bool, cx: &App| {
             let model = model.clone();
             let b = Button::new("composer:pull")
                 .relative()
                 .label(label.to_string())
                 .small()
-                .disabled(disabled)
                 .on_click(move |_, _, cx| {
                     if let Some(model) = &model {
                         model.update(cx, |m, cx| m.pull_now(cx));
                     }
                 });
-            tracked("composer:pull", if primary { b.primary() } else { b })
+            let b = if primary {
+                primary_button(b, disabled, cx)
+            } else {
+                b.disabled(disabled)
+            };
+            tracked("composer:pull", b)
         };
         let line = || {
             div()
@@ -1482,7 +1544,7 @@ impl Composer {
                             .truncate()
                             .child(format!("{lead}{device}")),
                     )
-                    .child(pull("Load", true, false))
+                    .child(pull("Load", true, false, cx))
                     .child(tracked(
                         "composer:dismiss",
                         div()
@@ -1510,7 +1572,7 @@ impl Composer {
                 line()
                     .child(dot(t.info))
                     .child(format!("Couldn't pull {what} · retrying in {seconds}s"))
-                    .child(pull("now", false, false))
+                    .child(pull("now", false, false, cx))
                     .into_any_element()
             }
             Notice::Syncing { count } => line()
@@ -1568,7 +1630,7 @@ impl Composer {
                             .flex()
                             .items_center()
                             .gap(zpx(8.))
-                            .child(pull(&label, true, *syncing))
+                            .child(pull(&label, true, *syncing, cx))
                             .child(tracked(
                                 "composer:send-anyway",
                                 Button::new("composer:send-anyway")
@@ -1832,12 +1894,7 @@ impl Render for Composer {
         let mode = match started {
             true => mode_tile.into_any_element(),
             false => self
-                .menu_popover(
-                    Popup::Mode,
-                    MenuTile(mode_tile, false),
-                    Anchor::BottomLeft,
-                    cx,
-                )
+                .menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx)
                 .into_any_element(),
         };
         let goal = tracked(
@@ -1867,7 +1924,7 @@ impl Render for Composer {
         );
         let attach = self.menu_popover(
             Popup::Attach,
-            MenuTile(attach_tile, false),
+            menu_tile(attach_tile),
             Anchor::BottomRight,
             cx,
         );
@@ -1926,6 +1983,14 @@ impl Render for Composer {
                 })
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
+                .children(crate::features::session_extras::above_composer(
+                    &self.prompts,
+                    &self.offered(),
+                    self.project(),
+                    &text,
+                    Self::set_text,
+                    cx,
+                ))
                 .when_some(status, |el, bar| el.child(bar))
                 .child(tracked(
                     "composer:box",
@@ -2047,12 +2112,15 @@ async fn start(
     client: Arc<RpcClient>,
     workstream: Workstream,
     stage: Stage,
+    launch: Option<Launch>,
     input: String,
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
 ) -> Result<ActiveSession, WireError> {
-    let settings = client.get_app_settings().await.ok();
-    let launch = Launch::from_settings(settings.as_ref());
+    let launch = match launch {
+        Some(launch) => launch,
+        None => Launch::from_settings(client.get_app_settings().await.ok().as_ref()),
+    };
     let request = StreamRequest::StartStageSession {
         workstream_id: workstream.id.clone(),
         stage,

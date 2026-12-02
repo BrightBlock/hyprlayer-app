@@ -12,7 +12,8 @@ fn shadow(y: f32, blur: f32, dark: f32, light: f32, cx: &App) -> Vec<BoxShadow> 
     vec![BoxShadow {
         color: hsla(0., 0., 0., alpha),
         offset: point(px(0.), px(y)),
-        blur_radius: px(blur),
+        // CSS blur is 2 * sigma; GPUI's `blur_radius` is sigma.
+        blur_radius: px(blur * 0.5),
         spread_radius: px(0.),
         inset: false,
     }]

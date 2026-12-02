@@ -246,11 +246,15 @@ impl CreateDoc {
         id: &'static str,
         label: &'static str,
         state: &Entity<InputState>,
+        window: &Window,
         cx: &App,
     ) -> AnyElement {
         field(
             label,
-            tracked(id, div().relative().w_full().child(input(state, cx))),
+            tracked(
+                id,
+                div().relative().w_full().child(input(state, window, cx)),
+            ),
             tokens(cx),
         )
         .into_any_element()
@@ -287,7 +291,7 @@ impl CreateDoc {
 }
 
 impl Render for CreateDoc {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let form = self.form(cx);
         let can_submit = request(&form, String::new()).is_ok() && !self.creating();
@@ -386,7 +390,7 @@ impl Render for CreateDoc {
                 .flex()
                 .flex_col()
                 .gap(zpx(12.0))
-                .child(self.text_field("create-doc-title", "Title", &self.title, cx))
+                .child(self.text_field("create-doc-title", "Title", &self.title, window, cx))
                 .child(
                     div()
                         .flex()
@@ -395,8 +399,8 @@ impl Render for CreateDoc {
                         .child(div().flex_1().min_w_0().child(field("Scope", scope, t))),
                 )
                 .children(project)
-                .child(self.text_field("create-doc-ticket", "Ticket", &self.ticket, cx))
-                .child(self.text_field("create-doc-tags", "Tags", &self.tags, cx))
+                .child(self.text_field("create-doc-ticket", "Ticket", &self.ticket, window, cx))
+                .child(self.text_field("create-doc-tags", "Tags", &self.tags, window, cx))
                 .children(error)
                 .child(
                     div()
