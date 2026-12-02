@@ -1,0 +1,189 @@
+{
+  "scenario": "gpui_tour",
+  "steps": [
+    {
+      "step": "Help › Take the tour starts first run at its intro",
+      "guards": [
+        {
+          "guard": "the intro shows unanchored over the scrim, and the what's-new card closes",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.intro",
+              "index": 0,
+              "total": 4
+            },
+            "anchored": null
+          }
+        },
+        {
+          "guard": "first run is the four steps this client can run; the rest are listed with a reason",
+          "ok": true,
+          "evidence": {
+            "skipped": [
+              {
+                "id": "fr.expand",
+                "reason": "the Lead dock has no expanded chat yet"
+              },
+              {
+                "id": "fr.handoff",
+                "reason": "the Lead panel has only its queue"
+              },
+              {
+                "id": "fr.agent",
+                "reason": "the tour can't open the task agent's tab yet"
+              },
+              {
+                "id": "fr.stats",
+                "reason": "the Lead panel has only its queue"
+              },
+              {
+                "id": "fr.report",
+                "reason": "the Lead panel has only its queue"
+              },
+              {
+                "id": "wn.remote",
+                "reason": "the Lead dock has no Remote Control yet"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Next and Back move between steps",
+      "guards": [
+        {
+          "guard": "Next goes to the Lead's jobs and Back returns to the intro, which has no Back",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the project step points at the project's row and waits for a click on it",
+      "guards": [
+        {
+          "guard": "it is anchored at the project's sidebar row, outlined 2px out, with the coach mark to its right",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.open",
+              "index": 2,
+              "total": 4
+            },
+            "side": "right"
+          }
+        },
+        {
+          "guard": "Next does nothing until the try-it is done",
+          "ok": true,
+          "evidence": {
+            "tryIt": "waiting"
+          }
+        },
+        {
+          "guard": "a click on the row opens its board and completes the step",
+          "ok": true,
+          "evidence": {
+            "page": "board"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the Lead step points at the dock, fills its box, and completes on a sent message",
+      "guards": [
+        {
+          "guard": "it is anchored at the Lead's dock, with the coach mark above it",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.prompt",
+              "index": 3,
+              "total": 4
+            },
+            "side": "top"
+          }
+        },
+        {
+          "guard": "Put it in the Lead's box puts the safe first task in the dock",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "sending it completes the step, and Finish is enabled",
+          "ok": true,
+          "evidence": {
+            "tryIt": "done",
+            "toast": null
+          }
+        },
+        {
+          "guard": "Finish ends first run with each step's feature seen",
+          "ok": true,
+          "evidence": {
+            "firstRun": "done",
+            "seen": [
+              "lead.intro",
+              "lead.how",
+              "lead.open",
+              "lead.prompt"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Esc pauses, and Resume in the status bar returns to the same step",
+      "guards": [
+        {
+          "guard": "the tour pauses where it was, and the status bar offers Resume",
+          "ok": true,
+          "evidence": {
+            "paused": {
+              "path": "firstRun",
+              "step": "fr.how",
+              "index": 1,
+              "total": 4
+            }
+          }
+        },
+        {
+          "guard": "Resume picks up at the same step, and the button goes",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.how",
+              "index": 1,
+              "total": 4
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Start over and Skip tour",
+      "guards": [
+        {
+          "guard": "Start over runs first run again from its intro",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "fr.intro",
+              "index": 0,
+              "total": 4
+            }
+          }
+        },
+        {
+          "guard": "Skip tour ends it, with nothing left to resume",
+          "ok": true,
+          "evidence": {
+            "firstRun": "skipped"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -9,6 +9,7 @@ pub mod goals;
 pub mod hosts;
 pub mod lead;
 pub mod library;
+pub mod onboarding;
 pub mod open_in;
 pub mod plan;
 pub mod projects;
@@ -23,6 +24,7 @@ pub mod settings;
 pub mod statusbar;
 pub mod system;
 pub mod terminal;
+pub mod tour;
 pub mod web;
 pub mod workshop;
 pub mod workstreams;
@@ -45,6 +47,16 @@ pub fn register(cx: &mut gpui::App) {
     register(
         Destination::Servers,
         |n, _, cx| n.open_settings(Section::Servers, None, cx),
+        cx,
+    );
+    register(
+        Destination::Tour,
+        |n, _, cx| tour::with(n, cx, tour::Tour::take_the_tour),
+        cx,
+    );
+    register(
+        Destination::WhatsNew,
+        |n, _, cx| tour::with(n, cx, tour::Tour::show_whats_new),
         cx,
     );
     register(

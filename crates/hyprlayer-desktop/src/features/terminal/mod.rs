@@ -10,4 +10,4 @@ pub use kind::{
     active, agent_tab, attached_tab, engine, font_size, glyph_engine, is_agent_tab, key, register,
     set_font_size, tab_engine, TERMINAL,
 };
-pub use view::{AgentLaunch, Kind, Lifecycle, TerminalView};
+pub use view::{AgentLaunch, Kind, Lifecycle, SetupCommand, TerminalView};

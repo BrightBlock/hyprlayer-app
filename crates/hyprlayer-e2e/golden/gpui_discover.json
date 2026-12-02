@@ -34,10 +34,10 @@
           }
         },
         {
-          "guard": "Finish setup reaches the onboarding seam",
+          "guard": "Finish setup opens setup at its first step",
           "ok": true,
           "evidence": {
-            "toast": "Onboarding isn't available yet."
+            "step": 1
           }
         },
         {
@@ -249,7 +249,7 @@
           "ok": true,
           "evidence": {
             "open": true,
-            "toast": "Onboarding isn't available yet."
+            "toast": null
           }
         },
         {

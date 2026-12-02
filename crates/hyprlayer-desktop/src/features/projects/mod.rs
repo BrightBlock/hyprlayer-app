@@ -23,7 +23,7 @@ use hyprlayer_ui::track::{danger_menu_item, menu_item, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::workstreams;
-use crate::navigation::{Drawer, Navigation, Route};
+use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 
 pub mod add;
 pub mod browse;
@@ -367,6 +367,9 @@ impl Navigation {
             .flex_col();
         match projects {
             None => body = body.child(self.empty(t, "Loading…", Type::Ui)),
+            Some(p) if p.is_empty() && self.setup_required => {
+                body = body.child(self.setup_link(t, cx))
+            }
             Some(p) if p.is_empty() => {
                 body = body.child(self.empty(t, "No projects mapped yet.", Type::Body))
             }
@@ -410,6 +413,28 @@ impl Navigation {
             .typed(token)
             .text_color(t.ink_dim)
             .child(text)
+            .into_any_element()
+    }
+
+    /// The CLI isn't configured, so the empty list leads back to setup.
+    fn setup_link(&self, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .px(zpx(8.0))
+            .py(zpx(6.0))
+            .flex()
+            .child(tracked(
+                "setup-required",
+                div()
+                    .id("setup-required")
+                    .relative()
+                    .typed(Type::Body)
+                    .text_color(t.ink_4)
+                    .underline()
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(NavEvent::OpenSetup)))
+                    .child("Setup required."),
+            ))
             .into_any_element()
     }
 
@@ -606,7 +631,10 @@ impl Navigation {
             )
             .on_click(cx.listener({
                 let path = path.clone();
-                move |this, _, _, cx| this.go(Route::project(&path), cx)
+                move |this, _, _, cx| {
+                    this.go(Route::project(&path), cx);
+                    cx.emit(NavEvent::ProjectClicked(path.clone()));
+                }
             }))
             .child(
                 div()

@@ -149,6 +149,8 @@ pub struct Config {
     pub ssh: Ssh,
     /// The Omarchy state dir to follow; `main` sets it, so a test never reads the user's.
     pub omarchy: Option<PathBuf>,
+    /// Setup opens on its own when the CLI has no config; a test of something else turns it off.
+    pub setup_gate: bool,
     /// The Cloud sign-in's loopback candidates; a test takes `[0]` over the registered ports.
     pub loopback_ports: Vec<u16>,
     /// `main` sets it, so a test never probes the machine's apps.
@@ -178,6 +180,7 @@ impl Config {
             target: target.unwrap_or_else(|| hosts::target(&paths.config)),
             ssh: Ssh::new(SshSetup::for_app(&paths.data)),
             omarchy: None,
+            setup_gate: true,
             loopback_ports: hyprlayer_client::account::LOOPBACK_PORTS.to_vec(),
             editors: Editors::Fixed(Vec::new()),
             browsers: Editors::Fixed(Vec::new()),

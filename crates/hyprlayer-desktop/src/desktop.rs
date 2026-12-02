@@ -2,13 +2,14 @@
 //! it (which blocks while the first connect fails), and the state dump the drive bridge and the
 //! E2E tier read.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Task, Window,
+    div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
 };
 use gpui_component::TitleBar;
 use hyprlayer_core::omarchy::OmarchyStatus;
-use hyprlayer_core::runtime::projects::ProjectView;
+use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::theme::{self, rgb_hex, tokens, Mode};
@@ -21,19 +22,29 @@ use crate::config::Config;
 use crate::connection::{Connection, Status};
 use crate::events::Topic;
 use crate::features::hosts::{Hosts, HostsLayer};
+use crate::features::onboarding::{self, Onboarding};
 use crate::features::session::drafts::Drafts;
 use crate::features::session::kept::Kept;
 use crate::features::session::model::Watch;
 use crate::features::session::tab::{SessionTab, SessionTabs};
 use crate::features::settings::store::Settings;
+use crate::features::tour::Tour;
 use crate::features::{terminal, web};
 use crate::io::Io;
-use crate::navigation::{AppearanceChanged, Navigation};
+use crate::keymap::{Dismiss, HelpResumeTour, HelpTour, HelpWhatsNew};
+use crate::navigation::{AppearanceChanged, NavEvent, Navigation, Route};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
+use crate::services::Services;
 use crate::state::ClientState;
 use crate::tabs::kinds;
 use crate::tabs::tree::SESSION;
+
+/// Setup is state, not derived: it opens on a missing CLI config and stays up until closed.
+pub enum Setup {
+    Hidden,
+    Shown(Entity<Onboarding>, Subscription),
+}
 
 pub struct Desktop {
     pub connection: Entity<Connection>,
@@ -44,6 +55,14 @@ pub struct Desktop {
     pub hosts: Entity<Hosts>,
     hosts_layer: Entity<HostsLayer>,
     pub watch: Entity<Watch>,
+    /// The whole bootstrap: the CLI config's state, the binaries, the projects.
+    pub bootstrap: Entity<Query<(), BootstrapResult>>,
+    pub tour: Entity<Tour>,
+    pub setup: Setup,
+    /// Closed once this launch, it doesn't open on its own again (`onboardingState.ts`).
+    setup_dismissed: bool,
+    setup_gate: bool,
+    services: Services,
     /// The OS appearance, which `system` follows.
     os: Mode,
     /// Every window draw renders the root, so an idle window's count stands still.
@@ -91,6 +110,7 @@ impl Desktop {
         set_text_scale(look_as.text_size.scale());
         terminal::set_font_size(look_as.terminal_font_size, cx);
         let config_dir = config.paths.config.clone();
+        let setup_gate = config.setup_gate;
         let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
         let kept = cx.new(|_| Kept::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
@@ -131,7 +151,7 @@ impl Desktop {
         crate::features::goals::register(services.clone(), cx);
         let navigation = cx.new(|cx| {
             let (p, w, s) = (projects.clone(), workstreams.clone(), sessions.clone());
-            let mut nav = Navigation::new(services, p, w, s, store, cx);
+            let mut nav = Navigation::new(services.clone(), p, w, s, store, cx);
             nav.omarchy = omarchy;
             nav
         });
@@ -157,6 +177,18 @@ impl Desktop {
         );
         terminal::register(connection.clone(), io.clone(), cx);
         web::register(cx);
+        let bootstrap = list(
+            &[Topic::Bootstrap],
+            fetch(|c, ()| async move { c.get_bootstrap().await }),
+            &connection,
+            &io,
+            cx,
+        );
+        let tour = cx.new(|cx| {
+            let (n, c, b) = (navigation.clone(), connection.clone(), bootstrap.clone());
+            Tour::new(&config_dir, &io, n, c, b, cx)
+        });
+        navigation.update(cx, |n, _| n.tour = Some(tour.downgrade()));
         let subscriptions = vec![
             // A quit runs no destructors, so a save still waiting would be lost.
             cx.on_app_quit(move |_, cx| {
@@ -171,6 +203,18 @@ impl Desktop {
             cx.subscribe(&navigation, |this, _, _: &AppearanceChanged, cx| {
                 this.restyle(cx)
             }),
+            cx.observe_in(&bootstrap, window, |this, _, window, cx| {
+                this.follow_bootstrap(window, cx)
+            }),
+            cx.subscribe_in(
+                &navigation,
+                window,
+                |this, _, event: &NavEvent, window, cx| {
+                    if matches!(event, NavEvent::OpenSetup) {
+                        this.open_setup(window, cx);
+                    }
+                },
+            ),
             cx.observe_window_appearance(window, |this, window, cx| {
                 let os = Mode::from_appearance(window.appearance());
                 if os != this.os {
@@ -215,6 +259,12 @@ impl Desktop {
             hosts_layer,
             os,
             watch,
+            bootstrap,
+            tour,
+            setup: Setup::Hidden,
+            setup_dismissed: false,
+            setup_gate,
+            services,
             renders: 0,
             #[cfg(target_os = "macos")]
             lights_zoom: 1.0,
@@ -223,6 +273,50 @@ impl Desktop {
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
+    }
+
+    /// A live read of a missing CLI config opens setup, unless it was closed this launch.
+    fn follow_bootstrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let config = self.bootstrap.read(cx).current(cx).map(|b| &b.config);
+        let ready = matches!(config, Some(ConfigSummary::Ready { .. }));
+        let missing = matches!(config, Some(ConfigSummary::Missing { .. }));
+        if config.is_some() {
+            self.navigation.update(cx, |n, cx| {
+                if n.setup_required == ready {
+                    n.setup_required = !ready;
+                    cx.notify();
+                }
+            });
+        }
+        if missing
+            && self.setup_gate
+            && !self.setup_dismissed
+            && matches!(self.setup, Setup::Hidden)
+        {
+            self.open_setup(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Always from step 1, as the webview's route mounts it fresh.
+    pub fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (services, bootstrap) = (self.services.clone(), self.bootstrap.clone());
+        let wizard = cx.new(|cx| Onboarding::new(services, bootstrap, window, cx));
+        let closed = cx.subscribe(&wizard, |this, _, _: &onboarding::Close, cx| {
+            this.close_setup(cx)
+        });
+        self.setup = Setup::Shown(wizard, closed);
+        self.tour.update(cx, |t, cx| t.set_suspended(true, cx));
+        cx.notify();
+    }
+
+    /// Every way out lands on Home, as `Onboarding.tsx` navigates to `/`.
+    fn close_setup(&mut self, cx: &mut Context<Self>) {
+        self.setup = Setup::Hidden;
+        self.setup_dismissed = true;
+        self.navigation.update(cx, |n, cx| n.go(Route::Home, cx));
+        self.tour.update(cx, |t, cx| t.set_suspended(false, cx));
+        cx.notify();
     }
 
     fn look(&self, cx: &App) -> Look {
@@ -347,6 +441,11 @@ impl Desktop {
             "renders": self.renders,
             "effects": crate::effects::dump(cx),
             "shell": self.navigation.read(cx).dump(cx),
+            "tour": self.tour.read(cx).dump(cx),
+            "setup": match &self.setup {
+                Setup::Shown(wizard, _) => wizard.read(cx).dump(cx),
+                Setup::Hidden => Value::Null,
+            },
             "hosts": {
                 "model": self.hosts.read(cx).dump(cx),
                 "layer": self.hosts_layer.read(cx).dump(cx),
@@ -419,8 +518,35 @@ impl Render for Desktop {
                 )
                 .child(self.hosts_layer.clone());
         }
+        let blocked = matches!(self.connection.read(cx).status(), Status::Blocked { .. });
+        // Setup replaces the shell: none of its commands, and no tour, while it shows.
+        let shell = !blocked && matches!(self.setup, Setup::Hidden);
+        let tour = shell.then(|| self.tour.clone());
+        let body = match &self.setup {
+            Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
+            Setup::Hidden => self.navigation.clone().into_any_element(),
+        };
         root(t)
-            .child(self.navigation.clone())
+            // Esc pauses a running step before the shell's Dismiss sees it.
+            .when(shell, |el| {
+                el.capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                    if this.tour.read(cx).active_step() {
+                        this.tour.update(cx, |t, cx| t.pause(cx));
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &HelpTour, _, cx| {
+                    this.tour.update(cx, |t, cx| t.take_the_tour(cx))
+                }))
+                .on_action(cx.listener(|this, _: &HelpWhatsNew, _, cx| {
+                    this.tour.update(cx, |t, cx| t.show_whats_new(cx))
+                }))
+                .on_action(cx.listener(|this, _: &HelpResumeTour, _, cx| {
+                    this.tour.update(cx, |t, cx| t.resume(cx))
+                }))
+            })
+            .child(body)
             .child(self.hosts_layer.clone())
+            .children(tour)
     }
 }

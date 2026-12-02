@@ -175,12 +175,16 @@ fn gpui_dashboard() {
         json!({ "nodes": g["nodes"], "hub": g["hub"] }),
     );
     shell.click("dashboard:setup");
-    let d = shell.dump();
+    let (wizard, d) = shell.wait(SETTLE, |d| d["setup"]["step"] == json!(1));
     j.guard(
-        "Get set up reaches the onboarding seam",
-        d["shell"]["toast"]["message"] == json!("Onboarding isn't available yet."),
-        json!({ "toast": d["shell"]["toast"]["message"] }),
+        "Get set up opens setup at its first step",
+        wizard && painted(&d, "setup-exit"),
+        json!({ "step": d["setup"]["step"] }),
     );
+    shell.click("setup-exit");
+    shell.wait(SETTLE, |d| {
+        d["setup"].is_null() && painted(d, "dashboard:setup")
+    });
     std::fs::write(&config, &saved).expect("restore the thoughts repo");
     let (back, _) = shell.wait(SETTLE, |d| home(d)["setup"] == json!(false));
     j.guard(
