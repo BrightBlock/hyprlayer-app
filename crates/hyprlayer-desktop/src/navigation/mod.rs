@@ -469,6 +469,7 @@ impl Navigation {
                 Notice::EventsMissed => this.reconcile_spawned(cx),
                 Notice::Lost => {}
             }),
+            cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
                 this.state.tasks_collapsed = tasks::collapsed(cx);
                 this.save();
@@ -948,6 +949,17 @@ impl Navigation {
         let listed = self.sessions.read(cx).last()?;
         let row = listed.iter().find(|a| a.session.id == session)?;
         Some(row.session.origin)
+    }
+
+    /// Focuses the tab `spec` keys, else opens it, and shows that workstream's page.
+    pub fn reveal_tab(&mut self, workstream: &str, spec: TabSpec, cx: &mut Context<Self>) {
+        let Some(project) = self.workstream(workstream, cx).map(|w| w.item.project_path) else {
+            return;
+        };
+        self.tabs(workstream).open(spec);
+        self.go(Route::workstream(&project, workstream), cx);
+        self.save();
+        cx.notify();
     }
 
     /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.

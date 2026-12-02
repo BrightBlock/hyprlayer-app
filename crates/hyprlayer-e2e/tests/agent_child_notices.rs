@@ -1,0 +1,411 @@
+//! A spawner hears its children without polling: a child's permission ask, its question and its
+//! turn-end report arrive in the spawner's conversation, naming the child, even after the agent-hop
+//! limit has refused everything else. A turn that only waits on its own background work, or one a
+//! wait already returned, sends nothing.
+//!
+//! The lead and its composer child are `goal_stub`'s claude stand-in; the PTY child is
+//! `agent_stub`'s PTY claude.
+#![cfg(unix)] // windows: not yet ported: the agent faces run through Unix sockets, and its PTY stub is `#!/bin/sh`
+
+use std::time::Duration;
+
+use hyprlayer_core::models::{AgentControlLevel, PermissionMode, PtyAgentState};
+use hyprlayer_core::{Harness, SessionEvent, Stage};
+use hyprlayer_e2e::agent_stub::{
+    agent_env, env_var, install, launch_log, lines, set_engine, set_level, tool_failed, tool_text,
+    type_line, update_settings, McpDriver, PTY_CLAUDE,
+};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::goal_stub::{self, control_for};
+use hyprlayer_e2e::{eventually, json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
+
+/// Above the four messages the lead sends its child, which count on the child.
+const HOPS: u32 = 6;
+const IO: Duration = Duration::from_secs(30);
+/// How long a notice that must not come is given to show up anyway.
+const QUIET: Duration = Duration::from_secs(4);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_child_notices() {
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("agent_child_notices", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    let view = create_workstream(&mut j, &c, &project, "Notices").await;
+    let ws = text(&view, "/item/id");
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    set_engine(&mut j, &c, "claude-code", &pty_claude, &[]).await;
+    update_settings(&mut j, &c, |s| {
+        s.multiplexer.enabled = true;
+        s.agent_control.max_live_children = 10;
+        s.agent_control.max_agent_hops = HOPS;
+    })
+    .await;
+    let lead = start_lead(&mut j, &c, &ws).await;
+    let mut mcp = driver(&mut j, &sandbox, &lead).await;
+
+    j.step("the lead's agent hops are spent, so one more wake is refused");
+    let mut spent = Vec::new();
+    for _ in 0..HOPS {
+        spent.push(wake_id(
+            &mcp.call(
+                "wake_when",
+                json!({ "condition": { "kind": "after", "secs": 1 } }),
+            )
+            .await,
+        ));
+    }
+    let mut woke = true;
+    for id in &spent {
+        woke &= turns_with(&c, &lead, &format!("wake {id}]"), 1).await;
+    }
+    let refused = refused_wake(&c, &mut mcp, &lead).await;
+    j.guard(
+        "every wake up to the hop limit lands and the next is dropped",
+        woke && refused,
+        json!({ "landed": woke, "nextRefused": refused }),
+    );
+
+    j.step("a composer child's first turn end reaches the lead with its report");
+    let spawned = parsed(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_CHILD", "title": "Child", "harness": "claude" }),
+        )
+        .await,
+    );
+    let child = text(&spawned, "/sessionId");
+    j.alias(&child, "$CHILD");
+    let ended =
+        format!("Your agent \"Child\" (session {child}) finished its turn. Its report:\n\n");
+    let reported = turns_with(&c, &lead, &ended, 1).await;
+    let reply = last_reply(&c, &child).await;
+    let carries = notices(&c, &lead, &ended)
+        .await
+        .first()
+        .is_some_and(|n| reply.as_deref().is_some_and(|r| n.ends_with(r)));
+    j.guard(
+        "one [from hyprlayer] message names the child and carries its last reply, past the spent hop limit",
+        reported && carries,
+        json!({ "reported": reported, "carriesTheReply": carries }),
+    );
+
+    j.step("the child's question reaches the lead with its options");
+    control_for(&sandbox, &child, "ask-question", "2");
+    message(&mut mcp, &child, "E2E_TURN_2").await;
+    let question = format!(
+        "Your agent \"Child\" (session {child}) asks a question:\n- Ship it? Options: Yes (ship now), No (hold)\n\nAnswer with answer_question (request_id q-2)"
+    );
+    let heard = turns_with(&c, &lead, &question, 1).await;
+    let answered = mcp
+        .call(
+            "answer_question",
+            json!({ "session_id": child, "request_id": "q-2", "answers": { "Ship it?": "Yes" } }),
+        )
+        .await;
+    let then_ended = turns_with(&c, &lead, &ended, 2).await;
+    j.guard(
+        "the question and its options arrive, and the turn's end after the lead answers",
+        heard && !tool_failed(&answered) && then_ended,
+        json!({ "question": heard, "answered": tool_text(&answered), "turnEnd": then_ended }),
+    );
+
+    j.step("a turn a wait already returned sends nothing");
+    // Held until the wait is under way, so the wait spans the turn's end.
+    control_for(&sandbox, &child, "hold", "3");
+    message(&mut mcp, &child, "E2E_TURN_3").await;
+    let held =
+        eventually_async(|| async { !notices(&c, &child, "E2E_TURN_3").await.is_empty() }).await;
+    let release = sandbox.root.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        std::fs::write(release.join("goal-control").join("release"), "").expect("release the turn");
+    });
+    let waited = parsed(
+        &mcp.call(
+            "wait_agent",
+            json!({ "session_id": child, "until": "idle", "timeout_sec": 30 }),
+        )
+        .await,
+    );
+    let quiet = !arrives(&c, &lead, &ended, 3, QUIET).await;
+    j.guard(
+        "wait_agent returns the held turn's end, and no turn-end notice repeats it",
+        held && waited["state"] == json!("idle") && quiet,
+        json!({ "held": held, "state": waited["state"], "noNotice": quiet }),
+    );
+
+    // The stub's ask turn also starts a Task subagent it never finishes: background work.
+    j.step("the child's permission ask reaches the lead, and its turn left waiting on a subagent sends no end");
+    control_for(&sandbox, &child, "ask", "4");
+    message(&mut mcp, &child, "E2E_TURN_4").await;
+    let asked = format!(
+        "Your agent \"Child\" (session {child}) asks permission to run Bash: echo hi\n\nAnswer with answer_prompt (request_id perm-4)"
+    );
+    let heard = turns_with(&c, &lead, &asked, 1).await;
+    j.call(
+        &c,
+        Request::RespondPermission {
+            session_id: child.clone(),
+            request_id: "perm-4".into(),
+            allow: true,
+            message: None,
+        },
+    )
+    .await
+    .expect("respond_permission");
+    let done = turns_done(&c, &child, 4).await;
+    let quiet = !arrives(&c, &lead, &ended, 3, QUIET).await;
+    j.guard(
+        "the ask arrives once with its tool, command and request id; the turn ends with its Task open, and no turn-end notice follows",
+        heard && done && quiet && notices(&c, &lead, &asked).await.len() == 1,
+        json!({ "ask": heard, "turnDone": done, "noTurnEnd": quiet }),
+    );
+
+    j.step("a PTY child's permission prompt reaches the lead as its screen draws it");
+    let pty = text(
+        &parsed(
+            &mcp.call(
+                "spawn_agent",
+                json!({ "prompt": "E2E_PTY", "title": "Pty" }),
+            )
+            .await,
+        ),
+        "/terminalId",
+    );
+    j.alias(&pty, "$PTY");
+    let stdin = launch_log(&sandbox, &pty).join("stdin.log");
+    // The paste's last line logs only once its Enter lands.
+    eventually(IO, || {
+        lines(&stdin).iter().any(|l| l.ends_with("\x1b[201~"))
+    })
+    .await;
+    reaches(&c, &ws, &pty, PtyAgentState::Idle).await;
+    type_line(&c, &pty, "ask").await;
+    let pty_asked = format!("Your agent \"Pty\" (terminal {pty}) is asking:");
+    let heard = turns_with(&c, &lead, &pty_asked, 1).await;
+    let shown = notices(&c, &lead, &pty_asked)
+        .await
+        .first()
+        .is_some_and(|n| {
+            n.contains("rm -rf build")
+                && n.contains("Options: 1. Yes · 2. No")
+                && n.contains("prompt_id ")
+        });
+    j.guard(
+        "the notice carries the prompt's text, numbered options and prompt id",
+        heard && shown,
+        json!({ "ask": heard, "showsThePrompt": shown }),
+    );
+
+    j.step("a PTY child's Stop reaches the lead with its last message");
+    c.terminal_write(pty.clone(), keystrokes("\r"))
+        .await
+        .expect("terminal_write");
+    reaches(&c, &ws, &pty, PtyAgentState::Idle).await;
+    type_line(&c, &pty, "work").await;
+    let pty_ended =
+        format!("Your agent \"Pty\" (terminal {pty}) finished its turn. Its report:\n\ndone: work");
+    let reported = turns_with(&c, &lead, &pty_ended, 1).await;
+    j.guard(
+        "the turn's report arrives as the Stop hook's last assistant message",
+        reported,
+        json!({ "reported": reported }),
+    );
+
+    j.step("the hop limit still holds for everything else");
+    let refused = refused_wake(&c, &mut mcp, &lead).await;
+    j.guard(
+        "notices never reset or spend the limit: a later wake is still refused",
+        refused,
+        json!({ "refused": refused }),
+    );
+    j.finish();
+}
+
+/// A one-second wake for the lead, `true` when it never lands.
+async fn refused_wake(c: &RpcClient, mcp: &mut McpDriver, lead: &str) -> bool {
+    let id = wake_id(
+        &mcp.call(
+            "wake_when",
+            json!({ "condition": { "kind": "after", "secs": 1 } }),
+        )
+        .await,
+    );
+    !arrives(c, lead, &format!("wake {id}]"), 1, QUIET).await
+}
+
+/// Whether the lead has `count` user turns containing `needle` within `wait`.
+async fn arrives(c: &RpcClient, lead: &str, needle: &str, count: usize, wait: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + wait;
+    while tokio::time::Instant::now() < deadline {
+        if notices(c, lead, needle).await.len() >= count {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn turns_with(c: &RpcClient, lead: &str, needle: &str, count: usize) -> bool {
+    arrives(c, lead, needle, count, IO).await
+}
+
+async fn eventually_async<F, Fut>(check: F) -> bool
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        if check().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// A session's user turns containing `needle`, oldest first.
+async fn notices(c: &RpcClient, lead: &str, needle: &str) -> Vec<String> {
+    c.get_session_log(lead.to_string())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .filter_map(|e| match e.event {
+            SessionEvent::UserMessage { text, .. } if text.contains(needle) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn last_reply(c: &RpcClient, session_id: &str) -> Option<String> {
+    c.get_session_log(session_id.to_string())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .rev()
+        .find_map(|e| match e.event {
+            SessionEvent::AssistantText {
+                text,
+                parent_id: None,
+                ..
+            } => Some(text),
+            _ => None,
+        })
+}
+
+async fn message(mcp: &mut McpDriver, session_id: &str, text: &str) {
+    let sent = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": session_id, "text": text }),
+        )
+        .await;
+    assert!(!tool_failed(&sent), "message_agent: {}", tool_text(&sent));
+}
+
+async fn start_lead(j: &mut Journey, c: &RpcClient, ws: &str) -> String {
+    let (session, _prompt, _stream_id, _events) = c
+        .start_stage_session_stream(
+            ws.to_string(),
+            Stage::General,
+            "E2E_START".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                permission_mode: Some(PermissionMode::Default),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&session.id, "$LEAD");
+    j.call(
+        c,
+        Request::SetSessionTitle {
+            session_id: session.id.clone(),
+            title: Some("Lead".into()),
+        },
+    )
+    .await
+    .expect("set_session_title");
+    j.call(
+        c,
+        Request::LaunchAndConverse {
+            session_id: session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    turns_done(c, &session.id, 1).await;
+    session.id
+}
+
+async fn driver(j: &mut Journey, sandbox: &Sandbox, session_id: &str) -> McpDriver {
+    eventually(IO, || {
+        !env_var(&agent_env(sandbox, session_id), "HYPRLAYER_AGENT_TOKEN").is_empty()
+    })
+    .await;
+    let env = agent_env(sandbox, session_id);
+    j.alias(env_var(&env, "HYPRLAYER_AGENT_TOKEN"), "$LEAD_TOKEN");
+    let mut mcp = McpDriver::start(&env, false);
+    mcp.initialize("2025-06-18").await;
+    mcp
+}
+
+async fn turns_done(c: &RpcClient, session_id: &str, turns: usize) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let done = c
+            .get_session_log(session_id.to_string())
+            .await
+            .map(|log| {
+                log.iter()
+                    .filter(|e| matches!(e.event, SessionEvent::TurnDone { .. }))
+                    .count()
+                    >= turns
+            })
+            .unwrap_or(false);
+        if done {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn reaches(c: &RpcClient, ws: &str, terminal: &str, want: PtyAgentState) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let state = c
+            .list_pty_agents(Some(ws.to_string()))
+            .await
+            .expect("list_pty_agents")
+            .into_iter()
+            .find(|a| a.terminal_id == terminal)
+            .map(|a| a.state);
+        if state == Some(want) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+fn wake_id(result: &Value) -> String {
+    text(&parsed(result), "/wake/id")
+}
+
+fn parsed(result: &Value) -> Value {
+    if tool_failed(result) {
+        return json!({ "error": tool_text(result) });
+    }
+    serde_json::from_str(&tool_text(result)).unwrap_or(Value::Null)
+}

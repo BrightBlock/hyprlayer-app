@@ -320,6 +320,22 @@
       ]
     },
     {
+      "step": "a handoff written by a Bash heredoc attaches at the index's path and turns the banner ready",
+      "guards": [
+        {
+          "guard": "the banner is ready on the shared thoughts path the relative heredoc target names",
+          "ok": true,
+          "evidence": {
+            "wrote": true,
+            "handoff": {
+              "mode": "ready",
+              "path": "$SHARED/handoffs/2026-12-01-bash-handoff.md"
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "a plan written mid-turn opens the aside while the person is idle on Changes",
       "guards": [
         {

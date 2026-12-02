@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
 use hyprlayer_client::client::RpcClient;
@@ -14,6 +14,7 @@ use hyprlayer_client::session::transcript::{Attachment, ItemKind, TranscriptItem
 use hyprlayer_core::models::{ClientRef, LogCursor, QuestionAnswers, SessionRev, SessionTurns};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::{Harness, PermissionMode, RuntimeEvent, SessionEvent};
+use hyprlayer_models::ThoughtsIndexUpdateKind;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WatchedSession;
 use hyprlayer_server::streams::{SessionEvents, SessionFrame, StreamRequest, StreamResponse};
@@ -28,6 +29,7 @@ use super::store::{
     QueuedMessage, Read, ReadFor, Relaunch, Revs, SessionEntry, Undo, Unsent,
 };
 use super::sync::SyncPhase;
+use super::written;
 use crate::connection::{Connection, Notice};
 use crate::error::UiError;
 use crate::io::Io;
@@ -133,6 +135,8 @@ pub struct SessionModel {
     error: Option<UiError>,
     /// False once this connection's server refused a tail read.
     tail_reads: bool,
+    /// When the entry last read as working, for `activeWorkstreamIds`'s grace.
+    worked_at: Option<Instant>,
     tx: UnboundedSender<Msg>,
     _drain: Task<()>,
     _notices: Subscription,
@@ -200,6 +204,7 @@ impl SessionModel {
             kept_last: unsent,
             error: None,
             tail_reads: true,
+            worked_at: None,
             tx,
             _drain: drain,
             _notices: notices,
@@ -428,6 +433,14 @@ impl SessionModel {
         self.liveness(Msg::Reload, cx);
     }
 
+    /// `activeWorkstreamIds`: a doc the index updates belongs to a workstream working now or lately.
+    fn credited(&self) -> Option<String> {
+        const GRACE: Duration = Duration::from_secs(30);
+        let entry = self.entry.as_ref()?;
+        let recent = self.worked_at.is_some_and(|at| at.elapsed() <= GRACE);
+        (store::is_working(&entry.view) || recent).then(|| entry.workstream_id.clone())
+    }
+
     fn step(
         &mut self,
         cx: &mut Context<Self>,
@@ -445,6 +458,13 @@ impl SessionModel {
             f(entry, &ctx)
         };
         self.run(effects, cx);
+        if self
+            .entry
+            .as_ref()
+            .is_some_and(|e| store::is_working(&e.view))
+        {
+            self.worked_at = Some(Instant::now());
+        }
         self.keep_unsent(cx);
         self.watch_auth(cx);
         cx.notify();
@@ -596,6 +616,15 @@ impl SessionModel {
             } if *session_id == self.id && self.synced(cx) => {
                 self.step(cx, |e, ctx| store::lifecycle(e, *state, ctx))
             }
+            RuntimeEvent::ThoughtsIndexUpdated { update, ids } => match update {
+                ThoughtsIndexUpdateKind::Updated => {
+                    if let Some(ws) = self.credited() {
+                        written::record(ids, &ws, cx);
+                    }
+                }
+                ThoughtsIndexUpdateKind::Removed => written::forget(ids, cx),
+                ThoughtsIndexUpdateKind::Rescanned => {}
+            },
             _ => {}
         }
     }

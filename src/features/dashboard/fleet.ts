@@ -187,7 +187,7 @@ function registryActivity(session: Session): FleetActivity | null {
   const goal = goalActivity(session.goal);
   if (goal && goal !== "idle") return goal;
   if (session.state === "awaiting_permission" || session.state === "awaiting_question") return "needs-you";
-  if (session.state === "starting") return "working";
+  if (session.state === "starting" || session.working) return "working";
   return null;
 }
 
@@ -217,6 +217,17 @@ function serverPtyFold(agents: readonly PtyAgent[]): Map<string, WorkstreamActiv
     if (!cur || RANK[activity] > RANK[cur]) out.set(a.workstreamId, activity);
   }
   return out;
+}
+
+/** What the server knows of a workstream's agents, open in this window or not. */
+export function useServerActivity(workstreamId: string): WorkstreamActivity {
+  const registry = useActiveSessions();
+  const ptyAgents = usePtyAgents(null);
+  return useMemo(() => {
+    const reg = registryFold(registry.data ?? []).get(workstreamId)?.activity ?? "idle";
+    const pty = serverPtyFold(ptyAgents.data ?? []).get(workstreamId) ?? "idle";
+    return RANK[pty] > RANK[reg] ? pty : reg;
+  }, [registry.data, ptyAgents.data, workstreamId]);
 }
 
 export function foldFleetItem(

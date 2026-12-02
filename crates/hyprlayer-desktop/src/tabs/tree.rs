@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use hyprlayer_models::{Harness, PermissionMode, SessionOrigin, Stage};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// `AttachedDoc`: a doc this tab carries, sent with its first message and shown as a chip until
 /// the session starts. A suggestion is derived per render, so only explicit docs are saved.
@@ -51,7 +52,7 @@ pub struct TabSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Picks {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub harness: Option<Harness>,
     /// A Claude catalog key.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,8 +65,13 @@ pub struct Picks {
     pub codex_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opencode_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub permission: Option<PermissionMode>,
+}
+
+/// A value a newer build wrote reads as no pick, so `persist::load` keeps the rest of the file.
+fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
 }
 
 impl Picks {

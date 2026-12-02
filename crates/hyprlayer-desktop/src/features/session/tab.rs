@@ -11,7 +11,7 @@ use gpui::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{SessionOrigin, SessionState, Stage};
+use hyprlayer_models::{PtyAgent, Session, SessionOrigin, SessionState, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{json, Value};
@@ -484,7 +484,8 @@ impl SessionTab {
             return;
         };
         let dismissed: HashSet<String> = spec.dismissed_docs.iter().cloned().collect();
-        let path = detect_handoff_doc(&entry.view.items, &dismissed)
+        let written = super::written::of(&entry.workstream_id, cx);
+        let path = detect_handoff_doc(&entry.view.items, written, &dismissed)
             .filter(|p| !spec.docs.iter().any(|d| &d.path == p))
             .filter(|p| self.attached.as_ref() != Some(p));
         if let Some(path) = path {
@@ -748,6 +749,8 @@ impl SessionTab {
                 this.attach_handoff(cx);
                 cx.notify()
             }),
+            // The index can prove a shell write after the model last changed.
+            cx.observe_global::<super::written::Written>(|this, cx| this.attach_handoff(cx)),
             cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
                 let Some(nav) = this.shared.navigation.upgrade() else {
                     return;
@@ -908,8 +911,8 @@ impl Render for SessionTab {
     }
 }
 
-/// `openSender`: the live session's tab in its workstream, else the running terminal agent's;
-/// a warn toast when neither runs. An ended session isn't looked up.
+/// `openSender`: the live session's tab, else a tab here holding its PTY, else the running
+/// terminal agent's, else an ended session's in its workstream; a warn toast when none is found.
 fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
     let live = nav.read(cx).sessions.read(cx).last().and_then(|rows| {
         rows.iter()
@@ -922,21 +925,43 @@ fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
             n.select_agent_tab(&ws.id, &id, stage.as_str(), cx);
         });
     }
+    let holds = |k: &str| k.rsplit_once('@').is_some_and(|(_, t)| t == id);
+    let held = nav.read(cx).state.tabs.iter().find_map(|(ws, tabs)| {
+        (tabs.tabs.iter())
+            .find(|t| t.spec.key.as_deref().is_some_and(holds))
+            .map(|t| (ws.clone(), t.spec.clone()))
+    });
+    if let Some((ws, spec)) = held {
+        return nav.update(cx, |n, cx| {
+            n.reveal_tab(&ws, spec, cx);
+        });
+    }
     let services = nav.read(cx).services.clone();
     let Some(client) = services.connection.read(cx).client() else {
         return;
     };
-    let agents = services
-        .io
-        .spawn(async move { client.list_pty_agents(None).await });
-    cx.spawn(async move |cx| {
-        let agent = agents
-            .await
-            .ok()
-            .and_then(Result::ok)
+    let workstreams: Vec<String> = (services.workstreams.read(cx).current(cx))
+        .map(|list| list.iter().map(|w| w.item.id.clone()).collect())
+        .unwrap_or_default();
+    let sender = services.io.spawn(async move {
+        let agent = (client.list_pty_agents(None).await.ok())
             .and_then(|list| list.into_iter().find(|a| a.terminal_id == id));
-        nav.update(cx, |n, cx| match agent {
-            Some(agent) => {
+        if let Some(agent) = agent {
+            return Some(Sender::Pty(agent));
+        }
+        for ws in workstreams {
+            let ended =
+                (client.list_sessions(ws).await.ok().into_iter().flatten()).find(|s| s.id == id);
+            if let Some(session) = ended {
+                return Some(Sender::Ended(session));
+            }
+        }
+        None
+    });
+    cx.spawn(async move |cx| {
+        let sender = sender.await.ok().flatten();
+        nav.update(cx, |n, cx| match sender {
+            Some(Sender::Pty(agent)) => {
                 let spec = TabSpec {
                     kind: TERMINAL.into(),
                     key: Some(format!("attach@{}", agent.terminal_id)),
@@ -944,7 +969,13 @@ fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
                     adopted: true,
                     ..Default::default()
                 };
-                n.open_tab(&agent.workstream_id, spec, cx);
+                n.reveal_tab(&agent.workstream_id, spec, cx);
+            }
+            Some(Sender::Ended(session)) => {
+                if let Some(ws) = n.workstream(&session.workstream_id, cx) {
+                    n.go(Route::workstream(&ws.item.project_path, &ws.item.id), cx);
+                    n.select_agent_tab(&ws.item.id, &session.id, session.stage.as_str(), cx);
+                }
             }
             None => n.show_toast(
                 Toast::new("Agent not found", Tone::Warn)
@@ -954,4 +985,9 @@ fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
         });
     })
     .detach();
+}
+
+enum Sender {
+    Pty(PtyAgent),
+    Ended(Session),
 }

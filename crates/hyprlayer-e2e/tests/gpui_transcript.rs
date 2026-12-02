@@ -725,6 +725,71 @@ fn gpui_transcript() {
         }),
     );
 
+    j.step("Open agent on a sender that has ended opens its tab from its workstream's sessions, not a not-found toast");
+    let gone = start(&io, &mut j, &client, &shown, "E2E_GONE");
+    j.alias(&gone, "$GONE_SESSION");
+    let ended = io.handle().block_on(async {
+        let killed = client.kill_session(gone.clone()).await.is_ok();
+        let deadline = std::time::Instant::now() + SETTLE;
+        loop {
+            let listed = (client.list_active_sessions().await.ok())
+                .is_none_or(|rows| rows.iter().any(|a| a.session.id == gone));
+            if !listed || std::time::Instant::now() > deadline {
+                return killed && !listed;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let from = format!("[from agent \"Ghost\" · {gone}]\nE2E_FROM_GONE");
+    let delivered = io
+        .handle()
+        .block_on(client.send_user_message(quiet.clone(), from, Vec::new(), None, None, None))
+        .is_ok();
+    let from_gone = |d: &Value| {
+        rows(d)
+            .into_iter()
+            .find(|r| r["kind"] == "user" && r["incoming"].is_object())
+    };
+    let (arrived, d) = shell.wait(SETTLE, |d| from_gone(d).is_some());
+    let link = format!(
+        "row:{}:link:0",
+        from_gone(&d)
+            .and_then(|r| r["id"].as_str().map(str::to_string))
+            .unwrap_or_default()
+    );
+    let linked = shell.click(&link);
+    let active = |d: &Value| {
+        let pane = &d["shell"]["tabs"]["panes"][0];
+        (pane["tabs"].as_array().into_iter().flatten())
+            .find(|t| t["id"] == pane["active"])
+            .and_then(|t| t["key"].as_str().map(str::to_string))
+    };
+    let (reached, r) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == shown.as_str()
+            && active(d).as_deref() == Some(gone.as_str())
+    });
+    j.guard(
+        "the ended sender's tab opens in its workstream",
+        ended
+            && delivered
+            && arrived
+            && linked
+            && reached
+            && r["shell"]["toast"]["message"] != "Agent not found",
+        json!({
+            "ended": ended,
+            "arrived": arrived,
+            "linked": linked,
+            "route": r["shell"]["route"]["workstream"],
+            "active": active(&r),
+        }),
+    );
+    let back = format!("workstreams:{short}");
+    shell.click(&back);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == short.as_str() && d["session"]["id"] == quiet.as_str()
+    });
+
     j.step("a turn that ends with the window in the background gets a recap line; one that ends in view doesn't");
     let activity = |d: &Value| d["session"]["composer"]["activity"].clone();
     let send = |text: &str| {

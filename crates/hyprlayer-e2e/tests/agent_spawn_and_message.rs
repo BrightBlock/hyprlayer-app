@@ -107,37 +107,43 @@ async fn agent_spawn_and_message() {
     );
 
     j.step("wait returns the last reply");
-    let waited = outcome(
+    let waited = turn_outcome(
+        &c,
+        &child,
         &lead_mcp
             .call(
                 "wait_agent",
                 json!({ "session_id": child, "timeout_sec": WAIT_SECS }),
             )
             .await,
-    );
+    )
+    .await;
     j.guard(
         "idle, with the child's reply to its first turn",
         waited["state"] == json!("idle")
-            && waited["lastReply"] == json!("counter is 2")
+            && waited["lastReply"] == json!(TURN_REPLY)
             && waited["stalled"] == json!(false)
             && waited["timedOut"] == json!(false),
         json!({ "outcome": waited }),
     );
 
     j.step("prompt_and_wait sends then waits");
-    let answered = outcome(
+    let answered = turn_outcome(
+        &c,
+        &child,
         &lead_mcp
             .call(
                 "prompt_and_wait",
                 json!({ "session_id": child, "text": "E2E_AGAIN", "timeout_sec": WAIT_SECS }),
             )
             .await,
-    );
+    )
+    .await;
     let turns = user_turns(&c, &child).await;
     let second = turns.get(1).cloned().unwrap_or_default();
     j.guard(
         "idle with the new turn's reply",
-        answered["state"] == json!("idle") && answered["lastReply"] == json!("counter is 3"),
+        answered["state"] == json!("idle") && answered["lastReply"] == json!(TURN_REPLY),
         json!({ "outcome": answered }),
     );
     j.guard(
@@ -148,21 +154,24 @@ async fn agent_spawn_and_message() {
 
     j.step("wait on an idle, unchanged session stalls");
     let started = Instant::now();
-    let stalled = outcome(
+    let stalled = turn_outcome(
+        &c,
+        &child,
         &lead_mcp
             .call(
                 "wait_agent",
                 json!({ "session_id": child, "until": "exited", "timeout_sec": WAIT_SECS }),
             )
             .await,
-    );
+    )
+    .await;
     let elapsed = started.elapsed();
     j.guard(
         "waiting for an exit that never comes returns stalled after about 5 s, not at the deadline",
         stalled["stalled"] == json!(true)
             && stalled["timedOut"] == json!(false)
             && stalled["state"] == json!("idle")
-            && stalled["lastReply"] == json!("counter is 3")
+            && stalled["lastReply"] == json!(TURN_REPLY)
             && elapsed >= Duration::from_millis(4500)
             && elapsed < Duration::from_secs(15),
         json!({
@@ -209,18 +218,21 @@ async fn agent_spawn_and_message() {
     wait.abort();
     let _ = wait.await;
     control(&sandbox, "release", "");
-    let released = outcome(
+    let released = turn_outcome(
+        &c,
+        &child,
         &lead_mcp
             .call(
                 "wait_agent",
                 json!({ "session_id": child, "timeout_sec": WAIT_SECS }),
             )
             .await,
-    );
+    )
+    .await;
     clear(&sandbox, "release");
     j.guard(
         "after a waiting caller is killed mid-wait, the child finishes and another wait still answers",
-        released["state"] == json!("idle") && released["lastReply"] == json!("counter is 4"),
+        released["state"] == json!("idle") && released["lastReply"] == json!(TURN_REPLY),
         json!({ "outcome": released }),
     );
 
@@ -427,14 +439,17 @@ async fn agent_spawn_and_message() {
         .collect::<Vec<_>>()
     };
     let before = launches().len();
-    let revived = outcome(
+    let revived = turn_outcome(
+        &c,
+        &partner,
         &lead_mcp
             .call(
                 "prompt_and_wait",
                 json!({ "session_id": partner, "text": "E2E_REVIVE", "timeout_sec": WAIT_SECS }),
             )
             .await,
-    );
+    )
+    .await;
     let after = launches();
     let resumed = after.len() == before + 1 && after.last().is_some_and(|l| l.contains("--resume"));
     let delivered = stub_user_lines(&sandbox, &partner)
@@ -444,7 +459,7 @@ async fn agent_spawn_and_message() {
     j.guard(
         "prompt_and_wait into the partner the lead killed resumes its harness, delivers the message and returns the reply",
         revived["state"] == json!("idle")
-            && revived["lastReply"] == json!("counter is 18")
+            && revived["lastReply"] == json!(TURN_REPLY)
             && resumed
             && delivered
             && revived_live,
@@ -1677,6 +1692,32 @@ async fn driver(j: &mut Journey, sandbox: &Sandbox, session_id: &str, alias: &st
 
 fn parsed(result: &Value) -> Value {
     serde_json::from_str(&tool_text(result)).unwrap_or(Value::Null)
+}
+
+/// Stands in for a wait's reply when it is the session's latest: Lead turns from child notices
+/// share the stub's counter, so its number isn't fixed.
+const TURN_REPLY: &str = "<the session's latest reply>";
+
+async fn turn_outcome(c: &RpcClient, session_id: &str, result: &Value) -> Value {
+    let mut outcome = outcome(result);
+    let latest = c
+        .get_session_log(session_id.to_string())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .rev()
+        .find_map(|e| match e.event {
+            SessionEvent::AssistantText {
+                text,
+                parent_id: None,
+                ..
+            } => Some(text),
+            _ => None,
+        });
+    if latest.is_some() && outcome["lastReply"].as_str() == latest.as_deref() {
+        outcome["lastReply"] = json!(TURN_REPLY);
+    }
+    outcome
 }
 
 /// A wait tool's outcome, or the refusal text when it failed.
