@@ -635,7 +635,7 @@ impl Render for TextEditor {
                                 .border_color(t.edge)
                                 .px(zpx(24.0))
                                 .py(zpx(16.0))
-                                .child(hyprlayer_ui::markdown::view(state, cx).stream_fade(false)),
+                                .child(hyprlayer_ui::markdown::view(state, cx)),
                         )
                     }))
                     .into_any_element()

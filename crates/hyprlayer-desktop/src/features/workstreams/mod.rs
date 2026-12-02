@@ -5,7 +5,7 @@ pub mod docs;
 
 pub use attach_pr::attach_pr_dialog;
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use gpui::{
@@ -14,6 +14,7 @@ use gpui::{
 };
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::WindowExt as _;
+use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_models::Stage;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
@@ -26,7 +27,7 @@ use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 
 use crate::features::plan;
 use crate::features::session::composer::{suggested_doc_kind, DocChip};
-use crate::features::session::{live, tools};
+use crate::features::session::{live, tools, written};
 use crate::navigation::{Navigation, Route, Toast, Tone};
 
 pub mod create;
@@ -37,7 +38,7 @@ pub mod rename;
 pub struct Written {
     workstream: String,
     stamp: u64,
-    newest: BTreeMap<&'static str, String>,
+    newest: HashMap<DocType, String>,
 }
 
 impl Written {
@@ -45,9 +46,9 @@ impl Written {
         self.workstream == workstream && self.stamp == stamp
     }
 
-    fn newest(&self, workstream: &str, kind: &str) -> Option<&String> {
+    fn newest(&self, workstream: &str, kind: DocType) -> Option<&String> {
         (self.workstream == workstream)
-            .then(|| self.newest.get(kind))
+            .then(|| self.newest.get(&kind))
             .flatten()
     }
 }
@@ -316,6 +317,12 @@ impl Navigation {
         }
     }
 
+    /// The saved spec of a workstream's tab.
+    pub fn tab_spec(&self, id: &str, tab: u32) -> Option<&crate::tabs::tree::TabSpec> {
+        let tabs = self.state.tabs.get(id)?;
+        tabs.tabs.iter().find(|t| t.id == tab).map(|t| &t.spec)
+    }
+
     /// A tab's chips (`WorkstreamDocChips` over `shell.docs`): its own docs, then the mode's
     /// suggestion from `follow_written`'s memo, unless the tab carries or dismissed it.
     pub fn tab_docs(&self, id: &str, tab: u32, stage: Stage) -> Vec<DocChip> {
@@ -342,7 +349,7 @@ impl Navigation {
             .chain(suggestion.map(|(path, kind)| DocChip {
                 title: plan::chip_label(path).to_string(),
                 path: path.clone(),
-                role: kind.to_string(),
+                role: kind.as_str().to_string(),
                 suggested: true,
             }))
             .collect()
@@ -359,7 +366,8 @@ impl Navigation {
         };
         // Order-insensitive, since `live::all` is a map's values, whose order is its own. A tool's
         // input never grows in place, so a new item or a rewind's seq is the whole signal.
-        let stamp = mine().fold(0u64, |stamp, e| {
+        // The index can prove a shell write after its item lands, so its revision counts too.
+        let stamp = mine().fold(written::rev(cx), |stamp, e| {
             let mut hasher = DefaultHasher::new();
             (e.id.as_str(), e.view.items.len(), e.applied_seq).hash(&mut hasher);
             stamp.wrapping_add(hasher.finish())
@@ -380,10 +388,12 @@ impl Navigation {
         let newest = (open.iter())
             .flat_map(|(_, _, items)| items.iter())
             .filter_map(|item| match &item.kind {
-                ItemKind::Tool { name, input, .. } => tools::written_doc(name, input),
+                ItemKind::Tool { name, input, .. } => {
+                    tools::doc_from_tool(name, input, written::of(id, cx))
+                }
                 _ => None,
             })
-            .fold(BTreeMap::new(), |mut found, (path, kind)| {
+            .fold(HashMap::new(), |mut found, (path, kind)| {
                 found.insert(kind, path);
                 found
             });

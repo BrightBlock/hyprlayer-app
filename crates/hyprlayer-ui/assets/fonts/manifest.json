@@ -76,6 +76,25 @@
     ]
   },
   {
+    "file": "HyprlayerInter-Italic.ttf",
+    "family": "Hyprlayer Inter",
+    "weight": 400,
+    "italic": true,
+    "tracking": 0,
+    "upm": 2048,
+    "version": "Version 4.001;git-66647c0bb",
+    "advance": {
+      "H": 1522,
+      "m": 1794,
+      "o": 1228,
+      "0": 1292
+    },
+    "o_box": [
+      1106,
+      1156
+    ]
+  },
+  {
     "file": "HyprlayerInterM20-Bold.ttf",
     "family": "Hyprlayer Inter -20",
     "weight": 700,
@@ -168,6 +187,25 @@
     "o_box": [
       452,
       568
+    ]
+  },
+  {
+    "file": "HyprlayerJetBrainsMono-Italic.ttf",
+    "family": "Hyprlayer JetBrains Mono",
+    "weight": 400,
+    "italic": true,
+    "tracking": 0,
+    "upm": 1000,
+    "version": "Version 2.211",
+    "advance": {
+      "H": 600,
+      "m": 600,
+      "o": 600,
+      "0": 600
+    },
+    "o_box": [
+      499,
+      566
     ]
   },
   {

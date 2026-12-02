@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use hyprlayer_core::models::goal::{GoalSource, GoalStatus};
+use hyprlayer_core::models::goal::{GoalSource, GoalStatus, GoalStep};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
@@ -462,6 +462,90 @@ fn gpui_goal_start() {
             "status": goal.map(|g| g.status.as_str()),
             "tabs": session_tabs(&d).iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
         }),
+    );
+
+    j.step(
+        "the status bar's goal chip shows the running goal, and its popover pauses and stops it",
+    );
+    let sheet_goal = goal.map(|g| g.id.clone()).unwrap_or_default();
+    let sheet_session = goal.map(|g| g.session_id.clone()).unwrap_or_default();
+    let focused = tab_ids(&shell.dump(), |t| t["key"] == sheet_session.as_str())
+        .first()
+        .is_some_and(|tab| shell.click(tab));
+    let (chipped, d) = shell.wait(SETTLE, |d| painted(d, "goal-chip"));
+    // At 1400 Tauri's chip truncates its label: it ends before the scripts button, effort before it.
+    let size = shell.bounds().size;
+    shell.resize(1400., f32::from(size.height));
+    shell.wait(SETTLE, |d| painted(d, "goal-chip"));
+    let bar = ["status:effort", "goal-chip", "scripts-button"].map(|id| shell.bounds_of(id));
+    shell.resize(f32::from(size.width), f32::from(size.height));
+    let fits = bar.windows(2).all(|w| {
+        w[0].zip(w[1])
+            .is_some_and(|(a, b)| a.right() <= b.left() + gpui::px(1.))
+    });
+    let chip = d["shell"]["controls"]["goal"]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let parts: Vec<&str> = chip.split(" · ").collect();
+    let chip_shape = parts.len() == 4
+        && parts[0].ends_with("/10")
+        && parts[2].starts_with('$')
+        && parts[3].contains(':');
+    let opened = shell.click("goal-chip")
+        && shell
+            .wait(SETTLE, |d| {
+                [
+                    "goal-chip:popover",
+                    "goal-chip-pause",
+                    "goal-chip-stop",
+                    "goal-chip-edit",
+                ]
+                .iter()
+                .all(|id| painted(d, id))
+            })
+            .0;
+    let read = |io: &Io| {
+        io.handle()
+            .block_on(client.get_goal(sheet_goal.clone()))
+            .ok()
+            .map(|d| d.goal)
+    };
+    // A held turn defers the pause to its end, so the goal reads pausing until then.
+    let paused = shell.click("goal-chip-pause")
+        && poll(SETTLE, || {
+            read(&io)
+                .filter(|g| g.status == GoalStatus::Paused || g.step == Some(GoalStep::Pausing))
+        })
+        .is_some();
+    let stop_shown = shell.wait(SETTLE, |d| painted(d, "goal-chip-stop")).0
+        || (shell.click("goal-chip") && shell.wait(SETTLE, |d| painted(d, "goal-chip-stop")).0);
+    let stopped = stop_shown
+        && shell.click("goal-chip-stop")
+        && poll(START, || {
+            read(&io).filter(|g| g.status == GoalStatus::Stopped)
+        })
+        .is_some();
+    let (ended, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["controls"]["goal"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains(" · stopped · "))
+    });
+    j.guard(
+        "the chip reads iteration/limit · phase · spend · time, Pause and Stop reach the server, and the chip follows",
+        focused && chipped && chip_shape && opened && paused && stopped && ended,
+        json!({
+            "chipParts": parts.len(),
+            "opened": opened,
+            "paused": paused,
+            "stopped": stopped,
+            "stoppedChip": ended,
+        }),
+    );
+    j.guard(
+        "the chip's label truncates, so effort, the chip and the scripts button sit side by side",
+        fits,
+        json!({ "fits": fits }),
     );
 
     j.step("Save on an edit sheet beside only its goal's session tab saves and closes the sheet");

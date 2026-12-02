@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use gpui::{App, Context};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::{AppSettings, MultiplexerSettings};
-use hyprlayer_models::PtyAgent;
+use hyprlayer_core::RuntimeEvent;
+use hyprlayer_models::{PtyAgent, PtyAgentState, SessionOrigin, UiRequest};
 use hyprlayer_proto::WireError;
 
 use crate::features::terminal::{agent_tab, attached_tab, TERMINAL};
@@ -17,6 +18,8 @@ use crate::tabs::tree::{TabSpec, WsTabs, SESSION};
 pub struct Seeds {
     done: HashSet<String>,
     reading: HashSet<String>,
+    /// Spawned into while its read was out, so the read may predate them.
+    missed: HashSet<String>,
 }
 
 struct Running {
@@ -33,6 +36,31 @@ pub fn running(spec: &TabSpec) -> Option<&str> {
         TERMINAL => key.split_once('@').map(|(_, terminal)| terminal),
         _ => None,
     }
+}
+
+/// An agent-spawned session's tab: running for whoever spawned it, so closing it detaches.
+fn spawned_session(id: &str, title: Option<String>) -> TabSpec {
+    TabSpec {
+        origin: Some(SessionOrigin::Agent),
+        adopted: true,
+        ..TabSpec::keyed(SESSION, id, title.unwrap_or_else(|| "Agent".into()))
+    }
+}
+
+/// What a missed spawn leaves to adopt: live agent sessions, and PTY agents an agent spawned.
+async fn spawned(
+    client: &hyprlayer_client::client::RpcClient,
+) -> Result<(Vec<ActiveSession>, Vec<PtyAgent>), WireError> {
+    let sessions = client.list_active_sessions().await?;
+    let ptys = client.list_pty_agents(None).await?;
+    Ok((
+        (sessions.into_iter())
+            .filter(|a| a.session.origin == SessionOrigin::Agent && a.session.archived_at.is_none())
+            .collect(),
+        ptys.into_iter()
+            .filter(|p| p.spawned_by.is_some() && p.state != PtyAgentState::Exited)
+            .collect(),
+    ))
 }
 
 /// Nothing but the default tab, never opened on anything.
@@ -151,6 +179,9 @@ impl Navigation {
                 if let Some(running) = running {
                     this.seed(&ws, running, cx);
                 }
+                if this.seeds.missed.remove(&ws) {
+                    this.reconcile_spawned(cx);
+                }
                 cx.notify();
             });
         })
@@ -188,5 +219,105 @@ impl Navigation {
         });
         tabs.focus_tab(id);
         self.save();
+    }
+
+    /// `onUiRequested`: an agent's spawn opens its tab here, in the background unless it asks.
+    pub fn follow_spawn(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
+        let RuntimeEvent::UiRequested { request } = event else {
+            return;
+        };
+        let (workstream, spec, focus) = match request {
+            UiRequest::OpenSessionTab {
+                workstream_id,
+                session_id,
+                focus,
+                ..
+            } => {
+                let title = (self.sessions.read(cx).last())
+                    .and_then(|rows| rows.iter().find(|a| a.session.id == *session_id))
+                    .and_then(|a| a.session.title.clone());
+                (workstream_id, spawned_session(session_id, title), *focus)
+            }
+            UiRequest::OpenTerminalTab {
+                workstream_id,
+                terminal_id,
+                engine_id,
+                ..
+            } => (
+                workstream_id,
+                attached_tab(terminal_id, engine_id.clone()),
+                false,
+            ),
+            _ => return,
+        };
+        if self.adopt(workstream, spec, focus) {
+            self.save();
+            cx.notify();
+        } else if self.seeds.reading.contains(workstream.as_str()) {
+            self.seeds.missed.insert(workstream.clone());
+        }
+    }
+
+    /// `reconcileAgentTabs` and `reconcilePtyAgents`: on a (re)connect, what was spawned while
+    /// this desktop wasn't listening.
+    pub fn reconcile_spawned(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        let reply = self.io.spawn(async move { spawned(&client).await });
+        cx.spawn(async move |this, cx| {
+            let Some((sessions, ptys)) = reply.await.ok().and_then(|r| {
+                r.inspect_err(|e| log::warn!("reading spawned agents failed: {}", e.message))
+                    .ok()
+            }) else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let sessions = sessions.into_iter().map(|a| {
+                    let s = a.session;
+                    (s.workstream_id.clone(), spawned_session(&s.id, s.title))
+                });
+                let ptys = ptys.into_iter().map(|p| {
+                    let title = p.title.unwrap_or(p.engine_id);
+                    (p.workstream_id, attached_tab(&p.terminal_id, title))
+                });
+                let adopted = (sessions.chain(ptys).collect::<Vec<_>>().into_iter())
+                    .fold(false, |any, (ws, spec)| this.adopt(&ws, spec, false) || any);
+                if adopted {
+                    this.save();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Once per desktop, as `agentTabSeen` is: a tab here, archived or closed here holds it. A
+    /// workstream not yet seeded adopts it with its first tabs instead.
+    fn adopt(&mut self, workstream: &str, spec: TabSpec, focus: bool) -> bool {
+        let Some(id) = running(&spec).map(str::to_string) else {
+            return false;
+        };
+        let seeded = self.seeds.done.contains(workstream);
+        let Some(tabs) =
+            (self.state.tabs.get_mut(workstream)).filter(|t| seeded || !untouched(Some(t)))
+        else {
+            return false;
+        };
+        let held = |s: &TabSpec| running(s) == Some(id.as_str());
+        let seen = tabs.tabs.iter().any(|t| held(&t.spec))
+            || tabs.archived.iter().any(|a| held(&a.spec))
+            || tabs.dismissed.contains(&id);
+        match (seen, focus) {
+            (true, false) => false,
+            (_, true) => {
+                tabs.open(spec);
+                true
+            }
+            (false, false) => {
+                tabs.append_background(spec);
+                true
+            }
+        }
     }
 }

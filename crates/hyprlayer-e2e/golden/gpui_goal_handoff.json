@@ -30,6 +30,26 @@
       ]
     },
     {
+      "step": "the goal's iteration divider counts it against the limit, and its checks close it",
+      "guards": [
+        {
+          "guard": "the divider reads Iteration 1 of the goal's limit with its time and spend, and a strip closes it with its checks",
+          "ok": true,
+          "evidence": {
+            "first": "Iteration 1 of 10",
+            "parts": 3,
+            "checks": [
+              {
+                "n": 1,
+                "summary": "All 2 passed",
+                "failed": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "Validate plan starts a validate session linked to the goal's session",
       "guards": [
         {
@@ -53,6 +73,15 @@
     {
       "step": "a goal that carried a Validation check offers no Validate plan",
       "guards": [
+        {
+          "guard": "met out of view, it posts Goal met under the workstream's title once",
+          "ok": true,
+          "evidence": {
+            "posted": [
+              "Hand off: Goal met"
+            ]
+          }
+        },
         {
           "guard": "the card offers Review changes and Ship only",
           "ok": true,
@@ -122,6 +151,78 @@
             "busy": [
               "goal-handoff-ship"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a goal out of view posts once as it pauses for a human, waits on an ask or fails; met in view posts nothing",
+      "guards": [
+        {
+          "guard": "a human pause, an ask and broken checks each post Tauri's title once",
+          "ok": true,
+          "evidence": {
+            "statuses": [
+              [
+                "paused",
+                null
+              ],
+              [
+                "running",
+                "waiting"
+              ],
+              [
+                "failed",
+                null
+              ]
+            ],
+            "paused": [
+              [
+                "Hand off: Goal needs you: a decision is needed",
+                "which database?"
+              ]
+            ],
+            "waiting": [
+              [
+                "Hand off: Goal needs you",
+                "Bash"
+              ]
+            ],
+            "failed": [
+              "Hand off: Goal failed: checks broken"
+            ]
+          }
+        },
+        {
+          "guard": "met while its tab is shown and the window active, nothing posts",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "status": "met",
+            "card": true,
+            "posted": []
+          }
+        }
+      ]
+    },
+    {
+      "step": "a goal paused by harness crashes opens from the sessions popover on its transcript, and a reply relaunches it",
+      "guards": [
+        {
+          "guard": "the crash-paused session's tab shows its transcript and composer, not a blank placeholder",
+          "ok": true,
+          "evidence": {
+            "pauseReason": "harness_crashes",
+            "state": "crashed",
+            "opened": true,
+            "view": true
+          }
+        },
+        {
+          "guard": "a reply from that composer relaunches the session",
+          "ok": true,
+          "evidence": {
+            "live": true
           }
         }
       ]
