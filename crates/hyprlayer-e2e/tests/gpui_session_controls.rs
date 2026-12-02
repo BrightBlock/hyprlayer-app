@@ -171,12 +171,60 @@ fn gpui_session_controls() {
     let context = controls(&d)["context"].clone();
     let opened =
         shell.click("status:ctx") && shell.wait(SETTLE, |d| painted(d, "status:ctx:popover")).0;
+    let sidebar_before = shell.dump()["shell"]["sidebarCollapsed"].as_bool();
+    let (_, sidebar_shortcut) = shell.chord("view.toggleProjectSidebar");
+    let sidebar_toggled = shell
+        .wait(SETTLE, |d| {
+            d["shell"]["sidebarCollapsed"].as_bool() != sidebar_before
+        })
+        .0;
+    let (_, tab_shortcut) = shell.chord("tab.new");
+    let tab_added = shell.wait(SETTLE, |d| session_keys(d).contains(&None)).0;
+    if tab_added {
+        shell.chord("tab.close");
+        let _ = shell.wait(SETTLE, |d| !session_keys(d).contains(&None));
+    }
+    if sidebar_toggled {
+        shell.chord("view.toggleProjectSidebar");
+    }
+    let (_, plan_shortcut) = shell.chord("session.togglePlan");
+    let (_, search_shortcut) = shell.chord("search.open");
+    let search_opened_and_closed_popover = shell
+        .wait(SETTLE, |d| {
+            d["shell"]["overlay"]["kind"] == json!("search") && !painted(d, "status:ctx:popover")
+        })
+        .0;
+    if search_opened_and_closed_popover {
+        shell.key("escape");
+        let _ = shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+    }
+    let reopened =
+        shell.click("status:ctx") && shell.wait(SETTLE, |d| painted(d, "status:ctx:popover")).0;
     let closed =
         shell.click("status:ctx") && shell.wait(SETTLE, |d| !painted(d, "status:ctx:popover")).0;
     j.guard(
         "the meter paints the reported tokens and window, and its popover opens and closes",
-        metered && opened && closed && context == json!({ "tokens": 180000, "window": 200000 }),
-        json!({ "context": context, "opened": opened, "closed": closed }),
+        metered
+            && opened
+            && sidebar_shortcut
+            && sidebar_toggled
+            && tab_shortcut
+            && tab_added
+            && plan_shortcut
+            && search_shortcut
+            && search_opened_and_closed_popover
+            && reopened
+            && closed
+            && context == json!({ "tokens": 180000, "window": 200000 }),
+        json!({
+            "context": context,
+            "opened": opened,
+            "closed": closed,
+            "sidebarWhilePopoverFocused": sidebar_toggled,
+            "tabWhilePopoverFocused": tab_added,
+            "planWhilePopoverFocused": plan_shortcut,
+            "searchWhilePopoverFocused": search_opened_and_closed_popover,
+        }),
     );
 
     j.step("the permission pill's menu switches claude's mode in place");
