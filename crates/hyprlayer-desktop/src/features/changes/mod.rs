@@ -1365,9 +1365,10 @@ impl ChangesPanel {
         self.mutate(
             |c| &mut c.merge,
             move |c, ws| async move { c.merge_workstream_pr(ws, method).await },
+            // `invalidateWorkstreamPr` and `invalidateWorkstream`.
             |this, ok, cx| {
-                if let Some(q) = this.pr.as_ref().filter(|_| ok) {
-                    q.update(cx, |q, cx| q.invalidate(cx));
+                if ok {
+                    this.reread_git(true, cx);
                 }
             },
             window,
@@ -1404,8 +1405,13 @@ impl ChangesPanel {
                     }
                     cx.background_executor().timer(SEND_TICK).await;
                 }
+                let unread = UiError {
+                    code: "dropped".into(),
+                    message: "The Ship chat didn't load, so the feedback wasn't sent.".into(),
+                    remedy: None,
+                };
                 cx.update(|cx| {
-                    let _ = nav.update(cx, |n, cx| n.fail(&UiError::disconnected(), cx));
+                    let _ = nav.update(cx, |n, cx| n.fail(&unread, cx));
                 });
             })
             .detach();
@@ -1596,9 +1602,8 @@ impl ChangesPanel {
             &view,
             self.changed(cx),
             self.pr.as_ref().and_then(|q| q.read(cx).last()),
-            self.newest_implement(cx)
-                .filter(|_| self.implement_working(cx))
-                .map(|s| s.harness),
+            // An open implement tab can run before any row names its harness.
+            (self.implement_working(cx)).then(|| self.newest_implement(cx).map(|s| s.harness)),
             ship::shipping(&self.workstream, cx),
         ))
     }
