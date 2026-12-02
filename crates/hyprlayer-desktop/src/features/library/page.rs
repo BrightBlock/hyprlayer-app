@@ -111,6 +111,8 @@ pub struct LibraryPage {
     next: Option<(Entity<DocDetail>, Subscription)>,
     /// The unsaved-changes prompt and the doc it would open.
     pending: Option<Prompt>,
+    /// The doc an arrival asked for over unsaved changes; the next render asks.
+    arriving: Option<Option<String>>,
     pages: u32,
     list: Option<(Search, u32, ListQuery)>,
     /// The last list read, shown while a new key loads (`keepPreviousData`).
@@ -205,6 +207,7 @@ impl LibraryPage {
             detail: None,
             next: None,
             pending: None,
+            arriving: None,
             pages: 1,
             list: None,
             stale: None,
@@ -256,8 +259,12 @@ impl LibraryPage {
         self.pages = 1;
         self.sync(cx);
         // Arriving runs inside the shell's render, so it neither prompts nor saves the memory it read.
-        if doc != self.selected && !self.dirty(cx) {
-            self.show(doc, false, window, cx);
+        if doc != self.selected {
+            if self.dirty(cx) {
+                self.arriving = Some(doc);
+            } else {
+                self.show(doc, false, window, cx);
+            }
         }
     }
 
@@ -890,6 +897,9 @@ impl LibraryPage {
 
 impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(doc) = self.arriving.take() {
+            cx.defer_in(window, move |page, window, cx| page.select(doc, window, cx));
+        }
         let page = if self.blank(cx) {
             self.render_blank(cx)
         } else {
