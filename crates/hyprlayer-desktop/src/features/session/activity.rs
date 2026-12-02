@@ -46,6 +46,9 @@ pub struct Activity {
     pub more: usize,
     /// The label is a verb and the detail its object, so no separator between them.
     pub inline: bool,
+    /// `recap:`, for a turn that ended out of view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recap: Option<String>,
 }
 
 impl Activity {
@@ -57,6 +60,7 @@ impl Activity {
             since,
             more: 0,
             inline: false,
+            recap: None,
         }
     }
 

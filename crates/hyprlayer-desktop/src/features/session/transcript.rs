@@ -557,6 +557,9 @@ impl Transcript {
             },
             "following": self.stuck,
             "painted": self.painted == self.built_at,
+            "divider": self.divider.as_ref().map(|(_, device)| device),
+            "held": self.held.then(|| json!({ "shimmer": false })),
+            "markdown": markdown::dump(),
         })
     }
 
@@ -2496,7 +2499,7 @@ fn held_placeholder(t: Tokens) -> impl IntoElement {
             .rounded(zpx(3.))
             .bg(t.edge.opacity(0.6))
     };
-    div()
+    tracked("transcript:held", div().relative())
         .mt(zpx(20.))
         .flex()
         .flex_col()
@@ -2570,7 +2573,7 @@ impl Render for Transcript {
             if let Some((at, device)) = divider.as_ref().filter(|(at, _)| *at == i) {
                 let _ = at;
                 children.push(
-                    div()
+                    tracked("transcript:divider", div().relative())
                         .mt(zpx(if i > 0 { 20. } else { 0. }))
                         .child(boundary(
                             &format!("New from {device}"),

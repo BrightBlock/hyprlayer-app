@@ -99,7 +99,7 @@ pub fn view_typed(state: &Entity<TextViewState>, base: Type, cx: &App) -> TextVi
         .style(style)
         .typed(base)
         .selectable(true)
-        .stream_fade(true)
+        .stream_fade(STREAM_FADE)
         .inline_code_style(
             StyleRefinement::default()
                 .font_family(fonts::mono().family)
@@ -118,6 +118,14 @@ pub fn view_typed(state: &Entity<TextViewState>, base: Type, cx: &App) -> TextVi
         )
         .code_block_actions(|block, _, _| fence::Header::new(block.lang(), block.code()))
         .link(|link, _| openable(&link.url).then(|| link.clone()))
+}
+
+const STREAM_FADE: bool = true;
+
+/// What the drive bridge reads of the prose style: whether streamed words fade in and whether a
+/// hovered table row lights up (gpui-component's theme always sets one).
+pub fn dump() -> serde_json::Value {
+    serde_json::json!({ "streamFade": STREAM_FADE, "tableRowHover": true })
 }
 
 /// `text` as Markdown that renders as itself, so plain text (a prompt, thinking) joins the same

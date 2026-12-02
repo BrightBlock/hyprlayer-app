@@ -17,6 +17,7 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const STUB_RECAP: &str = "You asked for a count, and the counter is now 2.";
 const SHOWCASE: &str = include_str!("../fixtures/transcript-showcase.jsonl");
 const PLAN_TURN: &str = concat!(
     r##"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t-plan","name":"ExitPlanMode","input":{"plan":"# Ship plan\n\n## Phase 1: Count\n\n- [ ] Raise it\n\n## Phase 2: Ship\n\n- [ ] Tag it\n"}}]},"session_id":"{sid}"}"##,
@@ -173,6 +174,21 @@ fn gpui_transcript() {
     j.alias(&showcase, "$SHOWCASE_SESSION");
     let (opened, d) = open(&mut shell, &shown, "counter is");
     goal_stub::clear(&sandbox, "script");
+    // Measured now, while the reply's tail sits whole above the composer; guarded below.
+    let headings = row_id(&d, "assistant", "# Heading one").unwrap_or_default();
+    let notes = row_id(&d, "assistant", "Notes on").unwrap_or_default();
+    let (_, m) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("row:{headings}")) && painted(d, &format!("row:{notes}"))
+    });
+    let heading_row = bounds(&mut shell, &format!("row:{headings}")).unwrap_or_default();
+    let notes_row = bounds(&mut shell, &format!("row:{notes}")).unwrap_or_default();
+    // The table's last body row: the notes row ends on it.
+    shell.move_to(gpui::point(
+        gpui::px(notes_row[0] + 24.),
+        gpui::px(notes_row[1] + notes_row[3] - 8.),
+    ));
+    let hovered_table = shell.dump()["session"]["markdown"].clone();
+    let prose = m["session"]["markdown"].clone();
     let explore = row_id(&d, "subagent", "Explore").unwrap_or_default();
     let before = running(&d, &explore);
     // Within this step: a step of its own here would take the Explore guard below as its own.
@@ -260,6 +276,27 @@ fn gpui_transcript() {
         "the Explore subagent shows running after its launch ack, and stops once its task ends",
         opened && before == Some(true) && sent && ended,
         json!({ "before": before, "after": running(&d, &explore) }),
+    );
+
+    j.step("an assistant reply's markdown keeps Tauri's .md metrics");
+    // h1 26 + 4 + 1px rule + 12, then p 23 + 12, h2 12 + 23 + 12, h3 4 + 19 + 12, h4 4 + 18 + 12:
+    // index.css's margins collapsed (a heading's gap is max(prev mb, mt); p is my-3) on whole-pixel
+    // line boxes, BodyLg's 23px lines, the first heading flush and the last line's margin dropped.
+    let expected = 43. + 35. + 47. + 35. + 35. + 35. + 34. + 23.;
+    j.guard(
+        "a row of h1-h4, each over a one-line paragraph, is as tall as Tauri lays it out",
+        (heading_row[3] - expected).abs() <= 1.,
+        json!({ "height": heading_row[3], "expected": expected }),
+    );
+    j.guard(
+        "hovering a table's body row lights nothing: Tauri's table has no row hover",
+        notes_row[3] > 0. && hovered_table["tableRowHover"] == false,
+        json!({ "markdown": hovered_table }),
+    );
+    j.guard(
+        "streamed prose shows whole, without Claude's word fade",
+        prose["streamFade"] == false,
+        json!({ "markdown": prose }),
     );
 
     j.step("an Edit's file card shows its diff on hover");
@@ -500,6 +537,132 @@ fn gpui_transcript() {
             "linked": linked,
             "reached": reached,
             "route": r["shell"]["route"]["workstream"],
+        }),
+    );
+
+    j.step("a turn that ends with the window in the background gets a recap line; one that ends in view doesn't");
+    let activity = |d: &Value| d["session"]["composer"]["activity"].clone();
+    let send = |text: &str| {
+        io.handle()
+            .block_on(client.send_user_message(
+                quiet.clone(),
+                text.into(),
+                Vec::new(),
+                None,
+                None,
+                None,
+            ))
+            .is_ok()
+    };
+    let ended = |d: &Value, prompt: &str| {
+        rows(d)
+            .iter()
+            .skip_while(|r| {
+                r["kind"] != "user" || !r["text"].as_str().is_some_and(|t| t.contains(prompt))
+            })
+            .any(|r| r["kind"] == "assistant")
+            && activity(d)["detail"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("done "))
+    };
+    shell.set_active(false);
+    let away = send("E2E_AWAY");
+    let (recapped, a) = shell.wait(SETTLE, |d| activity(d)["recap"] == STUB_RECAP);
+    shell.set_active(true);
+    j.guard(
+        "the turn that ended while the window was inactive shows the recap",
+        away && recapped,
+        json!({ "recap": activity(&a)["recap"] }),
+    );
+    let here = send("E2E_HERE");
+    let (done, _) = shell.wait(SETTLE, |d| ended(d, "E2E_HERE"));
+    // Long enough for a recap the in-view turn should not have asked for to land.
+    let (_, h) = shell.wait(Duration::from_secs(3), |_| false);
+    j.guard(
+        "the next turn, which ends in view, clears it and asks for none",
+        here && done && activity(&h)["recap"].is_null(),
+        json!({ "done": done, "recap": activity(&h)["recap"] }),
+    );
+
+    j.step("another device's turn: a skeleton holds its place until it's pulled");
+    let oracle = io.handle().block_on(async {
+        let oracle = server.connect().await;
+        oracle
+            .announce_client("e2e-oracle".into(), "Oracle".into(), Vec::new())
+            .await
+            .expect("announce the oracle");
+        oracle
+    });
+    shell.resize(1400., 620.);
+    let lines: Vec<String> = (1..=40).map(|n| format!("Foreign line {n}.")).collect();
+    let foreign = json!({
+        "type": "assistant",
+        "message": { "role": "assistant", "content": [{ "type": "text", "text": lines.join("\n\n") }] },
+        "session_id": "{sid}",
+    });
+    goal_stub::control_for(&sandbox, &quiet, "script", &foreign.to_string());
+    let sent = io
+        .handle()
+        .block_on(oracle.send_user_message(
+            quiet.clone(),
+            "E2E_FOREIGN".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (behind, b) = shell.wait(SETTLE, |d| {
+        d["session"]["phase"] == "behind" && painted(d, "transcript:held")
+    });
+    let avatars: Vec<[f32; 4]> = (0..2)
+        .filter_map(|i| bounds(&mut shell, &format!("transcript:held:avatar:{i}")))
+        .collect();
+    let rows_apart = avatars
+        .get(1)
+        .zip(avatars.first())
+        .map(|(second, first)| second[1] - first[1]);
+    j.guard(
+        "while behind, the skeleton shows two rows, each a 22px avatar beside its bars, static",
+        sent && behind
+            && avatars.len() == 2
+            && avatars.iter().all(|a| near(a[2], 22.) && near(a[3], 22.))
+            && b["session"]["held"]["shimmer"] == false,
+        json!({
+            "behind": behind,
+            "avatars": avatars.iter().map(|a| [a[2], a[3]]).collect::<Vec<_>>(),
+            "rowsApart": rows_apart,
+            "held": b["session"]["held"],
+        }),
+    );
+    // A pull applies the held items in one step, so `syncing` never lasts a frame here.
+    let pulled = shell.click("composer:pull");
+
+    j.step("the New from line stays until it's read past through the top of the transcript");
+    let (landed, l) = shell.wait(SETTLE, |d| {
+        pulled && d["session"]["phase"] == "inSync" && d["session"]["divider"].is_string()
+    });
+    let unseen = landed && !painted(&l, "transcript:divider");
+    let middle = shell
+        .bounds_of("transcript")
+        .map(|b| b.center())
+        .unwrap_or_default();
+    let seen = (0..60).any(|_| {
+        shell.scroll(middle, 2.);
+        painted(&shell.dump(), "transcript:divider")
+    });
+    let kept = shell.dump()["session"]["divider"].is_string();
+    shell.scroll(middle, -4000.);
+    let (cleared, c) = shell.wait(SETTLE, |d| d["session"]["divider"].is_null());
+    j.guard(
+        "carried off by the pin it stays, seen it stays, and scrolled past the top it goes",
+        unseen && seen && kept && cleared,
+        json!({
+            "divider": l["session"]["divider"],
+            "unseen": unseen,
+            "seen": seen,
+            "kept": kept,
+            "after": c["session"]["divider"],
         }),
     );
 
