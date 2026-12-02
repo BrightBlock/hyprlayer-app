@@ -1801,8 +1801,16 @@ impl Render for Composer {
                         .px(zpx(12.))
                         .py(zpx(6.))
                         .cursor_pointer()
-                        .when(i == active, |el| el.bg(t.accent.opacity(0.15)))
-                        .hover(move |s| s.bg(t.edge.opacity(0.5)))
+                        .map(|el| match i == active {
+                            true => el.bg(t.accent.opacity(0.15)),
+                            false => el.hover(move |s| s.bg(t.edge.opacity(0.5))),
+                        })
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered && this.menu.active != i {
+                                this.menu.active = i;
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, window, cx| this.apply(i, window, cx)))
                         .child(div().flex_shrink_0().text_color(t.ink).child(label))
                         .when(!s.detail.is_empty(), |el| {

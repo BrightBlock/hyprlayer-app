@@ -2,14 +2,14 @@
 //! one scrolled container, so a selection spans every mounted row (`markdown/tests.rs`). It follows
 //! the tail while the user hasn't scrolled up, and "Show earlier" grows the window by a page.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, relative, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
+    canvas, div, img, relative, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
     ClipboardItem, Context, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
@@ -112,17 +112,20 @@ pub struct Transcript {
     copied: Option<(String, Task<()>)>,
     /// The plan card whose preview is open beside the transcript, by tool use id.
     previewing: Option<String>,
-    /// Each plan card's phases and mtime: inline plans by tool use id, docs by key once read.
+    /// Each plan card's title, phases and mtime: inline plans by tool use id, docs by key once read.
     plan_facts: HashMap<String, PlanFacts>,
+    /// Whether each plan card's content box fit its hint last frame, by tool use id.
+    plan_wide: Rc<RefCell<HashMap<String, bool>>>,
     connection: Entity<Connection>,
     io: Io,
     _subscriptions: Vec<Subscription>,
 }
 
-const PLAN_ICON: Key = Key::Doc;
+const PLAN_ICON: Key = Key::DocText;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct PlanFacts {
+    title: Option<String>,
     phases: usize,
     mtime: Option<f64>,
 }
@@ -184,6 +187,7 @@ impl Transcript {
             copied: None,
             previewing: None,
             plan_facts: HashMap::new(),
+            plan_wide: Rc::default(),
             connection,
             io,
             _subscriptions: subscriptions,
@@ -298,11 +302,10 @@ impl Transcript {
             if self.plan_facts.contains_key(&key) {
                 continue;
             }
+            let doc = plan.text.as_deref().map(|text| plans::doc::parse(text, ""));
             let facts = PlanFacts {
-                phases: plan
-                    .text
-                    .as_deref()
-                    .map_or(0, |text| plans::doc::parse(text, "").phases.len()),
+                phases: doc.as_ref().map_or(0, |d| d.phases.len()),
+                title: doc.map(|d| d.title),
                 mtime: None,
             };
             self.plan_facts.insert(key.clone(), facts);
@@ -325,8 +328,10 @@ impl Transcript {
             let Ok(doc) = doc else {
                 return;
             };
+            let parsed = plans::doc::parse(&doc.content, &key);
             let facts = PlanFacts {
-                phases: plans::doc::parse(&doc.content, &key).phases.len(),
+                phases: parsed.phases.len(),
+                title: Some(parsed.title),
                 mtime: Some(doc.mtime_ms),
             };
             let _ = this.update(cx, |this, cx| {
@@ -337,9 +342,19 @@ impl Transcript {
         .detach();
     }
 
-    /// `PlanCard`'s title.
+    fn plan_facts(&self, plan: &Plan) -> Option<&PlanFacts> {
+        let key = match plan.key == rows::INLINE_PLAN_KEY {
+            true => &plan.tool_use_id,
+            false => &plan.key,
+        };
+        self.plan_facts.get(key)
+    }
+
+    /// `PlanCard`'s title: the doc's own, once read.
     fn plan_title(&self, plan: &Plan) -> String {
-        plan.title.clone()
+        self.plan_facts(plan)
+            .and_then(|f| f.title.clone())
+            .unwrap_or_else(|| plan.title.clone())
     }
 
     /// `PlanCard`'s meta line.
@@ -347,11 +362,7 @@ impl Transcript {
         if plan.superseded {
             return "Plan · superseded".into();
         }
-        let key = match plan.key == rows::INLINE_PLAN_KEY {
-            true => &plan.tool_use_id,
-            false => &plan.key,
-        };
-        let facts = self.plan_facts.get(key).copied().unwrap_or_default();
+        let facts = self.plan_facts(plan).cloned().unwrap_or_default();
         let phases = (facts.phases > 0).then(|| match facts.phases {
             1 => "1 phase".to_string(),
             n => format!("{n} phases"),
@@ -1566,6 +1577,14 @@ impl Transcript {
         let title = self.plan_title(plan);
         let hint = format!("{card_id}:hint");
         let active = self.previewing.as_deref() == Some(plan.tool_use_id.as_str());
+        let wide = self.plan_wide.clone();
+        let fits = wide
+            .borrow()
+            .get(&plan.tool_use_id)
+            .copied()
+            .unwrap_or(false);
+        let measured = plan.tool_use_id.clone();
+        let view = cx.entity_id();
         let clicked = plan.clone();
         tracked(
             card_id.clone(),
@@ -1597,6 +1616,23 @@ impl Transcript {
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(TranscriptEvent::Preview(clicked.clone()))
                 }))
+                // `@[340px]` measures the content box: the padding box less 13px each side.
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let rem = window.rem_size();
+                            let content = bounds.size.width - zpx(26.).to_pixels(rem);
+                            let fits = content >= zpx(340.).to_pixels(rem);
+                            // A refresh mid-draw is dropped: notify once the frame is done.
+                            if wide.borrow_mut().insert(measured.clone(), fits) != Some(fits) {
+                                cx.defer(move |cx| cx.notify(view));
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .child(icon(PLAN_ICON, Size::Md).text_color(t.ink_dim))
                 .child(
                     div()
@@ -1621,7 +1657,7 @@ impl Transcript {
                                 .child(meta),
                         ),
                 )
-                .when(!active, |el| {
+                .when(!active && fits, |el| {
                     el.child(tracked(
                         hint,
                         div()
@@ -2691,6 +2727,10 @@ impl Render for Transcript {
                 false => element.into_any_element(),
             });
         }
+        let last_row_at = children.len().checked_sub(1).filter(|_| !rows.is_empty());
+        let ends_on_reply = rows
+            .last()
+            .is_some_and(|r| matches!(r.body, Body::Assistant { .. }));
         children
             .extend(strips.map(|(_, n, results)| check_strip(n, &results, cx).into_any_element()));
         if let Some(anchor) = self.anchor.take() {
@@ -2725,6 +2765,10 @@ impl Render for Transcript {
             children.push(div().mt(zpx(20.)).child(chip).into_any_element());
         }
         self.queued = queued;
+        // The reply's last paragraph keeps its 12px `my-3` in Tauri; markdown drops it in the row.
+        if ends_on_reply && last_row_at == children.len().checked_sub(1) {
+            children.push(div().h(zpx(12.)).into_any_element());
+        }
         if self.stuck {
             self.scroll.scroll_to_bottom();
         }
