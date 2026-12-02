@@ -238,8 +238,6 @@ pub struct SessionTab {
     /// A tab with no session yet: its composer, whose first send starts one and which the
     /// session's view then keeps.
     pending: Option<Entity<Composer>>,
-    /// The status bar's picks for this tab.
-    pub picks: Picks,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
     _model: Vec<Subscription>,
@@ -268,7 +266,6 @@ impl SessionTab {
             model: None,
             view: None,
             pending: None,
-            picks: Picks::default(),
             _composer: Vec::new(),
             _sessions: sessions,
             _model: vec![workstreams],
@@ -287,6 +284,25 @@ impl SessionTab {
 
     pub fn session_id(&self) -> Option<&str> {
         self.place.spec.key.as_deref()
+    }
+
+    pub fn workstream(&self) -> &str {
+        &self.place.workstream
+    }
+
+    /// The status bar's picks for this tab.
+    pub fn picks(&self) -> &Picks {
+        &self.place.spec.picks
+    }
+
+    /// Kept on the tab's spec, so a relaunch starts on them.
+    pub fn set_picks(&mut self, picks: Picks, cx: &mut App) {
+        self.place.spec.picks = picks.clone();
+        let update = TabUpdate {
+            picks: Some(picks),
+            ..Default::default()
+        };
+        kinds::update(&self.place, update, cx);
     }
 
     /// The session's composer, or an unstarted tab's.

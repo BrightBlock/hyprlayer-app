@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use hyprlayer_models::SessionOrigin;
+use hyprlayer_models::{Harness, PermissionMode, SessionOrigin};
 use serde::{Deserialize, Serialize};
 
 /// What a tab holds; a registered `TabKind` turns it into a view (`tabs::kinds`).
@@ -22,6 +22,36 @@ pub struct TabSpec {
     /// `dismissedSuggestions`: docs detached from this tab, which stay detached from it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_docs: Vec<String>,
+    /// The status bar's picks, kept as `ShellTab` keeps them so a relaunch starts on them.
+    #[serde(default, skip_serializing_if = "Picks::is_empty")]
+    pub picks: Picks,
+}
+
+/// Tauri's shell fields: what a tab picked, over its session's row and Settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Picks {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
+    /// A Claude catalog key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionMode>,
+}
+
+impl Picks {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl TabSpec {

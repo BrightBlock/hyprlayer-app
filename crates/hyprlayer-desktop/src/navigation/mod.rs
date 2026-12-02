@@ -962,6 +962,9 @@ impl Navigation {
                         if let Some(title) = update.title {
                             tab.spec.title = title;
                         }
+                        if let Some(picks) = update.picks {
+                            tab.spec.picks = picks;
+                        }
                     }
                     None
                 }

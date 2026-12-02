@@ -22,6 +22,7 @@ use crate::navigation::Navigation;
 
 mod cluster;
 pub mod controls;
+mod goal;
 
 pub use cluster::ControlsState;
 

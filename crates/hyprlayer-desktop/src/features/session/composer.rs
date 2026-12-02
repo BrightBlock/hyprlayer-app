@@ -1118,6 +1118,10 @@ impl Composer {
         self.launch = Some(launch);
     }
 
+    pub fn has_launch(&self) -> bool {
+        self.launch.is_some()
+    }
+
     /// `handleStart`: the text and attachments stay until the start succeeds.
     fn start(
         &mut self,

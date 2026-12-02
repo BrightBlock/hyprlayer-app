@@ -25,18 +25,7 @@ use crate::features::session::store::{is_busy, SessionEntry};
 const LOCKED: &str =
     "Locked to this session's provider. Start a new agent to use a different provider";
 
-/// Tauri's shell fields: what this tab picked, over its session's row and Settings.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Picks {
-    pub harness: Option<Harness>,
-    /// A Claude catalog key.
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub codex_model: Option<String>,
-    pub codex_effort: Option<String>,
-    pub opencode_model: Option<String>,
-    pub permission: Option<PermissionMode>,
-}
+pub use crate::tabs::tree::Picks;
 
 /// What the tab knows of its session: its row while listed and its entry once read.
 #[derive(Clone, Copy)]

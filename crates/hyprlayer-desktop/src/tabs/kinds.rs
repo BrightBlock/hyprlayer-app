@@ -72,6 +72,7 @@ pub struct TabUpdate {
     pub title: Option<String>,
     /// Its session's origin, once its row lists one.
     pub origin: Option<hyprlayer_models::SessionOrigin>,
+    pub picks: Option<crate::tabs::tree::Picks>,
 }
 
 /// What a kind's view asks of the tabs; applied in order on the shell's next render.
