@@ -126,8 +126,9 @@ fn menu_rows(
                     .px(zpx(10.))
                     .cursor_pointer()
                     .text_color(if current { t.ink } else { t.ink_dim })
-                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                    .when(focused, |el| el.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    // `MenuItem`: hover and focus tint the row and keep its ink.
+                    .hover(move |s| s.bg(t.panel_2))
+                    .when(focused, |el| el.bg(t.panel_2))
                     .child(div().text_color(tone).child(icon(key, Size::Sm)))
                     .child(label)
                     .when(current, |el| {
