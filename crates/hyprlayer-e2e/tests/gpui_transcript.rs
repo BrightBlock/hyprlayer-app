@@ -12,6 +12,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::plans::shared_thoughts;
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
@@ -19,6 +20,7 @@ use hyprlayer_server::streams::StreamStartOpts;
 const SETTLE: Duration = Duration::from_secs(30);
 const STUB_RECAP: &str = "You asked for a count, and the counter is now 2.";
 const SHOWCASE: &str = include_str!("../fixtures/transcript-showcase.jsonl");
+const PLAN_DOC: &str = "# Saturating counter\n\n## Phase 1: Count\n\n- [ ] Raise it\n";
 const PLAN_TURN: &str = concat!(
     r##"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t-plan","name":"ExitPlanMode","input":{"plan":"# Ship plan\n\n## Phase 1: Count\n\n- [ ] Raise it\n\n## Phase 2: Ship\n\n- [ ] Tag it\n"}}]},"session_id":"{sid}"}"##,
     "\n",
@@ -71,6 +73,19 @@ fn row_of<'a>(dump: &'a Value, id: &str) -> &'a Value {
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["id"] == id))
         .unwrap_or(&Value::Null)
+}
+
+fn last_row(dump: &Value) -> Option<String> {
+    rows(dump)
+        .last()
+        .and_then(|r| r["id"].as_str().map(str::to_string))
+}
+
+/// The transcript's bottom less the last row's: what is left under the final message.
+fn space_under(shell: &mut Shell, dump: &Value) -> Option<f32> {
+    let row = shell.bounds_of(&format!("row:{}", last_row(dump)?))?;
+    let list = shell.bounds_of("transcript")?;
+    Some(f32::from(list.bottom()) - f32::from(row.bottom()))
 }
 
 fn running(dump: &Value, id: &str) -> Option<bool> {
@@ -504,6 +519,138 @@ fn gpui_transcript() {
         }),
     );
 
+    j.step("a written plan doc's card takes the doc's heading and the doc-with-lines icon");
+    let shared = io
+        .handle()
+        .block_on(shared_thoughts(&mut j, &client, &project));
+    let doc = shared.join("plans").join("saturating-counter.md");
+    std::fs::create_dir_all(doc.parent().expect("a plans dir")).expect("create the plans dir");
+    std::fs::write(&doc, PLAN_DOC).expect("write the plan");
+    let write = json!({
+        "type": "assistant",
+        "message": { "role": "assistant", "content": [{
+            "type": "tool_use", "id": "t-plan-doc", "name": "Write",
+            "input": { "file_path": doc.display().to_string(), "content": PLAN_DOC },
+        }]},
+        "session_id": "{sid}",
+    });
+    let done = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-plan-doc","content":"ok","is_error":false}]},"session_id":"{sid}"}"#;
+    goal_stub::control_for(&sandbox, &showcase, "script", &format!("{write}\n{done}"));
+    let asked = io
+        .handle()
+        .block_on(client.send_user_message(
+            showcase.clone(),
+            "E2E_PLAN_DOC".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let card = "plan:t-plan-doc";
+    let doc_card = |d: &Value| {
+        rows(d)
+            .into_iter()
+            .rev()
+            .find(|r| r["kind"] == "plan")
+            .unwrap_or(Value::Null)
+    };
+    // The meta's time arrives with the doc's read, and so does the title.
+    let (read, d) = shell.wait(SETTLE, |d| {
+        painted(d, card)
+            && doc_card(d)["meta"]
+                .as_str()
+                .is_some_and(|m| m.split(" · ").count() == 3)
+            && row_id(d, "assistant", "counter is").is_some()
+            && last_row(d).is_some_and(|id| row_of(d, &id)["kind"] == "assistant")
+    });
+    goal_stub::control_for(&sandbox, &showcase, "script", "");
+    let titled = doc_card(&d);
+    j.guard(
+        "the card reads Saturating counter, not the file name, beside the docText icon",
+        asked && read && titled["title"] == "Saturating counter" && titled["icon"] == "DocText",
+        json!({ "read": read, "title": titled["title"], "icon": titled["icon"] }),
+    );
+
+    j.step("a plan card's click to preview hint needs 340px of content, as Tauri's @container measures it");
+    let hint = format!("{card}:hint");
+    let measure = |shell: &mut Shell| {
+        shell.next_frames(2);
+        let width = shell
+            .bounds_of(card)
+            .map_or(0., |b| f32::from(b.size.width));
+        let shown = painted(&shell.dump(), &hint);
+        // The probe fills the padding box; the content box is 13px in each side.
+        (width, shown, width - 26. >= 340.)
+    };
+    let (wide_card, wide_hint, wide_fits) = measure(&mut shell);
+    shell.resize(1180., 860.);
+    let (narrow_card, narrow_hint, narrow_fits) = measure(&mut shell);
+    shell.resize(1400., 860.);
+    shell.wait(SETTLE, |d| d["session"]["following"] == true);
+    j.guard(
+        "the hint shows on the wide card and hides on the narrow one, each by its content width",
+        wide_fits && !narrow_fits && wide_hint == wide_fits && narrow_hint == narrow_fits,
+        json!({
+            "wide": { "card": wide_card, "hint": wide_hint },
+            "narrow": { "card": narrow_card, "hint": narrow_hint },
+        }),
+    );
+
+    j.step("a final assistant message leaves Tauri's 12px more under it than a final user message");
+    let (_, d) = shell.wait(SETTLE, |d| d["session"]["following"] == true);
+    let assistant_space = space_under(&mut shell, &d);
+    goal_stub::control_for(&sandbox, &showcase, "hold", "");
+    let held = io
+        .handle()
+        .block_on(client.send_user_message(
+            showcase.clone(),
+            "E2E_HELD_GAP".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (user_last, d) = shell.wait(SETTLE, |d| {
+        d["session"]["following"] == true
+            && last_row(d).is_some_and(|id| {
+                row_of(d, &id)["kind"] == "user"
+                    && row_of(d, &id)["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("E2E_HELD_GAP"))
+            })
+    });
+    shell.next_frames(2);
+    let user_space = space_under(&mut shell, &d);
+    let _ = std::fs::remove_file(
+        sandbox
+            .root
+            .join("goal-control")
+            .join(&showcase)
+            .join("hold"),
+    );
+    goal_stub::control(&sandbox, "release", "");
+    let (replied, _) = shell.wait(SETTLE, |d| {
+        last_row(d).is_some_and(|id| row_of(d, &id)["kind"] == "assistant")
+            && d["session"]["streaming"] != true
+    });
+    j.guard(
+        "under the final reply sits 12px more than under the final user message",
+        held && user_last
+            && replied
+            && assistant_space
+                .zip(user_space)
+                .is_some_and(|(a, u)| (a - u - 12.).abs() <= 1.),
+        json!({
+            "held": held,
+            "userLast": user_last,
+            "replied": replied,
+            "assistant": assistant_space,
+            "user": user_space,
+        }),
+    );
+
     j.step("a message from another agent shows its kind, and Open agent opens that agent's tab");
     let from = format!("[from agent \"Scout\" · {quiet}]\nE2E_INCOMING");
     let delivered = io
@@ -664,6 +811,27 @@ fn gpui_transcript() {
             "kept": kept,
             "after": c["session"]["divider"],
         }),
+    );
+
+    j.step("the slash menu's row under the pointer is its active row, as Tauri's onMouseEnter makes it");
+    let typed = shell.click("composer:input");
+    shell.type_text("/");
+    let (listed, _) = shell.wait(SETTLE, |d| {
+        d["session"]["composer"]["menu"]["rows"]
+            .as_array()
+            .is_some_and(|r| r.len() >= 2)
+            && painted(d, "composer:suggestion:1")
+    });
+    let hovered = shell.hover("composer:suggestion:1");
+    let (followed, m) = shell.wait(Duration::from_secs(2), |d| {
+        d["session"]["composer"]["menu"]["active"] == 1
+    });
+    shell.key("escape");
+    shell.clear_field();
+    j.guard(
+        "hovering the second row makes it the active one",
+        typed && listed && hovered && followed,
+        json!({ "listed": listed, "active": m["session"]["composer"]["menu"]["active"] }),
     );
 
     shell.quit();

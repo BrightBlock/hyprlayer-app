@@ -2,14 +2,14 @@
 //! one scrolled container, so a selection spans every mounted row (`markdown/tests.rs`). It follows
 //! the tail while the user hasn't scrolled up, and "Show earlier" grows the window by a page.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, relative, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
+    canvas, div, img, relative, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent,
     ClipboardItem, Context, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
@@ -101,8 +101,11 @@ pub struct Transcript {
     open: HashSet<String>,
     /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
     sent_at: HashMap<String, f64>,
-    /// After "Show earlier", the row that keeps its place on screen.
+    /// The row that should keep its place on screen: after "Show earlier", or after a jump.
     anchor: Option<String>,
+    /// The column child to bring to the top on the next prepaint: `scroll_to_top_of_item` only
+    /// sees the scroller's own children, and the rows sit in a column inside it.
+    anchor_at: Rc<Cell<Option<usize>>>,
     /// Bumped per rebuild; `painted` is the one the last frame drew.
     built_at: u64,
     painted: u64,
@@ -112,15 +115,20 @@ pub struct Transcript {
     copied: Option<(String, Task<()>)>,
     /// The plan card whose preview is open beside the transcript, by tool use id.
     previewing: Option<String>,
-    /// Each plan card's phases and mtime: inline plans by tool use id, docs by key once read.
+    /// Each plan card's title, phases and mtime: inline plans by tool use id, docs by key once read.
     plan_facts: HashMap<String, PlanFacts>,
+    /// Whether each plan card's content box fit its hint last frame, by tool use id.
+    plan_wide: Rc<RefCell<HashMap<String, bool>>>,
     connection: Entity<Connection>,
     io: Io,
     _subscriptions: Vec<Subscription>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+const PLAN_ICON: Key = Key::DocText;
+
+#[derive(Clone, Debug, Default)]
 struct PlanFacts {
+    title: Option<String>,
     phases: usize,
     mtime: Option<f64>,
 }
@@ -160,6 +168,7 @@ impl Transcript {
             cwd,
             store: markdown::Store::default(),
             scroll: ScrollHandle::new(),
+            anchor_at: Rc::default(),
             built: Built::default(),
             queued: Vec::new(),
             can_withdraw: true,
@@ -182,6 +191,7 @@ impl Transcript {
             copied: None,
             previewing: None,
             plan_facts: HashMap::new(),
+            plan_wide: Rc::default(),
             connection,
             io,
             _subscriptions: subscriptions,
@@ -296,11 +306,10 @@ impl Transcript {
             if self.plan_facts.contains_key(&key) {
                 continue;
             }
+            let doc = plan.text.as_deref().map(|text| plans::doc::parse(text, ""));
             let facts = PlanFacts {
-                phases: plan
-                    .text
-                    .as_deref()
-                    .map_or(0, |text| plans::doc::parse(text, "").phases.len()),
+                phases: doc.as_ref().map_or(0, |d| d.phases.len()),
+                title: doc.map(|d| d.title),
                 mtime: None,
             };
             self.plan_facts.insert(key.clone(), facts);
@@ -323,8 +332,10 @@ impl Transcript {
             let Ok(doc) = doc else {
                 return;
             };
+            let parsed = plans::doc::parse(&doc.content, &key);
             let facts = PlanFacts {
-                phases: plans::doc::parse(&doc.content, &key).phases.len(),
+                phases: parsed.phases.len(),
+                title: Some(parsed.title),
                 mtime: Some(doc.mtime_ms),
             };
             let _ = this.update(cx, |this, cx| {
@@ -335,16 +346,27 @@ impl Transcript {
         .detach();
     }
 
+    fn plan_facts(&self, plan: &Plan) -> Option<&PlanFacts> {
+        let key = match plan.key == rows::INLINE_PLAN_KEY {
+            true => &plan.tool_use_id,
+            false => &plan.key,
+        };
+        self.plan_facts.get(key)
+    }
+
+    /// `PlanCard`'s title: the doc's own, once read.
+    fn plan_title(&self, plan: &Plan) -> String {
+        self.plan_facts(plan)
+            .and_then(|f| f.title.clone())
+            .unwrap_or_else(|| plan.title.clone())
+    }
+
     /// `PlanCard`'s meta line.
     fn plan_meta(&self, plan: &Plan) -> String {
         if plan.superseded {
             return "Plan · superseded".into();
         }
-        let key = match plan.key == rows::INLINE_PLAN_KEY {
-            true => &plan.tool_use_id,
-            false => &plan.key,
-        };
-        let facts = self.plan_facts.get(key).copied().unwrap_or_default();
+        let facts = self.plan_facts(plan).cloned().unwrap_or_default();
         let phases = (facts.phases > 0).then(|| match facts.phases {
             1 => "1 phase".to_string(),
             n => format!("{n} phases"),
@@ -501,6 +523,10 @@ impl Transcript {
         cx.notify();
     }
 
+    pub fn model(&self) -> &Entity<SessionModel> {
+        &self.model
+    }
+
     /// `newTurns`: another device's turns that landed since the user scrolled away.
     fn new_turns(&self) -> u64 {
         self.away
@@ -551,6 +577,8 @@ impl Transcript {
                     }
                     Body::Plan(plan) => {
                         row["meta"] = json!(self.plan_meta(plan));
+                        row["title"] = json!(self.plan_title(plan));
+                        row["icon"] = json!(format!("{PLAN_ICON:?}"));
                         if self.previewing.as_deref() == Some(plan.tool_use_id.as_str()) {
                             row["active"] = json!(true);
                         }
@@ -1554,7 +1582,17 @@ impl Transcript {
         let t = tokens(cx);
         let card_id = format!("plan:{}", plan.tool_use_id);
         let meta = self.plan_meta(plan);
+        let title = self.plan_title(plan);
+        let hint = format!("{card_id}:hint");
         let active = self.previewing.as_deref() == Some(plan.tool_use_id.as_str());
+        let wide = self.plan_wide.clone();
+        let fits = wide
+            .borrow()
+            .get(&plan.tool_use_id)
+            .copied()
+            .unwrap_or(false);
+        let measured = plan.tool_use_id.clone();
+        let view = cx.entity_id();
         let clicked = plan.clone();
         tracked(
             card_id.clone(),
@@ -1586,7 +1624,24 @@ impl Transcript {
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(TranscriptEvent::Preview(clicked.clone()))
                 }))
-                .child(icon(Key::Doc, Size::Md).text_color(t.ink_dim))
+                // `@[340px]` measures the content box: the padding box less 13px each side.
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let rem = window.rem_size();
+                            let content = bounds.size.width - zpx(26.).to_pixels(rem);
+                            let fits = content >= zpx(340.).to_pixels(rem);
+                            // A refresh mid-draw is dropped: notify once the frame is done.
+                            if wide.borrow_mut().insert(measured.clone(), fits) != Some(fits) {
+                                cx.defer(move |cx| cx.notify(view));
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(icon(PLAN_ICON, Size::Md).text_color(t.ink_dim))
                 .child(
                     div()
                         .flex_1()
@@ -1599,7 +1654,7 @@ impl Transcript {
                                 .typed(Type::Body)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.ink)
-                                .child(plan.title.clone()),
+                                .child(title),
                         )
                         .child(
                             div()
@@ -1610,14 +1665,16 @@ impl Transcript {
                                 .child(meta),
                         ),
                 )
-                .when(!active, |el| {
-                    el.child(
+                .when(!active && fits, |el| {
+                    el.child(tracked(
+                        hint,
                         div()
+                            .relative()
                             .flex_shrink_0()
                             .typed(Type::Meta)
                             .text_color(t.ink_4)
                             .child("click to preview →"),
-                    )
+                    ))
                 }),
         )
         .into_any_element()
@@ -2594,6 +2651,7 @@ impl Render for Transcript {
         let mut divider_child = None;
         let rows = std::mem::take(&mut self.built.rows);
         let mut children: Vec<AnyElement> = Vec::with_capacity(rows.len() + 4);
+        let mut anchored: Option<usize> = None;
         if older {
             children.push(
                 tracked(
@@ -2615,7 +2673,6 @@ impl Render for Transcript {
                 .into_any_element(),
             );
         }
-        let lead = children.len();
         let divider = self.divider.clone();
         let fresh_from = (self.fresh_until)
             .filter(|until| Instant::now() < *until)
@@ -2666,6 +2723,9 @@ impl Render for Transcript {
                 jump_at = Some(children.len());
             }
             let tracker = format!("row:{}", row.id);
+            if self.anchor.as_deref() == Some(row.id.as_str()) {
+                anchored = Some(children.len());
+            }
             let element = tracked(
                 tracker,
                 div()
@@ -2678,13 +2738,15 @@ impl Render for Transcript {
                 false => element.into_any_element(),
             });
         }
+        let last_row_at = children.len().checked_sub(1).filter(|_| !rows.is_empty());
+        let ends_on_reply = rows
+            .last()
+            .is_some_and(|r| matches!(r.body, Body::Assistant { .. }));
         children
             .extend(strips.map(|(_, n, results)| check_strip(n, &results, cx).into_any_element()));
-        if let Some(anchor) = self.anchor.take() {
-            if let Some(at) = rows.iter().position(|r| r.id == anchor) {
-                let divided = usize::from(divider.as_ref().is_some_and(|(d, _)| *d <= at));
-                self.scroll.scroll_to_top_of_item(lead + at + divided);
-            }
+        if let Some(at) = anchored {
+            self.anchor = None;
+            self.anchor_at.set(Some(at));
         }
         if let Some(goal) = goal.filter(|_| goal_before.is_none()) {
             children.push(goal.into_any_element());
@@ -2712,9 +2774,46 @@ impl Render for Transcript {
             children.push(div().mt(zpx(20.)).child(chip).into_any_element());
         }
         self.queued = queued;
+        // The reply's last paragraph keeps its 12px `my-3` in Tauri; markdown drops it in the row.
+        if ends_on_reply && last_row_at == children.len().checked_sub(1) {
+            children.push(div().h(zpx(12.)).into_any_element());
+        }
         if self.stuck {
             self.scroll.scroll_to_bottom();
         }
+        let (anchor_at, scroll) = (self.anchor_at.clone(), self.scroll.clone());
+        let (seen, model) = (self.divider_seen.clone(), self.model.clone());
+        let this = cx.entity().downgrade();
+        // Only on the frames that need it: the listener makes gpui measure every child.
+        let measure = anchor_at.get().is_some() || jump_at.is_some() || divider_child.is_some();
+        let column = div()
+            .mx_auto()
+            .w(relative(0.9))
+            .children(children)
+            .when(measure, |el| {
+                el.on_children_prepainted(move |bounds, window, cx| {
+                    if let Some(child) = anchor_at.take().and_then(|at| bounds.get(at).copied()) {
+                        let offset = scroll.offset();
+                        scroll.set_offset(gpui::point(
+                            offset.x,
+                            offset.y + scroll.bounds().top() - child.top(),
+                        ));
+                        // The offset lands on the next frame, and `refresh` is a no-op mid-draw.
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                    if let Some(at) = jump_at {
+                        center(&scroll, bounds.get(at), window);
+                    }
+                    let divider = divider_child.and_then(|at| bounds.get(at));
+                    if read_past(divider, scroll.bounds(), &seen) {
+                        let model = model.clone();
+                        cx.defer(move |cx| model.update(cx, |m, cx| m.clear_divider(cx)));
+                    }
+                })
+            });
         let fresh = self.new_turns();
         let scroller = div()
             .id("transcript")
@@ -2727,23 +2826,7 @@ impl Render for Transcript {
             // WebKit's 8px scrollbar takes its width from the content while it shows.
             .when(overflows, |el| el.pr(zpx(28.)))
             .text_color(t.ink)
-            .child(div().mx_auto().w(relative(0.9)).children(children).when(
-                jump_at.is_some() || divider_child.is_some(),
-                |el| {
-                    let (scroll, seen) = (self.scroll.clone(), self.divider_seen.clone());
-                    let model = self.model.clone();
-                    el.on_children_prepainted(move |bounds, window, cx| {
-                        if let Some(at) = jump_at {
-                            center(&scroll, bounds.get(at), window);
-                        }
-                        let divider = divider_child.and_then(|at| bounds.get(at));
-                        if read_past(divider, scroll.bounds(), &seen) {
-                            let model = model.clone();
-                            cx.defer(move |cx| model.update(cx, |m, cx| m.clear_divider(cx)));
-                        }
-                    })
-                },
-            ));
+            .child(column);
         let rem = window.rem_size();
         let len = move |v: f32| zpx(v).to_pixels(rem);
         // Tracked outside the scroller: its probe inside would add the padding to the content.

@@ -5,11 +5,11 @@
 //! Needs `--features gpui`.
 #![cfg(unix)] // windows: the terminal step's PTY echo is a Unix tty's
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use hyprlayer_core::models::AgentControlLevel;
-use hyprlayer_core::models::PtyLaunchSession;
-use hyprlayer_core::{Harness, Stage};
+use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyLaunchSession};
+use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_e2e::agent_stub::{
@@ -83,12 +83,71 @@ fn tabs(dump: &Value) -> Vec<(String, Option<String>)> {
 }
 
 /// The unstarted session tab's start composer text.
+/// The unstarted composer's docs as their role, a `?` marking a suggestion; paths stay out of the
+/// journey's evidence, which a sandbox path would make unstable.
+fn start_docs(dump: &Value) -> Vec<String> {
+    start_view(dump)
+        .map(|view| {
+            (view["composer"]["docs"].as_array().into_iter().flatten())
+                .map(|doc| match doc["suggested"] == true {
+                    true => format!("{}?", doc["role"].as_str().unwrap_or_default()),
+                    false => doc["role"].as_str().unwrap_or_default().to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How many attachments the unstarted composer stages.
+fn start_attachments(dump: &Value) -> usize {
+    start_view(dump).map_or(0, |view| {
+        view["composer"]["attachments"]
+            .as_array()
+            .map_or(0, Vec::len)
+    })
+}
+
+/// Every pane's shown tab, the only ones a frame draws.
+fn active_tabs(dump: &Value) -> Vec<&Value> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|pane| {
+        (pane["tabs"].as_array().into_iter().flatten()).filter(|t| t["id"] == pane["active"])
+    })
+    .collect()
+}
+
+/// The shown unstarted tab's view dump; a tab out of sight draws nothing.
+fn start_view(dump: &Value) -> Option<&Value> {
+    (active_tabs(dump).into_iter())
+        .find(|t| t["view"]["unstarted"] == true)
+        .map(|t| &t["view"])
+}
+
+/// The shown tab's id, so a later step can come back to it.
+fn active_tab(dump: &Value) -> Value {
+    active_tabs(dump)
+        .first()
+        .map_or(Value::Null, |t| t["id"].clone())
+}
+
+/// Shows the first tab `keep` names, by its pill; whether one matched and took the click.
+fn select_tab(shell: &mut Shell, keep: impl Fn(&Value) -> bool) -> bool {
+    let dump = shell.dump();
+    let id = (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|pane| pane["tabs"].as_array().into_iter().flatten())
+    .find(|t| keep(t))
+    .and_then(|t| t["id"].as_u64());
+    id.is_some_and(|id| shell.click(&format!("tab:1:{id}")))
+}
+
 fn start_text(dump: &Value) -> Option<String> {
-    dump["shell"]["tabs"]["panes"]
-        .as_array()?
-        .iter()
-        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
-        .find(|t| t["view"]["unstarted"] == true)?["view"]["composer"]["text"]
+    start_view(dump)?["composer"]["text"]
         .as_str()
         .map(str::to_string)
 }
@@ -123,13 +182,25 @@ fn user_lines(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
 }
 
 fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) -> String {
+    start_with(io, j, client, ws, Stage::General, input, Vec::new())
+}
+
+fn start_with(
+    io: &Io,
+    j: &mut Journey,
+    client: &RpcClient,
+    ws: &str,
+    stage: Stage,
+    input: &str,
+    docs: Vec<String>,
+) -> String {
     let (session, _, stream, events) = io
         .handle()
         .block_on(client.start_stage_session_stream(
             ws.to_string(),
-            Stage::General,
+            stage,
             input.into(),
-            Vec::new(),
+            docs,
             StreamStartOpts {
                 harness: Some(Harness::Claude),
                 ..StreamStartOpts::default()
@@ -167,10 +238,53 @@ fn left_of(a: Option<gpui::Bounds<gpui::Pixels>>, b: Option<gpui::Bounds<gpui::P
     a.zip(b).is_some_and(|(a, b)| a.right() <= b.left())
 }
 
-fn edges(b: Option<gpui::Bounds<gpui::Pixels>>) -> Value {
-    b.map_or(Value::Null, |b| {
-        json!([f32::from(b.left()), f32::from(b.right())])
-    })
+/// A turn that writes `path`, the signal `useMostRecentDoc` reads a suggestion from.
+fn wrote(path: &str) -> String {
+    [
+        json!({
+            "type": "assistant",
+            "message": { "role": "assistant", "content": [{
+                "type": "tool_use", "id": "toolu-doc", "name": "Write",
+                "input": { "file_path": path, "content": "# notes\n" },
+            }]},
+            "session_id": "{sid}",
+        }),
+        json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "toolu-doc", "content": "written",
+            }]},
+            "session_id": "{sid}",
+        }),
+    ]
+    .map(|line| line.to_string())
+    .join("\n")
+}
+
+/// Picks `mode` from the composer's mode tile.
+fn pick_mode(shell: &mut Shell, mode: &str) -> bool {
+    let row = format!("composer:mode:{mode}");
+    shell.click("composer:mode") && shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
+}
+
+/// The paths a session's first user message named under "Relevant documents", in order.
+fn relevant_docs(io: &Io, client: &RpcClient, session: &str) -> Vec<String> {
+    io.handle()
+        .block_on(client.list_session_turns(session.to_string(), LogCursor::Tail, 200))
+        .map(|page| page.entries)
+        .unwrap_or_default()
+        .iter()
+        .find_map(|row| match &row.event {
+            SessionEvent::UserMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+        .split("\n\nRelevant documents:\n")
+        .nth(1)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix("- ").map(str::to_string))
+        .collect()
 }
 
 #[test]
@@ -596,6 +710,198 @@ fn gpui_agent_tab() {
         json!({ "glyphs": glyphs, "dots": dots }),
     );
 
+    j.step("a tab's mode suggests the newest doc of the kind the workstream's sessions wrote");
+    // Back off the CLI default the step above set, so these tabs hold composers again.
+    let mut settings = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    settings.multiplexer.enabled = false;
+    io.handle()
+        .block_on(client.set_app_settings(settings))
+        .expect("set_app_settings");
+    let docs_ws = created(&mut j, "Doc chips", "$WS_DOCS");
+    let research_doc = sandbox
+        .root
+        .join("thoughts/shared/research/2026-01-01-auth.md")
+        .display()
+        .to_string();
+    let chip = format!("doc-chip:{research_doc}");
+    let tag = format!("doc-suggested:{research_doc}");
+    std::fs::create_dir_all(Path::new(&research_doc).parent().expect("a research dir"))
+        .expect("create the research dir");
+    std::fs::write(&research_doc, "# auth\n").expect("write the research doc");
+    goal_stub::control(&sandbox, "script", &wrote(&research_doc));
+    let writer = start(&io, &mut j, &client, &docs_ws, "E2E_WROTE_RESEARCH");
+    j.alias(&writer, "$WRITER_SESSION");
+    // The writing session's own tab, so its transcript is read and the write is seen; the seed
+    // adopts a running session, so one is opened only when it did not.
+    let shown = open(&mut shell, &docs_ws);
+    if !select_tab(&mut shell, |t| t["key"] == writer.as_str()) {
+        let (ws_docs, keyed) = (docs_ws.clone(), writer.clone());
+        shell.nav(move |n, _, cx| {
+            n.open_tab(&ws_docs, TabSpec::keyed("session", keyed, "Writer"), cx)
+        });
+    }
+    let (wrote_doc, _) = shell.wait(START, |d| {
+        d["session"]["id"] == writer.as_str()
+            && d["session"]["kinds"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "tool"))
+    });
+    goal_stub::clear(&sandbox, "script");
+    let fresh_tab = shell.chord("tab.new").1;
+    let (general, d) = shell.wait(SETTLE, |d| start_text(d).is_some());
+    j.guard(
+        "a general tab suggests nothing, whatever the workstream wrote",
+        shown && wrote_doc && fresh_tab && general && !painted(&d, &chip),
+        json!({ "wrote": wrote_doc, "chip": painted(&d, &chip), "docs": start_docs(&d) }),
+    );
+    let planning = pick_mode(&mut shell, "plan");
+    let (suggested, d) = shell.wait(SETTLE, |d| painted(d, &chip));
+    let dismissed_tab = active_tab(&d);
+    j.guard(
+        "plan mode suggests the research doc, marked Suggested",
+        planning && suggested && painted(&d, &tag),
+        json!({ "tag": painted(&d, &tag), "docs": start_docs(&d) }),
+    );
+
+    j.step("a dismissed suggestion stays dismissed on that tab alone, across a relaunch");
+    let dismissed = shell.click(&format!("doc-detach:{research_doc}"));
+    let (gone, _) = shell.wait(SETTLE, |d| !painted(d, &chip));
+    // The tab state reaches disk on the io thread.
+    std::thread::sleep(Duration::from_secs(1));
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let reopened = open(&mut shell, &docs_ws);
+    // A view is built for the shown tab only, so the writer's tab is selected once to read it.
+    // Its write has to be read back before "no chip" can mean the dismissal and not an empty memo.
+    let writer_tab = select_tab(&mut shell, |t| t["key"] == writer.as_str())
+        && shell
+            .wait(START, |d| {
+                d["session"]["id"] == writer.as_str()
+                    && d["session"]["kinds"]
+                        .as_array()
+                        .is_some_and(|k| k.iter().any(|k| k == "tool"))
+            })
+            .0;
+    // A tab's mode is its composer's and no part of the saved spec, so plan is picked again.
+    let back =
+        select_tab(&mut shell, |t| t["id"] == dismissed_tab) && pick_mode(&mut shell, "plan");
+    // `back` carries the mode pick; a badge read would take the first tab's, not this one's.
+    let (still_gone, d) = shell.wait(SETTLE, |d| start_text(d).is_some() && !painted(d, &chip));
+    let another = shell.chord("tab.new").1 && pick_mode(&mut shell, "plan");
+    let (offered, d2) = shell.wait(SETTLE, |d| painted(d, &chip));
+    j.guard(
+        "the tab that dismissed it never shows it again, while a new plan tab is offered it",
+        dismissed && gone && reopened && writer_tab && back && still_gone && another && offered,
+        json!({
+            "dismissed": painted(&d, &chip),
+            "offered": painted(&d2, &chip),
+            "docs": start_docs(&d2),
+        }),
+    );
+
+    j.step("the tab's docs go out ahead of the user's own attachments, and its chips then stop");
+    let picked = sandbox.root.join("thoughts/notes.txt");
+    std::fs::create_dir_all(picked.parent().expect("a parent")).expect("create the notes dir");
+    std::fs::write(&picked, "notes\n").expect("write the notes");
+    let attached = shell.click("composer:attach")
+        && shell
+            .wait(SETTLE, |d| painted(d, "composer:attach:files"))
+            .0
+        && shell.click("composer:attach:files");
+    shell.pick_paths(vec![picked.clone()]);
+    let (staged, d) = shell.wait(SETTLE, |d| start_attachments(d) == 1);
+    let order_before = start_docs(&d);
+    // One `space-y-1.5 px-3 pt-2.5` wrapper holds both rows, so they share a left edge and the
+    // cards sit 6 under the chips, not a second block's own 10 of top padding.
+    let chip_row = shell.bounds_of("composer:doc-chips");
+    let card_row = shell.bounds_of("composer:attachments");
+    let spacing = chip_row.zip(card_row).map(|(chips, cards)| {
+        (
+            f32::from(cards.origin.y - (chips.origin.y + chips.size.height)),
+            f32::from(cards.origin.x - chips.origin.x),
+        )
+    });
+    j.guard(
+        "the chips and the attachment cards share one wrapper, 6 apart",
+        spacing == Some((6., 0.)),
+        json!({ "gap": spacing.map(|s| s.0), "indent": spacing.map(|s| s.1) }),
+    );
+    shell.type_text("E2E_WITH_DOCS");
+    shell.key("enter");
+    let (started, d) = shell.wait(START, |d| {
+        tabs(d).iter().any(|(kind, key)| {
+            kind == "session" && key.is_some() && key.as_deref() != Some(&writer)
+        })
+    });
+    let sent = tabs(&d)
+        .into_iter()
+        .find_map(|(kind, key)| key.filter(|k| kind == "session" && k != &writer))
+        .unwrap_or_default();
+    j.alias(&sent, "$SENT_SESSION");
+    let listed = poll(START, || {
+        Some(relevant_docs(&io, &client, &sent)).filter(|docs| !docs.is_empty())
+    })
+    .unwrap_or_default();
+    let (hidden, d) = shell.wait(SETTLE, |d| !painted(d, &chip));
+    j.guard(
+        "the suggested doc goes first, the picked file after it, and the chips leave the composer",
+        attached
+            && staged
+            && started
+            && hidden
+            && listed == [research_doc.clone(), picked.display().to_string()]
+            && order_before == ["research?"],
+        json!({ "sent": listed.len(), "docsBeforeStart": order_before, "chip": painted(&d, &chip) }),
+    );
+
+    j.step("a plan session follows the plan it writes, not the one it was handed");
+    let plans = sandbox.root.join("thoughts/shared/plans");
+    std::fs::create_dir_all(&plans).expect("create the plans dir");
+    let handed = plans.join("handed.md").display().to_string();
+    let written = plans.join("written.md").display().to_string();
+    std::fs::write(&handed, "# Handed plan\n").expect("write the handed plan");
+    std::fs::write(&written, "# Written plan\n").expect("write the written plan");
+    j.alias(&handed, "$HANDED_PLAN");
+    j.alias(&written, "$WRITTEN_PLAN");
+    let planning = created(&mut j, "Plan chat", "$WS_PLANNING");
+    goal_stub::control(&sandbox, "script", &wrote(&written));
+    let planner = start_with(
+        &io,
+        &mut j,
+        &client,
+        &planning,
+        Stage::Plan,
+        "E2E_PLAN",
+        vec![handed.clone()],
+    );
+    j.alias(&planner, "$PLANNER_SESSION");
+    let shown = open(&mut shell, &planning);
+    if !select_tab(&mut shell, |t| t["key"] == planner.as_str()) {
+        let (ws, keyed) = (planning.clone(), planner.clone());
+        shell.nav(move |n, _, cx| n.open_tab(&ws, TabSpec::keyed("session", keyed, "Planner"), cx));
+    }
+    // The switcher offers Plan once the session names one; picking it is the user's own choice,
+    // which auto-open never overrides.
+    let (switcher, _) = shell.wait(START, |d| painted(d, "aside-view:plan"));
+    shell.click("aside-view:plan");
+    // Waits for the approval too: its reason moves with the turn, so only its presence is evidence.
+    let (followed, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["aside"]["plan"]["approve"]["shown"] == json!(true)
+    });
+    j.guard(
+        "its aside holds the plan it wrote, not the plan its prompt handed it",
+        shown && switcher && followed && d["shell"]["aside"]["plan"]["file"] == json!("written.md"),
+        json!({
+            "plan": d["shell"]["aside"]["plan"]["file"],
+            "view": d["shell"]["aside"]["view"],
+            "approve": d["shell"]["aside"]["plan"]["approve"]["shown"],
+        }),
+    );
+
     j.step("a closed adopted tab stays closed after a relaunch");
     // The tab state reaches disk on the io thread.
     std::thread::sleep(Duration::from_secs(1));
@@ -630,6 +936,15 @@ fn gpui_agent_tab() {
     ));
     goal_stub::control(&sandbox, "models", MODELS);
     let _ = io.handle().block_on(client.redetect_binaries());
+    // The doc steps turned the CLI default off; a new workstream's tab is claude's terminal again.
+    let mut settings = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    settings.multiplexer.enabled = true;
+    io.handle()
+        .block_on(client.set_app_settings(settings))
+        .expect("set_app_settings");
     // Full: the bar drives the agent only when the server may type into it.
     io.handle()
         .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
@@ -679,7 +994,8 @@ fn gpui_agent_tab() {
     j.guard(
         "model, effort, restart and the scripts button sit side by side",
         bar.windows(2).all(|w| left_of(w[0], w[1])),
-        json!({ "bar": bar.map(edges) }),
+        // Each pair's order, not its pixels, so the golden holds across fonts and platforms.
+        json!({ "ordered": bar.windows(2).map(|w| left_of(w[0], w[1])).collect::<Vec<_>>() }),
     );
 
     j.step("a model pick claude can't confirm relaunches on it, dropping an effort the model doesn't offer");

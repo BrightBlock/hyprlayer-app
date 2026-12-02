@@ -5,25 +5,26 @@
 mod workshop;
 pub use workshop::OpenSettingsPage;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, WeakEntity, Window,
+    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::runtime::avatars::{github_owner, AvatarFormat};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_models::{
-    LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState, WorkstreamDoc,
-};
+use hyprlayer_models::{LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
@@ -45,6 +46,7 @@ use crate::features::library::Library;
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::projects::settings::ProjectSettings;
+use crate::features::projects::AVATAR_PX;
 use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
@@ -127,6 +129,15 @@ impl Route {
     }
 }
 
+/// The shell layers Escape closes one at a time, newest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer {
+    Drawer,
+    Overlay,
+    /// A title-bar popover: quick settings, open-in or the account menu.
+    Popover,
+}
+
 pub enum Overlay {
     Search(Entity<SearchPalette>),
     Archive(Entity<ArchivePanel>),
@@ -149,7 +160,6 @@ pub enum NavEvent {
 impl gpui::EventEmitter<NavEvent> for Navigation {}
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
-pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
 /// A pane's tab scroller and the tab it last brought into view.
 #[derive(Default)]
@@ -158,6 +168,10 @@ pub(crate) struct TabScroll {
     pub(crate) shown: Option<u32>,
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
+
+/// An owner's avatar, decoded off the UI thread; `None` once the server has
+/// answered with no image, which is what draws the letter tile.
+pub type RepoAvatar = Entity<Query<String, Option<Arc<gpui::Image>>>>;
 
 /// What a tab pill draws of its tab: its session's dot, and its composer's mode.
 type Pill = (
@@ -192,23 +206,33 @@ pub struct Navigation {
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    /// The shown workstream's newest written docs, for a tab's suggested chip.
+    pub written: Option<crate::features::workstreams::Written>,
     pub lead: crate::features::lead::LeadDock,
     pub scripts: Entity<Scripts>,
-    /// The shown workstream's docs, for its unstarted composer's plan chips.
-    pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     /// The shown workstream's PTY agents, for its terminal tabs' dots and glyphs.
     pub pty_agents: Option<(String, PtyAgents, Subscription)>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
     /// `diffWidth`, which the webview keeps for the run only.
     pub aside_width: AsideWidth,
-    /// The aside's Plan panel, kept while it stays the focused session's plan: (workstream, path).
-    pub plan_aside: Option<(String, String, AnyView)>,
+    /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
+    pub aside_resize_from: Option<(f32, f32)>,
+    /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
+    pub aside_view_chosen: bool,
+    /// `autoOpened`: the sessions whose plan has already opened the aside, once each per run.
+    pub plan_auto_opened: HashSet<String>,
+    /// `seenWithoutPlan`: sessions read whole with no plan, so the next one is a creation.
+    pub plan_seen_without: HashSet<String>,
+    /// The aside's Plan panel, kept while it stays the focused session's plan.
+    pub plan_aside: Option<(crate::features::changes::PlanAsideKey, AnyView)>,
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
     pub reviewing: Option<String>,
     pub review: Option<Entity<crate::features::review::ReviewTab>>,
-    /// `narrowDrawer`, open only while the window is narrow.
+    /// `narrowDrawer`, open only while the window is narrow. Written through `set_drawer`.
     pub drawer: Option<Drawer>,
+    /// `layer_seq` when the drawer last opened; only meaningful while it is open.
+    drawer_at: u32,
     /// This frame's width in CSS px, and whether it is narrow and compact.
     viewport: (f32, bool, bool),
     /// The page outlet's scroll: Tauri's `<main overflow-y-auto>`.
@@ -233,7 +257,17 @@ pub struct Navigation {
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
     shown: Option<(String, u32)>,
+    /// One read per GitHub owner, shared by every row that shows it.
+    pub(crate) avatars: HashMap<String, RepoAvatar>,
+    /// Written through `set_overlay`.
     pub overlay: Option<Overlay>,
+    /// `layer_seq` when the overlay last opened; only meaningful while it is open.
+    overlay_at: u32,
+    /// Whether a title-bar popover was open last time one of them changed, and when it opened.
+    popover: bool,
+    popover_at: u32,
+    /// Counts up as each shell layer opens, so Escape can take the newest.
+    layer_seq: u32,
     pub status_open: bool,
     /// Each pane's tab scroller.
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
@@ -276,6 +310,32 @@ impl Focusable for Navigation {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Decoded here, on the io thread, so render never turns bytes into an image.
+/// Anything the server cannot answer is no picture, not an error: the row has a
+/// letter tile to fall back to.
+async fn read_avatar(
+    client: Arc<RpcClient>,
+    owner: String,
+) -> Result<Option<Arc<gpui::Image>>, WireError> {
+    if !client.server_features().repo_avatars {
+        return Ok(None);
+    }
+    // server-compat: gated on repo_avatars
+    let Some(found) = client.get_repo_avatar(owner, AVATAR_PX).await? else {
+        return Ok(None);
+    };
+    let Ok(bytes) = B64.decode(&found.data) else {
+        return Ok(None);
+    };
+    let format = match found.format {
+        AvatarFormat::Png => ImageFormat::Png,
+        AvatarFormat::Jpeg => ImageFormat::Jpeg,
+        AvatarFormat::Gif => ImageFormat::Gif,
+        AvatarFormat::Webp => ImageFormat::Webp,
+    };
+    Ok(Some(Arc::new(gpui::Image::from_bytes(format, bytes))))
 }
 
 fn list<T: Send + 'static>(
@@ -360,6 +420,10 @@ impl Navigation {
         };
         let dashboard = dashboard::new(&connection, &io, &settings_store, cx);
         let subscriptions = vec![
+            // A title-bar popover joins the Escape order, as its registry entry does.
+            cx.observe(&quick_settings, |this, _, cx| this.follow_popovers(cx)),
+            cx.observe(&account, |this, _, cx| this.follow_popovers(cx)),
+            cx.observe(&open_in, |this, _, cx| this.follow_popovers(cx)),
             Self::watch_prompt_chords(cx),
             cx.observe(&scripts, |this, scripts, cx| {
                 this.state.scripts = scripts.read(cx).dock.clone();
@@ -446,16 +510,21 @@ impl Navigation {
             seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
+            written: None,
             lead: Default::default(),
             scripts,
-            docs: None,
             pty_agents: None,
             changes: None,
             aside_width: AsideWidth::default(),
+            aside_resize_from: None,
+            aside_view_chosen: false,
+            plan_auto_opened: HashSet::new(),
+            plan_seen_without: HashSet::new(),
             plan_aside: None,
             reviewing: None,
             review: None,
             drawer: None,
+            drawer_at: 0,
             viewport: (f32::MAX, false, false),
             page_scroll: gpui::ScrollHandle::new(),
             route: Route::Home,
@@ -474,9 +543,14 @@ impl Navigation {
             system,
             views: HashMap::new(),
             overlay: None,
+            overlay_at: 0,
+            popover: false,
+            popover_at: 0,
+            layer_seq: 0,
             status_open: false,
             tab_scroll: HashMap::new(),
             tab_pills: HashMap::new(),
+            avatars: HashMap::new(),
             controls: Default::default(),
             toast: None,
             lost_at: None,
@@ -644,9 +718,10 @@ impl Navigation {
         }
         let previous = self.set_route(route);
         self.back.push(previous);
-        self.overlay = None;
+        self.set_overlay(None);
         self.reviewing = None;
-        self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
+        let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
+        self.set_drawer(kept);
         self.project_picker = false;
         self.status_open = false;
         self.follow_project(cx);
@@ -666,7 +741,8 @@ impl Navigation {
                 }
             }
             self.set_route(route);
-            self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
+            let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
+            self.set_drawer(kept);
             self.follow_project(cx);
             cx.notify();
         }
@@ -678,9 +754,30 @@ impl Navigation {
         }
     }
 
+    /// A project's owner avatar, read once per owner however many rows show it.
+    /// `None` draws the letter tile: no GitHub origin, the read not yet landed,
+    /// or a server too old to know `get_repo_avatar`.
+    pub(crate) fn avatar_of(
+        &mut self,
+        project: Option<&ProjectView>,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui::Image>> {
+        let owner = github_owner(project?.origin_url.as_deref()?)?;
+        if !self.avatars.contains_key(&owner) {
+            let (connection, io) = (self.connection.clone(), self.io.clone());
+            let read = fetch(|c: Arc<RpcClient>, owner: String| read_avatar(c, owner));
+            let query = cx.new(|cx| Query::new(owner.clone(), &[], read, connection, io, cx));
+            self._subscriptions
+                .push(cx.observe(&query, |_, _, cx| cx.notify()));
+            self.avatars.insert(owner.clone(), query);
+        }
+        self.avatars.get(&owner)?.read(cx).last().cloned().flatten()
+    }
+
     /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.
     fn follow_project(&mut self, cx: &mut Context<Self>) {
         self.remember_project(cx);
+        self.pause_library_sync(cx);
         self.lead.stop_host();
         let Some(path) = self.route.project_path().map(str::to_string) else {
             self.lead_queue = None;
@@ -732,22 +829,6 @@ impl Navigation {
             .filter(|(id, ..)| id == workstream)?;
         let listed = agents.read(cx).last()?;
         listed.iter().find(|a| a.terminal_id == terminal).cloned()
-    }
-
-    /// Read-only: a doc counts as a plan by its role or its directory, never by attaching it.
-    pub fn follow_docs(&mut self, workstream: &str, cx: &mut Context<Self>) -> WorkstreamDocs {
-        if let Some((_, docs, _)) = self.docs.as_ref().filter(|(id, _, _)| id == workstream) {
-            return docs.clone();
-        }
-        let (connection, io) = (self.connection.clone(), self.io.clone());
-        let read =
-            fetch(|c: Arc<RpcClient>, id: String| async move { c.list_workstream_docs(id).await });
-        let topics = &[Topic::Docs, Topic::Workstreams];
-        let docs =
-            cx.new(|cx| Query::new(workstream.to_string(), topics, read, connection, io, cx));
-        let observed = cx.observe(&docs, |_, _, cx| cx.notify());
-        self.docs = Some((workstream.to_string(), docs.clone(), observed));
-        docs
     }
 
     // Tabs
@@ -1087,7 +1168,7 @@ impl Navigation {
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = None;
+        self.set_overlay(None);
         self.project_picker = false;
         self.status_open = false;
         session_extras::sessions::close(cx);
@@ -1133,7 +1214,7 @@ impl Navigation {
         let nav = cx.entity().downgrade();
         let palette = cx.new(|cx| SearchPalette::new(nav, window, cx));
         self.close_popovers(window, cx);
-        self.overlay = Some(Overlay::Search(palette));
+        self.set_overlay(Some(Overlay::Search(palette)));
         cx.notify();
     }
 
@@ -1141,7 +1222,7 @@ impl Navigation {
         let nav = cx.entity().downgrade();
         let panel = cx.new(|cx| ArchivePanel::new(nav, window, cx));
         self.close_popovers(window, cx);
-        self.overlay = Some(Overlay::Archive(panel));
+        self.set_overlay(Some(Overlay::Archive(panel)));
         // The list re-reads only when the sweep changed something.
         self.refresh_archive(window, cx);
         cx.notify();
@@ -1288,9 +1369,59 @@ impl Navigation {
         }
     }
 
-    /// `useEscape`: an open drawer closes first, as Tauri's handler takes it before the rest.
+    /// Every write to `drawer`, stamping it when it opens. Switching an open drawer's side does
+    /// not re-stamp, as Tauri's handler does not re-register on a `narrowDrawer` change.
+    pub fn set_drawer(&mut self, drawer: Option<Drawer>) {
+        if self.drawer.is_none() && drawer.is_some() {
+            self.layer_seq += 1;
+            self.drawer_at = self.layer_seq;
+        }
+        self.drawer = drawer;
+    }
+
+    /// Every write to `overlay`, stamping it when it opens.
+    pub fn set_overlay(&mut self, overlay: Option<Overlay>) {
+        if self.overlay.is_none() && overlay.is_some() {
+            self.layer_seq += 1;
+            self.overlay_at = self.layer_seq;
+        }
+        self.overlay = overlay;
+    }
+
+    /// The open layer that opened last, which `useEscape` closes first: Tauri runs the handler
+    /// registered last (`registry.ts:44-49`), and a layer registers one when it opens.
+    fn newest_layer(&self) -> Option<Layer> {
+        [
+            (self.drawer.is_some()).then_some((self.drawer_at, Layer::Drawer)),
+            (self.overlay.is_some()).then_some((self.overlay_at, Layer::Overlay)),
+            self.popover.then_some((self.popover_at, Layer::Popover)),
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, layer)| layer)
+    }
+
+    /// Stamps the Escape order when a title-bar popover opens. They open from their own triggers,
+    /// so the shell hears of it by observing them rather than at a call site.
+    fn follow_popovers(&mut self, cx: &App) {
+        let open = self.quick_settings.read(cx).shown(cx)
+            || self.account.read(cx).shown(cx)
+            || self.open_in.read(cx).shown();
+        if open && !self.popover {
+            self.layer_seq += 1;
+            self.popover_at = self.layer_seq;
+        }
+        self.popover = open;
+    }
+
+    /// `useEscape`: the layer opened last closes first, so an overlay raised over a drawer takes
+    /// Escape and the drawer stays.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drawer.take().is_some() {
+        // A popover closed from inside its own render notifies nothing, so re-read before judging.
+        self.follow_popovers(cx);
+        if self.newest_layer() == Some(Layer::Drawer) {
+            self.set_drawer(None);
             return cx.notify();
         }
         if let Some(page) = &self.library.page {
@@ -1482,11 +1613,24 @@ impl Render for Navigation {
             }))
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
+            // A drawer opened over a popover is the newer layer, and the popover holds focus, so
+            // its own handler would take Escape first; Tauri's registry gives it to the drawer.
+            .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                this.follow_popovers(cx);
+                if this.popover && this.newest_layer() == Some(Layer::Drawer) {
+                    this.set_drawer(None);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             // `useKeybindings` takes bare Escape before the focused field does, so a drawer
-            // closes while a composer holds focus; the turn's own Escape only runs after.
+            // closes while a composer holds focus; the turn's own Escape only runs after. A
+            // newer layer keeps it, so the field's Escape runs and `Dismiss` reaches that layer.
             .capture_action(
                 cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
-                    if this.drawer.take().is_some() {
+                    this.follow_popovers(cx);
+                    if this.newest_layer() == Some(Layer::Drawer) {
+                        this.set_drawer(None);
                         cx.stop_propagation();
                         cx.notify();
                     }

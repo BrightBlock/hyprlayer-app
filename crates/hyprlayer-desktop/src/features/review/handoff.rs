@@ -157,14 +157,7 @@ impl GoalCard {
             workstream: ws,
             project: row.workstream.project_path.clone(),
             tab: 0,
-            spec: TabSpec {
-                kind: String::new(),
-                key: None,
-                title: String::new(),
-                adopted: false,
-                origin: None,
-                ..Default::default()
-            },
+            spec: TabSpec::default(),
         };
         Self {
             review,
