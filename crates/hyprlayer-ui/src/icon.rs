@@ -159,6 +159,8 @@ pub enum Key {
     Layers,
     Narrow,
     Widen,
+    /// Icon.tsx's `wake`.
+    Wake,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +283,7 @@ const IMPORT: &[u8] = include_bytes!("../assets/icons/import.svg");
 const LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
 const FOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/fold-horizontal.svg");
 const UNFOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/unfold-horizontal.svg");
+const ALARM_CLOCK: &[u8] = include_bytes!("../assets/icons/alarm-clock.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -400,6 +403,7 @@ impl Key {
             Self::Layers => return Source::Data(LAYERS),
             Self::Narrow => return Source::Data(FOLD_HORIZONTAL),
             Self::Widen => return Source::Data(UNFOLD_HORIZONTAL),
+            Self::Wake => return Source::Data(ALARM_CLOCK),
         };
         Source::Name(name)
     }

@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::Disableable as _;
 
-use crate::icon::{icon, Key, Size};
+use crate::icon::{icon, spinner, Key, Size};
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
 
@@ -106,19 +106,40 @@ pub fn web_button(
     scale: Scale,
     cx: &App,
 ) -> Stateful<Div> {
+    web_button_state(id, label, look, scale, false, false, cx)
+}
+
+/// `web_button` with `Button`'s `busy` (a spinner before the label) and `disabled`, both at half
+/// opacity without hover; the caller leaves `on_click` off while either holds.
+pub fn web_button_state(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    look: Look,
+    scale: Scale,
+    busy: bool,
+    disabled: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let t = tokens(cx);
-    let sized = match scale {
-        Scale::Md => div()
-            .px(zpx(12.0))
-            .py(zpx(6.0))
-            .gap(zpx(8.0))
-            .typed(Type::Body),
-        Scale::Sm => div()
-            .h(zpx(24.0))
-            .px(zpx(8.0))
-            .gap(zpx(6.0))
-            .typed(Type::Ui),
+    let (sized, spin) = match scale {
+        Scale::Md => (
+            div()
+                .px(zpx(12.0))
+                .py(zpx(6.0))
+                .gap(zpx(8.0))
+                .typed(Type::Body),
+            Size::Sm,
+        ),
+        Scale::Sm => (
+            div()
+                .h(zpx(24.0))
+                .px(zpx(8.0))
+                .gap(zpx(6.0))
+                .typed(Type::Ui),
+            Size::Xs,
+        ),
     };
+    let inert = busy || disabled;
     let base = sized
         .id(id)
         .relative()
@@ -128,24 +149,19 @@ pub fn web_button(
         .rounded(zpx(3.0))
         .border_1()
         .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .child(label.into());
-    match look {
-        Look::Primary => base
-            .border_color(t.accent)
-            .bg(t.accent)
-            .text_color(t.accent_ink)
-            .hover(move |s| s.bg(t.accent_hover)),
-        Look::Ghost => base
-            .border_color(t.edge)
-            .bg(t.panel_2)
-            .text_color(t.ink)
-            .hover(move |s| s.bg(t.edge.opacity(0.6))),
-        Look::Danger => base
-            .border_color(t.bad.opacity(0.25))
-            .text_color(t.bad_ink)
-            .hover(move |s| s.bg(t.bad.opacity(0.1))),
-    }
+        .when(!inert, |b| b.cursor_pointer())
+        .when(inert, |b| b.opacity(0.5));
+    let (border, bg, ink, hover) = match look {
+        Look::Primary => (t.accent, Some(t.accent), t.accent_ink, t.accent_hover),
+        Look::Ghost => (t.edge, Some(t.panel_2), t.ink, t.edge.opacity(0.6)),
+        Look::Danger => (t.bad.opacity(0.25), None, t.bad_ink, t.bad.opacity(0.1)),
+    };
+    base.border_color(border)
+        .when_some(bg, |b, bg| b.bg(bg))
+        .text_color(ink)
+        .when(!inert, |b| b.hover(move |s| s.bg(hover)))
+        .when(busy, |b| b.child(spinner(spin, ink)))
+        .child(label.into())
 }
 
 /// `IconButton`, the 32px chrome tier; the caller adds the glyph and, unless `disabled`, `on_click`.
