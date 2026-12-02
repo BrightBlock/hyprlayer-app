@@ -41,9 +41,12 @@
       "step": "ws.new opens the create dialog, and Create opens the new workstream",
       "guards": [
         {
-          "guard": "the chord opens the dialog",
+          "guard": "the chord opens the dialog centered and Enter leaves it open",
           "ok": true,
-          "evidence": {}
+          "evidence": {
+            "centered": true,
+            "stayedOpen": true
+          }
         },
         {
           "guard": "the workstream opens with one Agent tab",

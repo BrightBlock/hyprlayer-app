@@ -33,9 +33,14 @@ impl Size {
 }
 
 /// `Dialog::w` takes `Pixels`, so the zoom is resolved here. Dialogs paint in Root's layer, outside
-/// the shell's `text-body`, so they set it themselves.
+/// the shell's `text-body`, so they set it themselves. Centered to match Tauri `Dialog`, and
+/// `on_ok` returns `false` so Enter inside an input never closes the dialog on its own.
 pub fn sized(dialog: Dialog, size: Size, window: &Window) -> Dialog {
-    dialog.w(size.width() * window.rem_size()).typed(Type::Body)
+    dialog
+        .w(size.width() * window.rem_size())
+        .centered()
+        .on_ok(|_, _, _| false)
+        .typed(Type::Body)
 }
 
 /// `Dialog`'s `text-body font-semibold` title; gpui-component's own is 16px.

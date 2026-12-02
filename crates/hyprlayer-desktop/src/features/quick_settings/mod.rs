@@ -244,6 +244,10 @@ impl QuickSettings {
 
     /// Escape closes the harness list first, then the popover.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            cx.propagate();
+            return;
+        }
         if self.menus.read(cx).open.is_some() {
             self.menus.update(cx, |m, cx| {
                 m.open = None;

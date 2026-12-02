@@ -7,6 +7,8 @@ use gpui::{
     div, App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
     Stateful, Styled,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::Disableable as _;
 
 use crate::icon::{icon, Key, Size};
 use crate::theme::tokens;
@@ -177,4 +179,15 @@ pub fn icon_button(
 /// `Button size="sm"`'s `h-6 px-2`.
 pub fn sm(button: Stateful<Div>) -> Stateful<Div> {
     button.h(zpx(24.0)).px(zpx(8.0))
+}
+
+/// Primary styling for `gpui_component::button::Button` that keeps Tauri's `bg-accent
+/// text-accent-ink` disabled look (`opacity-50`) instead of gpui-component's `muted_foreground`.
+pub fn primary(button: Button, disabled: bool, cx: &App) -> Button {
+    let button = button.primary().disabled(disabled);
+    if !disabled {
+        return button;
+    }
+    let t = tokens(cx);
+    button.bg(t.accent).text_color(t.accent_ink).opacity(0.5)
 }
