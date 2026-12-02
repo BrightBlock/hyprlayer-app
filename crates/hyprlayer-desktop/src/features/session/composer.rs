@@ -1219,7 +1219,6 @@ impl Composer {
         cx.notify();
     }
 
-    /// "Add files…" or "Add screenshots…"; the prompt has no type filter, so screenshots keep images.
     pub fn attached(&self) -> impl Iterator<Item = &str> {
         self.attachments.iter().map(|a| a.path.as_str())
     }
@@ -1237,6 +1236,7 @@ impl Composer {
         cx.notify();
     }
 
+    /// "Add files…" or "Add screenshots…"; the prompt has no type filter, so screenshots keep images.
     fn pick_files(&mut self, images: bool, cx: &mut Context<Self>) {
         self.open = Popup::None;
         let picked = cx.prompt_for_paths(PathPromptOptions {
