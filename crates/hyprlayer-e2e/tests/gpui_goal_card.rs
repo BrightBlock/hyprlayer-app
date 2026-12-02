@@ -1,5 +1,5 @@
 //! The ended goal's card (`GoalFinishedCard`) in a GPUI session tab, against `goal_stub`'s claude:
-//! paused needing you (Reply and resume, Resume, Stop), stopped, stopped at its limit and failed,
+//! paused needing you (Reply and resume, also through a requeued send, Resume, Stop), stopped, stopped at its limit and failed,
 //! each with its buttons acting. Needs `--features gpui`.
 #![cfg(unix)] // windows: the goal's checks are POSIX shell
 
@@ -10,6 +10,7 @@ use hyprlayer_core::models::goal::{
 };
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::features::session::model;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -59,6 +60,23 @@ fn strings(v: &Value) -> Vec<String> {
 
 fn buttons(dump: &Value, id: &str) -> Vec<String> {
     strings(&card(dump, id)["buttons"])
+}
+
+/// The text of each user message the stub read from stdin, in order.
+fn user_lines(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
+    std::fs::read_to_string(
+        sandbox
+            .root
+            .join("goal-control")
+            .join(session_id)
+            .join("stdin.log"),
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    .filter(|line| line["type"] == "user")
+    .filter_map(|line| line["message"]["content"].as_str().map(str::to_string))
+    .collect()
 }
 
 fn spec(condition: &str, check: GoalCheck, max_iterations: u32) -> GoalSpec {
@@ -285,6 +303,78 @@ fn gpui_goal_card() {
             "typed": typed,
             "status": card(&d, &asking.session_id)["status"],
             "title": card(&d, &asking.session_id)["title"],
+        }),
+    );
+
+    j.step("a Reply and resume whose send comes back to the queue resumes the goal once the resend lands");
+    let done = worktree.join("goal-done.txt");
+    std::fs::remove_file(&done).expect("remove the done file");
+    control(&sandbox, "needs-human", "");
+    let requeue = start(
+        &mut j,
+        &io,
+        &client,
+        &ws,
+        spec("E2E_GOAL_REQUEUE", command(DONE, 60), 5),
+        "REQUEUE",
+    );
+    let paused = wait_goal(&io, &client, &requeue.id, |g| {
+        g.status != GoalStatus::Running
+    });
+    clear(&sandbox, "needs-human");
+    std::fs::write(&done, "done\n").expect("write the done file");
+    let opened = open_session(&mut shell, &requeue.session_id);
+    let (shown, _) = shell.wait(SETTLE, |d| {
+        card(d, &requeue.session_id)["status"] == "paused" && painted(d, "goal-card-reply")
+    });
+    model::FAIL_SENDS
+        .lock()
+        .expect("the send switch")
+        .push("session_not_found");
+    let pressed = shell.click("goal-card-reply");
+    shell.type_text("E2E_REPLY requeued");
+    let (typed, _) = shell.wait(SETTLE, |d| {
+        session(d, &requeue.session_id)["composer"]["text"] == "E2E_REPLY requeued"
+    });
+    shell.key("enter");
+    let refused = shell
+        .wait(SETTLE, |_| {
+            model::FAIL_SENDS.lock().is_ok_and(|codes| codes.is_empty())
+        })
+        .0;
+    let reply = || {
+        user_lines(&sandbox, &requeue.session_id)
+            .iter()
+            .filter(|l| l.as_str() == "E2E_REPLY requeued")
+            .count()
+    };
+    // The requeued reply goes out again on the session's own flush.
+    let (resent, _) = shell.wait(SETTLE, |_| reply() == 1);
+    let met = wait_goal(&io, &client, &requeue.id, |g| g.status == GoalStatus::Met);
+    let (resumed, d) = shell.wait(SETTLE, |d| {
+        card(d, &requeue.session_id)["status"] == "met"
+            && session(d, &requeue.session_id)["queued"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    });
+    j.guard(
+        "the refused reply goes back to the queue and out again, and its landing resumes the goal to met",
+        paused
+            .as_ref()
+            .is_some_and(|g| g.status == GoalStatus::Paused)
+            && opened
+            && shown
+            && pressed
+            && typed
+            && refused
+            && resent
+            && reply() == 1
+            && met.is_some_and(|g| g.status == GoalStatus::Met)
+            && resumed,
+        json!({
+            "replies": reply(),
+            "status": card(&d, &requeue.session_id)["status"],
+            "queued": session(&d, &requeue.session_id)["queued"].as_array().map(Vec::len),
         }),
     );
 

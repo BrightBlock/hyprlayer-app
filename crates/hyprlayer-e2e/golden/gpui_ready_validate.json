@@ -201,6 +201,24 @@
       ]
     },
     {
+      "step": "a Fix all whose send fails says Fix didn't start, and the step stays on its issues",
+      "guards": [
+        {
+          "guard": "the toast names the refusal, no fix goes out, and the card keeps its issues past the grace",
+          "ok": true,
+          "evidence": {
+            "toast": {
+              "message": "Fix didn't start",
+              "body": "The server refused the message."
+            },
+            "phase": "issues",
+            "card": "issues",
+            "streaming": false
+          }
+        }
+      ]
+    },
+    {
       "step": "Fix all sends every finding to the implement chat, and the card steps aside while it fixes",
       "guards": [
         {
@@ -450,6 +468,24 @@
     },
     {
       "step": "Validate as subagent sends /validate_plan to the implement chat",
+      "guards": [
+        {
+          "guard": "a refused send says Validation didn't start, and the card still offers validation past the grace",
+          "ok": true,
+          "evidence": {
+            "toast": {
+              "message": "Validation didn't start",
+              "body": "The server refused the message."
+            },
+            "phase": "choosing",
+            "card": "choosing",
+            "streaming": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "pressed again, it sends /validate_plan to the implement chat",
       "guards": [
         {
           "guard": "the implement chat's next turn is /validate_plan for this plan",

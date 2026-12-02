@@ -53,6 +53,12 @@ pub struct QueuedMessage {
     /// Handed back by a harness that never took it in.
     #[serde(default)]
     pub undelivered: bool,
+    /// The `send_tracked` call it came from; a requeue keeps it.
+    #[serde(skip)]
+    pub ticket: Option<u64>,
+    /// The armed goal this send resumes once it lands.
+    #[serde(skip)]
+    pub resume: Option<String>,
 }
 
 impl QueuedMessage {
@@ -64,6 +70,8 @@ impl QueuedMessage {
             client_message_id: None,
             held_after_seq: None,
             undelivered: false,
+            ticket: None,
+            resume: None,
         }
     }
 
@@ -76,12 +84,57 @@ impl QueuedMessage {
     }
 
     fn unsent(&self) -> Self {
-        Self::new(
-            self.text.clone(),
-            self.attachments.clone(),
-            self.prompt_name.clone(),
-        )
+        Self {
+            ticket: self.ticket,
+            resume: self.resume.clone(),
+            ..Self::new(
+                self.text.clone(),
+                self.attachments.clone(),
+                self.prompt_name.clone(),
+            )
+        }
     }
+}
+
+/// Where a tracked send waits while nothing has settled it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// On a resume or a pull, or out to the harness.
+    Pending,
+    /// In the local queue for the turn's end.
+    Queued,
+}
+
+/// `None` once the send left the entry: handed back, or dropped.
+pub fn held(entry: &SessionEntry, ticket: u64) -> Option<Held> {
+    let mine = |m: &QueuedMessage| m.ticket == Some(ticket);
+    let queued = entry.queued.iter().find(|m| mine(m));
+    match queued {
+        Some(m) if !m.delivered() => Some(Held::Queued),
+        Some(_) => Some(Held::Pending),
+        None => (entry.deferred.iter().any(|d| mine(&d.message))
+            || entry.unechoed.iter().any(mine))
+        .then_some(Held::Pending),
+    }
+}
+
+/// A landed send's goal is resumed; the copies still waiting on its echo let it go.
+pub fn landed(entry: &mut SessionEntry, client_message_id: &str) {
+    entry
+        .queued
+        .iter_mut()
+        .chain(entry.unechoed.iter_mut())
+        .filter(|m| m.is(client_message_id))
+        .for_each(|m| m.resume = None);
+}
+
+/// The goal of a send that went straight to the queue, which resumes at once.
+pub fn take_queued_resume(entry: &mut SessionEntry, ticket: u64) -> Option<String> {
+    entry
+        .queued
+        .iter_mut()
+        .find(|m| m.ticket == Some(ticket) && !m.delivered())
+        .and_then(|m| m.resume.take())
 }
 
 /// TS's `channels.has`, split: a resume in flight is not yet a stream to send on.

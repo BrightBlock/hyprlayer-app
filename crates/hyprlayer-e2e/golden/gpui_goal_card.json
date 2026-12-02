@@ -61,6 +61,20 @@
       ]
     },
     {
+      "step": "a Reply and resume whose send comes back to the queue resumes the goal once the resend lands",
+      "guards": [
+        {
+          "guard": "the refused reply goes back to the queue and out again, and its landing resumes the goal to met",
+          "ok": true,
+          "evidence": {
+            "replies": 1,
+            "status": "met",
+            "queued": 0
+          }
+        }
+      ]
+    },
+    {
       "step": "Stop ends a paused goal, and the stopped line offers Start again",
       "guards": [
         {

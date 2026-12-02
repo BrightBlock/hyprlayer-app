@@ -25,7 +25,7 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::changes::{self, ship};
 use crate::features::plan::{doc, tracker};
-use crate::features::session::model::Delivery;
+use crate::features::session::model::Ack;
 use crate::features::session::{live, rows, store};
 use crate::query::{fetch, Query};
 use crate::services::Services;
@@ -380,7 +380,8 @@ pub struct ValidateFlow {
     implement_read: Entity<SessionRead>,
     validate_read: Option<(Entity<SessionRead>, Subscription)>,
     busy: Option<Busy>,
-    error: Option<UiError>,
+    /// The failed start's toast title, and why.
+    error: Option<(&'static str, UiError)>,
     polling: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -647,8 +648,17 @@ impl ValidateFlow {
         self.implement_row(cx).is_some() && self.busy.is_none()
     }
 
-    pub fn error(&self) -> Option<&UiError> {
-        self.error.as_ref()
+    /// The plan tab's inline note: the title and the reason in one line.
+    pub fn error(&self) -> Option<UiError> {
+        self.error.as_ref().map(|(title, e)| UiError {
+            message: format!("{title}: {}", e.message),
+            ..e.clone()
+        })
+    }
+
+    /// The ready card's toast, as `guarded` shows it.
+    pub fn failure(&self) -> Option<(&'static str, &UiError)> {
+        self.error.as_ref().map(|(title, e)| (*title, e))
     }
 
     pub fn clear_error(&mut self, cx: &mut Context<Self>) {
@@ -842,14 +852,11 @@ impl ValidateFlow {
         true
     }
 
-    fn end(&mut self, failed: Option<(&str, UiError)>, cx: &mut Context<Self>) {
+    fn end(&mut self, failed: Option<(&'static str, UiError)>, cx: &mut Context<Self>) {
         let implement = self.implement.clone();
         self.review.steps.update(cx, |s, _| s.finish(&implement));
         self.busy = None;
-        self.error = failed.map(|(title, e)| UiError {
-            message: format!("{title}: {}", e.message),
-            ..e
-        });
+        self.error = failed;
         cx.notify();
     }
 
@@ -933,58 +940,52 @@ impl ValidateFlow {
             Busy::Agent | Busy::Inline => "Validation didn't start",
         };
         cx.spawn(async move |this, cx| {
-            // Only the wait for the model counts down: a resume always settles.
-            let (mut sent, mut ticks) = (false, 0);
-            while ticks < SEND_TICKS {
-                let tried = this.update(cx, |this, cx| match sent {
-                    false => this.try_send(&text, prompt, cx),
-                    true => this.settled(cx),
+            // Only the wait for the model counts down: a resume and a send always settle.
+            let (mut ticket, mut ticks) = (None, 0);
+            let failed = loop {
+                let ack = this.update(cx, |this, cx| match ticket {
+                    None => this.try_send(&text, prompt, cx).map(|t| {
+                        ticket = Some(t);
+                        Ack::Pending
+                    }),
+                    Some(t) => Some(this.ack(t, cx)),
                 });
-                match tried {
-                    Ok(Some(Delivery::Taken)) => {
+                match ack {
+                    Ok(Some(Ack::Sent | Ack::Queued)) => {
                         let _ = this.update(cx, |this, cx| this.advance(busy, cx));
                         return;
                     }
-                    Ok(Some(Delivery::Dropped)) | Err(_) => break,
-                    Ok(Some(Delivery::Resuming)) => sent = true,
-                    Ok(None) => ticks += 1,
+                    Ok(Some(Ack::Failed(e))) => break e,
+                    Ok(Some(Ack::Pending)) => {}
+                    Ok(None) if ticks < SEND_TICKS => ticks += 1,
+                    Ok(Some(Ack::Dropped) | None) | Err(_) => {
+                        break UiError {
+                            code: "dropped".into(),
+                            message: DROPPED.into(),
+                            remedy: None,
+                        }
+                    }
                 }
                 cx.background_executor().timer(SEND_TICK).await;
-            }
-            let dropped = UiError {
-                code: "dropped".into(),
-                message: DROPPED.into(),
-                remedy: None,
             };
-            let _ = this.update(cx, |this, cx| this.end(Some((title, dropped)), cx));
+            let _ = this.update(cx, |this, cx| this.end(Some((title, failed)), cx));
         })
         .detach();
     }
 
     /// `None` until the implement tab's model has its entry.
-    fn try_send(&mut self, text: &str, prompt: &str, cx: &mut Context<Self>) -> Option<Delivery> {
+    fn try_send(&mut self, text: &str, prompt: &str, cx: &mut Context<Self>) -> Option<u64> {
         let model = live::get(&self.implement, cx).filter(|m| m.read(cx).entry().is_some())?;
-        Some(model.update(cx, |m, cx| {
-            m.send_message(
-                text.to_string(),
-                Vec::new(),
-                Some(prompt.to_string()),
-                false,
-                cx,
-            )
-        }))
+        model.update(cx, |m, cx| {
+            m.send_tracked(text.to_string(), Some(prompt.to_string()), cx)
+        })
     }
 
-    /// A `Resuming` send once its resume settles; a closed tab dropped it.
-    fn settled(&self, cx: &App) -> Option<Delivery> {
-        let Some(model) = live::get(&self.implement, cx) else {
-            return Some(Delivery::Dropped);
-        };
-        match model.read(cx).resumed() {
-            None => Some(Delivery::Resuming),
-            Some(true) => Some(Delivery::Taken),
-            Some(false) => Some(Delivery::Dropped),
-        }
+    /// A closed tab dropped the send.
+    fn ack(&self, ticket: u64, cx: &mut App) -> Ack {
+        live::get(&self.implement, cx).map_or(Ack::Dropped, |model| {
+            model.update(cx, |m, _| m.take_ack(ticket))
+        })
     }
 
     fn advance(&mut self, busy: Busy, cx: &mut Context<Self>) {
