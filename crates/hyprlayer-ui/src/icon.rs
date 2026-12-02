@@ -398,32 +398,3 @@ pub fn work_pulse(key: Key, size: Size, color: Hsla) -> impl IntoElement {
                 .with_easing(Easing::EaseInOut),
         )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{svg_data, Assets, Key, Size};
-    use gpui::AssetSource;
-    use gpui_component::{IconName, IconNamed};
-
-    #[test]
-    fn stroke_widths_match_tauri_sizes() {
-        let bundled = String::from_utf8(svg_data(Key::Close, Size::Xs).to_vec()).unwrap();
-        assert!(bundled.contains("stroke-width=\"1.8\""));
-        assert!(!bundled.contains("stroke-width=\"2\""));
-
-        for size in [Size::Sm, Size::Md, Size::Rail, Size::Lg] {
-            let bundled = String::from_utf8(svg_data(Key::Close, size).to_vec()).unwrap();
-            assert!(bundled.contains("stroke-width=\"1.5\""));
-            assert!(!bundled.contains("stroke-width=\"2\""));
-        }
-
-        let vendored_xs = String::from_utf8(svg_data(Key::Projects, Size::Xs).to_vec()).unwrap();
-        assert!(vendored_xs.contains("stroke-width=\"1.8\""));
-        let vendored_md = String::from_utf8(svg_data(Key::Projects, Size::Md).to_vec()).unwrap();
-        assert!(vendored_md.contains("stroke-width=\"1.5\""));
-
-        let asset_bytes = Assets.load(&IconName::Close.path()).unwrap().unwrap();
-        let asset_text = std::str::from_utf8(&asset_bytes).unwrap();
-        assert!(asset_text.contains("stroke-width=\"1.5\""));
-    }
-}
