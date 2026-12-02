@@ -1,0 +1,62 @@
+{
+  "scenario": "session_working",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "spawned": true
+          },
+          "guard": "the spawn lands in B",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "registry": true,
+            "working": [
+              [
+                "$WS",
+                true
+              ]
+            ]
+          },
+          "guard": "the unwatching desktop hears B's turn open, and the registry reads it working",
+          "ok": true
+        }
+      ],
+      "step": "A's agent spawns a session in B that holds its turn open"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "registry": false,
+            "working": [
+              [
+                "$WS",
+                false
+              ]
+            ]
+          },
+          "guard": "the desktop hears B's turn close, and the registry reads it idle",
+          "ok": true
+        }
+      ],
+      "step": "the held turn ends"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archived": true,
+            "heard": true,
+            "listed": false
+          },
+          "guard": "the desktop hears WorkstreamsChanged and B leaves the list",
+          "ok": true
+        }
+      ],
+      "step": "A's agent archives B"
+    }
+  ]
+}
