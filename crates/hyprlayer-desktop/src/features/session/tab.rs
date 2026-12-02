@@ -305,6 +305,16 @@ impl SessionTab {
         kinds::update(&self.place, update, cx);
     }
 
+    /// Kept on the tab's spec, so a relaunch opens its composer in it.
+    fn set_mode(&mut self, mode: Stage, cx: &mut App) {
+        self.place.spec.mode = Some(mode);
+        let update = TabUpdate {
+            mode: Some(mode),
+            ..Default::default()
+        };
+        kinds::update(&self.place, update, cx);
+    }
+
     /// The session's composer, or an unstarted tab's.
     pub fn composer(&self, cx: &App) -> Option<Entity<Composer>> {
         (self.view.as_ref())
@@ -333,6 +343,7 @@ impl SessionTab {
                 window,
                 |this, composer, event, window, cx| match event {
                     ComposerEvent::Started(row) => this.started(row, window, cx),
+                    ComposerEvent::Mode(stage) => this.set_mode(*stage, cx),
                     ComposerEvent::Goal(start) => {
                         let spec = GoalRequest::Start(start.clone()).tab();
                         kinds::request(&this.place, Change::Open(spec), cx);
@@ -478,17 +489,10 @@ impl SessionTab {
         let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
         let s = &self.shared;
         let (connection, io, drafts) = (s.connection.clone(), s.io.clone(), s.drafts.clone());
+        let stage = self.place.spec.mode.unwrap_or(Stage::General);
         let composer = cx.new(|cx| {
             Composer::new(
-                None,
-                Stage::General,
-                &draft,
-                workstream,
-                connection,
-                io,
-                drafts,
-                window,
-                cx,
+                None, stage, &draft, workstream, connection, io, drafts, window, cx,
             )
         });
         self.follow(&composer, window, cx);

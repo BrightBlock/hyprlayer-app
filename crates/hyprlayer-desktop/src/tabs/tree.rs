@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use hyprlayer_models::{Harness, PermissionMode, SessionOrigin};
+use hyprlayer_models::{Harness, PermissionMode, SessionOrigin, Stage};
 use serde::{Deserialize, Serialize};
 
 /// What a tab holds; a registered `TabKind` turns it into a view (`tabs::kinds`).
@@ -25,6 +25,9 @@ pub struct TabSpec {
     /// The status bar's picks, kept as `ShellTab` keeps them so a relaunch starts on them.
     #[serde(default, skip_serializing_if = "Picks::is_empty")]
     pub picks: Picks,
+    /// `ShellTab.mode`: the mode an unstarted agent tab picked, which its composer opens in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Stage>,
 }
 
 /// Tauri's shell fields: what a tab picked, over its session's row and Settings.

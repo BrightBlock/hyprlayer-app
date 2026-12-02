@@ -211,6 +211,8 @@ pub enum ComposerEvent {
     Sent,
     /// `openGoalFromDraft`: the goal sheet, with the draft as its objective.
     Goal(Box<StartRequest>),
+    /// An unstarted tab's mode pick, which its tab keeps.
+    Mode(Stage),
     /// The first send started this session; the tab opens it from this row.
     Started(Box<ActiveSession>),
     /// `handleClear`: end this session and start over in the same tab.
@@ -1169,11 +1171,13 @@ impl Composer {
         cx.notify();
     }
 
-    fn interrupt(&mut self, cx: &mut Context<Self>) {
+    /// Whether there was a turn to interrupt.
+    fn interrupt(&mut self, cx: &mut Context<Self>) -> bool {
         let busy = self.entry(cx).is_some_and(|e| store::is_busy(&e.view));
         if busy {
             self.update_session(cx, |m, cx| m.interrupt(cx));
         }
+        busy
     }
 
     /// The paste hook: images and copied files attach; text falls through to the input.
@@ -1334,6 +1338,9 @@ impl Composer {
     fn pick_mode(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = stage;
         self.open = Popup::None;
+        if self.session.is_none() {
+            cx.emit(ComposerEvent::Mode(stage));
+        }
         self.focus(window, cx);
         cx.notify();
     }
@@ -2135,7 +2142,12 @@ impl Render for Composer {
                             cx.stop_propagation();
                             cx.notify();
                         }))
-                        .on_action(cx.listener(|this, _: &Escape, _, cx| this.interrupt(cx)))
+                        // With no turn to stop, Esc goes on to `Dismiss`, as `LeadDock`'s minimize hears it.
+                        .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                            if !this.interrupt(cx) {
+                                cx.propagate();
+                            }
+                        }))
                         .when_some(strip, |el, s| el.child(s))
                         .when_some(dropdown, |el, d| el.child(d))
                         .when_some(doc_chips, |el, c| el.child(c))

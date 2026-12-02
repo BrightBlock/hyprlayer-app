@@ -1286,8 +1286,19 @@ impl Transcript {
             .child(icon(Key::Skill, Size::Xs))
             .child(div().truncate().child(format!("{name} · skill")))
             .when(body.is_some(), |el| {
+                let tip = SharedString::from(format!("row:{id}:skill:tip"));
                 el.cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
+                    .tooltip(move |window, cx| {
+                        let tip = tip.clone();
+                        Tooltip::element(move |_, _| {
+                            tracked(
+                                tip.clone(),
+                                div().relative().child("Show skill instructions"),
+                            )
+                        })
+                        .build(window, cx)
+                    })
                     .on_click(self.toggler(id.to_string(), cx))
             });
         let expanded = body.filter(|_| open).map(|body| {

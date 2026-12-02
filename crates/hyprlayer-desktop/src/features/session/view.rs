@@ -127,7 +127,8 @@ impl SessionView {
                     | ComposerEvent::Library
                     | ComposerEvent::OpenDoc(_)
                     | ComposerEvent::DetachDoc(_)
-                    | ComposerEvent::TurnEnded(_) => {}
+                    | ComposerEvent::TurnEnded(_)
+                    | ComposerEvent::Mode(_) => {}
                 },
             ),
             cx.observe(&model, |_, _, cx| cx.notify()),

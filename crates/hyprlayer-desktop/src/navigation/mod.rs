@@ -53,6 +53,7 @@ use crate::features::session::tasks;
 use crate::features::session_extras;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::features::system::System;
+use crate::features::terminal::{AgentState, Detected, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
@@ -156,6 +157,7 @@ pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 pub(crate) struct TabScroll {
     pub(crate) handle: gpui::ScrollHandle,
     pub(crate) shown: Option<u32>,
+    pub(crate) glide: Option<crate::tabs::view::Glide>,
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
@@ -239,6 +241,8 @@ pub struct Navigation {
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
     /// What each open agent tab's pill last painted, so only a change re-renders the shell.
     tab_pills: HashMap<(String, u32), Pill>,
+    /// Repaints the tab strips while one glides.
+    pub(crate) tab_glides: Option<Task<()>>,
     /// The status bar's session controls.
     pub controls: crate::features::statusbar::ControlsState,
     pub toast: Option<toast::Shown>,
@@ -477,6 +481,7 @@ impl Navigation {
             status_open: false,
             tab_scroll: HashMap::new(),
             tab_pills: HashMap::new(),
+            tab_glides: None,
             controls: Default::default(),
             toast: None,
             lost_at: None,
@@ -965,6 +970,7 @@ impl Navigation {
                         if let Some(picks) = update.picks {
                             tab.spec.picks = picks;
                         }
+                        tab.spec.mode = update.mode.or(tab.spec.mode);
                     }
                     None
                 }
@@ -1038,8 +1044,19 @@ impl Navigation {
             })
             .detach();
         }
+        if let Ok(terminal) = view.clone().downcast::<TerminalView>() {
+            cx.subscribe(&terminal, |_, _, _: &Detected, cx| cx.notify())
+                .detach();
+        }
         self.views.insert(key, view.clone());
         view
+    }
+
+    /// An unhooked agent tab's state, as its open view reads it from the output.
+    pub(crate) fn tab_detected(&self, workstream: &str, tab: u32, cx: &App) -> Option<AgentState> {
+        (self.views.get(&(workstream.to_string(), tab)))
+            .and_then(|v| v.clone().downcast::<TerminalView>().ok())
+            .and_then(|v| v.read(cx).detected())
     }
 
     // Async calls
