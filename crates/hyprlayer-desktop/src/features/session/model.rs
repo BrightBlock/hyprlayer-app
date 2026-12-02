@@ -11,8 +11,9 @@ use gpui::{Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::replay::snapshot;
 use hyprlayer_client::session::transcript::{Attachment, ItemKind, TranscriptItem};
-use hyprlayer_core::models::{ClientRef, LogCursor, QuestionAnswers, SessionRev, SessionTurns};
-use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::models::{
+    ClientRef, LogCursor, QuestionAnswers, Session, SessionRev, SessionTurns,
+};
 use hyprlayer_core::{Harness, PermissionMode, RuntimeEvent, SessionEvent};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WatchedSession;
@@ -163,7 +164,7 @@ fn mint() -> String {
 impl SessionModel {
     /// `restoreSessionIfNeeded` for a session row: fold its log, then attach if the server runs it.
     pub fn open(
-        row: &ActiveSession,
+        session: &Session,
         unsent: Unsent,
         connection: Entity<Connection>,
         io: Io,
@@ -183,7 +184,6 @@ impl SessionModel {
             this.notice(notice, cx)
         });
         let self_id = connection.read(cx).identity().client_id.clone();
-        let session = &row.session;
         let kept_key = drafts::key(&connection.read(cx).target().name(), &session.id);
         let mut this = Self {
             id: session.id.clone(),

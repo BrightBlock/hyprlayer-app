@@ -22,6 +22,7 @@ mod submit;
 mod view;
 pub mod widgets;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
@@ -52,6 +53,8 @@ use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::plan::doc::{self as plan_doc, PlanDoc};
 use crate::features::plan::tracker;
+use crate::features::session::model::SessionModel;
+use crate::features::session::store::SessionEntry;
 use crate::features::session::transcript::harness_label;
 use crate::features::session::{live, rows};
 use crate::io::Io;
@@ -291,8 +294,10 @@ pub struct ReviewTab {
     showing: Showing,
     /// The implement session's plan doc, by path.
     plan_doc: Option<(String, Entity<DocQuery>, Subscription)>,
-    /// The implement session's open tab, whose transcript attributes the files.
-    live: Option<(EntityId, Subscription)>,
+    /// The implement session's model, restored without a tab or shared with its tab; its
+    /// transcript attributes the files. Held while this review is the shell's.
+    implement_model: Option<(Entity<SessionModel>, Subscription)>,
+    memo: RefCell<Memo>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -310,10 +315,38 @@ fn phases(plan: Option<&PlanRead>) -> &[plan_doc::Phase] {
 
 /// What the Plan tab reads: the plan, its key, and the transcript that built it.
 struct PlanRead {
-    doc: Option<PlanDoc>,
+    doc: Option<Rc<PlanDoc>>,
     error: Option<UiError>,
     since: Option<String>,
+    stamp: Option<PlanStamp>,
 }
+
+/// A plan revision: the doc as read, or the inline plan a presentation carries.
+#[derive(Clone, PartialEq)]
+enum PlanStamp {
+    Doc {
+        path: String,
+        mtime: u64,
+        len: usize,
+    },
+    Inline {
+        key: String,
+        tool_use_id: String,
+    },
+}
+
+/// The implement log's length, by model, so a rewind or a new model moves it.
+type LogStamp = (Option<EntityId>, usize, i64);
+
+/// The plan's parse, once per revision, and the files' attribution, once per revision and log.
+#[derive(Default)]
+struct Memo {
+    presented: Option<(LogStamp, Option<rows::Plan>)>,
+    parsed: Option<(PlanStamp, Option<Rc<PlanDoc>>)>,
+    attributed: Option<(AttributionStamp, Rc<attribution::Attribution>)>,
+}
+
+type AttributionStamp = (Option<PlanStamp>, LogStamp, String);
 
 impl ReviewTab {
     fn new(ws: String, services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -378,6 +411,7 @@ impl ReviewTab {
         if let Some(review) = cx.try_global::<Review>().cloned() {
             subscriptions.push(cx.observe(&review.keys, |this, _, cx| this.follow_plan(cx)));
         }
+        subscriptions.push(cx.on_release(|_, cx| live::released(cx)));
         if let Some(nav) = services.nav.upgrade() {
             subscriptions.push(cx.observe(&nav, |this, nav, cx| {
                 let mode = nav.read(cx).state.diff_mode;
@@ -404,7 +438,8 @@ impl ReviewTab {
             line: None,
             showing: Showing::Files,
             plan_doc: None,
-            live: None,
+            implement_model: None,
+            memo: RefCell::default(),
             _subscriptions: subscriptions,
         }
         .with_goto(cx)
@@ -527,11 +562,24 @@ impl ReviewTab {
         cx.try_global::<Review>()?.keys.read(cx).get(id).flatten()
     }
 
+    fn implement_entry<'a>(&self, cx: &'a App) -> Option<&'a SessionEntry> {
+        let id = self.implement(cx)?.id.as_str();
+        let (model, _) = self.implement_model.as_ref()?;
+        model.read(cx).entry().filter(|e| e.id == id)
+    }
+
     fn implement_items<'a>(&self, cx: &'a App) -> &'a [TranscriptItem] {
-        self.implement(cx)
-            .and_then(|s| live::get(&s.id, cx))
-            .and_then(|m| m.read(cx).entry().map(|e| e.view.items.as_slice()))
-            .map_or(&[], |items| items)
+        self.implement_entry(cx)
+            .map_or(&[], |e| e.view.items.as_slice())
+    }
+
+    fn log_stamp(&self, cx: &App) -> LogStamp {
+        let entry = self.implement_entry(cx);
+        (
+            self.implement_model.as_ref().map(|(m, _)| m.entity_id()),
+            entry.map_or(0, |e| e.view.items.len()),
+            entry.map_or(0, |e| e.applied_seq),
+        )
     }
 
     /// Reads the implement session's plan key and doc, and watches its open tab.
@@ -557,43 +605,112 @@ impl ReviewTab {
                 (path, query, observed)
             });
         }
-        self.watch_live(cx);
+        self.hold_implement(cx);
         cx.notify();
     }
 
-    /// Follows the implement session's tab, which may open after the review does.
-    fn watch_live(&mut self, cx: &mut Context<Self>) {
-        let model = self.implement(cx).and_then(|s| live::get(&s.id, cx));
-        if self.live.as_ref().map(|(m, _)| *m) != model.as_ref().map(|m| m.entity_id()) {
-            self.live = model.map(|m| (m.entity_id(), cx.observe(&m, |_, _, cx| cx.notify())));
+    /// `useImplementSession`'s restore: the implement session's model without its tab, or the
+    /// tab's own; a failed one is retried.
+    fn hold_implement(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.implement(cx).cloned() else {
+            if self.implement_model.take().is_some() {
+                live::released(cx);
+            }
+            return;
+        };
+        let current = self.implement_model.as_ref().is_some_and(|(m, _)| {
+            let m = m.read(cx);
+            m.id() == session.id && (m.entry().is_some() || m.error().is_none())
+        });
+        if current {
+            return;
+        }
+        let model = live::restore(&session, cx);
+        let replaced = self.implement_model.take().is_some();
+        self.implement_model = model.map(|m| {
+            let observed = cx.observe(&m, |_, _, cx| cx.notify());
+            (m, observed)
+        });
+        if replaced {
+            live::released(cx);
         }
     }
 
     /// The plan the Plan tab covers: the doc, else the inline plan the transcript holds.
     fn plan_read(&self, cx: &App) -> Option<PlanRead> {
         let key = self.plan_key(cx)?.to_string();
-        let items = self.implement_items(cx);
-        let presented = rows::newest_plan(items).filter(|p| p.key == key);
+        let presented = self.presented(cx).filter(|p| p.key == key);
         let since = presented
             .as_ref()
             .map(|p| p.tool_use_id.clone())
             .filter(|id| !id.is_empty());
-        let (doc, error) = match &self.plan_doc {
+        let (stamp, error) = match &self.plan_doc {
             Some((path, query, _)) => {
                 let q = query.read(cx);
-                (
-                    q.last().map(|d| plan_doc::parse(&d.content, path)),
-                    q.error().cloned(),
-                )
+                let stamp = q.last().map(|d| PlanStamp::Doc {
+                    path: path.clone(),
+                    mtime: d.mtime_ms.to_bits(),
+                    len: d.content.len(),
+                });
+                (stamp, q.error().cloned())
             }
-            None => (
-                presented
-                    .and_then(|p| p.text)
-                    .map(|text| plan_doc::parse(&text, &key)),
-                None,
-            ),
+            None => {
+                let stamp =
+                    (presented.as_ref())
+                        .filter(|p| p.text.is_some())
+                        .map(|p| PlanStamp::Inline {
+                            key: key.clone(),
+                            tool_use_id: p.tool_use_id.clone(),
+                        });
+                (stamp, None)
+            }
         };
-        Some(PlanRead { doc, error, since })
+        let doc = stamp
+            .as_ref()
+            .and_then(|stamp| self.parsed(stamp, presented.as_ref(), cx));
+        Some(PlanRead {
+            doc,
+            error,
+            since,
+            stamp,
+        })
+    }
+
+    /// `newestPlan` over the implement log, once per log length.
+    fn presented(&self, cx: &App) -> Option<rows::Plan> {
+        let stamp = self.log_stamp(cx);
+        if let Some((at, plan)) = &self.memo.borrow().presented {
+            if *at == stamp {
+                return plan.clone();
+            }
+        }
+        let plan = rows::newest_plan(self.implement_items(cx));
+        self.memo.borrow_mut().presented = Some((stamp, plan.clone()));
+        plan
+    }
+
+    fn parsed(
+        &self,
+        stamp: &PlanStamp,
+        presented: Option<&rows::Plan>,
+        cx: &App,
+    ) -> Option<Rc<PlanDoc>> {
+        if let Some((at, doc)) = &self.memo.borrow().parsed {
+            if at == stamp {
+                return doc.clone();
+            }
+        }
+        let doc = match stamp {
+            PlanStamp::Doc { path, .. } => (self.plan_doc.as_ref())
+                .and_then(|(_, q, _)| q.read(cx).last())
+                .map(|d| plan_doc::parse(&d.content, path)),
+            PlanStamp::Inline { key, .. } => presented
+                .and_then(|p| p.text.as_deref())
+                .map(|text| plan_doc::parse(text, key)),
+        }
+        .map(Rc::new);
+        self.memo.borrow_mut().parsed = Some((stamp.clone(), doc.clone()));
+        doc
     }
 
     /// `Plan done/total`, as the strip labels it.
@@ -607,8 +724,9 @@ impl ReviewTab {
         )
     }
 
-    /// `attributeFiles` over the plan's phases, or none without a plan.
-    fn attribution(&self, plan: Option<&PlanRead>, cx: &App) -> attribution::Attribution {
+    /// `attributeFiles` over the plan's phases, or none without a plan; once per plan revision
+    /// and log length.
+    fn attribution(&self, plan: Option<&PlanRead>, cx: &App) -> Rc<attribution::Attribution> {
         let worktree = self
             .services
             .nav
@@ -616,12 +734,24 @@ impl ReviewTab {
             .and_then(|n| n.read(cx).workstream(&self.ws, cx))
             .map(|w| w.item.worktree_path.clone())
             .unwrap_or_default();
-        attribution::attribute_files(
+        let stamp = (
+            plan.and_then(|p| p.stamp.clone()),
+            self.log_stamp(cx),
+            worktree,
+        );
+        if let Some((at, attribution)) = &self.memo.borrow().attributed {
+            if *at == stamp {
+                return attribution.clone();
+            }
+        }
+        let attribution = Rc::new(attribution::attribute_files(
             self.implement_items(cx),
             phases(plan),
-            &worktree,
+            &stamp.2,
             plan.and_then(|p| p.since.as_deref()),
-        )
+        ));
+        self.memo.borrow_mut().attributed = Some((stamp, attribution.clone()));
+        attribution
     }
 
     fn coverage(&self, plan: &PlanRead, cx: &App) -> Option<Vec<coverage::PhaseCard>> {

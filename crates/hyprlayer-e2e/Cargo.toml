@@ -99,6 +99,10 @@ name = "gpui_ready_validate"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_review_restore"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_goal_handoff"
 required-features = ["gpui"]
 

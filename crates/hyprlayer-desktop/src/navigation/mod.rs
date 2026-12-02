@@ -1508,6 +1508,7 @@ impl Navigation {
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "aside": crate::features::changes::dump(self, cx),
+            "liveSessions": crate::features::session::live::ids(cx),
             "review": crate::features::review::shown(self)
                 .then(|| self.review.as_ref().map(|r| r.read(cx).dump(cx)))
                 .flatten(),

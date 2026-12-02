@@ -95,7 +95,7 @@ impl Render for ReviewTab {
         if self.goto.is_some() && self.data(cx).is_some() {
             cx.defer_in(window, |tab, window, cx| tab.arrive(window, cx));
         }
-        self.watch_live(cx);
+        self.hold_implement(cx);
         let weak = cx.weak_entity();
         let cx: &App = cx;
         let t = tokens(cx);
