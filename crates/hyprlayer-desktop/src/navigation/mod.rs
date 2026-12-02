@@ -10,14 +10,17 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, WeakEntity, Window,
+    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::runtime::avatars::{github_owner, AvatarFormat};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
@@ -45,6 +48,7 @@ use crate::features::library::Library;
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::projects::settings::ProjectSettings;
+use crate::features::projects::AVATAR_PX;
 use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
@@ -159,6 +163,10 @@ pub(crate) struct TabScroll {
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
+/// An owner's avatar, decoded off the UI thread; `None` once the server has
+/// answered with no image, which is what draws the letter tile.
+pub type RepoAvatar = Entity<Query<String, Option<Arc<gpui::Image>>>>;
+
 /// What a tab pill draws of its tab: its session's dot, and its composer's mode.
 type Pill = (
     Option<(SessionState, bool)>,
@@ -233,6 +241,8 @@ pub struct Navigation {
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
     shown: Option<(String, u32)>,
+    /// One read per GitHub owner, shared by every row that shows it.
+    pub(crate) avatars: HashMap<String, RepoAvatar>,
     pub overlay: Option<Overlay>,
     pub status_open: bool,
     /// Each pane's tab scroller.
@@ -276,6 +286,32 @@ impl Focusable for Navigation {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Decoded here, on the io thread, so render never turns bytes into an image.
+/// Anything the server cannot answer is no picture, not an error: the row has a
+/// letter tile to fall back to.
+async fn read_avatar(
+    client: Arc<RpcClient>,
+    owner: String,
+) -> Result<Option<Arc<gpui::Image>>, WireError> {
+    if !client.server_features().repo_avatars {
+        return Ok(None);
+    }
+    // server-compat: gated on repo_avatars
+    let Some(found) = client.get_repo_avatar(owner, AVATAR_PX).await? else {
+        return Ok(None);
+    };
+    let Ok(bytes) = B64.decode(&found.data) else {
+        return Ok(None);
+    };
+    let format = match found.format {
+        AvatarFormat::Png => ImageFormat::Png,
+        AvatarFormat::Jpeg => ImageFormat::Jpeg,
+        AvatarFormat::Gif => ImageFormat::Gif,
+        AvatarFormat::Webp => ImageFormat::Webp,
+    };
+    Ok(Some(Arc::new(gpui::Image::from_bytes(format, bytes))))
 }
 
 fn list<T: Send + 'static>(
@@ -477,6 +513,7 @@ impl Navigation {
             status_open: false,
             tab_scroll: HashMap::new(),
             tab_pills: HashMap::new(),
+            avatars: HashMap::new(),
             controls: Default::default(),
             toast: None,
             lost_at: None,
@@ -676,6 +713,26 @@ impl Navigation {
         if let Some(w) = self.workstream(id, cx) {
             self.go(Route::workstream(&w.item.project_path, id), cx);
         }
+    }
+
+    /// A project's owner avatar, read once per owner however many rows show it.
+    /// `None` draws the letter tile: no GitHub origin, the read not yet landed,
+    /// or a server too old to know `get_repo_avatar`.
+    pub(crate) fn avatar_of(
+        &mut self,
+        project: Option<&ProjectView>,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui::Image>> {
+        let owner = github_owner(project?.origin_url.as_deref()?)?;
+        if !self.avatars.contains_key(&owner) {
+            let (connection, io) = (self.connection.clone(), self.io.clone());
+            let read = fetch(|c: Arc<RpcClient>, owner: String| read_avatar(c, owner));
+            let query = cx.new(|cx| Query::new(owner.clone(), &[], read, connection, io, cx));
+            self._subscriptions
+                .push(cx.observe(&query, |_, _, cx| cx.notify()));
+            self.avatars.insert(owner.clone(), query);
+        }
+        self.avatars.get(&owner)?.read(cx).last().cloned().flatten()
     }
 
     /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.

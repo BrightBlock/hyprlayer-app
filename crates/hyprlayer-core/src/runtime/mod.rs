@@ -3,6 +3,7 @@ pub mod agent_control;
 pub mod agents;
 pub mod attachments;
 mod attribution;
+pub mod avatars;
 pub mod builder;
 mod doc_status;
 pub mod goals;
@@ -112,6 +113,7 @@ pub struct HyprlayerRuntime {
     handle: Weak<HyprlayerRuntime>,
     environment: RuntimeEnvironment,
     paths: RuntimePaths,
+    avatars: avatars::AvatarCache,
     config: Arc<ConfigService>,
     binaries: Arc<BinaryResolver>,
     settings: Arc<SettingsStore>,
@@ -313,6 +315,7 @@ impl HyprlayerRuntime {
             config_cli,
             provider_http,
             lifecycle_runner,
+            avatars: avatars::AvatarCache::default(),
             workstream_locks: WorkstreamLocks::new(),
             skill_locks: SkillLocks::default(),
             account_state: account::AccountState::new(cloud, &paths.app_config_dir),

@@ -107,8 +107,8 @@ use hyprlayer_proto::{StaleTranscript, WireError};
 use crate::agent_access;
 use crate::events::{Clients, Decoder, TRANSCRIPT_SYNC};
 use crate::rpc::{
-    AnnouncedClient, ArchivedWorkstreamView, CreatedProject, Dispatch, PromptContext, Request,
-    ResolvedBranchPrefixes, Response, WatchedSession, WorkstreamView, WorktreeFile,
+    AnnouncedClient, ArchivedWorkstreamView, CreatedProject, Dispatch, PromptContext, RepoAvatar,
+    Request, ResolvedBranchPrefixes, Response, WatchedSession, WorkstreamView, WorktreeFile,
 };
 use crate::streams::StreamState;
 
@@ -721,6 +721,18 @@ impl Dispatch for Server {
 
     async fn project_source_of(&self, path: String) -> Result<ProjectSource, WireError> {
         Ok(self.runtime.projects().source_of(&path).await)
+    }
+
+    async fn get_repo_avatar(
+        &self,
+        owner: String,
+        size: u32,
+    ) -> Result<Option<RepoAvatar>, WireError> {
+        let found = self.runtime.avatars().get(&owner, size).await.wire()?;
+        Ok(found.map(|avatar| RepoAvatar {
+            format: avatar.format,
+            data: B64.encode(&avatar.bytes),
+        }))
     }
 
     async fn query_docs(&self, query: ThoughtQuery) -> Result<QueryResult, WireError> {
