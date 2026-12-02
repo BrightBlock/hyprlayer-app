@@ -184,6 +184,13 @@
       "step": "an unstarted tab's picks survive a relaunch, and its first send starts on them",
       "guards": [
         {
+          "guard": "the relaunched workstream's unstarted tab takes typing with no click",
+          "ok": true,
+          "evidence": {
+            "text": "E2E_AFTER"
+          }
+        },
+        {
           "guard": "the relaunched tab shows Sonnet and Accept edits, and its session launches on them",
           "ok": true,
           "evidence": {
