@@ -16,6 +16,10 @@ pub enum Effect {
     Copy {
         text: String,
     },
+    /// X11 and Wayland's primary selection, which middle-click pastes.
+    CopyPrimary {
+        text: String,
+    },
     /// With the system's default app, or with `app` (an `EditorTarget`'s `open_with`).
     OpenPath {
         path: PathBuf,
@@ -46,6 +50,7 @@ pub enum Effect {
 #[serde(rename_all = "camelCase")]
 pub enum Op {
     Copy,
+    CopyPrimary,
     OpenPath,
     Reveal,
     OpenUrl,
@@ -58,6 +63,7 @@ impl Effect {
     pub fn op(&self) -> Op {
         match self {
             Self::Copy { .. } => Op::Copy,
+            Self::CopyPrimary { .. } => Op::CopyPrimary,
             Self::OpenPath { .. } => Op::OpenPath,
             Self::Reveal { .. } => Op::Reveal,
             Self::OpenUrl { .. } => Op::OpenUrl,
@@ -71,7 +77,7 @@ impl Effect {
 impl Op {
     fn noun(self) -> &'static str {
         match self {
-            Self::Copy => "copy",
+            Self::Copy | Self::CopyPrimary => "copy",
             Self::OpenPath => "open",
             Self::Reveal => "reveal",
             Self::OpenUrl => "link",
@@ -225,6 +231,10 @@ pub fn dump(cx: &App) -> Value {
 fn perform(effect: Effect, identifier: &str, cx: &mut App) -> Result<(), String> {
     match effect {
         Effect::Copy { text } => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        Effect::CopyPrimary { text } => cx.write_to_primary(ClipboardItem::new_string(text)),
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        Effect::CopyPrimary { .. } => {}
         Effect::OpenPath { path, app: None } => cx.open_with_system(&path),
         Effect::OpenPath {
             path,

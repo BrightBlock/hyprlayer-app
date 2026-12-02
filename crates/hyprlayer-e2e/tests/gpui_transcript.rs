@@ -140,9 +140,17 @@ fn gpui_transcript() {
     let toolbar = painted(&shell.dump(), &copy)
         && painted(&shell.dump(), &format!("row:{first}:rewind"))
         && painted(&shell.dump(), &format!("row:{first}:time"));
-    let copied = shell.click(&copy) && shell.clipboard_text().as_deref() == Some("E2E_SHORT");
+    // Through the effects seam: the recorder holds the copy and the clipboard stays untouched.
+    let copied = shell.click(&copy) && {
+        let d = shell.dump();
+        let recorded = d["effects"].as_array().is_some_and(|e| {
+            e.iter()
+                .any(|e| e["op"] == "copy" && e["text"] == "E2E_SHORT")
+        });
+        recorded && shell.clipboard_text().is_none()
+    };
     j.guard(
-        "its copy, rewind and time are painted, and copy puts the prompt on the clipboard",
+        "its copy, rewind and time are painted, and copy records the prompt through the effects seam",
         toolbar && copied,
         json!({ "toolbar": toolbar, "copied": copied }),
     );

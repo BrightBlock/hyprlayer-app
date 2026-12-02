@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, point, px, relative, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity,
-    EventEmitter, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Window,
+    div, img, point, px, relative, AnyElement, App, ClickEvent, Context, Entity, EventEmitter,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollEvent,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::hover_card::HoverCard;
@@ -688,7 +688,12 @@ impl Transcript {
             .typed(Type::UiSm)
             .text_color(t.ink_dim)
             .child(button("copy", Key::Copy).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
+                crate::effects::run(
+                    crate::effects::Effect::Copy {
+                        text: copied.clone(),
+                    },
+                    cx,
+                )
             }))
             .child(
                 button("rewind", Key::Rewind).on_click(move |_, _, cx| {

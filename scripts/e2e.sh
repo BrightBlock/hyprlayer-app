@@ -227,6 +227,12 @@ run() {
   return $status
 }
 
+# As journey.rs compares them: JSON values, key order aside (gpui's preserve_order reorders keys).
+same_json() {
+  node -e 'const read = (p) => JSON.parse(require("fs").readFileSync(p, "utf8"));
+    process.exit(require("util").isDeepStrictEqual(read(process.argv[1]), read(process.argv[2])) ? 0 : 1)' "$1" "$2"
+}
+
 # full on the Linux test host: every invocation there (Linux's gpui leg included), and the gpui one here, at once.
 # The tests compare with their goldens there; the reports land in target/e2e/remote and are compared here too.
 remote_full() {
@@ -248,7 +254,7 @@ remote_full() {
   [[ -z ${HYPRLAYER_E2E_BLESS:-} ]] || "$nd" fetch crates/hyprlayer-e2e/golden/ "$root/$e2e/golden/"
   for r in "$root"/target/e2e/remote/*/report.json; do
     g=$root/$e2e/golden/$(basename "$(dirname "$r")").json
-    [[ ! -f $g ]] || cmp -s "$r" "$g" || { say "remote: $r differs from $g"; remote=1; }
+    [[ ! -f $g ]] || same_json "$r" "$g" || { say "remote: $r differs from $g"; remote=1; }
   done
   tail -n 40 "$root/target/e2e-remote.log" | grep -E '^ *(Summary|FAIL|SIGSEGV|TIMEOUT)' >&2 || true
   ((remote == 0)) || { say "The remote run failed; see target/e2e-remote.log"; status=1; }

@@ -192,7 +192,7 @@ pub fn title_actions(nav: &Navigation, cx: &App) -> Option<AnyElement> {
                     .text_color(t.ink_dim)
                     .cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
-                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .on_click(move |_, _, cx| crate::effects::open_link(url.clone(), cx))
                     .child("View on GitHub")
                     .child(icon(Key::External, Size::Xs)),
             )

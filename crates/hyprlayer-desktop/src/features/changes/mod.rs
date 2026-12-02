@@ -2550,7 +2550,7 @@ impl ChangesPanel {
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.edge.opacity(0.7)))
                     .tooltip(tip(format!("{}\n{}", pr.title, pr.url)))
-                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .on_click(move |_, _, cx| crate::effects::open_link(url.clone(), cx))
                     .child(icon(Key::PullRequest, IconSize::Sm))
                     .child(format!("PR #{}", pr.number))
                     .child(

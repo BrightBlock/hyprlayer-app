@@ -19,6 +19,13 @@ pub const SESSION: &str = r#"{"author":{"id":"octo@hyprlayer.invalid","name":"Oc
 
 /// The browser's walk from `start`, on the current tokio runtime.
 pub fn spawn_browse(start: &str, loopback: &str) -> tokio::task::JoinHandle<Walk> {
+    // Here, not only in `get`: a panic inside the task surfaces only when it's joined.
+    for url in [start, loopback] {
+        assert!(
+            loopback_url(url).is_some(),
+            "the test browser only starts on loopback HTTP(S) URLs, not {url}"
+        );
+    }
     let browser = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()

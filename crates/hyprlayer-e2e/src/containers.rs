@@ -437,8 +437,8 @@ impl Relay {
 }
 
 /// `hyprlayer-server` for the host's platform, built from this tree in the
-/// platform's builder with its target and registry cached in named volumes,
-/// one set per platform. The caller holds `build_lock`.
+/// platform's builder with its registry cached in a named volume per platform
+/// and its target in one per platform and checkout. The caller holds `build_lock`.
 fn linux_server(build: Build, platform: Platform) -> PathBuf {
     static BUILT: Mutex<Vec<(Build, Platform, PathBuf)>> = Mutex::new(Vec::new());
     let mut built = BUILT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -461,11 +461,16 @@ fn linux_server(build: Build, platform: Platform) -> PathBuf {
     std::fs::create_dir_all(&out).expect("create the linux output dir");
     let src = format!("{}:/src:ro", workspace.display());
     let cargo = format!("hyprlayer-e2e-cargo{suffix}:/usr/local/cargo/registry");
-    let target = format!("hyprlayer-e2e-target{suffix}:/target");
+    // cargo trusts mtimes, so a target shared across worktrees reuses another branch's build.
+    let target = format!(
+        "hyprlayer-e2e-target{suffix}-{}:/target",
+        volume_key(workspace)
+    );
     let out_volume = format!("{}:/out", out.display());
     // Copied then renamed, so a concurrent `docker cp` never reads half a binary.
     let script = format!(
-        "cargo build {flag} --locked --quiet --package hyprlayer-server --bin hyprlayer-server \
+        ". scripts/zig.sh && hl_zig /src \
+         && cargo build {flag} --locked --quiet --package hyprlayer-server --bin hyprlayer-server \
          && cp /target/{profile}/hyprlayer-server /out/.hyprlayer-server.tmp \
          && mv -f /out/.hyprlayer-server.tmp /out/hyprlayer-server"
     );
@@ -488,7 +493,7 @@ fn linux_server(build: Build, platform: Platform) -> PathBuf {
         "--workdir",
         "/src",
         platform.builder(),
-        "sh",
+        "bash",
         "-c",
         &script,
     ]);
@@ -498,7 +503,21 @@ fn linux_server(build: Build, platform: Platform) -> PathBuf {
     path
 }
 
-/// Builders share target volumes and the Docker VM's memory: one at a time.
+/// The checkout's directory name, as a Docker volume name allows it.
+fn volume_key(workspace: &Path) -> String {
+    workspace
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '.' | '-' => c,
+            _ => '-',
+        })
+        .collect()
+}
+
+/// Builders share the Docker VM's memory: one at a time.
 fn build_lock() -> std::fs::File {
     let dir = crate::journey::target_dir().join("e2e");
     std::fs::create_dir_all(&dir).expect("create the e2e output dir");

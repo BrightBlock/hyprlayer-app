@@ -32,7 +32,7 @@
       "step": "a user message has Tauri's toolbar: copy, rewind and its time",
       "guards": [
         {
-          "guard": "its copy, rewind and time are painted, and copy puts the prompt on the clipboard",
+          "guard": "its copy, rewind and time are painted, and copy records the prompt through the effects seam",
           "ok": true,
           "evidence": {
             "toolbar": true,
