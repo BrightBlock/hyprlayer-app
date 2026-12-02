@@ -248,6 +248,13 @@
             "stillOpen": true,
             "quits": 6
           }
+        },
+        {
+          "guard": "then Tab re-enters at the first control, the box",
+          "ok": true,
+          "evidence": {
+            "tabToBox": true
+          }
         }
       ]
     }

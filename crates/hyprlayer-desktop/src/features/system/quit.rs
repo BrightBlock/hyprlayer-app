@@ -74,12 +74,11 @@ impl Controls {
         let next = match (order.iter().position(|h| h.is_focused(window)), backward) {
             (Some(at), false) => (at + 1) % len,
             (Some(at), true) => (at + len - 1) % len,
+            (None, false) => 0,
             // The container stands in for Quit's `autoFocus`.
-            (None, false) if autofocus => 0,
             (None, true) if autofocus => len - 2,
-            // The browser resumes from where the unmounted Dismiss sat, after the box.
-            (None, false) => 1,
-            (None, true) => 0,
+            // `at === -1`: nothing holds focus, so Shift-Tab re-enters at the end.
+            (None, true) => len - 1,
         };
         order[next].focus(window, cx);
     }
