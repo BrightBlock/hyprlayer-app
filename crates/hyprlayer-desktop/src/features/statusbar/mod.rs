@@ -110,7 +110,7 @@ impl Navigation {
         (!folder && w.git.exists).then(|| {
             // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
             let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
-            tracked("status:repo", div())
+            div()
                 .min_w_0()
                 .flex()
                 .items_center()

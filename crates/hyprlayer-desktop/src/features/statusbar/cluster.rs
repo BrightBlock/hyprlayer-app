@@ -1056,8 +1056,6 @@ impl Navigation {
         }
         let panel = self.menu_panel(Menu::Model, "status:model", c, tab, cx);
         self.menu(Menu::Model, "status:model", trigger, Some(&panel.focus), cx)
-            // The trigger's container would hold its content width, so the label could never truncate.
-            .trigger_style(gpui::StyleRefinement::default().min_w_0().flex_shrink_1())
             .min_w(zpx(176.))
             .max_w(zpx(352.))
             // `max-h-[60vh]` on the panel's border box, which scrolls whole.
