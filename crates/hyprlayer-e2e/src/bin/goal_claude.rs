@@ -25,6 +25,14 @@ fn main() {
         .and_then(Path::parent)
         .expect("the sandbox root")
         .join("goal-control");
+    if let Some(version) = args
+        .first()
+        .filter(|a| *a == "--version")
+        .and_then(|_| fs::read_to_string(base.join("version")).ok())
+    {
+        print!("{version}");
+        return;
+    }
     let mut launch = Launch::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
