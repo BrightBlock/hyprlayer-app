@@ -281,9 +281,13 @@ impl TerminalView {
         let view = cx.entity().downgrade();
         let subscriptions = vec![
             cx.subscribe(&connection, |this, _, notice, cx| match notice {
-                Notice::Connected => this.reattach(cx),
+                Notice::Connected => {
+                    this.reattach(cx);
+                    this.reconcile_agent(cx);
+                }
                 Notice::Runtime(event) => this.follow_agent(event, cx),
-                Notice::Lost | Notice::EventsMissed => {}
+                Notice::EventsMissed => this.reconcile_agent(cx),
+                Notice::Lost => {}
             }),
             cx.observe(&connection, |_, _, cx| cx.notify()),
             cx.on_focus_in(&focus, window, |this, _, cx| {
@@ -646,18 +650,40 @@ impl TerminalView {
 
     /// The server reports only hooked agents, so its first report for this PTY retires the regex.
     fn follow_agent(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
-        let RuntimeEvent::PtyAgentChanged {
+        if let RuntimeEvent::PtyAgentChanged {
             terminal_id,
             engine_id,
             state,
             ..
         } = event
-        else {
+        {
+            if self.terminal.as_deref() == Some(terminal_id.as_str()) {
+                self.reported_state(engine_id, *state, cx);
+            }
+        }
+    }
+
+    /// `reconcilePtyAgents`: a report missed while the link was down still gets its blocked edge.
+    fn reconcile_agent(&mut self, cx: &mut Context<Self>) {
+        let (Some(terminal), Some(client)) = (self.terminal.clone(), self.client(cx)) else {
             return;
         };
-        if self.terminal.as_deref() != Some(terminal_id.as_str()) {
-            return;
-        }
+        let listed = self
+            .io
+            .spawn(async move { client.list_pty_agents(None).await });
+        cx.spawn(async move |this, cx| {
+            let agent = (listed.await.ok().and_then(Result::ok).into_iter().flatten())
+                .find(|a| a.terminal_id == terminal && a.hooked);
+            if let Some(a) = agent {
+                let _ = this.update(cx, |this, cx| {
+                    this.reported_state(&a.engine_id, a.state, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reported_state(&mut self, engine: &str, state: PtyAgentState, cx: &mut Context<Self>) {
         if self.tail.take().is_some() {
             self.quiet = None;
             cx.emit(Detected);
@@ -668,9 +694,9 @@ impl TerminalView {
                 PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
             )
         };
-        let was = self.reported.replace(*state);
-        if blocked(*state) && !was.is_some_and(blocked) {
-            self.notify_blocked(engine_id, cx);
+        let was = self.reported.replace(state);
+        if blocked(state) && !was.is_some_and(blocked) {
+            self.notify_blocked(engine, cx);
         }
     }
 

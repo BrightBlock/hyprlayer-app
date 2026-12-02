@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyLaunchSession};
+use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyAgentState, PtyLaunchSession};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
@@ -865,6 +865,68 @@ fn gpui_agent_tab() {
             && closed
             && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
         json!({ "posted": posted }),
+    );
+    // `reconcilePtyAgents`: a block reported while the link was down still posts on reconnect.
+    // Esc fires no hook, so a turn settles the last block first.
+    let worked = write_hooked("work\n")
+        && shell
+            .wait(SETTLE, |d| shown_dot(d).0.is_some_and(|dot| dot != "warn"))
+            .0;
+    let prior = io.handle().block_on(async {
+        (client
+            .list_pty_agents(None)
+            .await
+            .ok()
+            .into_iter()
+            .flatten())
+        .find(|a| a.terminal_id == hooked_pty)
+        .map(|a| format!("{:?}", a.state))
+    });
+    shell.set_active(false);
+    let from = notified(&shell.dump()).len();
+    shell.link().cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    let asked = write_hooked("ask\n");
+    let reported = io.handle().block_on(async {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let blocked = (client
+                .list_pty_agents(None)
+                .await
+                .ok()
+                .into_iter()
+                .flatten())
+            .any(|a| {
+                a.terminal_id == hooked_pty
+                    && matches!(
+                        a.state,
+                        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
+                    )
+            });
+            if blocked || Instant::now() > deadline {
+                return blocked;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    shell.link().cut(false);
+    let (told, d) = shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected" && notified(d).len() > from
+    });
+    shell.next_frames(2);
+    let posted = notified_since(&shell.dump(), from);
+    let closed = close_prompt(&mut shell, &write_hooked);
+    shell.set_active(true);
+    j.guard(
+        "a hooked agent that blocks while the link is down posts its needs-you once it reconnects",
+        worked
+            && lost
+            && asked
+            && reported
+            && told
+            && closed
+            && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
+        json!({ "prior": prior, "lost": lost, "reported": reported, "posted": posted, "state": d["connection"]["state"] }),
     );
     io.handle().block_on(async {
         update_settings(&mut j, &client, |s| {

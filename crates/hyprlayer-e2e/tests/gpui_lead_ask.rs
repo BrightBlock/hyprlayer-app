@@ -624,10 +624,20 @@ fn gpui_lead_ask() {
         json!({ "note": lead(&d)["note"], "posted": posted }),
     );
     io.handle().block_on(async {
-        for id in [child, watched] {
+        for id in [child, watched.clone()] {
             let _ = client.kill_session(id).await;
         }
     });
+    let (settled, d) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == json!(watched)
+            && d["session"]["state"] == "killed"
+            && d["session"]["pendingPermission"].is_null()
+    });
+    j.guard(
+        "killed, the shown session's tab ends and drops its ask",
+        settled,
+        json!({ "state": d["session"]["state"], "ask": d["session"]["pendingPermission"] }),
+    );
 
     j.step("a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar");
     let killed = io

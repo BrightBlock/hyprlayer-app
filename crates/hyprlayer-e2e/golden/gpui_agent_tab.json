@@ -267,6 +267,22 @@
               ]
             ]
           }
+        },
+        {
+          "guard": "a hooked agent that blocks while the link is down posts its needs-you once it reconnects",
+          "ok": true,
+          "evidence": {
+            "prior": "Idle",
+            "lost": true,
+            "reported": true,
+            "posted": [
+              [
+                "Hooked CLI needs you",
+                "Agent paused in Claude Code . Waiting for your input."
+              ]
+            ],
+            "state": "connected"
+          }
         }
       ]
     },

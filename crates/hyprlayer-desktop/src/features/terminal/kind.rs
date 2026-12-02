@@ -197,6 +197,7 @@ impl TabKind for TerminalKind {
     }
 
     fn close(&self, place: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
+        super::action::forget(&place.workstream, place.tab, cx);
         if let Some(Ok(view)) = view.map(|v| v.clone().downcast::<TerminalView>()) {
             return view.update(cx, |view, cx| view.close(cx));
         }

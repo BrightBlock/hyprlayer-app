@@ -31,6 +31,15 @@ pub fn action_engine(settings: &AppSettings, stage: Stage) -> Option<String> {
         .filter(|engine| stage == Stage::General || engine == DEFAULT_ENGINE_ID)
 }
 
+/// A closed tab's id is reused, so its launch must not reach the next tab given it.
+pub(super) fn forget(workstream: &str, tab: u32, cx: &mut App) {
+    if cx.has_global::<Launches>() {
+        let (launches, key) = (cx.global_mut::<Launches>(), (workstream.to_string(), tab));
+        launches.pending.remove(&key);
+        launches.at.remove(&key);
+    }
+}
+
 /// The first prompt a just-opened action tab launches with; taken once.
 pub(super) fn take_launch(workstream: &str, tab: u32, cx: &mut App) -> Option<PtyLaunchSession> {
     let key = (workstream.to_string(), tab);
