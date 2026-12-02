@@ -390,6 +390,7 @@ export const events = {
 	sessionReset: makeEvent<SessionReset>("session-reset"),
 	sessionRevised: makeEvent<SessionRevised>("session-revised"),
 	sessionViewers: makeEvent<SessionViewers>("session-viewers"),
+	sessionWorking: makeEvent<SessionWorking>("session-working"),
 	sshPromptsChanged: makeEvent<SshPromptsChanged>("ssh-prompts-changed"),
 	thoughtsIndexUpdated: makeEvent<ThoughtsIndexUpdated>("thoughts-index-updated"),
 	uiRequested: makeEvent<UiRequested>("ui-requested"),
@@ -2168,6 +2169,12 @@ export type SessionTurnsDto = {
 export type SessionViewers = {
 	sessionId: string,
 	viewers: ClientRef[],
+};
+
+export type SessionWorking = {
+	sessionId: string,
+	workstreamId: string,
+	working: boolean,
 };
 
 export type SetReviewFileViewedRequest = {

@@ -9,7 +9,7 @@
 "@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_attach_pr", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_goal_start", "gpui_idle", "gpui_lead_ask", "gpui_plan", "gpui_project_remove", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams", "gpui_open_in", "gpui_validate_flow"]
 "@workstream_page" = ["gpui_pr_status", "gpui_pr_checks", "gpui_agent_tab", "gpui_archive", "gpui_docs", "gpui_doc_preview", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_goal_start", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_open_in", "gpui_session_controls", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore", "gpui_dashboard", "gpui_prompt_run", "gpui_prompts", "gpui_workshop"]
 "@editors" = ["gpui_docs", "gpui_doc_preview", "gpui_review", "gpui_worktree"]
-"@goal_stub" = ["gpui_pr_status", "agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap", "gpui_transcript", "gpui_session_followups", "gpui_session_controls", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore"]
+"@goal_stub" = ["gpui_pr_status", "agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop", "gpui_agent_tab", "gpui_goal_start", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "project_management", "pty_ask_cancelled", "pty_child_mode", "session_recap", "gpui_transcript", "gpui_session_followups", "gpui_session_controls", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_aside", "gpui_validate_flow", "gpui_ready_validate", "gpui_review_restore", "session_working"]
 
 # hyprlayer-desktop: reached by every Shell open
 "crates/hyprlayer-desktop/src/shell.rs" = ["@gpui"]
@@ -124,7 +124,7 @@
 # they stay unmapped (full). e2e.sh reads Cargo.toml itself: a changed [[test]] block runs that scenario.
 "crates/hyprlayer-e2e/src/desktop.rs" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-e2e/fixtures/transcript-showcase.jsonl" = ["gpui_transcript"]
-"crates/hyprlayer-e2e/src/agent_stub.rs" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "gpui_lead_ask", "gpui_session", "gpui_terminal", "lead_stage_spawn", "library_mail", "pty_action_prompt", "pty_ask_cancelled", "pty_child_mode", "pty_hook_signals", "pty_restart_resume", "pty_status_bar", "shared_terminal_screen"]
+"crates/hyprlayer-e2e/src/agent_stub.rs" = ["agent_breadth", "agent_control_read", "agent_skill_plugin", "agent_spawn_and_message", "agent_spawn_in_cli", "gpui_lead_ask", "gpui_session", "gpui_terminal", "lead_stage_spawn", "library_mail", "pty_action_prompt", "pty_ask_cancelled", "pty_child_mode", "pty_hook_signals", "pty_restart_resume", "pty_status_bar", "session_working", "shared_terminal_screen"]
 "crates/hyprlayer-e2e/src/cloud.rs" = ["account_sign_in", "gpui_account"]
 "crates/hyprlayer-e2e/src/claude_stubs.rs" = ["auth_required", "gpui_session", "mid_turn_messages", "parallel_permission_asks", "plan_mode", "session_lifecycle", "gpui_dashboard", "gpui_discover"]
 "crates/hyprlayer-e2e/src/containers.rs" = ["remote_host", "remote_provider_auth", "remote_slow_start", "server_memory"]
@@ -185,7 +185,7 @@
 "src/features/archive/*" = ["archive_retention", "archive_ends_sessions", "attached_worktree", "workstream_lifecycle"]
 "src/features/board/*" = ["pr_lifecycle", "pr_branch_drift"]
 "src/features/goals/*" = ["goal_budget", "goal_check_broken", "goal_from_plan", "goal_harness_crash", "goal_iteration_limit", "goal_met", "goal_permission_ask", "goal_server_restart", "goal_until_validated", "goal_user_stop"]
-"src/features/lead/*" = ["lead_stage_spawn", "agent_control_read"]
+"src/features/lead/*" = ["lead_stage_spawn", "agent_control_read", "session_working"]
 "src/features/library/*" = ["library_mail", "doc_round_trip", "doc_concurrency", "doc_status_lifecycle", "prompts_and_thoughts"]
 "src/features/multiplexer/*" = ["pty_status_bar", "pty_hook_signals", "pty_restart_resume", "pty_child_mode", "pty_ask_cancelled", "pty_action_prompt", "agent_spawn_in_cli", "shared_terminal_screen", "shared_terminal_size"]
 "src/features/onboarding/*" = ["settings_persistence", "missing_tool_restart", "tool_installed_while_away"]
