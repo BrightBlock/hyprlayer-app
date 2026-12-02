@@ -1994,7 +1994,9 @@ impl Render for PlanView {
         });
         // `PlanAside`'s header action: an inline plan has no file to open, so it points at the
         // card in the chat instead.
-        let show_in_chat = self.inline_plan(cx).map(|_| {
+        // The source alone, since a parsed plan is what got us past the early return: reading the
+        // revision here would walk the transcript again on every streaming delta.
+        let show_in_chat = self.source.inline().then(|| {
             tracked_div(
                 "plan-show-in-chat",
                 header_icon_button("plan-show-in-chat", Key::Chat, "Show in chat", cx)
