@@ -96,6 +96,25 @@
           }
         },
         {
+          "guard": "the mode menu's keys start on the checked mode, Enter picks, and Escape leaves typing in the composer",
+          "ok": true,
+          "evidence": {
+            "walk": [
+              "composer:mode:research",
+              "composer:mode:plan",
+              "composer:mode:implement",
+              "composer:mode:validate",
+              "composer:mode:validate",
+              "composer:mode:validate",
+              "composer:mode:general",
+              "composer:mode:general"
+            ],
+            "typed": "E2E_KEYS",
+            "planned": true,
+            "restored": true
+          }
+        },
+        {
           "guard": "the goal tab carries the draft and a new research session as its target",
           "ok": true,
           "evidence": {
@@ -172,6 +191,20 @@
     {
       "step": "the status bar's permission pill relaunches the focused terminal agent in bypass",
       "guards": [
+        {
+          "guard": "the PTY permission menu's keys start on the checked mode and walk without wrapping",
+          "ok": true,
+          "evidence": {
+            "walk": [
+              "pty-permission:default",
+              "pty-permission:bypassPermissions",
+              "pty-permission:default",
+              "pty-permission:default",
+              "pty-permission:bypassPermissions"
+            ],
+            "closed": true
+          }
+        },
         {
           "guard": "Bypass closes the agent's PTY and launches claude again with the bypass flag",
           "ok": true,

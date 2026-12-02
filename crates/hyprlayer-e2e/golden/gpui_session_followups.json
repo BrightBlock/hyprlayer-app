@@ -266,6 +266,24 @@
           }
         }
       ]
+    },
+    {
+      "step": "a plan the first turn presents opens a hidden aside on it",
+      "guards": [
+        {
+          "guard": "the aside comes back on the plan the session's first turn presented",
+          "ok": true,
+          "evidence": {
+            "offered": true,
+            "view": "plan",
+            "hidden": false,
+            "segments": [
+              "plan",
+              "changes"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

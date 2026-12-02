@@ -107,17 +107,11 @@ fn tab_keys(dump: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The pill id of the shown workstream's tab keyed `key`.
-fn pill(dump: &Value, key: &str) -> Option<String> {
-    dump["shell"]["tabs"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find_map(|p| {
-            (p["tabs"].as_array().into_iter().flatten())
-                .find(|t| t["key"] == key)
-                .map(|t| format!("tab:{}:{}", p["id"], t["id"]))
-        })
+fn active_key(dump: &Value) -> Option<&str> {
+    let pane = &dump["shell"]["tabs"]["panes"][0];
+    (pane["tabs"].as_array().into_iter().flatten())
+        .find(|t| t["id"] == pane["active"])
+        .and_then(|t| t["key"].as_str())
 }
 
 fn parsed(result: &Value) -> Value {
@@ -407,6 +401,12 @@ fn gpui_lead_ask() {
     );
 
     j.step("an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect");
+    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    // Opening the workstream re-reads the settings, as a change in Settings does.
+    io.handle().block_on(async {
+        set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
+        update_settings(&mut j, &client, |s| s.multiplexer.enabled = true).await;
+    });
     // A Lead's agents run in other workstreams; this one is shown, so its tabs are this desktop's.
     let driven_row = format!("workstreams:{ws}");
     let shown_ws = shell.wait(SETTLE, |d| painted(d, &driven_row)).0
@@ -414,10 +414,7 @@ fn gpui_lead_ask() {
         && shell
             .wait(SETTLE, |d| d["shell"]["route"]["workstream"] == ws.as_str())
             .0;
-    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     let mut mcp = io.handle().block_on(async {
-        set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
-        update_settings(&mut j, &client, |s| s.multiplexer.enabled = true).await;
         let mut mcp = McpDriver::start(&agent_env(&sandbox, &session), false);
         mcp.initialize("2025-06-18").await;
         mcp
@@ -449,7 +446,10 @@ fn gpui_lead_ask() {
             "focusKept": d["shell"]["tabs"]["panes"][0]["active"] == before,
         }),
     );
-    let shown = pill(&d, &attach).is_some_and(|id| shell.click(&id));
+    let shown = shell.chord("tab.selectLast").1
+        && shell
+            .wait(SETTLE, |d| active_key(d) == Some(attach.as_str()))
+            .0;
     let closed = shown && shell.chord("tab.close").1;
     let (gone, _) = shell.wait(SETTLE, |d| !tab_keys(d).contains(&attach));
     let listed_key = format!("pty:{terminal}");

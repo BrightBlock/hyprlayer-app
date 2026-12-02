@@ -534,6 +534,15 @@
           }
         },
         {
+          "guard": "a right click while the left glide runs lands one step back from that glide's target",
+          "ok": true,
+          "evidence": {
+            "midGlide": true,
+            "landedOnTarget": true,
+            "stoppedAtLeftTarget": false
+          }
+        },
+        {
           "guard": "closing them leaves the four tabs the strip started with",
           "ok": true,
           "evidence": {
