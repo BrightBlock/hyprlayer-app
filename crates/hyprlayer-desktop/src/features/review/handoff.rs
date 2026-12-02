@@ -30,7 +30,9 @@ use super::widgets::{self, card_shadow, Btn};
 use super::Review;
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::goals::goal_spent;
 use crate::features::session::rows::format_tokens;
+use crate::format::format_usd;
 use crate::query::{fetch, Query};
 use crate::tabs::kinds::TabPlace;
 use crate::tabs::tree::TabSpec;
@@ -47,21 +49,6 @@ pub fn goal_owns_next_step(goal: Option<&Goal>, step: Option<&ValidateStep>) -> 
             .any(|c| matches!(c, GoalCheck::Validation { .. }))
 }
 
-/// `formatUsd`: en-US currency.
-fn format_usd(n: f64) -> String {
-    let n = if n.is_finite() { n } else { 0.0 };
-    let cents = (n.abs() * 100.0).round() as u64;
-    let whole = (cents / 100).to_string();
-    let grouped: Vec<String> = whole
-        .as_bytes()
-        .rchunks(3)
-        .rev()
-        .map(|c| String::from_utf8_lossy(c).into_owned())
-        .collect();
-    let sign = if n < 0.0 && cents > 0 { "-" } else { "" };
-    format!("{sign}${}.{:02}", grouped.join(","), cents % 100)
-}
-
 /// `formatElapsed`.
 pub fn format_elapsed(ms: f64) -> String {
     let secs = ms.max(0.0) / 1000.0;
@@ -72,14 +59,6 @@ pub fn format_elapsed(ms: f64) -> String {
     match mins < 60 {
         true => format!("{mins}m {:02}s", (secs % 60.0).floor() as u64),
         false => format!("{}h {:02}m", mins / 60, mins % 60),
-    }
-}
-
-/// `goalSpent`, in the goal's own budget unit.
-fn goal_spent(goal: &Goal) -> String {
-    match goal.limits.max_cost_usd {
-        Some(_) => format_usd(goal.spent_cost_usd),
-        None => format!("{} tokens", format_tokens(goal.spent_tokens)),
     }
 }
 
@@ -184,7 +163,7 @@ impl GoalCard {
                 title: String::new(),
                 adopted: false,
                 origin: None,
-                dismissed_docs: Vec::new(),
+                ..Default::default()
             },
         };
         Self {

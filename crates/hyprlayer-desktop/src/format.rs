@@ -60,3 +60,18 @@ pub fn clock_time(epoch_ms: f64) -> String {
         .map(|at| at.format("%-I:%M %p").to_string())
         .unwrap_or_default()
 }
+
+/// `formatUsd`: en-US currency.
+pub fn format_usd(n: f64) -> String {
+    let n = if n.is_finite() { n } else { 0.0 };
+    let cents = (n.abs() * 100.0).round() as u64;
+    let whole = (cents / 100).to_string();
+    let grouped: Vec<String> = whole
+        .as_bytes()
+        .rchunks(3)
+        .rev()
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect();
+    let sign = if n < 0.0 && cents > 0 { "-" } else { "" };
+    format!("{sign}${}.{:02}", grouped.join(","), cents % 100)
+}
