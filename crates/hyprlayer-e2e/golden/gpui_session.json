@@ -791,10 +791,10 @@
       ]
     },
     {
-      "step": "the card's Ship is ready once the PR lookup settles, and its Review changes opens the review tab",
+      "step": "the card's Ship is ready once the PR lookup settles, and its Review changes opens the review",
       "guards": [
         {
-          "guard": "with work and no GitHub remote Ship is ready, and the review opens on its tab",
+          "guard": "with work and no GitHub remote Ship is ready, and the review opens over the panes",
           "ok": true,
           "evidence": {
             "ship": {
@@ -806,10 +806,29 @@
             "tabs": [
               [
                 "Agent",
-                "implement",
-                "Review"
+                "implement"
               ]
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a session handed a plan file offers the aside's Plan segment, which shows that plan",
+      "guards": [
+        {
+          "guard": "the switcher offers Plan beside Changes, starts on Changes, and Plan reads the plan's phases",
+          "ok": true,
+          "evidence": {
+            "segments": [
+              "plan",
+              "changes"
+            ],
+            "started": "changes",
+            "view": "plan",
+            "file": "aside.md",
+            "status": "active",
+            "progressLabel": "0 of 8 automated · 0 of 3 manual"
           }
         }
       ]

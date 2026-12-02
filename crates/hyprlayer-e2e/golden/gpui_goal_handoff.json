@@ -50,7 +50,7 @@
       ]
     },
     {
-      "step": "Ship opens G10's Ship check and Review changes opens the review tab",
+      "step": "Ship opens G10's Ship check and Review changes opens the review",
       "guards": [
         {
           "guard": "with work in the worktree both are enabled, Ship opens the check, and Review changes opens the review",
@@ -61,7 +61,7 @@
               "goal-handoff-ship"
             ],
             "shipCheck": true,
-            "reviewTab": true
+            "review": true
           }
         }
       ]

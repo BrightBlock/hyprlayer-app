@@ -53,7 +53,7 @@ use crate::features::system::System;
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
-use crate::state::{ClientState, HostState, Toggles};
+use crate::state::{AsideWidth, ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
@@ -178,6 +178,13 @@ pub struct Navigation {
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
+    /// `diffWidth`, which the webview keeps for the run only.
+    pub aside_width: AsideWidth,
+    /// The aside's Plan panel, kept while it stays the focused session's plan: (workstream, path).
+    pub plan_aside: Option<(String, String, AnyView)>,
+    /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
+    pub reviewing: Option<String>,
+    pub review: Option<Entity<crate::features::review::ReviewTab>>,
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
@@ -221,9 +228,9 @@ pub struct Navigation {
     pub tour: Option<gpui::WeakEntity<crate::features::tour::Tour>>,
     /// The CLI config isn't ready, so the sidebar offers setup.
     pub setup_required: bool,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     /// A route change takes focus back: a hidden page's field would swallow the shell's keys.
-    refocus: bool,
+    pub(crate) refocus: bool,
     /// The key going down is the OS repeating a held one; keystroke observers can't see that.
     pub(crate) key_held: bool,
     _tick: Option<Task<()>>,
@@ -262,7 +269,8 @@ impl Navigation {
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let hosts = crate::features::hosts::new(&connection, &io, cx);
-        let state = store.get();
+        let mut state = store.get();
+        crate::features::review::drop_saved_tabs(&mut state.tabs);
         let appearance = store.appearance();
         cx.set_global(effects::LinkBrowser(store.browser()));
         let settings_store = services.settings.clone();
@@ -411,6 +419,10 @@ impl Navigation {
             scripts,
             docs: None,
             changes: None,
+            aside_width: AsideWidth::default(),
+            plan_aside: None,
+            reviewing: None,
+            review: None,
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -593,6 +605,7 @@ impl Navigation {
         let previous = self.set_route(route);
         self.back.push(previous);
         self.overlay = None;
+        self.reviewing = None;
         self.project_picker = false;
         self.status_open = false;
         self.follow_project(cx);
@@ -1186,6 +1199,10 @@ impl Navigation {
             "system": self.system.read(cx).dump(),
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
+            "aside": crate::features::changes::dump(self, cx),
+            "review": crate::features::review::shown(self)
+                .then(|| self.review.as_ref().map(|r| r.read(cx).dump(cx)))
+                .flatten(),
             "status": self.status_dump(cx),
             "scripts": self.scripts.read(cx).dump(self.route.item(), cx),
             "controls": self.controls_dump(cx),
@@ -1382,7 +1399,7 @@ impl Render for Navigation {
                         this.on_terminal_zoom(None, cx)
                     }))
                     .on_action(cx.listener(|this, _: &WsReview, _, cx| {
-                        crate::features::review::open(this, cx)
+                        crate::features::review::toggle(this, cx)
                     }))
                     .on_action(cx.listener(|this, _: &SessionStop, _, cx| {
                         if let Some(tab) = this.active_session_tab() {

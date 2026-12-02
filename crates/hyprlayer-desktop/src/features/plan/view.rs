@@ -289,7 +289,7 @@ async fn check_off(c: &RpcClient, path: &str, key: &str, title: &str) -> Result<
 }
 
 impl PlanView {
-    fn new(services: Services, place: TabPlace, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(services: Services, place: TabPlace, cx: &mut Context<Self>) -> Self {
         let path = place.spec.key.clone().unwrap_or_default();
         let doc = services.query(
             path.clone(),

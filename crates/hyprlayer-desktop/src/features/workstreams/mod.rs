@@ -326,16 +326,21 @@ impl Navigation {
         }
         self.tabs(id);
         self.follow_docs(id, cx);
+        let body = match crate::features::review::workspace(self, id, window, cx) {
+            Some(review) => div().flex_1().min_h_0().child(review).into_any_element(),
+            None => {
+                let panes = self.render_panes(id, window, cx);
+                let aside = crate::features::changes::aside(self, id, window, cx);
+                self.with_scripts_dock(id, panes, aside, window, cx)
+            }
+        };
         div()
             .id(SharedString::from(format!("workstream:{id}")))
             .size_full()
             .flex()
             .flex_col()
-            .child({
-                let panes = self.render_panes(id, window, cx);
-                let aside = crate::features::changes::aside(self, id, window, cx);
-                self.with_scripts_dock(id, panes, aside, window, cx)
-            })
+            .on_drag_move(cx.listener(crate::features::changes::resize))
+            .child(body)
             .into_any_element()
     }
 }

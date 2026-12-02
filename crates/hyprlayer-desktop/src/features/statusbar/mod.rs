@@ -153,6 +153,8 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = tokens(cx);
+        let floor = (self.route.item().is_some() && crate::features::changes::shows(self, window))
+            .then(|| self.aside_width.get());
         let (label, tone) = self.server_label(cx);
         let (updating, outdated) = {
             let h = self.hosts.read(cx);
@@ -283,6 +285,8 @@ impl Navigation {
                     .pl(zpx(8.0))
                     .border_l_1()
                     .border_color(t.edge)
+                    // A floor under the aside, not a width: a long server label still fits.
+                    .when_some(floor, |el, w| el.min_w(zpx(w - 12.0)))
                     // `SyncStatus` leads with the sessions button, flush against it.
                     .child(div().flex().items_center().children(sessions).child(server))
                     .children(update),

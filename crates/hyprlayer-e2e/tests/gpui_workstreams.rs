@@ -135,6 +135,42 @@ fn gpui_workstreams() {
         json!({}),
     );
 
+    j.step("the title bar hides and shows the aside, and its edge resizes it within 380 to 700");
+    shell.resize(1180.0, 620.0);
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, "changes-resize"));
+    shell.click("titlebar-changes");
+    let (hidden, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["aside"]["hidden"] == true && !painted(d, "changes")
+    });
+    shell.click("titlebar-changes");
+    let (back, _) = shell.wait(SETTLE, |d| painted(d, "changes-resize"));
+    let width = |d: &Value| d["shell"]["aside"]["width"].as_f64().unwrap_or_default();
+    let mut drag_to = |dx: f32| {
+        let edge = shell
+            .bounds_of("changes-resize")
+            .expect("the resize handle");
+        let (x, y) = (f32::from(edge.center().x), f32::from(edge.center().y));
+        shell.ask(
+            json!({ "op": "drag", "from": { "x": x, "y": y }, "to": { "x": x + dx, "y": y } }),
+        );
+        shell.dump()
+    };
+    let wider = width(&drag_to(-100.0));
+    let floor = width(&drag_to(400.0));
+    j.guard(
+        "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380",
+        shown && hidden && back && wider == 520.0 && floor == 380.0,
+        json!({ "wider": wider, "floor": floor }),
+    );
+    // `partialize` leaves `diffWidth` out of the webview's stored keys, so the next launch is 420.
+    shell.wait(SETTLE, |_| !saved_host_state(&sandbox).is_empty());
+    let stored = saved_host_state(&sandbox);
+    j.guard(
+        "the dragged width is the run's own: the saved state keeps nothing about it",
+        !stored.iter().any(|key| key.contains("width")),
+        json!({ "width": width(&shell.dump()), "savedKeys": stored }),
+    );
+
     j.step("every tab chord acts on the focused pane");
     let mut chords = serde_json::Map::new();
     let (_, dump) = press(&mut shell, &mut chords, "tab.new");
@@ -511,6 +547,23 @@ fn gpui_workstreams() {
     shell.quit();
     drop(server);
     j.finish();
+}
+
+/// The keys the one host entry of `native-client-state.json` holds, sorted.
+fn saved_host_state(sandbox: &Sandbox) -> Vec<String> {
+    let file = sandbox.root.join("desktop/config/native-client-state.json");
+    let raw = std::fs::read_to_string(file).unwrap_or_default();
+    let state: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let mut keys: Vec<String> = state["hosts"]
+        .as_object()
+        .into_iter()
+        .flat_map(|hosts| hosts.values())
+        .flat_map(|host| host.as_object().into_iter().flat_map(|h| h.keys()))
+        .map(String::clone)
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// Sends a command's default chord, recording what was sent.

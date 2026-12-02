@@ -84,6 +84,44 @@
       ]
     },
     {
+      "step": "the title bar hides and shows the aside, and its edge resizes it within 380 to 700",
+      "guards": [
+        {
+          "guard": "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380",
+          "ok": true,
+          "evidence": {
+            "wider": 520.0,
+            "floor": 380.0
+          }
+        },
+        {
+          "guard": "the dragged width is the run's own: the saved state keeps nothing about it",
+          "ok": true,
+          "evidence": {
+            "width": 380.0,
+            "savedKeys": [
+              "aside_view",
+              "board_view",
+              "changes_hidden",
+              "collapsed_parents",
+              "collapsed_projects",
+              "diff_mode",
+              "docs_collapsed",
+              "lead",
+              "lead_panel_hidden",
+              "pins",
+              "pins_collapsed",
+              "scripts",
+              "show_dot_files",
+              "sidebar_collapsed",
+              "tabs",
+              "tasks_collapsed"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "every tab chord acts on the focused pane",
       "guards": [
         {

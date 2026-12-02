@@ -49,6 +49,7 @@ use hyprlayer_e2e::agent_stub::{
 };
 use hyprlayer_e2e::desktop::{panes, settle};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{
     claude_stubs, eventually, json, text, Journey, Request, Sandbox, Server, Value,
@@ -1460,7 +1461,7 @@ fn gpui_session() {
     );
     compare(&mut j, "ready.built", &built);
 
-    j.step("the card's Ship is ready once the PR lookup settles, and its Review changes opens the review tab");
+    j.step("the card's Ship is ready once the PR lookup settles, and its Review changes opens the review");
     // `open` shows the page before the turn writes, so the panel's status trails the card.
     let (gated, dump) = run.wait(SETTLE, |d| {
         painted(d, "ready-ship")
@@ -1472,15 +1473,76 @@ fn gpui_session() {
     let ship = dump["shell"]["changes"]["ship"].clone();
     let pressed = run.press("ready-review");
     let (reviewing, dump) = run.wait(SETTLE, |d| {
-        panes(d)
-            .iter()
-            .any(|(_, titles, active)| active.is_some() && titles.iter().any(|t| t == "Review"))
-            && painted(d, "review-submit")
+        d["shell"]["review"]["loaded"] == true && painted(d, "review-submit")
     });
     j.guard(
-        "with work and no GitHub remote Ship is ready, and the review opens on its tab",
+        "with work and no GitHub remote Ship is ready, and the review opens over the panes",
         gated && ship["ready"] == true && ship["livePr"] == false && pressed && reviewing,
         json!({ "ship": ship, "tabs": panes(&dump).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>() }),
+    );
+
+    // the aside's Plan/Changes switcher
+    let shared = io
+        .handle()
+        .block_on(shared_thoughts(&mut j, &client, &project));
+    let plan = shared.join("plans").join("aside.md");
+    std::fs::create_dir_all(plan.parent().expect("a plans dir")).expect("create the plans dir");
+    std::fs::write(&plan, PLAN).expect("write the plan");
+    let (ws, worktree) = run.workstream(&mut j, &project, "Plan aside");
+    // Attached, as a composer's plan chip sends it: the prompt's "Relevant documents" names it.
+    let s_aside = io.handle().block_on(async {
+        let (session, _prompt, _stream, events) = client
+            .start_stage_session_stream(
+                ws.clone(),
+                Stage::Implement,
+                "E2E_PLAN".into(),
+                vec![plan.display().to_string()],
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        drop(events);
+        session.id
+    });
+    run.worktrees.insert(s_aside.clone(), worktree);
+    j.alias(&s_aside, "$SESSION_ASIDE");
+
+    j.step("a session handed a plan file offers the aside's Plan segment, which shows that plan");
+    let (opened, _) = run.open(&s_aside);
+    run.settle(&s_aside, at_rest);
+    run.draw();
+    let before = run.dump()["shell"]["aside"].clone();
+    let picked = run.press("aside-view:plan");
+    let (switched, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
+    let aside = dump["shell"]["aside"].clone();
+    j.guard(
+        "the switcher offers Plan beside Changes, starts on Changes, and Plan reads the plan's phases",
+        opened
+            && before["segments"] == json!(["plan", "changes"])
+            && before["view"] == "changes"
+            && picked
+            && switched
+            && aside["plan"]["file"] == "aside.md"
+            && aside["plan"]["phases"].as_array().map(Vec::len) == Some(4),
+        json!({
+            "segments": before["segments"],
+            "started": before["view"],
+            "view": aside["view"],
+            "file": aside["plan"]["file"],
+            "status": aside["plan"]["status"],
+            "progressLabel": aside["plan"]["progressLabel"],
+        }),
     );
 
     // mid_turn_messages
