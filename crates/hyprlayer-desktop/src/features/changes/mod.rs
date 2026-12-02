@@ -342,7 +342,8 @@ pub fn panel(
     let switcher = switcher(nav, cx);
     let picked = match aside_view(nav, cx) {
         AsideView::Plan => plan_panel(nav, workstream, cx)?,
-        _ => column(nav, cx)?.into_any_element(),
+        AsideView::Goal => nav.goal.as_ref()?.aside.clone().into_any_element(),
+        AsideView::Changes => column(nav, cx)?.into_any_element(),
     };
     let checks = with_checks.then(|| checks(nav, false, cx)).flatten();
     Some(
@@ -384,12 +385,25 @@ fn plan_path(nav: &Navigation, cx: &App) -> Option<String> {
     (plan.key != rows::INLINE_PLAN_KEY).then_some(plan.key)
 }
 
-/// `resolveAsideView`: the picked panel while it has something to show, else Plan, else Changes.
-/// Goal is not ported, so nothing resolves to it.
+/// The aside's Plan segment shows: the focused session has a plan file.
+pub fn plan_available(nav: &Navigation, cx: &App) -> bool {
+    plan_path(nav, cx).is_some()
+}
+
+/// The aside's Goal segment shows: the focused session has a goal, live or ended.
+fn goal_available(nav: &Navigation, cx: &App) -> bool {
+    (nav.goal.as_ref()).is_some_and(|w| w.source.read(cx).goal(cx).is_some())
+}
+
+/// `resolveAsideView`: the picked view while it is available, else Plan, else Goal, else Changes.
 pub fn aside_view(nav: &Navigation, cx: &App) -> AsideView {
+    let (plan, goal) = (plan_available(nav, cx), goal_available(nav, cx));
     match nav.state.aside_view {
         AsideView::Changes => AsideView::Changes,
-        _ if plan_path(nav, cx).is_some() => AsideView::Plan,
+        AsideView::Plan if plan => AsideView::Plan,
+        AsideView::Goal if goal => AsideView::Goal,
+        _ if plan => AsideView::Plan,
+        _ if goal => AsideView::Goal,
         _ => AsideView::Changes,
     }
 }
@@ -401,18 +415,29 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         "hidden": nav.state.changes_hidden,
         "width": nav.aside_width.get(),
         "view": view.as_str(),
-        "segments": segments(nav, cx),
+        "segments": segments(nav, cx).iter().map(|v| v.as_str()).collect::<Vec<_>>(),
         "plan": (view == AsideView::Plan)
             .then(|| (nav.plan_aside.as_ref()).zip(crate::tabs::kinds::get(plan::KIND, cx)))
             .flatten()
             .map(|((_, _, panel), kind)| kind.dump(panel, cx)),
+        "goal": (view == AsideView::Goal)
+            .then(|| nav.goal.as_ref().map(|w| w.aside.read(cx).dump(cx)))
+            .flatten(),
     })
 }
 
-/// The segments the switcher offers, for the drive bridge.
-pub fn segments(nav: &Navigation, cx: &App) -> Vec<&'static str> {
-    match plan_path(nav, cx).is_some() {
-        true => vec!["plan", "changes"],
+/// The segments the switcher offers: none until Plan or Goal has something to show.
+pub fn segments(nav: &Navigation, cx: &App) -> Vec<AsideView> {
+    let (plan, goal) = (plan_available(nav, cx), goal_available(nav, cx));
+    match plan || goal {
+        true => [
+            plan.then_some(AsideView::Plan),
+            goal.then_some(AsideView::Goal),
+            Some(AsideView::Changes),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         false => Vec::new(),
     }
 }
@@ -420,12 +445,18 @@ pub fn segments(nav: &Navigation, cx: &App) -> Vec<&'static str> {
 /// `SegmentedControl` over the aside's panels, shown only once one of Plan and Goal has
 /// something to show. A lone Changes segment is no switcher, so it stays hidden.
 fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement> {
-    if segments(nav, cx).is_empty() {
+    let views = segments(nav, cx);
+    if views.is_empty() {
         return None;
     }
     let (t, shown) = (tokens(cx), aside_view(nav, cx));
-    let segment = |label: &'static str, this: AsideView, cx: &mut Context<Navigation>| {
+    let segment = |this: AsideView, cx: &mut Context<Navigation>| {
         let (id, on) = (format!("aside-view:{}", this.as_str()), shown == this);
+        let label = match this {
+            AsideView::Plan => "Plan",
+            AsideView::Goal => "Goal",
+            AsideView::Changes => "Changes",
+        };
         tracked(
             id.clone(),
             div()
@@ -446,12 +477,14 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
                 .hover(move |s| s.text_color(t.ink))
                 .on_click(cx.listener(move |nav, _, _, cx| {
                     nav.state.aside_view = this;
+                    nav.aside_chosen = true;
                     nav.save();
                     cx.notify();
                 }))
                 .child(label),
         )
     };
+    let buttons: Vec<_> = views.into_iter().map(|v| segment(v, cx)).collect();
     Some(
         div()
             .flex()
@@ -468,8 +501,7 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
                     .rounded(zpx(3.))
                     .bg(t.panel_2)
                     .p(zpx(2.))
-                    .child(segment("Plan", AsideView::Plan, cx))
-                    .child(segment("Changes", AsideView::Changes, cx)),
+                    .children(buttons),
             )
             .into_any_element(),
     )

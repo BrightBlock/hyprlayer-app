@@ -2,6 +2,7 @@
 //! stack, the sidebar, the page, the overlays and the status bar. One key context on the root
 //! names every scope the route has, so a chord works wherever focus sits, as `runCommand` does.
 
+mod goal;
 mod workshop;
 pub use workshop::OpenSettingsPage;
 
@@ -204,6 +205,13 @@ pub struct Navigation {
     pub aside_width: AsideWidth,
     /// The aside's Plan panel, kept while it stays the focused session's plan: (workstream, path).
     pub plan_aside: Option<(String, String, AnyView)>,
+    /// The focused session's goal: the aside's Goal view and the status bar's chip.
+    pub goal: Option<goal::GoalWatch>,
+    pub goal_pick: Option<Entity<crate::features::goals::aside::GoalPick>>,
+    /// `asideViewChosen`: a view picked this run, which the goal's auto-open leaves alone.
+    pub aside_chosen: bool,
+    /// `claimGoalAutoOpen`'s goals, each opened once.
+    pub goal_auto_opened: std::collections::HashSet<String>,
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
     pub reviewing: Option<String>,
     pub review: Option<Entity<crate::features::review::ReviewTab>>,
@@ -453,6 +461,10 @@ impl Navigation {
             changes: None,
             aside_width: AsideWidth::default(),
             plan_aside: None,
+            goal: None,
+            goal_pick: None,
+            aside_chosen: false,
+            goal_auto_opened: Default::default(),
             reviewing: None,
             review: None,
             drawer: None,
@@ -1415,6 +1427,7 @@ impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_viewport(window);
         self.apply_tab_changes(cx);
+        self.follow_goal(cx);
         // Held while a dialog is up: closing it restores the focus it took, maybe the hidden field.
         let refocus = self.refocus && self.overlay.is_none() && !window.has_active_dialog(cx);
         if refocus {

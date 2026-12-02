@@ -55,6 +55,8 @@ pub enum Body {
     /// A goal iteration's prompt, folded to a divider.
     GoalIteration {
         text: String,
+        /// Its iteration's `client_message_id`, whose count, time and spend the divider reads.
+        client_message_id: Option<String>,
     },
     Assistant {
         text: String,
@@ -648,10 +650,14 @@ impl<'a> Fold<'a> {
                 attachments,
                 prompt_name,
                 author,
+                client_message_id,
                 ..
             } => {
                 if prompt_name.as_deref() == Some(GOAL_PROMPT) {
-                    Body::GoalIteration { text: text.clone() }
+                    Body::GoalIteration {
+                        text: text.clone(),
+                        client_message_id: client_message_id.clone(),
+                    }
                 } else {
                     let incoming = prompt_name
                         .is_none()

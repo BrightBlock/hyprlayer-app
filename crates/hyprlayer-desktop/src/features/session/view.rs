@@ -156,6 +156,19 @@ impl SessionView {
         &self.model
     }
 
+    pub fn goal_source(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<Entity<crate::features::goals::session_goal::SessionGoal>> {
+        self.transcript.read(cx).goal_source(cx)
+    }
+
+    /// A Goal view timeline row: the transcript shows that iteration's divider.
+    pub fn jump_to_message(&mut self, client_message_id: &str, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |t, cx| t.jump_to_message(client_message_id, cx));
+    }
+
     /// The model's dump, plus what the view rendered from it.
     pub fn dump(&self, cx: &gpui::App) -> Value {
         let mut dump = self.model.read(cx).dump();

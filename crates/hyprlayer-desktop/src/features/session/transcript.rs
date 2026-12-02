@@ -18,7 +18,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
 use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, ItemKind, ToolResult};
 use hyprlayer_core::Harness;
-use hyprlayer_models::Workstream;
+use hyprlayer_models::{Goal, GoalCheckOutcome, GoalIteration, Workstream};
 use hyprlayer_ui::button::{button, sm, web_button, Look, Scale, Variant};
 use hyprlayer_ui::icon::{icon, spinner, Key, Size};
 use hyprlayer_ui::scale::zpx;
@@ -36,8 +36,12 @@ use super::rows::{self, Ask, Body, Built, Permission, Plan, Row, Status, Tool, U
 use super::store::{self, QueuedMessage};
 use super::sync::SyncPhase;
 use super::tools::{base_name, DiffKind, DiffLine, EditDiff, Naming};
+use crate::features::goals::aside::check_ticks;
+use crate::features::goals::display::iteration_spend;
+use crate::features::goals::session_goal::SessionGoal;
 use crate::features::review::handoff::{self, GoalCard};
 use crate::features::{changes, review};
+use crate::format::elapsed;
 use crate::format::relative_time;
 use crate::keymap;
 
@@ -264,8 +268,19 @@ impl Transcript {
             "readyHeld": self.ready.read(cx).held(cx),
             "readyBefore": self.ready_before,
             "goalCard": self.goal.as_ref().map_or(Value::Null, |g| g.read(cx).dump(self.goal_before.as_deref(), cx)),
+            "goalStrips": self.strips(cx).iter().map(|(before, it)| json!({
+                "n": it.n,
+                "text": strip_text(it),
+                "before": before,
+            })).collect::<Vec<_>>(),
             "rows": self.built.rows.iter().map(|r| {
-                let mut row = json!({ "kind": r.kind(), "id": r.id, "text": r.summary() });
+                let text = match &r.body {
+                    Body::GoalIteration { client_message_id, .. } => {
+                        self.iteration_label(client_message_id.as_deref(), cx)
+                    }
+                    _ => r.summary(),
+                };
+                let mut row = json!({ "kind": r.kind(), "id": r.id, "text": text });
                 if r.auth_prompt() {
                     row["auth"] = json!(true);
                 }
@@ -379,7 +394,10 @@ impl Transcript {
         let id = row.id.as_str();
         match &row.body {
             Body::User(user) => self.user(id, user, cx),
-            Body::GoalIteration { text } => self.goal_iteration(id, text, cx),
+            Body::GoalIteration {
+                text,
+                client_message_id,
+            } => self.goal_iteration(id, text, client_message_id.as_deref(), cx),
             Body::Assistant {
                 text,
                 streaming,
@@ -740,9 +758,202 @@ impl Transcript {
         .into_any_element()
     }
 
-    /// `GoalIterationDivider`, without the iteration's count, time and spend, which GPUI's
-    /// transcript doesn't hold.
-    fn goal_iteration(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub fn goal_source(&self, cx: &App) -> Option<Entity<SessionGoal>> {
+        self.goal.as_ref().map(|g| g.read(cx).source().clone())
+    }
+
+    /// The session's newest goal and its iteration that sent `message`; an earlier goal's
+    /// iteration isn't in the detail.
+    fn iteration_of<'a>(
+        &self,
+        message: Option<&str>,
+        cx: &'a App,
+    ) -> Option<(&'a Goal, &'a GoalIteration)> {
+        let card = self.goal.as_ref()?.read(cx);
+        let goal = card.goal(cx)?;
+        let message = message?;
+        let it = (card.iterations(cx).iter()).find(|it| it.client_message_id == message)?;
+        Some((goal, it))
+    }
+
+    /// "Iteration N of max · elapsed · spend", or "Goal iteration" for one the detail lacks.
+    fn iteration_label(&self, message: Option<&str>, cx: &App) -> String {
+        let Some((goal, it)) = self.iteration_of(message, cx) else {
+            return "Goal iteration".into();
+        };
+        let done = it.ended_at.map(|end| {
+            [
+                Some(elapsed(end - it.started_at)),
+                iteration_spend(goal, it),
+            ]
+        });
+        [Some(format!(
+            "Iteration {} of {}",
+            it.n, goal.limits.max_iterations
+        ))]
+        .into_iter()
+        .chain(done.into_iter().flatten())
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+
+    /// `closeIteration`: each checked iteration's strip and the row it sits above, `None` last.
+    /// It closes at the next iteration, or at a message sent once its checks ran.
+    fn strips(&self, cx: &App) -> Vec<(Option<String>, GoalIteration)> {
+        let Some(card) = self.goal.as_ref().map(|g| g.read(cx)) else {
+            return Vec::new();
+        };
+        if card.goal(cx).is_none() {
+            return Vec::new();
+        }
+        let iterations = card.iterations(cx);
+        let ended = |message: &str| {
+            (iterations.iter())
+                .find(|it| it.client_message_id == message)
+                .and_then(|it| it.ended_at)
+        };
+        let (mut closed, open) = self.built.rows.iter().fold(
+            (Vec::new(), None::<&str>),
+            |(mut closed, open), row| match (&row.body, open) {
+                (
+                    Body::GoalIteration {
+                        client_message_id: Some(message),
+                        ..
+                    },
+                    _,
+                ) => {
+                    closed.extend(open.map(|o| (Some(row.id.clone()), o)));
+                    (closed, Some(message.as_str()))
+                }
+                (Body::User(_), Some(o))
+                    if ended(o)
+                        .zip(self.sent_at.get(&row.id))
+                        .is_some_and(|(end, at)| *at >= end) =>
+                {
+                    closed.push((Some(row.id.clone()), o));
+                    (closed, None)
+                }
+                _ => (closed, open),
+            },
+        );
+        closed.extend(open.map(|o| (None, o)));
+        closed
+            .into_iter()
+            .filter_map(|(before, message)| {
+                let it = iterations
+                    .iter()
+                    .find(|it| it.client_message_id == message)?;
+                (!it.results.is_empty()).then(|| (before, it.clone()))
+            })
+            .collect()
+    }
+
+    /// `GoalCheckStrip`: closes each finished iteration in one line; Details opens its checks.
+    fn strip(&self, it: &GoalIteration, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let failed = (it.results.iter())
+            .filter(|r| r.outcome != GoalCheckOutcome::Pass)
+            .count();
+        let ms: f64 = it.results.iter().map(|r| f64::from(r.duration_ms)).sum();
+        let tone = if failed > 0 { t.bad_ink } else { t.ok };
+        let id = format!("goal-check-strip:{}", it.n);
+        let details = format!("{id}:details");
+        let (goal, n) = (it.goal_id.clone(), it.n);
+        tracked(
+            id.clone(),
+            div()
+                .relative()
+                .ml(zpx(-6.))
+                .mt(zpx(12.))
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(zpx(10.))
+                .rounded(zpx(4.))
+                .px(zpx(6.))
+                .py(zpx(4.))
+                .typed(Type::Ui)
+                .child(
+                    icon(if failed > 0 { Key::Failed } else { Key::Check }, Size::Xs)
+                        .flex_none()
+                        .text_color(tone),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.ink)
+                        .child(format!("Checks · iteration {}", it.n)),
+                )
+                .child(check_ticks(&it.results, cx))
+                .child(div().flex_none().text_color(tone).child(strip_text(it)))
+                .when(ms >= 1000., |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .font_family(fonts::MONO)
+                            .typed(Type::Meta)
+                            .text_color(t.ink_dim)
+                            .child(elapsed(ms)),
+                    )
+                })
+                .child(tracked(
+                    details.clone(),
+                    div()
+                        .id(SharedString::from(details))
+                        .relative()
+                        .ml_auto()
+                        .h(zpx(24.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(4.))
+                        .rounded(zpx(3.))
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel)
+                        .px(zpx(8.))
+                        .typed(Type::UiSm)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.ink_2)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(t.edge.opacity(0.5)))
+                        .on_click(move |_, _, cx| show_goal_checks(&goal, n, cx))
+                        .child("Details")
+                        .child(icon(Key::ChevronRight, Size::Xs)),
+                )),
+        )
+        .into_any_element()
+    }
+
+    /// A Goal view timeline row's jump: the row whose item sent `message` scrolls to the top.
+    pub fn jump_to_message(&mut self, message: &str, cx: &mut Context<Self>) {
+        let item = self.model.read(cx).entry().and_then(|entry| {
+            entry.view.items.iter().find_map(|it| match &it.kind {
+                ItemKind::User {
+                    client_message_id: Some(c),
+                    ..
+                } if c == message => Some(it.id.clone()),
+                _ => None,
+            })
+        });
+        if let Some(item) = item.filter(|id| self.built.rows.iter().any(|r| &r.id == id)) {
+            self.anchor = Some(item);
+            self.stuck = false;
+            cx.notify();
+        }
+    }
+
+    /// `GoalIterationDivider`: replaces the iteration's prompt bubble.
+    fn goal_iteration(
+        &mut self,
+        id: &str,
+        text: &str,
+        message: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = self.iteration_label(message, cx).to_uppercase();
         let key = format!("{id}#goal");
         let open = self.open.contains(&key);
         let t = tokens(cx);
@@ -779,7 +990,7 @@ impl Transcript {
                             .items_center()
                             .gap(zpx(6.))
                             .child(icon(Key::Goal, Size::Xs))
-                            .child("GOAL ITERATION"),
+                            .child(label),
                     )
                     .child(rule(t.edge))
                     .child(
@@ -1951,6 +2162,27 @@ fn diff_popover(path: &str, diff: &EditDiff, cx: &App) -> gpui::Div {
         )
 }
 
+/// The strip's outcome: "N failed", or "All N passed".
+fn strip_text(it: &GoalIteration) -> String {
+    match (it.results.iter())
+        .filter(|r| r.outcome != GoalCheckOutcome::Pass)
+        .count()
+    {
+        0 => format!("All {} passed", it.results.len()),
+        failed => format!("{failed} failed"),
+    }
+}
+
+/// `showGoalChecks`, on the shell.
+fn show_goal_checks(goal: &str, n: u32, cx: &mut App) {
+    if let Some(nav) = cx
+        .try_global::<crate::navigation::Services>()
+        .map(|s| s.nav.clone())
+    {
+        let _ = nav.update(cx, |nav, cx| nav.show_goal_checks(goal, n, cx));
+    }
+}
+
 fn rule(color: Hsla) -> impl IntoElement {
     div().h(zpx(1.)).flex_1().bg(color)
 }
@@ -2121,6 +2353,7 @@ impl Render for Transcript {
         let older = self.built.start > 0;
         self.follow();
         let overflows = f32::from(self.scroll.max_offset().y) > 0.;
+        let strips = self.strips(cx);
         let rows = std::mem::take(&mut self.built.rows);
         let mut children: Vec<AnyElement> = Vec::with_capacity(rows.len() + 4);
         if older {
@@ -2144,13 +2377,20 @@ impl Render for Transcript {
                 .into_any_element(),
             );
         }
-        let lead = children.len();
         let divider = self.divider.clone();
         let card = self.ready.read(cx).shows(cx).then(|| self.ready.clone());
         let before = card.as_ref().and(self.ready_before.clone());
         let goal = self.goal.clone().filter(|g| g.read(cx).shown(cx).is_some());
         let goal_before = goal.as_ref().and(self.goal_before.clone());
+        let anchor = self.anchor.take();
+        let mut anchored = None;
         for (i, row) in rows.iter().enumerate() {
+            for (_, it) in strips
+                .iter()
+                .filter(|(before, _)| before.as_deref() == Some(row.id.as_str()))
+            {
+                children.push(self.strip(it, cx));
+            }
             if let Some(goal) = goal
                 .as_ref()
                 .filter(|_| goal_before.as_deref() == Some(row.id.as_str()))
@@ -2178,6 +2418,9 @@ impl Render for Transcript {
                 );
             }
             let element = self.row(row, cx);
+            if anchor.as_deref() == Some(row.id.as_str()) {
+                anchored = Some(children.len());
+            }
             let tracker = format!("row:{}", row.id);
             children.push(
                 tracked(
@@ -2190,11 +2433,11 @@ impl Render for Transcript {
                 .into_any_element(),
             );
         }
-        if let Some(anchor) = self.anchor.take() {
-            if let Some(at) = rows.iter().position(|r| r.id == anchor) {
-                let divided = usize::from(divider.as_ref().is_some_and(|(d, _)| *d <= at));
-                self.scroll.scroll_to_top_of_item(lead + at + divided);
-            }
+        if let Some(at) = anchored {
+            self.scroll.scroll_to_top_of_item(at);
+        }
+        for (_, it) in strips.iter().filter(|(before, _)| before.is_none()) {
+            children.push(self.strip(it, cx));
         }
         if let Some(goal) = goal.filter(|_| goal_before.is_none()) {
             children.push(goal.into_any_element());
