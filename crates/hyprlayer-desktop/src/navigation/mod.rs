@@ -134,6 +134,8 @@ impl Route {
 enum Layer {
     Drawer,
     Overlay,
+    /// A title-bar popover: quick settings, open-in or the account menu.
+    Popover,
 }
 
 pub enum Overlay {
@@ -261,6 +263,9 @@ pub struct Navigation {
     pub overlay: Option<Overlay>,
     /// `layer_seq` when the overlay last opened; only meaningful while it is open.
     overlay_at: u32,
+    /// Whether a title-bar popover was open last time one of them changed, and when it opened.
+    popover: bool,
+    popover_at: u32,
     /// Counts up as each shell layer opens, so Escape can take the newest.
     layer_seq: u32,
     pub status_open: bool,
@@ -415,6 +420,10 @@ impl Navigation {
         };
         let dashboard = dashboard::new(&connection, &io, &settings_store, cx);
         let subscriptions = vec![
+            // A title-bar popover joins the Escape order, as its registry entry does.
+            cx.observe(&quick_settings, |this, _, cx| this.follow_popovers(cx)),
+            cx.observe(&account, |this, _, cx| this.follow_popovers(cx)),
+            cx.observe(&open_in, |this, _, cx| this.follow_popovers(cx)),
             Self::watch_prompt_chords(cx),
             cx.observe(&scripts, |this, scripts, cx| {
                 this.state.scripts = scripts.read(cx).dock.clone();
@@ -535,6 +544,8 @@ impl Navigation {
             views: HashMap::new(),
             overlay: None,
             overlay_at: 0,
+            popover: false,
+            popover_at: 0,
             layer_seq: 0,
             status_open: false,
             tab_scroll: HashMap::new(),
@@ -1377,11 +1388,25 @@ impl Navigation {
         [
             (self.drawer.is_some()).then_some((self.drawer_at, Layer::Drawer)),
             (self.overlay.is_some()).then_some((self.overlay_at, Layer::Overlay)),
+            self.popover.then_some((self.popover_at, Layer::Popover)),
         ]
         .into_iter()
         .flatten()
         .max_by_key(|(at, _)| *at)
         .map(|(_, layer)| layer)
+    }
+
+    /// Stamps the Escape order when a title-bar popover opens. They open from their own triggers,
+    /// so the shell hears of it by observing them rather than at a call site.
+    fn follow_popovers(&mut self, cx: &App) {
+        let open = self.quick_settings.read(cx).shown(cx)
+            || self.account.read(cx).shown(cx)
+            || self.open_in.read(cx).shown();
+        if open && !self.popover {
+            self.layer_seq += 1;
+            self.popover_at = self.layer_seq;
+        }
+        self.popover = open;
     }
 
     /// `useEscape`: the layer opened last closes first, so an overlay raised over a drawer takes
@@ -1580,6 +1605,15 @@ impl Render for Navigation {
             }))
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
+            // A drawer opened over a popover is the newer layer, and the popover holds focus, so
+            // its own handler would take Escape first; Tauri's registry gives it to the drawer.
+            .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                if this.popover && this.newest_layer() == Some(Layer::Drawer) {
+                    this.set_drawer(None);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             // `useKeybindings` takes bare Escape before the focused field does, so a drawer
             // closes while a composer holds focus; the turn's own Escape only runs after. A
             // newer layer keeps it, so the field's Escape runs and `Dismiss` reaches that layer.

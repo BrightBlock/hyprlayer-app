@@ -285,6 +285,11 @@ impl OpenIn {
         }
     }
 
+    /// Open for the Escape order; `dir` is left out, as reading it would re-enter Navigation.
+    pub(crate) fn shown(&self) -> bool {
+        self.open
+    }
+
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.close(window, cx);

@@ -457,6 +457,39 @@ fn gpui_quick_settings() {
     shell.click("whats-new-dismiss");
     shell.wait(PAINT, |d| !painted(d, "whats-new"));
 
+    j.step("a drawer opened over the popover takes Escape first");
+    // Home, since Settings keeps no projects drawer, and compact, where the sidebar is one.
+    shell.click("rail-home");
+    let home = shell.wait(PAINT, |d| page(d) == "home").0;
+    let was = shell.bounds().size;
+    shell.resize(600.0, 900.0);
+    let (compact, _) = shell.wait(PAINT, |d| d["shell"]["compact"] == json!(true));
+    let (held, _) = open_popover(&mut shell);
+    let (_, chorded) = shell.chord("view.toggleProjectSidebar");
+    let (drawered, mid) = shell.wait(PAINT, |d| {
+        d["shell"]["drawer"] == json!("project") && open(d)
+    });
+    shell.key("escape");
+    let (took, d) = shell.wait(PAINT, |d| d["shell"]["drawer"].is_null());
+    j.guard(
+        "the newer drawer closes and the popover stays, as the layer opened last wins",
+        home && compact && held && drawered && took && open(&d),
+        json!({
+            "home": home, "compact": compact, "popoverOpened": held, "chord": chorded,
+            "afterChord": { "drawer": mid["shell"]["drawer"], "popover": qs(&mid)["open"] },
+            "drawerOverIt": drawered,
+            "drawer": d["shell"]["drawer"], "popover": qs(&d)["open"],
+        }),
+    );
+    shell.key("escape");
+    let (then, d) = shell.wait(PAINT, closed);
+    j.guard(
+        "the next Escape then closes the popover",
+        then && d["shell"]["drawer"].is_null(),
+        json!({ "popover": qs(&d)["open"], "drawer": d["shell"]["drawer"] }),
+    );
+    shell.resize(f32::from(was.width), f32::from(was.height));
+
     j.step("a dropped server closes it and keeps it shut");
     let killed = io.handle().block_on(server.kill());
     let (lost, d) = shell.wait(SETTLE, |d| d["connection"]["state"] != json!("connected"));
