@@ -565,7 +565,9 @@ fn cli_step(
     std::fs::write(worktree.join("README.md"), "# demo\n\nIn a CLI.\n").expect("edit the readme");
     shell.click(&format!("workstreams:{ws}"));
     let (dirty, _) = shell.wait(SETTLE, |d| {
-        changes(d)["workstream"] == json!(ws) && painted(d, "changes-commit")
+        changes(d)["workstream"] == json!(ws)
+            && painted(d, "changes-commit")
+            && d["shell"]["actionEngine"] == json!("claude-code")
     });
     let prompt = |stage: Stage| {
         pipeline::pty_prompt(
@@ -671,6 +673,7 @@ fn cli_step(
             let _ = client.terminal_close(terminal).await;
         }
     });
+    shell.wait(SETTLE, |d| d["shell"]["actionEngine"].is_null());
 }
 
 /// Each Commit tab's session, in tab order.

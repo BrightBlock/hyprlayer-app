@@ -464,6 +464,8 @@ fn gpui_goal_handoff() {
         }),
     );
     // Held at its first turn, so its tab is shown before the check meets it.
+    let left =
+        shell.click("review-back") && shell.wait(SETTLE, |d| d["shell"]["review"].is_null()).0;
     control(&sandbox, "hold", "");
     let shown_goal = io
         .handle()
@@ -481,7 +483,7 @@ fn gpui_goal_handoff() {
     let quiet = notified_since(&d, from);
     j.guard(
         "met while its tab is shown and the window active, nothing posts",
-        opened
+        left && opened
             && in_view
             && met_shown
                 .as_ref()
@@ -489,7 +491,7 @@ fn gpui_goal_handoff() {
             && carded
             && quiet.is_empty(),
         json!({
-            "opened": opened && in_view,
+            "opened": left && opened && in_view,
             "status": met_shown.as_ref().map(|d| d.goal.status.as_str()),
             "card": carded,
             "posted": titles(&quiet),

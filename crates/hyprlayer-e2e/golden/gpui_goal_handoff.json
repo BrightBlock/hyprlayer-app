@@ -57,6 +57,15 @@
       "step": "a goal that carried a Validation check offers no Validate plan",
       "guards": [
         {
+          "guard": "met out of view, it posts Goal met under the workstream's title once",
+          "ok": true,
+          "evidence": {
+            "posted": [
+              "Hand off: Goal met"
+            ]
+          }
+        },
+        {
           "guard": "the card offers Review changes and Ship only",
           "ok": true,
           "evidence": {
@@ -82,6 +91,56 @@
             ],
             "shipCheck": true,
             "review": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a goal out of view posts once as it pauses for a human, waits on an ask or fails; met in view posts nothing",
+      "guards": [
+        {
+          "guard": "a human pause, an ask and broken checks each post Tauri's title once",
+          "ok": true,
+          "evidence": {
+            "statuses": [
+              [
+                "paused",
+                null
+              ],
+              [
+                "running",
+                "waiting"
+              ],
+              [
+                "failed",
+                null
+              ]
+            ],
+            "paused": [
+              [
+                "Hand off: Goal needs you: a decision is needed",
+                "which database?"
+              ]
+            ],
+            "waiting": [
+              [
+                "Hand off: Goal needs you",
+                "Bash"
+              ]
+            ],
+            "failed": [
+              "Hand off: Goal failed: checks broken"
+            ]
+          }
+        },
+        {
+          "guard": "met while its tab is shown and the window active, nothing posts",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "status": "met",
+            "card": true,
+            "posted": []
           }
         }
       ]

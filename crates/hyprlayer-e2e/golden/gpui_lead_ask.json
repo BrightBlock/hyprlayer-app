@@ -193,6 +193,56 @@
           }
         }
       ]
+    },
+    {
+      "step": "an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip",
+      "guards": [
+        {
+          "guard": "notify_user and request_attention each post once, titled with the workstream",
+          "ok": true,
+          "evidence": {
+            "posted": [
+              [
+                "Driven: Build finished",
+                "tests pass"
+              ],
+              [
+                "Driven: An agent needs you",
+                "pick a database"
+              ]
+            ]
+          }
+        },
+        {
+          "guard": "an ask from a session no tab streams posts its workstream's needs-you with its stage",
+          "ok": true,
+          "evidence": {
+            "posted": [
+              [
+                "Driven needs you",
+                "Agent paused in general . Waiting for your input."
+              ]
+            ]
+          }
+        },
+        {
+          "guard": "an ask from the session the shown tab streams posts nothing",
+          "ok": true,
+          "evidence": {
+            "posted": []
+          }
+        },
+        {
+          "guard": "the Lead's own notify_user reaches the dock's strip",
+          "ok": true,
+          "evidence": {
+            "note": {
+              "title": "Lead says",
+              "body": "look here"
+            }
+          }
+        }
+      ]
     }
   ]
 }
