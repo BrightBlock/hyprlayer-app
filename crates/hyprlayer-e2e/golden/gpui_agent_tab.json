@@ -192,20 +192,6 @@
       "step": "the status bar's permission pill relaunches the focused terminal agent in bypass",
       "guards": [
         {
-          "guard": "the PTY permission menu's keys start on the checked mode and walk without wrapping",
-          "ok": true,
-          "evidence": {
-            "walk": [
-              "pty-permission:default",
-              "pty-permission:bypassPermissions",
-              "pty-permission:default",
-              "pty-permission:default",
-              "pty-permission:bypassPermissions"
-            ],
-            "closed": true
-          }
-        },
-        {
           "guard": "Bypass closes the agent's PTY and launches claude again with the bypass flag",
           "ok": true,
           "evidence": {
