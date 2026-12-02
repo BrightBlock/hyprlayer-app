@@ -8,13 +8,13 @@ use gpui::{
     Styled as _, WeakEntity, Window,
 };
 use gpui_component::button::Button;
-use gpui_component::input::{Escape, Textarea};
 use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
 use hyprlayer_ui::button::{button, primary as primary_button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::input::{Escape, Textarea};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;

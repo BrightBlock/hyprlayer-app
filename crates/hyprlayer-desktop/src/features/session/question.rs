@@ -8,13 +8,13 @@ use gpui::{
     div, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use gpui_component::input::{Input, InputState};
 use gpui_component::Sizable as _;
 use hyprlayer_client::session::transcript::PendingQuestion;
 use hyprlayer_core::models::QuestionAnswers;
 use hyprlayer_ui::button::{web_button, Look, Scale};
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
