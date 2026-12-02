@@ -154,6 +154,51 @@ pub async fn start(
     commit::launch(client, workstream, Stage::Ship).await
 }
 
+/// `addressPrFeedback`'s two hand-offs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feedback {
+    Ci,
+    Comments,
+}
+
+impl Feedback {
+    pub fn instruction(self, number: u32) -> String {
+        match self {
+            Self::Ci => format!(
+                "CI checks are failing on PR #{number}. Investigate the failures \
+                 (`gh pr checks`, `gh run view --log-failed`), fix them, then commit and \
+                 push to this branch."
+            ),
+            Self::Comments => format!(
+                "Address the review feedback on PR #{number}. Read it with \
+                 `gh pr view --comments`, make the requested changes, then commit and push \
+                 to this branch."
+            ),
+        }
+    }
+}
+
+/// `addressPrFeedback`'s fallback: a Revise session started on the instruction.
+pub async fn revise(
+    client: Arc<RpcClient>,
+    workstream: String,
+    text: String,
+) -> Result<String, WireError> {
+    let settings = client.get_bootstrap().await?.settings;
+    let (session, _, _, events) = client
+        .start_stage_session_stream(
+            workstream,
+            Stage::Revise,
+            text,
+            vec![],
+            commit::launch_opts(&settings),
+        )
+        .await?;
+    let launched = client.launch_and_converse(session.id.clone()).await;
+    drop(events);
+    launched.map(|_| session.id)
+}
+
 struct Row {
     label: String,
     ok: bool,

@@ -83,6 +83,10 @@ name = "gpui_attach_pr"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_pr_status"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_validate_flow"
 required-features = ["gpui"]
 
