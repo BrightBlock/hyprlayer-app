@@ -12,10 +12,11 @@ use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub::{self, control};
+use hyprlayer_e2e::goal_stub::{self, clear, control};
 use hyprlayer_e2e::plans::shared_thoughts;
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const GOAL_WAIT: Duration = Duration::from_secs(120);
@@ -107,6 +108,41 @@ async fn start(
     j.alias(&goal.id, format!("${alias}_GOAL"));
     j.alias(&goal.session_id, format!("${alias}_SESSION"));
     goal
+}
+
+/// An implement session started over RPC, with no tab, on `input`.
+async fn implement(
+    j: &mut Journey,
+    client: &RpcClient,
+    ws: &str,
+    input: &str,
+    alias: &str,
+) -> String {
+    let (session, _, stream, events) = client
+        .start_stage_session_stream(
+            ws.to_string(),
+            Stage::Implement,
+            input.to_string(),
+            Vec::new(),
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&session.id, format!("${alias}_SESSION"));
+    j.call(
+        client,
+        Request::LaunchAndConverse {
+            session_id: session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    let _ = client.cancel_stream(stream).await;
+    drop(events);
+    session.id
 }
 
 fn wait_met(io: &Io, client: &RpcClient, goal: &str) -> Option<GoalDetail> {
@@ -294,6 +330,58 @@ fn gpui_goal_handoff() {
             "enabled": handoff_list(&d, &validated.session_id, "enabled"),
             "shipCheck": checked,
             "review": reviewing,
+        }),
+    );
+
+    j.step("Ship follows one gate: a newer ended implement session outranks an older one still working");
+    control(&sandbox, "hold", "");
+    let older = io
+        .handle()
+        .block_on(implement(&mut j, &client, &ws, "Keep going.", "OLDER"));
+    let newer = io
+        .handle()
+        .block_on(implement(&mut j, &client, &ws, "Stop here.", "NEWER"));
+    let _ = io.handle().block_on(client.kill_session(newer.clone()));
+    let rows = || {
+        io.handle()
+            .block_on(client.list_sessions(ws.clone()))
+            .unwrap_or_default()
+    };
+    let deadline = Instant::now() + SETTLE;
+    let settled = loop {
+        let rows = rows();
+        let older_working = rows.iter().any(|s| s.id == older && s.working);
+        let newer_ended = rows
+            .iter()
+            .any(|s| s.id == newer && s.state == hyprlayer_core::SessionState::Killed);
+        if (older_working && newer_ended) || Instant::now() >= deadline {
+            break older_working && newer_ended;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let back = shell.click("review-back");
+    let (chat, _) = shell.wait(SETTLE, |d| d["shell"]["review"].is_null());
+    // The sessions started over RPC may have taken the focus.
+    let refocused = back && chat && open_session(&mut shell, &validated.session_id);
+    let (enabled, _) = shell.wait(SETTLE, |d| {
+        handoff_list(d, &validated.session_id, "enabled").contains(&"goal-handoff-ship".to_string())
+            && d["shell"]["changes"]["ship"]["ready"] == true
+            && painted(d, "goal-handoff-ship")
+    });
+    shell.click("goal-handoff-ship");
+    let (checked, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-ship"));
+    shell.click("ship-check-cancel");
+    let (closed, d) = shell.wait(SETTLE, |d| !painted(d, "ship-check"));
+    clear(&sandbox, "hold");
+    control(&sandbox, "release", "");
+    j.guard(
+        "as Tauri's gate reads the newest implement session, Ship is enabled on the card and in the Changes panel, and the press opens the check",
+        settled && refocused && enabled && checked && closed,
+        json!({
+            "settled": settled,
+            "enabled": handoff_list(&d, &validated.session_id, "enabled"),
+            "panel": d["shell"]["changes"]["ship"],
+            "shipCheck": checked,
         }),
     );
 

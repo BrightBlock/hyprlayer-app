@@ -12,10 +12,9 @@ use gpui::{
 use gpui_component::dialog::Dialog;
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::pr::{PrLookup, PrLookupFailure, PrState};
 use hyprlayer_core::runtime::reviews::ReviewView;
-use hyprlayer_core::Stage;
+use hyprlayer_core::{Harness, Stage};
 use hyprlayer_models::review::ReviewCommentState as CommentState;
 use hyprlayer_models::{Session, Workstream};
 use hyprlayer_proto::WireError;
@@ -47,12 +46,12 @@ pub struct Gate {
 }
 
 /// `useWorkstreamGitActions`: work to ship, a settled PR lookup with no live PR, and an idle
-/// implement session.
+/// implement session, `working` naming it while it runs.
 pub fn gate(
     view: &WorkstreamView,
     changed: usize,
     pr: Option<&PrLookup>,
-    implement: Option<&Session>,
+    working: Option<Option<Harness>>,
     shipping: bool,
 ) -> Gate {
     let live_pr = pr
@@ -68,14 +67,7 @@ pub fn gate(
         None | Some(PrLookup::Unknown) => Some("Checking GitHub for this branch's PR".into()),
         Some(_) => None,
     };
-    let working = implement
-        .filter(|s| s.working && !is_terminal(s.state))
-        .map(|s| {
-            format!(
-                "Ship unlocks when {} finishes",
-                harness_label(Some(s.harness))
-            )
-        });
+    let working = working.map(|h| format!("Ship unlocks when {} finishes", harness_label(h)));
     let has_work = !live_pr && (changed > 0 || view.git.base.ahead > 0);
     let blocked = has_work.then(|| pr_blocked.or(working)).flatten();
     Gate {
@@ -83,6 +75,13 @@ pub fn gate(
         ready: has_work && blocked.is_none(),
         blocked,
         shipping,
+    }
+}
+
+impl Gate {
+    /// Whether a press opens the check; every Ship button enables on this.
+    pub fn open(&self) -> bool {
+        self.ready && !self.shipping
     }
 }
 
@@ -251,7 +250,7 @@ pub fn ship_button(
     cx: &App,
 ) -> Option<AnyElement> {
     let (panel, gate) = super::ship_for(workstream, cx)?;
-    let off = !gate.ready || gate.shipping;
+    let off = !gate.open();
     Some(
         tracked(
             id,
@@ -302,9 +301,7 @@ fn check_dialog(
         .map(|r| r.files.base.clone())
         .unwrap_or(view.item.base_branch.clone());
     let harness = p.ship_harness(cx);
-    let working = p
-        .implement(cx)
-        .is_some_and(|s| s.working && !is_terminal(s.state));
+    let working = p.implement_working(cx);
     let shipping = gate.as_ref().is_some_and(|g| g.shipping);
     let body = match (rows, review.and_then(|q| q.error())) {
         (Some(rows), _) => div()

@@ -67,6 +67,29 @@
       ]
     },
     {
+      "step": "Ship follows one gate: a newer ended implement session outranks an older one still working",
+      "guards": [
+        {
+          "guard": "as Tauri's gate reads the newest implement session, Ship is enabled on the card and in the Changes panel, and the press opens the check",
+          "ok": true,
+          "evidence": {
+            "settled": true,
+            "enabled": [
+              "goal-handoff-review",
+              "goal-handoff-ship"
+            ],
+            "panel": {
+              "livePr": false,
+              "ready": true,
+              "blocked": null,
+              "shipping": false
+            },
+            "shipCheck": true
+          }
+        }
+      ]
+    },
+    {
       "step": "the sessions end",
       "guards": [
         {

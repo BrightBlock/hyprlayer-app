@@ -114,6 +114,12 @@ pub fn register(cx: &mut App) {
         }),
         cx,
     );
+    seams::register_resend(
+        Rc::new(|place, round, message, comments, cx| {
+            deliver::deliver(&place.workstream, round, comments, message, true, cx)
+        }),
+        cx,
+    );
     seams::register_ship(
         Rc::new(|place, window, cx| {
             if let Some((panel, _)) = crate::features::changes::ship_for(&place.workstream, cx) {
@@ -319,6 +325,7 @@ impl ReviewTab {
             cx.observe(&review, |this, _, cx| this.follow(cx)),
             cx.observe(&sessions, |_, _, cx| cx.notify()),
             cx.observe(&pr, |_, _, cx| cx.notify()),
+            deliver::observe_settled(Self::reread, cx),
             cx.observe_global::<Gotos>(|this, cx| {
                 this.goto = this.take_goto(cx).or(this.goto.take());
                 cx.notify();
@@ -1127,14 +1134,6 @@ impl ReviewTab {
             self.shown.insert(id.to_string());
         }
         self.place(cx);
-    }
-
-    fn open_session(&self, session: &str, title: &str, cx: &mut App) {
-        let (ws, session, title) = (self.ws.clone(), session.to_string(), title.to_string());
-        let _ = self
-            .services
-            .nav
-            .update(cx, |n, cx| n.select_agent_tab(&ws, &session, &title, cx));
     }
 
     pub fn dump(&self, cx: &App) -> Value {

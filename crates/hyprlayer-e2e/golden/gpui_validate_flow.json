@@ -57,6 +57,22 @@
       ]
     },
     {
+      "step": "Run until met… from the board's card reuses the live implement session building the plan",
+      "guards": [
+        {
+          "guard": "the sheet targets that session, not a new one",
+          "ok": true,
+          "evidence": {
+            "target": {
+              "kind": "session",
+              "id": "$IMPLEMENT"
+            },
+            "runIn": "this"
+          }
+        }
+      ]
+    },
+    {
       "step": "Validate in new agent starts a linked validate session",
       "guards": [
         {
@@ -257,6 +273,20 @@
       ]
     },
     {
+      "step": "a fix the ended implement chat can't take leaves the step alone",
+      "guards": [
+        {
+          "guard": "the send is dropped: the step stays on its issues, and the plan says the chat couldn't be resumed",
+          "ok": true,
+          "evidence": {
+            "phase": "issues",
+            "step": "agent",
+            "error": "Fix didn't start: The implementation chat couldn't be resumed."
+          }
+        }
+      ]
+    },
+    {
       "step": "Fix all sends every finding, and validation is offered again",
       "guards": [
         {
@@ -286,6 +316,25 @@
             },
             "buttons": [
               "validation-report",
+              "review-changes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Resend on the plan's checklist delivers a change request no surface delivered",
+      "guards": [
+        {
+          "guard": "the round is marked delivered, the implement chat takes it once, and Resend leaves the checklist",
+          "ok": true,
+          "evidence": {
+            "offered": true,
+            "delivered": true,
+            "copies": 1,
+            "buttons": [
+              "validation-report",
+              "review-file:counter.txt",
               "review-changes"
             ]
           }

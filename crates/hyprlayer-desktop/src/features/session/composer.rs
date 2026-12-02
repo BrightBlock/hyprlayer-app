@@ -993,7 +993,7 @@ impl Composer {
                 this.error = None;
                 match this.session.clone() {
                     Some(model) => model.update(cx, |m, cx| {
-                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx)
+                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx);
                     }),
                     None => this.start(resolved.text, Some(resolved.title), window, cx),
                 }

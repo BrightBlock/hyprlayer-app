@@ -44,6 +44,17 @@ const AUTH_POLL: Duration = Duration::from_secs(5);
 pub static HOLD_STOP_CHECKS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// `SendOutcome`: whether the harness has or will get the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Sent, or queued behind the running turn.
+    Taken,
+    /// Waiting on the session's resume; `resumed` says how it settled.
+    Resuming,
+    /// No session to take it.
+    Dropped,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionNotice {
     NeedsYou,
@@ -243,9 +254,27 @@ impl SessionModel {
         prompt_name: Option<String>,
         steer: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Delivery {
+        if self.entry.is_none() {
+            return Delivery::Dropped;
+        }
         let message = QueuedMessage::new(text, attachments, prompt_name);
         self.step(cx, |e, ctx| store::send_message(e, message, steer, ctx));
+        match self.resumed() {
+            Some(_) => Delivery::Taken,
+            None => Delivery::Resuming,
+        }
+    }
+
+    /// How a `Delivery::Resuming` send settled: `None` while its resume runs, `Some(false)` once
+    /// a failed resume handed it back.
+    pub fn resumed(&self) -> Option<bool> {
+        let entry = self.entry.as_ref()?;
+        let waiting = entry
+            .deferred
+            .iter()
+            .any(|d| d.until == store::Until::Resumed);
+        (!waiting).then_some(entry.link == Link::Attached)
     }
 
     pub fn steer_queued(&mut self, cx: &mut Context<Self>) {
