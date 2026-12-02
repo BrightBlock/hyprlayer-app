@@ -326,14 +326,12 @@ impl Navigation {
         }
         self.tabs(id);
         self.follow_docs(id, cx);
-        let aside = crate::features::changes::aside(self, id, window, cx);
         let body = match crate::features::review::workspace(self, id, window, cx) {
-            Some(review) => div().size_full().child(review),
+            Some(review) => div().flex_1().min_h_0().child(review).into_any_element(),
             None => {
                 let panes = self.render_panes(id, window, cx);
-                div()
-                    .size_full()
-                    .child(self.with_scripts_dock(id, panes, aside, window, cx))
+                let aside = crate::features::changes::aside(self, id, window, cx);
+                self.with_scripts_dock(id, panes, aside, window, cx)
             }
         };
         div()
@@ -342,7 +340,7 @@ impl Navigation {
             .flex()
             .flex_col()
             .on_drag_move(cx.listener(crate::features::changes::resize))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(body)
             .into_any_element()
     }
 }
