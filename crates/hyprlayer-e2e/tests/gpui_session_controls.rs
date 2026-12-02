@@ -408,7 +408,8 @@ fn gpui_session_controls() {
 
     j.step("at 620 tall the model menu stops at 60% of the window and scrolls");
     let size = shell.bounds().size;
-    shell.resize(1180., 620.);
+    // Height only: at 1180 wide the overflowing cluster puts the scripts button over the trigger.
+    shell.resize(f32::from(size.width), 620.);
     let opened =
         shell.click("status:model") && shell.wait(SETTLE, |d| painted(d, "status:model:menu")).0;
     // The folded legacy models make the catalog longer still; whatever unfolds folds back after.
@@ -510,6 +511,7 @@ fn gpui_session_controls() {
     });
     let kept = json!({ "model": controls(&d)["model"]["active"], "mode": controls(&d)["permission"]["mode"] });
     let known: Vec<String> = session_keys(&d).into_iter().flatten().collect();
+    shell.click("composer:input");
     shell.type_text("E2E_AFTER");
     shell.key("enter");
     let (keyed, d) = shell.wait(START, |d| {

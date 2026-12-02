@@ -122,6 +122,22 @@
       ]
     },
     {
+      "step": "the status bar's goal chip shows the running goal, and its popover pauses and stops it",
+      "guards": [
+        {
+          "guard": "the chip reads iteration/limit · phase · spend · time, Pause and Stop reach the server, and the chip follows",
+          "ok": true,
+          "evidence": {
+            "chipParts": 4,
+            "opened": true,
+            "paused": true,
+            "stopped": true,
+            "status": "stopped"
+          }
+        }
+      ]
+    },
+    {
       "step": "Save on an edit sheet beside only its goal's session tab saves and closes the sheet",
       "guards": [
         {
