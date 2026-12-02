@@ -51,7 +51,7 @@ pub fn gate(
     view: &WorkstreamView,
     changed: usize,
     pr: Option<&PrLookup>,
-    working: Option<Harness>,
+    working: Option<Option<Harness>>,
     shipping: bool,
 ) -> Gate {
     let live_pr = pr
@@ -67,7 +67,7 @@ pub fn gate(
         None | Some(PrLookup::Unknown) => Some("Checking GitHub for this branch's PR".into()),
         Some(_) => None,
     };
-    let working = working.map(|h| format!("Ship unlocks when {} finishes", harness_label(Some(h))));
+    let working = working.map(|h| format!("Ship unlocks when {} finishes", harness_label(h)));
     let has_work = !live_pr && (changed > 0 || view.git.base.ahead > 0);
     let blocked = has_work.then(|| pr_blocked.or(working)).flatten();
     Gate {
