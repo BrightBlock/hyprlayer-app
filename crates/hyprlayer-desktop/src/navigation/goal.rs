@@ -73,7 +73,7 @@ impl Navigation {
         let Some(id) = running else {
             return;
         };
-        if self.aside_chosen
+        if self.aside_view_chosen
             || crate::features::changes::plan_available(self, cx)
             || !self.goal_auto_opened.insert(id)
         {
@@ -100,7 +100,7 @@ impl Navigation {
             cx.notify();
         });
         self.state.aside_view = AsideView::Goal;
-        self.aside_chosen = true;
+        self.aside_view_chosen = true;
         self.reveal_aside();
         self.save();
         cx.notify();

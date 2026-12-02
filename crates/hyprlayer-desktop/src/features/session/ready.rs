@@ -492,7 +492,7 @@ impl Ready {
             .model
             .read(cx)
             .entry()
-            .and_then(|e| session_plan(&e.view.items));
+            .and_then(|e| session_plan(&e.view.items, e.stage));
         match plan {
             // A plan doc's card is the flow's.
             Some(plan) if plan.key == rows::INLINE_PLAN_KEY || self.review.is_none() => {
@@ -741,11 +741,15 @@ fn doc_title(path: &str, doc: &Document) -> String {
 
 /// `planKeyForSession` for an implement session: the plan its prompt names, else the newest it
 /// presented or wrote.
-pub fn session_plan(items: &[TranscriptItem]) -> Option<Plan> {
+pub fn session_plan(items: &[TranscriptItem], stage: Stage) -> Option<Plan> {
     let newest = rows::newest_plan(items);
-    let Some(key) = referenced_plan(items) else {
-        return newest;
-    };
+    let referenced = referenced_plan(items);
+    // `planKeyForSession`: an implement session keeps the plan it was handed; every other stage
+    // follows its own newest, so a plan written after one was handed over wins.
+    let key = match stage {
+        Stage::Implement => referenced.or_else(|| newest.as_ref().map(|p| p.key.clone())),
+        _ => newest.as_ref().map(|p| p.key.clone()).or(referenced),
+    }?;
     Some(match newest {
         Some(plan) if plan.key == key => plan,
         _ => Plan {

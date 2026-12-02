@@ -1,7 +1,9 @@
 //! The GPUI shell's project surfaces against the real server: the never-connected screen, the
-//! board's triage and table views, the Lead's queue and a failed ask, and a plain folder imported
-//! and worked in place. A sent ask is `gpui_lead_ask`. Needs `--features gpui`.
+//! board's triage and table views, the Lead's queue and a failed ask, a plain folder imported
+//! and worked in place, and owner avatars. A sent ask is `gpui_lead_ask`. Needs `--features gpui`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::Focusable as _;
@@ -10,8 +12,73 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{page, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 
 const SETTLE: Duration = Duration::from_secs(30);
+
+/// The owner whose avatar the stub serves; the sandbox has no internet, so
+/// `HYPRLAYER_AVATAR_BASE_URL` points the server's fetch at a loopback stub.
+const AVATAR_OWNER: &str = "acme-e2e";
+
+/// An 8x8 RGB PNG, so the bytes the desktop decodes are a real image.
+const AVATAR_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08, 0x08, 0x02, 0x00, 0x00, 0x00, 0x4b, 0x6d, 0x29,
+    0xdc, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x38, 0x63, 0xec, 0x82,
+    0x15, 0x31, 0x0c, 0x2d, 0x09, 0x00, 0xaf, 0x99, 0x50, 0xc1, 0x1e, 0xf5, 0x66, 0x85, 0x00, 0x00,
+    0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// github.com's avatar route on loopback: `GET /<owner>.png` and nothing else.
+/// Returns its base URL and the count of requests it answered.
+async fn avatar_stub() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the avatar stub");
+    let base = format!("http://{}", listener.local_addr().expect("stub address"));
+    let served = Arc::new(AtomicUsize::new(0));
+    let count = served.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let count = count.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let read = stream.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..read]);
+                let wanted = format!("GET /{AVATAR_OWNER}.png");
+                let response = if head.starts_with(&wanted) {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let mut out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        AVATAR_PNG.len()
+                    )
+                    .into_bytes();
+                    out.extend_from_slice(AVATAR_PNG);
+                    out
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec()
+                };
+                let _ = stream.write_all(&response).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    (base, served)
+}
+
+/// Every painted id naming an avatar, so a failed guard says what was drawn.
+fn avatar_ids(dump: &Value) -> Vec<String> {
+    dump["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+        .filter(|id| id.contains("avatar"))
+        .map(str::to_string)
+        .collect()
+}
 
 fn lead(dump: &Value) -> &Value {
     &dump["shell"]["lead"]
@@ -57,9 +124,18 @@ fn lead_off(io: &Io, j: &mut Journey, client: &hyprlayer_server::client::RpcClie
 #[test]
 fn gpui_project_surfaces() {
     let io = Io::start();
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    let (avatar_base, served) = io.handle().block_on(avatar_stub());
+    sandbox.set_env("HYPRLAYER_AVATAR_BASE_URL", avatar_base);
     let mut j = Journey::new("gpui_project_surfaces", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    // The owner the sidebar avatar is read for; a folder project has no origin.
+    // Bare `owner/name`, not a github.com URL: `origin_url` reads it verbatim and
+    // the parser takes the owner from it, but git cannot reach off the machine.
+    sandbox.git(
+        &repo,
+        &["remote", "add", "origin", &format!("{AVATAR_OWNER}/demo")],
+    );
 
     j.step("a launch that never connects blocks behind the server dialog until the server is up");
     let mut shell = Shell::open(&io, &sandbox);
@@ -226,6 +302,20 @@ fn gpui_project_surfaces() {
             "route": d["shell"]["route"],
             "mode": mode.as_ref().map(|(m, _)| m.as_str()),
         }),
+    );
+
+    j.step("the sidebar draws the owner's avatar, and a letter tile with no origin");
+    let picture = format!("project-avatar:{project}");
+    let tile = format!("project-avatar-letter:{folder_path}");
+    let no_tile = format!("project-avatar-letter:{project}");
+    let (drawn, d) = shell.wait(SETTLE, |d| {
+        painted(d, &picture) && painted(d, &tile) && !painted(d, &no_tile)
+    });
+    let fetched = served.load(Ordering::SeqCst);
+    j.guard(
+        "the GitHub project shows its picture, the folder project its letter, on one fetch",
+        drawn && fetched == 1,
+        json!({ "fetched": fetched, "avatars": avatar_ids(&d) }),
     );
 
     j.step("the kept draft, sent with the server gone, stays");
