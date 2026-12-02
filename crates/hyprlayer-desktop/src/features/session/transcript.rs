@@ -59,7 +59,7 @@ pub struct Transcript {
     /// The user item the ready card sits before; `None` puts it last.
     ready_before: Option<String>,
     goal: Option<Entity<GoalCard>>,
-    /// The user item the met goal's card sits before; `None` puts it last, above the ready card.
+    /// The user item the goal's card sits before; `None` puts it last, above the ready card.
     goal_before: Option<String>,
     cwd: String,
     store: markdown::Store,
@@ -202,7 +202,7 @@ impl Transcript {
     /// `goalEndAnchor`.
     fn place_goal(&mut self, cx: &mut Context<Self>) {
         let entry = self.model.read(cx).entry();
-        let goal = self.goal.as_ref().and_then(|g| g.read(cx).met(cx));
+        let goal = self.goal.as_ref().and_then(|g| g.read(cx).shown(cx));
         self.goal_before = entry
             .zip(goal)
             .and_then(|(entry, goal)| handoff::anchor(goal, &entry.view.items));
@@ -2147,7 +2147,7 @@ impl Render for Transcript {
         let divider = self.divider.clone();
         let card = self.ready.read(cx).shows(cx).then(|| self.ready.clone());
         let before = card.as_ref().and(self.ready_before.clone());
-        let goal = self.goal.clone().filter(|g| g.read(cx).met(cx).is_some());
+        let goal = self.goal.clone().filter(|g| g.read(cx).shown(cx).is_some());
         let goal_before = goal.as_ref().and(self.goal_before.clone());
         for (i, row) in rows.iter().enumerate() {
             if let Some(goal) = goal

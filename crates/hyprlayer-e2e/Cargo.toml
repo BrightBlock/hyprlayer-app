@@ -103,6 +103,10 @@ name = "gpui_goal_handoff"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_goal_card"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_quick_settings"
 required-features = ["gpui"]
 
