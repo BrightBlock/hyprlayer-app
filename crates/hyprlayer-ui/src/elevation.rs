@@ -1,6 +1,6 @@
 //! `--elevation-*` from `src/index.css`, per mode.
 
-use gpui::{hsla, point, px, App, BoxShadow};
+use gpui::{hsla, point, App, BoxShadow};
 
 use crate::theme::{mode, Mode};
 
@@ -11,10 +11,10 @@ fn shadow(y: f32, blur: f32, dark: f32, light: f32, cx: &App) -> Vec<BoxShadow> 
     };
     vec![BoxShadow {
         color: hsla(0., 0., 0., alpha),
-        offset: point(px(0.), px(y)),
+        offset: point(gpui::px(0.), gpui::px(y)),
         // CSS blur is 2 * sigma; GPUI's `blur_radius` is sigma.
-        blur_radius: px(blur * 0.5),
-        spread_radius: px(0.),
+        blur_radius: gpui::px(blur * 0.5),
+        spread_radius: gpui::px(0.),
         inset: false,
     }]
 }

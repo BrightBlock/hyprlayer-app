@@ -279,7 +279,6 @@ impl Navigation {
                     .items_center()
                     .gap(zpx(4.0))
                     .children(self.render_session_controls(cx))
-                    .children(crate::features::session_extras::pty::controls(self, cx))
                     .children(self.scripts_button(cx)),
             ))
             .child(

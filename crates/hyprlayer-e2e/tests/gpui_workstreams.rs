@@ -468,6 +468,64 @@ fn gpui_workstreams() {
             && d["shell"]["tabs"]["panes"][0]["active"] == active,
         json!({ "active": active, "chevrons": [painted(&d, left), painted(&d, "tab-scroll-right:1")] }),
     );
+    // `ScrollableTabs`' `scrollBy({ behavior: "smooth" })`: a glide that ends, not a jump.
+    let strip = |d: &Value, key: &str| d["shell"]["tabs"]["strips"][0][key].as_f64();
+    // The left chevron's own glide settles first.
+    let last = std::cell::Cell::new(None);
+    let (_, d) = shell.wait(SETTLE, |d| last.replace(strip(d, "x")) == strip(d, "x"));
+    let from = strip(&d, "x").unwrap_or_default();
+    let step = strip(&d, "width").unwrap_or_default() * 0.7;
+    let to = (from - step).max(-strip(&d, "max").unwrap_or_default());
+    let clicked = shell.click("tab-scroll-right:1");
+    let trail: Vec<f64> = (0..40)
+        .map(|_| {
+            shell.next_frames(1);
+            let (_, d) = shell.wait(Duration::from_millis(20), |_| false);
+            strip(&d, "x").unwrap_or_default()
+        })
+        .collect();
+    let between = trail
+        .iter()
+        .filter(|x| **x < from - 0.5 && **x > to + 0.5)
+        .count();
+    let landed = trail.last().is_some_and(|x| (x - to).abs() < 0.5);
+    let asked = shell.next_frames(20);
+    j.guard(
+        "the right chevron glides the strip over several frames, ends 70% of its width on, then asks no frames",
+        clicked && between >= 2 && landed && asked == 0,
+        json!({ "glided": between >= 2, "landed": landed, "redraws": asked }),
+    );
+    // `scrollBy` during a smooth scroll steps on from that scroll's target, not from where it is.
+    let settle = |shell: &mut Shell| {
+        let last = std::cell::Cell::new(None);
+        shell
+            .wait(SETTLE, |d| last.replace(strip(d, "x")) == strip(d, "x"))
+            .1
+    };
+    let d = settle(&mut shell);
+    let (start, max) = (
+        strip(&d, "x").unwrap_or_default(),
+        strip(&d, "max").unwrap_or_default(),
+    );
+    let step = strip(&d, "width").unwrap_or_default() * 0.7;
+    let headed = (start + step).min(0.);
+    let back = shell.click(left);
+    shell.next_frames(2);
+    let (both, mid) = shell.wait(SETTLE, |d| painted(d, "tab-scroll-right:1"));
+    let midway = strip(&mid, "x").unwrap_or_default();
+    let forth = shell.click("tab-scroll-right:1");
+    let d = settle(&mut shell);
+    let landed = strip(&d, "x").unwrap_or_default();
+    let expected = (headed - step).max(-max);
+    j.guard(
+        "a right click while the left glide runs lands one step back from that glide's target",
+        back && both && forth && (midway - headed).abs() > 0.5 && (landed - expected).abs() < 0.5,
+        json!({
+            "midGlide": (midway - headed).abs() > 0.5,
+            "landedOnTarget": (landed - expected).abs() < 0.5,
+            "stoppedAtLeftTarget": (landed - headed).abs() < 0.5,
+        }),
+    );
     // Back to the four tabs the round-trip guard below expects.
     let shed = (0..8).all(|_| shell.chord("tab.close").1);
     let (shrunk, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);

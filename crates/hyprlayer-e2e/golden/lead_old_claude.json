@@ -1,0 +1,19 @@
+{
+  "scenario": "lead_old_claude",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inline": true,
+            "promptInline": true,
+            "replied": true
+          },
+          "guard": "its --agents is the inline JSON, the Lead's prompt in it, and the session runs",
+          "ok": true
+        }
+      ],
+      "step": "the Lead starts on claude 2.1.280"
+    }
+  ]
+}

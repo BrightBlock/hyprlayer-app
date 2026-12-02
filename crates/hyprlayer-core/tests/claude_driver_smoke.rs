@@ -41,6 +41,8 @@ async fn drives_a_real_no_tool_turn_to_completion() {
         claude_config_dir: dirs::home_dir().map(|h| h.join(".claude")),
         mcp_config: None,
         plugin_dir: None,
+        launch_dir: std::env::temp_dir().join(format!("hyprlayer-smoke-{}", uuid::Uuid::new_v4())),
+        claude_version: None,
     })
     .expect("spawn claude");
 
@@ -154,6 +156,8 @@ async fn rewind_to_ordinal_truncates_model_memory() {
         claude_config_dir: dirs::home_dir().map(|h| h.join(".claude")),
         mcp_config: None,
         plugin_dir: None,
+        launch_dir: std::env::temp_dir().join(format!("hyprlayer-smoke-{}", uuid::Uuid::new_v4())),
+        claude_version: None,
     })
     .expect("spawn claude");
 
@@ -234,6 +238,8 @@ fn spawn_haiku(
         claude_config_dir: dirs::home_dir().map(|h| h.join(".claude")),
         mcp_config: None,
         plugin_dir: None,
+        launch_dir: std::env::temp_dir().join(format!("hyprlayer-smoke-{}", uuid::Uuid::new_v4())),
+        claude_version: None,
     })
     .expect("spawn claude")
 }
@@ -550,6 +556,8 @@ fn spawn_goal_haiku(
         claude_config_dir: dirs::home_dir().map(|h| h.join(".claude")),
         mcp_config: None,
         plugin_dir: None,
+        launch_dir: std::env::temp_dir().join(format!("hyprlayer-smoke-{}", uuid::Uuid::new_v4())),
+        claude_version: None,
     })
     .expect("spawn claude")
 }

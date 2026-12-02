@@ -25,6 +25,14 @@ fn main() {
         .and_then(Path::parent)
         .expect("the sandbox root")
         .join("goal-control");
+    if let Some(version) = args
+        .first()
+        .filter(|a| *a == "--version")
+        .and_then(|_| fs::read_to_string(base.join("version")).ok())
+    {
+        print!("{version}");
+        return;
+    }
     let mut launch = Launch::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -33,6 +41,7 @@ fn main() {
             "--session-id" | "--resume" => launch.sid = value(),
             "--max-budget-usd" => launch.budget = value(),
             "--system-prompt" => launch.system = value(),
+            "--agents" => launch.agents = value(),
             "--output-format" => launch.oneshot = value() == "json",
             _ => {}
         }
@@ -50,6 +59,7 @@ struct Launch {
     budget: String,
     system: String,
     oneshot: bool,
+    agents: String,
 }
 
 fn oneshot(base: &Path, system: &str, stdin: &mut impl BufRead) -> ! {
@@ -121,6 +131,12 @@ impl Session {
         let line = format!("{}\n", argv.replace('\n', " "));
         append(&base.join("argv.log"), line.as_bytes());
         append(&dir.join("argv.log"), line.as_bytes());
+        if let Ok(agents) = fs::read_to_string(&launch.agents) {
+            append(
+                &dir.join("agents.log"),
+                format!("{}\n", agents.replace('\n', " ")).as_bytes(),
+            );
+        }
         let display = std::env::var_os("DISPLAY").unwrap_or_default();
         let display = format!("DISPLAY={}\n", display.to_string_lossy());
         append(&dir.join("env.log"), display.as_bytes());
@@ -229,9 +245,14 @@ impl Session {
             }
             // An empty list keeps the app's fallback models; silence would hold the probe for 20 s.
             if line.contains(r#""subtype":"list_models""#) {
-                emit(
-                    r#"{"type":"control_response","response":{"subtype":"success","request_id":"hyprlayer-list-models","response":{"models":[]}}}"#,
-                );
+                // One stdout line per message, so a control written across lines is joined.
+                let models = self.setting("models").replace('\n', "");
+                let models = Some(models.trim())
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or("[]");
+                emit(&format!(
+                    r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"hyprlayer-list-models","response":{{"models":{models}}}}}}}"#
+                ));
                 continue;
             }
             if !line.contains(r#""type":"user""#) {

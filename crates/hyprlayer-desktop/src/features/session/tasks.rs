@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Entity, FontWeight, Global, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, Entity, FontWeight, Global, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _,
 };
 use hyprlayer_client::session::transcript::{ItemKind, ToolResult, TranscriptItem};
@@ -310,7 +310,7 @@ pub fn tasks_panel(session: &Entity<SessionModel>, cx: &App) -> Option<AnyElemen
     let t = tokens(cx);
     let active = tasks.iter().any(|t| t.status == Status::InProgress);
     let mark = match active && working {
-        true => work_pulse(Key::Tasks, Size::Sm, t.ink_dim).into_any_element(),
+        true => work_pulse(Key::Tasks, Size::Sm, None).into_any_element(),
         false => icon(Key::Tasks, Size::Sm).into_any_element(),
     };
     let header = div()
@@ -357,7 +357,7 @@ pub fn tasks_panel(session: &Entity<SessionModel>, cx: &App) -> Option<AnyElemen
                 Status::Completed => {
                     let mut el = el.text_color(t.ink_dim);
                     el.text_style().strikethrough = Some(StrikethroughStyle {
-                        thickness: px(1.),
+                        thickness: gpui::px(1.),
                         color: Some(t.ink_dim.opacity(0.4)),
                     });
                     el

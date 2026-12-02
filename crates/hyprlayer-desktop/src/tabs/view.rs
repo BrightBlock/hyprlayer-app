@@ -1,5 +1,7 @@
 //! The pane grid: each leaf is a tab strip over the active tab's view.
 
+use std::time::{Duration, Instant};
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -18,7 +20,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::session::composer;
-use crate::features::terminal::{self as terminal, TERMINAL};
+use crate::features::terminal::{self as terminal, AgentState, TERMINAL};
 use crate::features::{goals, plan, web};
 use crate::navigation::Navigation;
 use crate::tabs::seed;
@@ -54,6 +56,16 @@ impl Tone {
             PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion => Self::Warn,
             PtyAgentState::Idle if agent.last_reply.is_some() => Self::Ok,
             _ => Self::Idle,
+        }
+    }
+
+    /// `AgentStateDot`'s `STATE_TOKEN`.
+    fn of_detected(state: AgentState) -> Self {
+        match state {
+            AgentState::Working => Self::Working,
+            AgentState::Blocked => Self::Warn,
+            AgentState::Done => Self::Ok,
+            AgentState::Idle => Self::Idle,
         }
     }
 
@@ -105,9 +117,17 @@ pub(crate) fn tab_dot_paint(
         SESSION => (nav.tab_session(workstream, tab, cx))
             .map(|(state, streaming)| (Tone::of(state, streaming), false)),
         // `PtyTabDot` falls back to idle, so an agent tab has a dot before it launches.
+        // Hooks report a hooked agent's state; an unhooked one's is read from its output.
         TERMINAL if terminal::is_agent_tab(&tab.spec) => {
-            let tone =
-                (nav.tab_pty_agent(workstream, tab, cx)).map_or(Tone::Idle, |a| Tone::of_pty(&a));
+            let listed = nav.tab_pty_agent(workstream, tab, cx);
+            let tone = match (
+                listed.as_ref().filter(|a| a.hooked),
+                nav.tab_detected(workstream, tab.id, cx),
+            ) {
+                (Some(agent), _) => Tone::of_pty(agent),
+                (None, Some(state)) => Tone::of_detected(state),
+                (None, None) => listed.as_ref().map_or(Tone::Idle, Tone::of_pty),
+            };
             Some((tone, tone == Tone::Working))
         }
         _ => None,
@@ -132,6 +152,51 @@ fn engine_glyph(engine: &Engine, tab: u32, t: &Tokens) -> AnyElement {
             .child(SharedString::from(engine.glyph.clone())),
     )
     .into_any_element()
+}
+
+/// `behavior: "smooth"`: about the browser's smooth scroll.
+const GLIDE: Duration = Duration::from_millis(300);
+const FRAME: Duration = Duration::from_millis(16);
+
+/// A tab strip's scroll in flight, as `scrollBy` and `scrollIntoView` glide it.
+#[derive(Clone, Copy)]
+pub(crate) struct Glide {
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+
+impl Glide {
+    /// The x offset at `now`, and whether it has arrived.
+    fn at(&self, now: Instant) -> (f32, bool) {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / GLIDE.as_secs_f32())
+            .min(1.0);
+        let eased = match t < 0.5 {
+            true => 4.0 * t * t * t,
+            false => 1.0 - (2.0 - 2.0 * t).powi(3) / 2.0,
+        };
+        (self.from + (self.to - self.from) * eased, t >= 1.0)
+    }
+}
+
+/// `scrollIntoView({ inline: "nearest" })`'s offset for tab `at` of `count`, once the strip has
+/// laid out all of them.
+fn reveal_offset(handle: &gpui::ScrollHandle, at: usize, count: usize) -> Option<f32> {
+    let laid_out = count
+        .checked_sub(1)
+        .is_some_and(|last| handle.bounds_for_item(last).is_some())
+        && handle.bounds_for_item(count).is_none();
+    let item = handle.bounds_for_item(at).filter(|_| laid_out)?;
+    let view = handle.bounds();
+    let x = f32::from(handle.offset().x);
+    let (left, right) = (f32::from(item.left()), f32::from(item.right()));
+    let (start, end) = (f32::from(view.left()), f32::from(view.right()));
+    let to = match () {
+        _ if right - left > end - start || left + x < start => start - left,
+        _ if right + x > end => end - right,
+        _ => x,
+    };
+    Some(to.clamp(-f32::from(handle.max_offset().x), 0.0))
 }
 
 /// `IconButton`.
@@ -207,6 +272,40 @@ impl Navigation {
             web::KIND => plain(Key::Globe),
             _ => plain(Key::Doc),
         }
+    }
+
+    /// Steps every gliding strip on a frame timer, on the executor's clock; it ends with them.
+    pub(crate) fn drive_glides(&mut self, cx: &mut Context<Self>) {
+        if self.tab_glides.is_some() {
+            return;
+        }
+        self.tab_glides = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(FRAME).await;
+            let now = cx.background_executor().now();
+            // Steps the offsets here, not in render, which a clamped offset would loop.
+            let going = this.update(cx, |this, cx| {
+                let going = (this.tab_scroll.values_mut()).fold(false, |going, s| {
+                    let Some(glide) = s.glide else {
+                        return going;
+                    };
+                    let (x, arrived) = glide.at(now);
+                    let y = s.handle.offset().y;
+                    s.handle.set_offset(gpui::point(gpui::px(x), y));
+                    if arrived {
+                        s.glide = None;
+                    }
+                    going || !arrived
+                });
+                if !going {
+                    this.tab_glides = None;
+                }
+                cx.notify();
+                going
+            });
+            if !going.unwrap_or(false) {
+                break;
+            }
+        }));
     }
 
     /// The pane's "Split pane" menu.
@@ -337,17 +436,39 @@ impl Navigation {
         let closable = tabs.layout.leaves().len() > 1 || tabs.in_pane(pane).len() > 1;
         // `ScrollableTabStrip` brings the active tab into view when it changes.
         let scroll = {
+            let count = tabs.in_pane(pane).len();
+            let now = cx.background_executor().now();
             let scroller = self
                 .tab_scroll
                 .entry((workstream.to_string(), pane))
                 .or_default();
+            let mut glides = false;
             if scroller.shown != active {
                 scroller.shown = active;
-                if let Some(at) = tabs.in_pane(pane).iter().position(|t| Some(t.id) == active) {
-                    scroller.handle.scroll_to_item(at);
+                let at = (tabs.in_pane(pane).iter()).position(|t| Some(t.id) == active);
+                let handle = &scroller.handle;
+                // A tab the strip has yet to lay out, a new one or the first shown, jumps in.
+                match at.map(|at| (at, reveal_offset(handle, at, count))) {
+                    Some((_, Some(to))) => {
+                        let from = f32::from(handle.offset().x);
+                        if (to - from).abs() > 0.5 {
+                            scroller.glide = Some(Glide {
+                                from,
+                                to,
+                                start: now,
+                            });
+                            glides = true;
+                        }
+                    }
+                    Some((at, None)) => handle.scroll_to_item(at),
+                    None => {}
                 }
             }
-            scroller.handle.clone()
+            let handle = scroller.handle.clone();
+            if glides {
+                self.drive_glides(cx);
+            }
+            handle
         };
         let overflow = |handle: &gpui::ScrollHandle| {
             let (at, span) = (handle.offset().x, handle.max_offset().x);
@@ -492,7 +613,7 @@ impl Navigation {
             .filter(|(back, _)| if *back { edges.0 } else { edges.1 })
             .map(|(back, key)| {
                 let id = format!("tab-scroll-{}:{pane}", if back { "left" } else { "right" });
-                let handle = scroll.clone();
+                let at = (workstream.to_string(), pane);
                 tracked(
                     id.clone(),
                     div()
@@ -515,15 +636,21 @@ impl Navigation {
                         .hover(move |s| s.text_color(t.ink))
                         // It sits over the pills, which must not take the click as a select.
                         .occlude()
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            let step = f32::from(handle.bounds().size.width) * 0.7;
-                            let span = f32::from(handle.max_offset().x);
-                            let at = f32::from(handle.offset().x);
-                            let x = at + if back { step } else { -step };
-                            let y = handle.offset().y;
-                            handle.set_offset(gpui::point(gpui::px(x.clamp(-span, 0.0)), y));
-                            cx.notify();
+                            let start = cx.background_executor().now();
+                            let Some(s) = this.tab_scroll.get_mut(&at) else {
+                                return;
+                            };
+                            let h = &s.handle;
+                            let step = f32::from(h.bounds().size.width) * 0.7;
+                            let from = f32::from(h.offset().x);
+                            // A click mid-glide steps on from where that glide was headed.
+                            let base = s.glide.map_or(from, |g| g.to);
+                            let to = (base + if back { step } else { -step })
+                                .clamp(-f32::from(h.max_offset().x), 0.0);
+                            s.glide = Some(Glide { from, to, start });
+                            this.drive_glides(cx);
                         }))
                         .child(icon(key, Size::Md)),
                 )
@@ -595,6 +722,17 @@ impl Navigation {
                                                 .gap(zpx(4.0))
                                                 .overflow_x_scroll()
                                                 .track_scroll(&scroll)
+                                                // A wheel takes over from a glide.
+                                                .on_scroll(cx.listener({
+                                                    let at = (workstream.to_string(), pane);
+                                                    move |this, _, _, _| {
+                                                        if let Some(s) =
+                                                            this.tab_scroll.get_mut(&at)
+                                                        {
+                                                            s.glide = None;
+                                                        }
+                                                    }
+                                                }))
                                                 .children(strip),
                                         )
                                         .child(settle)
