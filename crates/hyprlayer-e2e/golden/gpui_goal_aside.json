@@ -1,0 +1,244 @@
+{
+  "scenario": "gpui_goal_aside",
+  "steps": [
+    {
+      "step": "a goal runs two failing iterations and holds in its third",
+      "guards": [
+        {
+          "guard": "the goal is running its third iteration, two behind it",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "focusing the running goal's session opens the aside on its Goal view",
+      "guards": [
+        {
+          "guard": "the aside shows, on the Goal segment beside Changes",
+          "ok": true,
+          "evidence": {
+            "view": "goal",
+            "segments": [
+              "goal",
+              "changes"
+            ],
+            "hidden": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "the Goal view's header, tiles and per-iteration timeline",
+      "guards": [
+        {
+          "guard": "Running · working, with Pause, Stop and Edit, the condition and Ad-hoc source",
+          "ok": true,
+          "evidence": {
+            "pill": "Running · working",
+            "controls": [
+              "goal-aside-pause",
+              "goal-aside-stop",
+              "goal-aside-edit"
+            ],
+            "condition": "E2E_GOAL_ASIDE",
+            "source": "Ad-hoc goal"
+          }
+        },
+        {
+          "guard": "the tiles read 3 / 5 iterations, the spend of $10.00 and the active time of 1:00:00",
+          "ok": true,
+          "evidence": {
+            "iterations": "3 / 5"
+          }
+        },
+        {
+          "guard": "one timeline row per iteration: two failed, the third working",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              {
+                "n": 1,
+                "outcome": "fail"
+              },
+              {
+                "n": 2,
+                "outcome": "fail"
+              },
+              {
+                "n": 3,
+                "outcome": "running"
+              }
+            ]
+          }
+        },
+        {
+          "guard": "the newest checked iteration's checks list the failed command",
+          "ok": true,
+          "evidence": {
+            "shown": 2,
+            "checks": {
+              "failed": [
+                "false"
+              ],
+              "passed": 0,
+              "notRun": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "each iteration's prompt is a divider with its count, time and spend",
+      "guards": [
+        {
+          "guard": "Iteration N of 5, with the elapsed time and spend once it ended",
+          "ok": true,
+          "evidence": {
+            "labels": [
+              "Iteration 1 of 5 · $CLOCK · $0.40",
+              "Iteration 2 of 5 · $CLOCK · $0.40",
+              "Iteration 3 of 5"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "each checked iteration closes with a check strip",
+      "guards": [
+        {
+          "guard": "Checks · iteration 1 and 2, each 1 failed, with Details",
+          "ok": true,
+          "evidence": {
+            "strips": [
+              {
+                "n": 1,
+                "text": "1 failed"
+              },
+              {
+                "n": 2,
+                "text": "1 failed"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the segments switch the aside between Goal and Changes",
+      "guards": [
+        {
+          "guard": "Changes, then Goal again",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "a strip's Details opens the Goal view on that iteration",
+      "guards": [
+        {
+          "guard": "the aside is on Goal, listing iteration 1's checks",
+          "ok": true,
+          "evidence": {
+            "view": "goal",
+            "shown": 1
+          }
+        },
+        {
+          "guard": "a timeline row picks its iteration's checks",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the status bar's goal chip reads the goal and ticks",
+      "guards": [
+        {
+          "guard": "3/5 · working · $spent · m:ss, its time advancing",
+          "ok": true,
+          "evidence": {
+            "text": "3/5 · working · $0.80 · $CLOCK",
+            "ticked": true
+          }
+        },
+        {
+          "guard": "its popover: Goal · running, the condition, step, meters and controls; the chip closes it",
+          "ok": true,
+          "evidence": {
+            "title": "Goal · running",
+            "condition": "E2E_GOAL_ASIDE",
+            "step": "working",
+            "meters": [
+              "iter",
+              "$",
+              "time"
+            ],
+            "iterations": "3 / 5",
+            "buttons": [
+              "goal-chip-pause",
+              "goal-chip-stop",
+              "goal-chip-edit"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the aside's Pause, Resume and Stop drive the goal",
+      "guards": [
+        {
+          "guard": "Pause pauses it: the pill reads Paused, offering Resume, Stop and Edit",
+          "ok": true,
+          "evidence": {
+            "pill": "Paused",
+            "controls": [
+              "goal-aside-resume",
+              "goal-aside-stop",
+              "goal-aside-edit"
+            ]
+          }
+        },
+        {
+          "guard": "Resume runs its fourth iteration",
+          "ok": true,
+          "evidence": {
+            "iterations": "4 / 5"
+          }
+        },
+        {
+          "guard": "Stop stops it: the pill reads Stopped with Start again, and the chip follows",
+          "ok": true,
+          "evidence": {
+            "pill": "Stopped",
+            "controls": [
+              "goal-aside-start-again"
+            ],
+            "chip": "4/5 · stopped"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the sessions end",
+      "guards": [
+        {
+          "guard": "every session ended",
+          "ok": true,
+          "evidence": {
+            "failures": []
+          }
+        },
+        {
+          "guard": "the server shuts down cleanly",
+          "ok": true,
+          "evidence": {
+            "exit": 0
+          }
+        }
+      ]
+    }
+  ]
+}

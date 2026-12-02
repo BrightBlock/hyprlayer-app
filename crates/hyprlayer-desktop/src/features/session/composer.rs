@@ -993,7 +993,7 @@ impl Composer {
                 this.error = None;
                 match this.session.clone() {
                     Some(model) => model.update(cx, |m, cx| {
-                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx)
+                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx);
                     }),
                     None => this.start(resolved.text, Some(resolved.title), window, cx),
                 }
@@ -1083,7 +1083,7 @@ impl Composer {
         let attachments = std::mem::take(&mut self.attachments);
         model.update(cx, |m, cx| {
             m.clear_divider(cx);
-            m.send_message(text, attachments, prompt_name, steer, cx);
+            m.send_armed(text, attachments, prompt_name, steer, cx);
         });
         self.set_text("", 0, window, cx);
         cx.emit(ComposerEvent::Sent);

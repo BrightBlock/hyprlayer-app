@@ -2,6 +2,7 @@
 //! stack, the sidebar, the page, the overlays and the status bar. One key context on the root
 //! names every scope the route has, so a chord works wherever focus sits, as `runCommand` does.
 
+mod goal;
 mod workshop;
 pub use workshop::OpenSettingsPage;
 
@@ -226,6 +227,11 @@ pub struct Navigation {
     pub plan_seen_without: HashSet<String>,
     /// The aside's Plan panel, kept while it stays the focused session's plan.
     pub plan_aside: Option<(crate::features::changes::PlanAsideKey, AnyView)>,
+    /// The focused session's goal: the aside's Goal view and the status bar's chip.
+    pub goal: Option<goal::GoalWatch>,
+    pub goal_pick: Option<Entity<crate::features::goals::aside::GoalPick>>,
+    /// `claimGoalAutoOpen`'s goals, each opened once.
+    pub goal_auto_opened: HashSet<String>,
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
     pub reviewing: Option<String>,
     pub review: Option<Entity<crate::features::review::ReviewTab>>,
@@ -521,6 +527,9 @@ impl Navigation {
             plan_auto_opened: HashSet::new(),
             plan_seen_without: HashSet::new(),
             plan_aside: None,
+            goal: None,
+            goal_pick: None,
+            goal_auto_opened: HashSet::new(),
             reviewing: None,
             review: None,
             drawer: None,
@@ -1174,6 +1183,9 @@ impl Navigation {
         self.status_open = false;
         session_extras::sessions::close(cx);
         self.controls.close();
+        if let Some(watch) = &self.goal {
+            watch.chip.update(cx, |c, cx| c.close(cx));
+        }
         self.quick_settings
             .update(cx, |q, cx| q.dismiss(window, cx));
         self.account.update(cx, |a, cx| a.dismiss(window, cx));
@@ -1496,6 +1508,7 @@ impl Navigation {
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "aside": crate::features::changes::dump(self, cx),
+            "liveSessions": crate::features::session::live::ids(cx),
             "review": crate::features::review::shown(self)
                 .then(|| self.review.as_ref().map(|r| r.read(cx).dump(cx)))
                 .flatten(),
@@ -1546,6 +1559,7 @@ impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_viewport(window);
         self.apply_tab_changes(cx);
+        self.follow_goal(cx);
         // Held while a dialog is up: closing it restores the focus it took, maybe the hidden field.
         let refocus = self.refocus && self.overlay.is_none() && !window.has_active_dialog(cx);
         if refocus {

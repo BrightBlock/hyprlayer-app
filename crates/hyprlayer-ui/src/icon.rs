@@ -53,6 +53,10 @@ pub enum Key {
     Branch,
     Chat,
     Check,
+    /// Icon.tsx's `checkSkipped`.
+    CheckSkipped,
+    /// Icon.tsx's `checkCancelled`.
+    CheckCancelled,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
@@ -116,6 +120,10 @@ pub enum Key {
     Trash,
     Usage,
     Warning,
+    /// Icon.tsx's `failed`.
+    Failed,
+    /// Icon.tsx's `paused`.
+    Paused,
     Appearance,
     Decrease,
     External,
@@ -241,6 +249,7 @@ const ARROW_DOWN_TO_LINE: &[u8] = include_bytes!("../assets/icons/arrow-down-to-
 const ARROW_UP_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow-up-right.svg");
 const LAMBDA: &[u8] = include_bytes!("../assets/icons/lambda.svg");
 const HISTORY: &[u8] = include_bytes!("../assets/icons/history.svg");
+const CLOCK: &[u8] = include_bytes!("../assets/icons/clock.svg");
 const CIRCLE_PLUS: &[u8] = include_bytes!("../assets/icons/circle-plus.svg");
 const BOX: &[u8] = include_bytes!("../assets/icons/box.svg");
 const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg");
@@ -281,6 +290,7 @@ const IMPORT: &[u8] = include_bytes!("../assets/icons/import.svg");
 const LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
 const FOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/fold-horizontal.svg");
 const UNFOLD_HORIZONTAL: &[u8] = include_bytes!("../assets/icons/unfold-horizontal.svg");
+const BAN: &[u8] = include_bytes!("../assets/icons/ban.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -297,6 +307,8 @@ impl Key {
             Self::Branch => return Source::Data(GIT_BRANCH),
             Self::Chat => return Source::Data(MESSAGE_SQUARE),
             Self::Check => IconName::Check,
+            Self::CheckSkipped => IconName::Minus,
+            Self::CheckCancelled => return Source::Data(BAN),
             Self::ChevronDown => IconName::ChevronDown,
             Self::ChevronLeft => IconName::ChevronLeft,
             Self::Comment => return Source::Data(MESSAGE_SQUARE_PLUS),
@@ -357,7 +369,8 @@ impl Key {
             Self::Tool => return Source::Data(WRENCH),
             Self::Validate => return Source::Data(CIRCLE_CHECK),
             Self::Usage => return Source::Data(CHART),
-            Self::Warning => IconName::TriangleAlert,
+            Self::Warning | Self::Failed => IconName::TriangleAlert,
+            Self::Paused => return Source::Data(CLOCK),
             Self::Appearance => IconName::Palette,
             Self::Decrease => IconName::Minus,
             Self::External => return Source::Data(ARROW_UP_RIGHT),

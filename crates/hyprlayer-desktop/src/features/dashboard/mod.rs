@@ -327,7 +327,7 @@ fn color(tone: Tone, t: &Tokens) -> Hsla {
 }
 
 /// A dot; `animate-pulse` while `pulse`, so a quiet page requests no frames.
-fn dot(id: impl Into<SharedString>, size: f32, fill: Hsla, pulse: bool) -> AnyElement {
+pub(crate) fn dot(id: impl Into<SharedString>, size: f32, fill: Hsla, pulse: bool) -> AnyElement {
     let el = div().flex_none().size(zpx(size)).rounded_full().bg(fill);
     if !pulse {
         return el.into_any_element();

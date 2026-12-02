@@ -46,6 +46,11 @@ pub fn with_icon(
         .child(label.into())
 }
 
+/// An unlabelled `button`; the caller adds its children, as a busy one's spinner first.
+pub fn bare(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> {
+    frame(id, variant, cx)
+}
+
 fn frame(id: impl Into<ElementId>, variant: Variant, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
     let base = div()
