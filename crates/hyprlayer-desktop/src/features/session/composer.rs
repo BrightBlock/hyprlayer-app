@@ -11,9 +11,10 @@ use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity,
-    EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task as GpuiTask, WeakEntity, Window,
+    EventEmitter, FocusHandle, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task as GpuiTask, WeakEntity,
+    Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
@@ -102,38 +103,41 @@ pub(crate) fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
 fn menu_rows(
     which: Popup,
     stage: Stage,
+    cursor: Option<Stage>,
     library: bool,
     weak: &WeakEntity<Composer>,
     cx: &App,
 ) -> Vec<gpui::AnyElement> {
     let t = tokens(cx);
-    let row = |id: String, key: Key, label: &'static str, tone: Hsla, current: bool| {
-        tracked(
-            id.clone(),
-            div()
-                .id(SharedString::from(id))
-                .relative()
-                .h(zpx(30.))
-                .rounded(zpx(3.))
-                .flex()
-                .items_center()
-                .gap(zpx(8.))
-                .px(zpx(10.))
-                .cursor_pointer()
-                .text_color(if current { t.ink } else { t.ink_dim })
-                .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                .child(div().text_color(tone).child(icon(key, Size::Sm)))
-                .child(label)
-                .when(current, |el| {
-                    el.child(
-                        div()
-                            .ml_auto()
-                            .text_color(t.ink)
-                            .child(icon(Key::Check, Size::Sm)),
-                    )
-                }),
-        )
-    };
+    let row =
+        |id: String, key: Key, label: &'static str, tone: Hsla, current: bool, focused: bool| {
+            tracked(
+                id.clone(),
+                div()
+                    .id(SharedString::from(id))
+                    .relative()
+                    .h(zpx(30.))
+                    .rounded(zpx(3.))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.))
+                    .px(zpx(10.))
+                    .cursor_pointer()
+                    .text_color(if current { t.ink } else { t.ink_dim })
+                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .when(focused, |el| el.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .child(div().text_color(tone).child(icon(key, Size::Sm)))
+                    .child(label)
+                    .when(current, |el| {
+                        el.child(
+                            div()
+                                .ml_auto()
+                                .text_color(t.ink)
+                                .child(icon(Key::Check, Size::Sm)),
+                        )
+                    }),
+            )
+        };
     match which {
         Popup::None | Popup::Background => Vec::new(),
         Popup::Mode => MODES
@@ -146,6 +150,7 @@ fn menu_rows(
                     stage_label(mode),
                     mode_tone(mode, &t).1,
                     mode == stage,
+                    cursor == Some(mode),
                 )
                 .on_click(move |_, window, cx| {
                     let _ = weak.update(cx, |this, cx| this.pick_mode(mode, window, cx));
@@ -162,6 +167,7 @@ fn menu_rows(
                     Key::Library,
                     "Attach from library",
                     t.ink_dim,
+                    false,
                     false,
                 )
                 .on_click(move |_, _, cx| {
@@ -186,6 +192,7 @@ fn menu_rows(
                     key,
                     label,
                     t.ink_dim,
+                    false,
                     false,
                 )
                 .on_click(move |_, _, cx| {
@@ -352,6 +359,9 @@ pub struct Composer {
     launch: Option<LaunchFor>,
     starting: bool,
     open: Popup,
+    /// The mode menu's keys; `None` sits on the checked mode, unhighlighted.
+    mode_cursor: Option<Stage>,
+    mode_focus: FocusHandle,
     connection: Entity<Connection>,
     io: Io,
     drafts: Entity<Drafts>,
@@ -421,6 +431,8 @@ impl Composer {
             launch: None,
             starting: false,
             open: Popup::None,
+            mode_cursor: None,
+            mode_focus: cx.focus_handle(),
             connection,
             io,
             drafts,
@@ -1348,6 +1360,26 @@ impl Composer {
         cx.notify();
     }
 
+    /// `MenuPanel`'s cursor over `MODES`.
+    fn mode_at(&self) -> usize {
+        let checked = |m: &Stage| *m == self.stage;
+        popover::roving_start(&MODES, |m| Some(*m) == self.mode_cursor, checked).unwrap_or_default()
+    }
+
+    fn mode_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let at = self.mode_at();
+        if matches!(key, "enter" | "space") {
+            self.pick_mode(MODES[at], window, cx);
+            return true;
+        }
+        let Some(to) = popover::roving_step(at, MODES.len(), key) else {
+            return false;
+        };
+        self.mode_cursor = Some(MODES[to]);
+        cx.notify();
+        true
+    }
+
     fn pick_mode(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = stage;
         self.open = Popup::None;
@@ -1392,15 +1424,20 @@ impl Composer {
         anchor: Anchor,
         cx: &mut Context<Self>,
     ) -> Popover {
-        let (weak, stage) = (cx.weak_entity(), self.stage);
+        let (weak, stage, cursor) = (cx.weak_entity(), self.stage, self.mode_cursor);
         let library = self.workstream.worktree_mode != WorktreeMode::Folder;
         let close = weak.clone();
+        let keys = weak.clone();
+        // `MenuPanel`: the mode menu takes focus, so its keys walk it; Escape hands focus back.
+        let focus = (which == Popup::Mode).then(|| self.mode_focus.clone());
         popover(SharedString::from(format!("composer:menu:{which:?}")))
             .anchor(anchor)
             .open(self.open == which)
+            .when_some(focus.clone(), |p, focus| p.track_focus(&focus))
             .on_open_change(move |open, _, cx| {
                 let _ = close.update(cx, |this, cx| {
                     this.open = if *open { which } else { Popup::None };
+                    this.mode_cursor = None;
                     cx.notify();
                 });
             })
@@ -1417,7 +1454,24 @@ impl Composer {
                         Popup::Attach => Type::Body,
                         _ => Type::Ui,
                     })
-                    .children(menu_rows(which, stage, library, &weak, cx))
+                    .when_some(focus.clone(), |el, focus| {
+                        let keys = keys.clone();
+                        el.track_focus(&focus)
+                            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                                let m = e.keystroke.modifiers;
+                                if m.control || m.platform || m.alt {
+                                    return;
+                                }
+                                let key = e.keystroke.key.as_str();
+                                let handled = (keys
+                                    .update(cx, |this, cx| this.mode_key(key, window, cx)))
+                                .unwrap_or(false);
+                                if handled {
+                                    cx.stop_propagation();
+                                }
+                            })
+                    })
+                    .children(menu_rows(which, stage, cursor, library, &weak, cx))
             })
     }
 
@@ -1578,6 +1632,10 @@ impl Composer {
             "activity": self.activity(cx),
             "background": self.background(cx).iter().map(|(t, _)| &t.label).collect::<Vec<_>>(),
         });
+        if let (Popup::Mode, Some(fields)) = (self.open, dump.as_object_mut()) {
+            let at = MODES[self.mode_at()].as_str();
+            fields.insert("modeCursor".into(), format!("composer:mode:{at}").into());
+        }
         // Only a tab that carries docs says so, so every other composer's dump reads as before.
         let docs = self.chips(cx);
         if let (false, Some(fields)) = (docs.is_empty(), dump.as_object_mut()) {

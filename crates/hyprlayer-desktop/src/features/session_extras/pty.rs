@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, Anchor, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    div, Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_models::{PtyAgent, PtyAgentState, PtyControlOutcome, PtyLaunchSession};
 use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::popover::popover;
+use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -209,21 +209,59 @@ fn snapshot(f: &Focused) -> Snapshot {
 
 type Probe<T> = Entity<Query<(), T>>;
 
+/// The open menu's rows as its keys see them: their ids, and the checked one.
+#[derive(Default)]
+struct Stops {
+    ids: Vec<String>,
+    checked: Option<String>,
+}
+
 pub struct PtyControls {
     nav: WeakEntity<Navigation>,
     open: Option<Menu>,
+    /// The row the keys moved to; `None` sits on the checked row, unhighlighted.
+    cursor: Option<String>,
+    stops: Stops,
+    focus: FocusHandle,
     claude: Option<Probe<ClaudeProbe>>,
     codex: Option<Probe<CodexProbe>>,
 }
 
 impl PtyControls {
-    pub fn new(nav: WeakEntity<Navigation>) -> Self {
+    pub fn new(nav: WeakEntity<Navigation>, cx: &mut Context<Self>) -> Self {
         Self {
             nav,
             open: None,
+            cursor: None,
+            stops: Stops::default(),
+            focus: cx.focus_handle(),
             claude: None,
             codex: None,
         }
+    }
+
+    /// `MenuPanel`'s cursor over the open menu's rows.
+    fn at(&self) -> Option<&String> {
+        let Stops { ids, checked } = &self.stops;
+        let at = popover::roving_start(
+            ids,
+            |id| Some(id) == self.cursor.as_ref(),
+            |id| Some(id) == checked.as_ref(),
+        )?;
+        ids.get(at)
+    }
+
+    /// Moves the cursor, or names the row Enter and Space pick.
+    fn key(&mut self, key: &str, cx: &mut Context<Self>) -> Option<Option<String>> {
+        let at = self.at()?.clone();
+        if matches!(key, "enter" | "space") {
+            return Some(Some(at));
+        }
+        let from = self.stops.ids.iter().position(|id| *id == at)?;
+        let to = popover::roving_step(from, self.stops.ids.len(), key)?;
+        self.cursor = self.stops.ids.get(to).cloned();
+        cx.notify();
+        Some(None)
     }
 
     /// Read once a hooked agent reports a model, as `useClaudeProbe(reports)` is.
@@ -314,6 +352,7 @@ impl PtyControls {
     }
 
     fn set_open(&mut self, menu: Menu, open: bool, cx: &mut Context<Self>) {
+        self.cursor = None;
         self.open = match (open, self.open) {
             (true, _) => Some(menu),
             (false, Some(m)) if m == menu => None,
@@ -563,6 +602,7 @@ fn menu_rows(
     prefix: &'static str,
     items: Vec<(String, String, bool)>,
     active: Option<&str>,
+    cursor: Option<&str>,
     pick: impl Fn(String, &mut App) + Clone + 'static,
     t: Tokens,
 ) -> Vec<AnyElement> {
@@ -570,6 +610,7 @@ fn menu_rows(
         .into_iter()
         .map(|(key, label, danger)| {
             let current = active == Some(key.as_str());
+            let focused = cursor == Some(key.as_str());
             let id = format!("{prefix}:{key}");
             let pick = pick.clone();
             tracked(
@@ -586,6 +627,7 @@ fn menu_rows(
                     .cursor_pointer()
                     .text_color(if current { t.ink } else { t.ink_dim })
                     .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                    .when(focused, |el| el.bg(t.edge.opacity(0.6)).text_color(t.ink))
                     .on_click(move |_, _, cx| pick(key.clone(), cx))
                     .child(
                         div()
@@ -604,18 +646,48 @@ fn menu_rows(
         .collect()
 }
 
-fn menu(
+/// One menu's rows: (key, label, danger), the checked key, and what picking one does.
+struct Rows<P> {
+    prefix: &'static str,
+    items: Vec<(String, String, bool)>,
+    active: Option<String>,
+    pick: P,
+}
+
+/// `MenuPanel` in a `Popover`: it takes focus, so its keys walk the rows; Escape hands focus back.
+fn menu<P: Fn(String, &mut App) + Clone + 'static>(
     which: Menu,
     open: Option<Menu>,
     trigger: gpui::Stateful<gpui::Div>,
-    rows: impl Fn(&mut App) -> Vec<AnyElement> + 'static,
+    rows: Rows<P>,
     controls: &Entity<PtyControls>,
+    cx: &mut App,
 ) -> AnyElement {
     let shown = open == Some(which);
-    let toggle = controls.downgrade();
+    if shown {
+        let ids = (rows.items.iter())
+            .map(|(k, ..)| format!("{}:{k}", rows.prefix))
+            .collect();
+        let checked = (rows.active.as_ref()).map(|k| format!("{}:{k}", rows.prefix));
+        controls.update(cx, |c, _| c.stops = Stops { ids, checked });
+    }
+    let (toggle, keys, read) = (
+        controls.downgrade(),
+        controls.downgrade(),
+        controls.downgrade(),
+    );
+    let focus = controls.read(cx).focus.clone();
+    let Rows {
+        prefix,
+        items,
+        active,
+        pick,
+    } = rows;
+    let on_key = pick.clone();
     popover(SharedString::from(format!("pty-menu:{which:?}")))
         .anchor(Anchor::BottomRight)
         .open(shown)
+        .track_focus(&focus)
         .on_open_change(move |open, _, cx| {
             let _ = toggle.update(cx, |c, cx| c.set_open(which, *open, cx));
         })
@@ -623,7 +695,43 @@ fn menu(
         .rounded(zpx(5.))
         .min_w(zpx(176.))
         .trigger(Trigger(trigger, shown))
-        .content(move |_, _, cx| div().flex().flex_col().typed(Type::Ui).children(rows(cx)))
+        .content(move |_, _, cx| {
+            let cursor = (read.upgrade()).and_then(|c| c.read(cx).cursor.clone());
+            let cursor = cursor
+                .as_deref()
+                .and_then(|c| c.strip_prefix(&format!("{prefix}:")));
+            let on_key = on_key.clone();
+            let keys = keys.clone();
+            div()
+                .flex()
+                .flex_col()
+                .typed(Type::Ui)
+                .track_focus(&focus)
+                .on_key_down(move |e: &KeyDownEvent, _, cx| {
+                    let m = e.keystroke.modifiers;
+                    if m.control || m.platform || m.alt {
+                        return;
+                    }
+                    let key = e.keystroke.key.as_str();
+                    let Some(handled) = keys.update(cx, |c, cx| c.key(key, cx)).ok().flatten()
+                    else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    if let Some(id) = handled {
+                        let picked = id.strip_prefix(&format!("{prefix}:")).map(str::to_string);
+                        picked.into_iter().for_each(|k| on_key(k, cx));
+                    }
+                })
+                .children(menu_rows(
+                    prefix,
+                    items.clone(),
+                    active.as_deref(),
+                    cursor,
+                    pick.clone(),
+                    tokens(cx),
+                ))
+        })
         .into_any_element()
 }
 
@@ -675,22 +783,13 @@ pub fn controls(nav: &Navigation, cx: &mut App) -> Option<AnyElement> {
                     })
                     .collect();
                 let pick = picker(&f)(|this, f, key, cx| this.pick_permission(f, &key, cx));
-                let active = key.clone();
-                menu(
-                    Menu::Permission,
-                    open,
-                    trigger,
-                    move |cx| {
-                        menu_rows(
-                            "pty-permission",
-                            items.clone(),
-                            Some(&active),
-                            pick.clone(),
-                            tokens(cx),
-                        )
-                    },
-                    &controls,
-                )
+                let rows = Rows {
+                    prefix: "pty-permission",
+                    items,
+                    active: Some(key.clone()),
+                    pick,
+                };
+                menu(Menu::Permission, open, trigger, rows, &controls, cx)
             }
         }
     });
@@ -713,21 +812,13 @@ pub fn controls(nav: &Navigation, cx: &mut App) -> Option<AnyElement> {
             return trigger.opacity(0.5).into_any_element();
         }
         let pick = picker(&f)(|this, f, key, cx| this.pick_model(f, key, cx));
-        menu(
-            Menu::Model,
-            open,
-            trigger,
-            move |cx| {
-                menu_rows(
-                    "pty-model",
-                    items.clone(),
-                    Some(&current),
-                    pick.clone(),
-                    tokens(cx),
-                )
-            },
-            &controls,
-        )
+        let rows = Rows {
+            prefix: "pty-model",
+            items,
+            active: Some(current),
+            pick,
+        };
+        menu(Menu::Model, open, trigger, rows, &controls, cx)
     });
     let effort = s.effort.clone().map(|key| {
         let label = EFFORTS
@@ -753,21 +844,13 @@ pub fn controls(nav: &Navigation, cx: &mut App) -> Option<AnyElement> {
             return trigger.opacity(0.5).into_any_element();
         }
         let pick = picker(&f)(|this, f, key, cx| this.pick_effort(f, key, cx));
-        menu(
-            Menu::Effort,
-            open,
-            trigger,
-            move |cx| {
-                menu_rows(
-                    "pty-effort",
-                    items.clone(),
-                    Some(&key),
-                    pick.clone(),
-                    tokens(cx),
-                )
-            },
-            &controls,
-        )
+        let rows = Rows {
+            prefix: "pty-effort",
+            items,
+            active: Some(key),
+            pick,
+        };
+        menu(Menu::Effort, open, trigger, rows, &controls, cx)
     });
     let restart = {
         let (f, c) = (f.clone(), controls.downgrade());
@@ -813,7 +896,11 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         return Value::Null;
     };
     let s = snapshot(&f);
-    json!({
+    let controls = extras(cx).map(|e| e.pty.read(cx));
+    let cursor = controls
+        .filter(|c| c.open.is_some())
+        .and_then(PtyControls::at);
+    let mut dump = json!({
         "engine": f.engine,
         "terminal": f.terminal,
         "permission": s.permission,
@@ -822,5 +909,10 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         "model": s.model,
         "effort": s.effort,
         "adopted": f.adopted(),
-    })
+    });
+    // Only an open menu says where its keys sit, so every other dump reads as before.
+    if let (Some(cursor), Some(fields)) = (cursor, dump.as_object_mut()) {
+        fields.insert("cursor".into(), cursor.clone().into());
+    }
+    dump
 }

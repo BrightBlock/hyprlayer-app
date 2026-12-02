@@ -34,7 +34,7 @@ pub fn register(connection: Entity<Connection>, io: Io, nav: WeakEntity<Navigati
         let (connection, io, nav) = (connection.clone(), io.clone(), nav.clone());
         cx.new(|cx| sessions::AgentSessions::new(connection, io, nav, cx))
     };
-    let pty = cx.new(|_| pty::PtyControls::new(nav));
+    let pty = cx.new(|cx| pty::PtyControls::new(nav, cx));
     cx.set_global(Extras {
         connection,
         io,

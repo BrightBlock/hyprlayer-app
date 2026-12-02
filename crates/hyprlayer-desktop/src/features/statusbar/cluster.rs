@@ -189,16 +189,11 @@ fn rows(menu: Menu, c: &Controls, expanded: &HashSet<&'static str>) -> Vec<Row> 
 
 /// `MenuPanel`: the keys start on the checked row, else the first.
 fn cursor_at(rows: &[Row], cursor: Option<&str>) -> Option<usize> {
-    let stops = || {
-        rows.iter()
-            .enumerate()
-            .filter_map(|(i, r)| r.stop().map(|(id, _)| (i, id, r)))
-    };
-    cursor
-        .and_then(|c| stops().find(|(_, id, _)| id == c))
-        .or_else(|| stops().find(|(_, _, r)| r.checked()))
-        .or_else(|| stops().next())
-        .map(|(i, ..)| i)
+    let stops: Vec<(usize, String, bool)> = (rows.iter().enumerate())
+        .filter_map(|(i, r)| r.stop().map(|(id, _)| (i, id, r.checked())))
+        .collect();
+    popover::roving_start(&stops, |(_, id, _)| Some(id.as_str()) == cursor, |s| s.2)
+        .map(|k| stops[k].0)
 }
 
 fn divider(t: Tokens) -> Div {
@@ -754,20 +749,15 @@ impl Navigation {
             .filter(|&i| rows[i].stop().is_some())
             .collect();
         let from = stops.iter().position(|&i| i == at).unwrap_or_default();
-        let last = stops.len().saturating_sub(1);
-        let to = match key {
-            "down" => (from + 1).min(last),
-            "up" => from.saturating_sub(1),
-            "home" => 0,
-            "end" => last,
-            "enter" | "space" => {
-                if let Some((id, act)) = rows[at].stop() {
-                    self.controls.cursor = Some(id);
-                    self.act(tab, act, window, cx);
-                }
-                return true;
+        if matches!(key, "enter" | "space") {
+            if let Some((id, act)) = rows[at].stop() {
+                self.controls.cursor = Some(id);
+                self.act(tab, act, window, cx);
             }
-            _ => return false,
+            return true;
+        }
+        let Some(to) = popover::roving_step(from, stops.len(), key) else {
+            return false;
         };
         self.controls.cursor = rows[stops[to]].stop().map(|(id, _)| id);
         self.controls.scroll.scroll_to_item(stops[to]);
