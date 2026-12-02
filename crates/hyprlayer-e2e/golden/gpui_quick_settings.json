@@ -48,12 +48,12 @@
               },
               {
                 "to": "tour",
-                "enabled": false,
+                "enabled": true,
                 "meta": null
               },
               {
                 "to": "whats-new",
-                "enabled": false,
+                "enabled": true,
                 "meta": null
               },
               {
@@ -231,20 +231,14 @@
       ]
     },
     {
-      "step": "links whose feature hasn't landed stay put",
+      "step": "Take the tour and What's new open the tour and close the popover",
       "guards": [
         {
-          "guard": "Take the tour and What's new are disabled; clicks neither navigate nor close",
+          "guard": "Take the tour starts first run at its intro, and What's new opens the card",
           "ok": true,
           "evidence": {
-            "disabled": [
-              true,
-              true
-            ],
-            "route": {
-              "page": "settings"
-            },
-            "open": true
+            "tour": "fr.intro",
+            "cardOpen": true
           }
         }
       ]
