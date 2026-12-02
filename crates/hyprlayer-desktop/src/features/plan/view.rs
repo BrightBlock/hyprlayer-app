@@ -289,7 +289,7 @@ async fn check_off(c: &RpcClient, path: &str, key: &str, title: &str) -> Result<
 }
 
 impl PlanView {
-    fn new(services: Services, place: TabPlace, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(services: Services, place: TabPlace, cx: &mut Context<Self>) -> Self {
         let path = place.spec.key.clone().unwrap_or_default();
         let doc = services.query(
             path.clone(),
@@ -365,8 +365,8 @@ impl PlanView {
             if self.titled.as_deref() != Some(plan.title.as_str()) {
                 self.titled = Some(plan.title.clone());
                 let update = TabUpdate {
-                    key: None,
                     title: Some(plan.title.clone()),
+                    ..Default::default()
                 };
                 kinds::update(&self.place, update, cx);
             }
@@ -484,7 +484,7 @@ impl PlanView {
             kind: SESSION.into(),
             key: Some(session),
             title: "Implement".into(),
-            adopted: false,
+            ..Default::default()
         };
         self.open_tab(spec, cx);
     }

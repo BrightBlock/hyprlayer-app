@@ -21,7 +21,9 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_models::{LeadQueueItem, LeadView, WorkstreamDoc};
+use hyprlayer_models::{
+    LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState, WorkstreamDoc,
+};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
@@ -53,11 +55,12 @@ use crate::features::system::System;
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
-use crate::state::{ClientState, HostState, Toggles};
+use crate::state::{AsideWidth, ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
+mod drawer;
 pub(crate) mod titlebar;
 pub mod toast;
 
@@ -65,6 +68,8 @@ pub use toast::{Toast, Tone};
 
 /// Above the hosts layer's 30, so a blocking overlay never covers a toast.
 const TOAST_LAYER: usize = 40;
+
+pub use drawer::Drawer;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -145,6 +150,20 @@ impl gpui::EventEmitter<NavEvent> for Navigation {}
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
+/// A pane's tab scroller and the tab it last brought into view.
+#[derive(Default)]
+pub(crate) struct TabScroll {
+    pub(crate) handle: gpui::ScrollHandle,
+    pub(crate) shown: Option<u32>,
+}
+pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
+
+/// What a tab pill draws of its tab: its session's dot, and its composer's mode.
+type Pill = (
+    Option<(SessionState, bool)>,
+    Option<hyprlayer_models::Stage>,
+);
+
 /// What a tab kind's view reaches the server and the shell through: `TabKind::open` runs while
 /// `Navigation` renders, so it can't read it.
 #[derive(Clone)]
@@ -174,10 +193,25 @@ pub struct Navigation {
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
     pub lead: crate::features::lead::LeadDock,
     pub scripts: Entity<Scripts>,
-    /// The shown workstream's docs, for its header's plan chips.
+    /// The shown workstream's docs, for its unstarted composer's plan chips.
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
+    /// The shown workstream's PTY agents, for its terminal tabs' dots and glyphs.
+    pub pty_agents: Option<(String, PtyAgents, Subscription)>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
+    /// `diffWidth`, which the webview keeps for the run only.
+    pub aside_width: AsideWidth,
+    /// The aside's Plan panel, kept while it stays the focused session's plan: (workstream, path).
+    pub plan_aside: Option<(String, String, AnyView)>,
+    /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
+    pub reviewing: Option<String>,
+    pub review: Option<Entity<crate::features::review::ReviewTab>>,
+    /// `narrowDrawer`, open only while the window is narrow.
+    pub drawer: Option<Drawer>,
+    /// This frame's width in CSS px, and whether it is narrow and compact.
+    viewport: (f32, bool, bool),
+    /// The page outlet's scroll: Tauri's `<main overflow-y-auto>`.
+    page_scroll: gpui::ScrollHandle,
     pub route: Route,
     back: Vec<Route>,
     pub state: HostState,
@@ -199,8 +233,10 @@ pub struct Navigation {
     shown: Option<(String, u32)>,
     pub overlay: Option<Overlay>,
     pub status_open: bool,
-    /// Each pane's tab scroller and the tab it last scrolled to.
-    pub(crate) tab_scroll: HashMap<(String, u32), (gpui::ScrollHandle, Option<u32>)>,
+    /// Each pane's tab scroller.
+    pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
+    /// What each open agent tab's pill last painted, so only a change re-renders the shell.
+    tab_pills: HashMap<(String, u32), Pill>,
     /// The status bar's session controls.
     pub controls: crate::features::statusbar::ControlsState,
     pub toast: Option<toast::Shown>,
@@ -221,9 +257,9 @@ pub struct Navigation {
     pub tour: Option<gpui::WeakEntity<crate::features::tour::Tour>>,
     /// The CLI config isn't ready, so the sidebar offers setup.
     pub setup_required: bool,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     /// A route change takes focus back: a hidden page's field would swallow the shell's keys.
-    refocus: bool,
+    pub(crate) refocus: bool,
     /// The key going down is the OS repeating a held one; keystroke observers can't see that.
     pub(crate) key_held: bool,
     _tick: Option<Task<()>>,
@@ -262,7 +298,8 @@ impl Navigation {
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let hosts = crate::features::hosts::new(&connection, &io, cx);
-        let state = store.get();
+        let mut state = store.get();
+        crate::features::review::drop_saved_tabs(&mut state.tabs);
         let appearance = store.appearance();
         cx.set_global(effects::LinkBrowser(store.browser()));
         let settings_store = services.settings.clone();
@@ -410,7 +447,15 @@ impl Navigation {
             lead: Default::default(),
             scripts,
             docs: None,
+            pty_agents: None,
             changes: None,
+            aside_width: AsideWidth::default(),
+            plan_aside: None,
+            reviewing: None,
+            review: None,
+            drawer: None,
+            viewport: (f32::MAX, false, false),
+            page_scroll: gpui::ScrollHandle::new(),
             route: Route::Home,
             back: Vec::new(),
             state,
@@ -428,6 +473,7 @@ impl Navigation {
             overlay: None,
             status_open: false,
             tab_scroll: HashMap::new(),
+            tab_pills: HashMap::new(),
             controls: Default::default(),
             toast: None,
             lost_at: None,
@@ -593,6 +639,8 @@ impl Navigation {
         let previous = self.set_route(route);
         self.back.push(previous);
         self.overlay = None;
+        self.reviewing = None;
+        self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
         self.project_picker = false;
         self.status_open = false;
         self.follow_project(cx);
@@ -612,6 +660,7 @@ impl Navigation {
                 }
             }
             self.set_route(route);
+            self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
             self.follow_project(cx);
             cx.notify();
         }
@@ -641,6 +690,41 @@ impl Navigation {
         let observed = cx.observe(&queue, |_, _, cx| cx.notify());
         self._subscriptions.push(observed);
         self.lead_queue = Some((path, queue));
+    }
+
+    /// The shown workstream's PTY agents, for its terminal tabs' state dots and engine glyphs.
+    pub fn follow_pty_agents(&mut self, workstream: &str, cx: &mut Context<Self>) {
+        if self
+            .pty_agents
+            .as_ref()
+            .is_some_and(|(id, ..)| id == workstream)
+        {
+            return;
+        }
+        let (connection, io) = (self.connection.clone(), self.io.clone());
+        let read =
+            fetch(|c: Arc<RpcClient>, id: String| async move { c.list_pty_agents(Some(id)).await });
+        let topics = &[Topic::PtyAgents, Topic::Workstreams];
+        let agents =
+            cx.new(|cx| Query::new(workstream.to_string(), topics, read, connection, io, cx));
+        let observed = cx.observe(&agents, |_, _, cx| cx.notify());
+        self.pty_agents = Some((workstream.to_string(), agents, observed));
+    }
+
+    /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.
+    pub(crate) fn tab_pty_agent(
+        &self,
+        workstream: &str,
+        tab: &crate::tabs::tree::Tab,
+        cx: &App,
+    ) -> Option<PtyAgent> {
+        let terminal = seed::running(&tab.spec)?;
+        let (_, agents, _) = self
+            .pty_agents
+            .as_ref()
+            .filter(|(id, ..)| id == workstream)?;
+        let listed = agents.read(cx).last()?;
+        listed.iter().find(|a| a.terminal_id == terminal).cloned()
     }
 
     /// Read-only: a doc counts as a plan by its role or its directory, never by attaching it.
@@ -713,9 +797,9 @@ impl Navigation {
             .tabs
             .get(workstream)
             .is_some_and(|t| t.archived.iter().any(|a| a.id == tab.id));
-        let Some(view) = self.views.remove(&(workstream.to_string(), tab.id)) else {
-            return;
-        };
+        // A restored tab never shown has no view, yet still runs, so its kind always hears.
+        let view = self.views.remove(&(workstream.to_string(), tab.id));
+        self.tab_pills.remove(&(workstream.to_string(), tab.id));
         let project = self
             .workstream(workstream, cx)
             .map(|w| w.item.project_path)
@@ -727,7 +811,7 @@ impl Navigation {
                 tab: tab.id,
                 spec: tab.spec,
             };
-            kind.close(&place, &view, archived, cx);
+            kind.close(&place, view.as_ref(), archived, cx);
         }
     }
 
@@ -739,14 +823,23 @@ impl Navigation {
         title: &str,
         cx: &mut Context<Self>,
     ) {
+        let origin = self.session_origin(session, cx);
         self.tabs(workstream).open(TabSpec {
             kind: crate::tabs::tree::SESSION.into(),
             key: Some(session.to_string()),
             title: title.to_string(),
-            adopted: false,
+            origin,
+            ..Default::default()
         });
         self.save();
         cx.notify();
+    }
+
+    /// A listed session's origin, which its tab keeps so closing it never ends another desktop's.
+    pub(crate) fn session_origin(&self, session: &str, cx: &App) -> Option<SessionOrigin> {
+        let listed = self.sessions.read(cx).last()?;
+        let row = listed.iter().find(|a| a.session.id == session)?;
+        Some(row.session.origin)
     }
 
     /// Appends `spec` to `workstream`'s focused pane and shows that workstream's page.
@@ -781,6 +874,43 @@ impl Navigation {
         let (workstream, tabs) = self.current_tabs()?;
         let tab = tabs.active_tab()?;
         self.views.get(&(workstream.to_string(), tab.id)).cloned()
+    }
+
+    /// An unstarted agent tab's mode, which its own composer holds, for its pill's badge.
+    pub(crate) fn tab_stage(
+        &self,
+        workstream: &str,
+        tab: &crate::tabs::tree::Tab,
+        cx: &App,
+    ) -> Option<hyprlayer_models::Stage> {
+        (self.views.get(&(workstream.to_string(), tab.id)))
+            .and_then(SessionTab::of)
+            .and_then(|tab| tab.read(cx).composer(cx))
+            .map(|composer| composer.read(cx).stage())
+    }
+
+    /// An agent tab's state and streaming, for its dot; a tab never opened has only the row's.
+    pub(crate) fn tab_session(
+        &self,
+        workstream: &str,
+        tab: &crate::tabs::tree::Tab,
+        cx: &App,
+    ) -> Option<(SessionState, bool)> {
+        let id = tab.spec.key.as_deref()?;
+        let open = (self.views.get(&(workstream.to_string(), tab.id)))
+            .and_then(SessionTab::of)
+            .and_then(|tab| tab.read(cx).model().cloned())
+            .and_then(|model| {
+                model
+                    .read(cx)
+                    .entry()
+                    .map(|e| (e.view.state, e.view.streaming))
+            });
+        open.or_else(|| {
+            let listed = self.sessions.read(cx).last()?;
+            let row = listed.iter().find(|a| a.session.id == id)?;
+            Some((row.session.state, false))
+        })
     }
 
     /// Moves keyboard focus to the focused pane's shown tab when it changes, or to the shell, since
@@ -821,6 +951,7 @@ impl Navigation {
                 Change::Update(update) => {
                     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
                         tab.spec.key = update.key.or(tab.spec.key.take());
+                        tab.spec.origin = update.origin.or(tab.spec.origin);
                         if let Some(title) = update.title {
                             tab.spec.title = title;
                         }
@@ -835,6 +966,13 @@ impl Navigation {
                     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
                         tab.spec.key = None;
                         tab.spec.adopted = false;
+                        tab.spec.origin = None;
+                    }
+                    None
+                }
+                Change::DetachDoc(path) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.detach_doc(&path);
                     }
                     None
                 }
@@ -876,6 +1014,20 @@ impl Navigation {
             spec: tab.spec.clone(),
         };
         let view = kinds::open(&place, window, cx);
+        // The shell paints the pill, and notifies per chunk and keystroke, so only a change may.
+        if let Some(session) = SessionTab::of(&view) {
+            let at = key.clone();
+            cx.observe(&session, move |this, session, cx| {
+                let tab = session.read(cx);
+                let dot = (tab.model())
+                    .and_then(|m| m.read(cx).entry().map(|e| (e.view.state, e.view.streaming)));
+                let pill = (dot, tab.composer(cx).map(|c| c.read(cx).stage()));
+                if this.tab_pills.insert(at.clone(), pill) != Some(pill) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         self.views.insert(key, view.clone());
         view
     }
@@ -1022,6 +1174,17 @@ impl Navigation {
         }
     }
 
+    /// `closePane`: the pane goes and each tab ends unless it detaches (`endOrDetach`); no confirm.
+    pub(crate) fn close_pane(&mut self, pane: u32, cx: &mut Context<Self>) {
+        self.with_tabs(cx, |t, closed| match t.close_pane(pane) {
+            Some(tabs) => {
+                closed.extend(tabs);
+                true
+            }
+            None => false,
+        });
+    }
+
     pub fn archive_tab(&mut self, id: u32, cx: &mut Context<Self>) {
         self.with_tabs(cx, |t, closed| {
             let Some(tab) = t.tabs.iter().find(|tab| tab.id == id) else {
@@ -1089,9 +1252,7 @@ impl Navigation {
             page.update(cx, |p, cx| p.toggle_nav(cx));
             return;
         }
-        self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
-        self.save();
-        cx.notify();
+        self.toggle_project_sidebar(cx);
     }
 
     fn on_toggle_lead_panel(
@@ -1118,7 +1279,11 @@ impl Navigation {
         }
     }
 
+    /// `useEscape`: an open drawer closes first, as Tauri's handler takes it before the rest.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawer.take().is_some() {
+            return cx.notify();
+        }
         if let Some(page) = &self.workshop {
             page.update(cx, |p, cx| p.dismiss(cx));
         }
@@ -1145,6 +1310,9 @@ impl Navigation {
                             "title": tab.spec.title,
                             "kind": tab.spec.kind,
                             "key": tab.spec.key,
+                            "origin": tab.spec.origin.map(hyprlayer_models::SessionOrigin::as_str),
+                            "dot": crate::tabs::view::tab_dot_paint(self, ws, tab, cx)
+                                .map(|(tone, pulse)| json!({ "tone": tone.name(), "pulse": pulse })),
                             "view": self.views.get(&(ws.to_string(), tab.id)).and_then(|v| {
                                 kinds::get(&tab.spec.kind, cx).map(|k| k.dump(v, cx))
                             }),
@@ -1163,6 +1331,9 @@ impl Navigation {
             "route": self.route_dump(cx),
             "back": self.back.len(),
             "sidebarCollapsed": self.state.sidebar_collapsed,
+            "drawer": self.drawer.map(Drawer::name),
+            "narrow": self.narrow(),
+            "compact": self.compact(),
             "pins": self.state.pins,
             "tabs": tabs,
             "workstream": self.route.item().and_then(|id| self.workstream(id, cx)).map(|w| json!({
@@ -1186,6 +1357,10 @@ impl Navigation {
             "system": self.system.read(cx).dump(),
             "lead": self.lead_dump(cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
+            "aside": crate::features::changes::dump(self, cx),
+            "review": crate::features::review::shown(self)
+                .then(|| self.review.as_ref().map(|r| r.read(cx).dump(cx)))
+                .flatten(),
             "status": self.status_dump(cx),
             "scripts": self.scripts.read(cx).dump(self.route.item(), cx),
             "controls": self.controls_dump(cx),
@@ -1241,6 +1416,7 @@ fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
 
 impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_viewport(window);
         self.apply_tab_changes(cx);
         // Held while a dialog is up: closing it restores the focus it took, maybe the hidden field.
         let refocus = self.refocus && self.overlay.is_none() && !window.has_active_dialog(cx);
@@ -1303,6 +1479,16 @@ impl Render for Navigation {
             }))
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
+            // `useKeybindings` takes bare Escape before the focused field does, so a drawer
+            // closes while a composer holds focus; the turn's own Escape only runs after.
+            .capture_action(
+                cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
+                    if this.drawer.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &WsCommit, window, cx| {
                 crate::features::changes::commit(this, window, cx)
             }))
@@ -1382,7 +1568,7 @@ impl Render for Navigation {
                         this.on_terminal_zoom(None, cx)
                     }))
                     .on_action(cx.listener(|this, _: &WsReview, _, cx| {
-                        crate::features::review::open(this, cx)
+                        crate::features::review::toggle(this, cx)
                     }))
                     .on_action(cx.listener(|this, _: &SessionStop, _, cx| {
                         if let Some(tab) = this.active_session_tab() {
@@ -1399,6 +1585,7 @@ impl Render for Navigation {
             .child(self.render_title_bar(window, cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -1410,9 +1597,10 @@ impl Render for Navigation {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .child(div().flex_1().min_h_0().flex().flex_col().child(page))
+                            .child(self.render_outlet(page, window, cx))
                             .child(self.render_status_bar(window, cx)),
-                    ),
+                    )
+                    .children(self.render_drawers(cx)),
             )
             // Above every layer, as `<Toast />` is last in Root.tsx.
             .children(

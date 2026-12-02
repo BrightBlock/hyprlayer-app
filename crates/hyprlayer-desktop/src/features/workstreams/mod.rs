@@ -13,14 +13,13 @@ use gpui_component::WindowExt as _;
 use hyprlayer_models::Stage;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
-use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::plan;
-use crate::features::projects::git_chip_typed;
+use crate::features::session::composer::DocChip;
 use crate::navigation::{Navigation, Route, Toast, Tone};
 
 pub mod create;
@@ -290,63 +289,33 @@ impl Navigation {
         }
     }
 
-    /// One chip per plan, titled by its open tab once read, else by its file name.
-    fn plan_chips(&mut self, id: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = tokens(cx);
-        let docs = self.follow_docs(id, cx);
-        let plans: Vec<String> = docs
-            .read(cx)
-            .last()
-            .map(|l| {
-                l.iter()
-                    .filter(|d| plan::is_plan(d))
-                    .map(|d| d.doc_path.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        plans
-            .into_iter()
-            .map(|path| {
-                let title = self
-                    .tabs(id)
-                    .tabs
-                    .iter()
-                    .find(|tab| {
-                        tab.spec.kind == plan::KIND && tab.spec.key.as_deref() == Some(&path)
-                    })
-                    .map_or_else(
-                        || plan::stem(&path).to_string(),
-                        |tab| tab.spec.title.clone(),
-                    );
-                let chip_id = format!("plan-chip:{path}");
-                let ws = id.to_string();
-                tracked(
-                    chip_id.clone(),
-                    div()
-                        .id(SharedString::from(chip_id))
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(4.0))
-                        .px(zpx(6.0))
-                        .h(zpx(22.0))
-                        .max_w(zpx(220.0))
-                        .rounded(zpx(3.0))
-                        .border_1()
-                        .border_color(t.edge)
-                        .cursor_pointer()
-                        .typed(Type::Meta)
-                        .text_color(t.ink_dim)
-                        .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.tabs(&ws).open(plan::tab(&path));
-                            this.save();
-                            cx.notify();
-                        }))
-                        .child(icon(Key::Doc, IconSize::Xs))
-                        .child(div().truncate().child(title)),
+    /// A tab's chips: the workstream's plans, less the ones detached from it; titled by its tab.
+    pub fn tab_doc_chips(&self, id: &str, tab: u32, cx: &gpui::App) -> Vec<DocChip> {
+        let Some(tabs) = self.state.tabs.get(id) else {
+            return Vec::new();
+        };
+        let Some(spec) = tabs.tabs.iter().find(|t| t.id == tab).map(|t| &t.spec) else {
+            return Vec::new();
+        };
+        let title = |path: &str| {
+            (tabs.tabs.iter())
+                .find(|t| t.spec.kind == plan::KIND && t.spec.key.as_deref() == Some(path))
+                .map_or_else(
+                    || plan::chip_label(path).to_string(),
+                    |t| t.spec.title.clone(),
                 )
-                .into_any_element()
+        };
+        (self.docs.as_ref())
+            .filter(|(ws, _, _)| ws == id)
+            .and_then(|(_, docs, _)| docs.read(cx).last().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(plan::is_plan)
+            .filter(|d| !spec.dismissed_docs.contains(&d.doc_path))
+            .map(|d| DocChip {
+                title: title(&d.doc_path),
+                path: d.doc_path,
+                role: d.role,
             })
             .collect()
     }
@@ -357,86 +326,27 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = tokens(cx);
-        let Some(view) = self.workstream(id, cx) else {
+        if self.workstream(id, cx).is_none() {
             return div().into_any_element();
-        };
+        }
         self.tabs(id);
-        let branch = view
-            .git
-            .branch
-            .clone()
-            .unwrap_or_else(|| view.item.branch.clone());
-        let archive_id = id.to_string();
-        let chips = self.plan_chips(id, cx);
-        let header = div()
-            .h(zpx(44.0))
-            .px(zpx(16.0))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(zpx(10.0))
-            .border_b_1()
-            .border_color(t.edge)
-            .child(tracked(
-                "workstream-title",
-                div()
-                    .relative()
-                    .typed(Type::Title)
-                    .text_color(t.ink)
-                    .child(view.item.title.clone()),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(zpx(4.0))
-                    .typed(Type::Meta)
-                    .text_color(t.ink_dim)
-                    .child(icon(Key::Branch, IconSize::Xs))
-                    .child(branch),
-            )
-            .child(
-                div()
-                    .typed(Type::Tag)
-                    .px(zpx(5.0))
-                    .py(zpx(2.0))
-                    .rounded(zpx(3.0))
-                    .bg(t.panel_2)
-                    .text_color(t.ink_dim)
-                    .child(
-                        self.shown_stage(id, cx)
-                            .unwrap_or(view.item.stage)
-                            .as_str()
-                            .to_uppercase(),
-                    ),
-            )
-            .children(git_chip_typed(&view).map(|(c, token)| {
-                div()
-                    .typed(token)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.ink_dim)
-                    .child(c)
-            }))
-            .children(chips)
-            .child(div().flex_1())
-            .child(tracked(
-                "workstream-archive",
-                button("workstream-archive", "Archive", Variant::Subtle, cx).on_click(cx.listener(
-                    move |this, _, window, cx| this.archive_dialog(&archive_id, window, cx),
-                )),
-            ));
+        self.follow_docs(id, cx);
+        self.follow_pty_agents(id, cx);
+        let body = match crate::features::review::workspace(self, id, window, cx) {
+            Some(review) => div().flex_1().min_h_0().child(review).into_any_element(),
+            None => {
+                let panes = self.render_panes(id, window, cx);
+                let aside = crate::features::changes::aside(self, id, cx);
+                self.with_scripts_dock(id, panes, aside, window, cx)
+            }
+        };
         div()
             .id(SharedString::from(format!("workstream:{id}")))
             .size_full()
             .flex()
             .flex_col()
-            .child(header)
-            .child({
-                let panes = self.render_panes(id, window, cx);
-                let aside = crate::features::changes::aside(self, id, window, cx);
-                self.with_scripts_dock(id, panes, aside, window, cx)
-            })
+            .on_drag_move(cx.listener(crate::features::changes::resize))
+            .child(body)
             .into_any_element()
     }
 }

@@ -1,6 +1,7 @@
 //! `workstream_lifecycle` and `workstream_mutations` through the GPUI shell: create from the
 //! dialog, drive every tab and pane chord, rename, cycle the stage, and archive from the
-//! header, asserting the sidebar, the board and the tab tree the user sees. Needs `--features gpui`.
+//! sidebar's menu, asserting the sidebar, the board and the tab tree the user sees. Needs
+//! `--features gpui`.
 
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use std::rc::Rc;
 use gpui::{div, AnyView, App, AppContext as _, Context, IntoElement, Render, Window};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
+use hyprlayer_desktop::tabs::tree::{Dir, TabSpec};
 use hyprlayer_e2e::desktop::{active_title, page, painted, panes, Shell};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
@@ -129,10 +131,177 @@ fn gpui_workstreams() {
     let (listed, dump) = shell.wait(SETTLE, |d| painted(d, &row));
     j.guard("its sidebar row is painted", listed, json!({ "row": row }));
     j.guard(
-        "the header names it",
-        painted(&dump, "workstream-title") && painted(&dump, "workstream-archive"),
+        "the breadcrumb names it",
+        painted(&dump, "breadcrumb-title"),
         json!({}),
     );
+
+    j.step("the title bar hides and shows the aside, and its edge resizes it within 380 to 700");
+    shell.resize(1180.0, 620.0);
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, "changes-resize"));
+    shell.click("titlebar-changes");
+    let (hidden, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["aside"]["hidden"] == true && !painted(d, "changes")
+    });
+    shell.click("titlebar-changes");
+    let (back, _) = shell.wait(SETTLE, |d| painted(d, "changes-resize"));
+    let width = |d: &Value| d["shell"]["aside"]["width"].as_f64().unwrap_or_default();
+    let mut drag_to = |dx: f32| {
+        let edge = shell
+            .bounds_of("changes-resize")
+            .expect("the resize handle");
+        let (x, y) = (f32::from(edge.center().x), f32::from(edge.center().y));
+        shell.ask(
+            json!({ "op": "drag", "from": { "x": x, "y": y }, "to": { "x": x + dx, "y": y } }),
+        );
+        shell.dump()
+    };
+    let wider = width(&drag_to(-100.0));
+    let floor = width(&drag_to(400.0));
+    j.guard(
+        "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380",
+        shown && hidden && back && wider == 520.0 && floor == 380.0,
+        json!({ "wider": wider, "floor": floor }),
+    );
+    // `partialize` leaves `diffWidth` out of the webview's stored keys, so the next launch is 420.
+    shell.wait(SETTLE, |_| !saved_host_state(&sandbox).is_empty());
+    let stored = saved_host_state(&sandbox);
+    j.guard(
+        "the dragged width is the run's own: the saved state keeps nothing about it",
+        !stored.iter().any(|key| key.contains("width")),
+        json!({ "width": width(&shell.dump()), "savedKeys": stored }),
+    );
+
+    j.step(
+        "zoomed below 900px the aside is a drawer over the page, and below 640 so is the sidebar",
+    );
+    let drawer = |d: &Value| d["shell"]["drawer"].as_str().map(str::to_string);
+    shell.chord("view.zoomIn");
+    shell.chord("view.zoomIn");
+    let (narrow, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["narrow"] == true && !painted(d, "changes") && painted(d, "projects")
+    });
+    shell.click("titlebar-changes");
+    let (diff, _) = shell.wait(SETTLE, |d| {
+        drawer(d).as_deref() == Some("diff")
+            && painted(d, "drawer:diff")
+            && painted(d, "drawer-scrim")
+    });
+    // Left of the panel, which now occludes: the scrim's own centre lies under the drawer.
+    let scrim = shell.bounds_of("drawer-scrim").expect("the scrim");
+    let (x, y) = (f32::from(scrim.left()) + 8.0, f32::from(scrim.center().y));
+    shell.ask(json!({ "op": "drag", "from": { "x": x, "y": y }, "to": { "x": x, "y": y } }));
+    let (dismissed, _) = shell.wait(SETTLE, |d| {
+        drawer(d).is_none() && !painted(d, "drawer:diff")
+    });
+    shell.chord("view.zoomIn");
+    shell.chord("view.zoomIn");
+    let (compact, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["compact"] == true && !painted(d, "projects")
+    });
+    shell.click("titlebar-sidebar");
+    let (project, _) = shell.wait(SETTLE, |d| {
+        drawer(d).as_deref() == Some("project") && painted(d, "drawer:project")
+    });
+    shell.chord("view.zoomReset");
+    let (docked, _) = shell.wait(SETTLE, |d| {
+        drawer(d).is_none() && painted(d, "projects") && painted(d, "changes")
+    });
+    j.guard(
+        "the aside toggle opens a drawer and the scrim closes it; compact, the sidebar toggle opens the projects drawer; zoom 1 docks both again",
+        narrow && diff && dismissed && compact && project && docked,
+        json!({ "narrow": narrow, "diff": diff, "dismissed": dismissed, "compact": compact, "project": project, "docked": docked }),
+    );
+
+    j.step("the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page");
+    // Narrow first: the Diff drawer's scrim lies over the tab strip, so a click there would
+    // reach a pill but for `.occlude()`, as Tauri's own element stops it.
+    shell.chord("view.zoomIn");
+    shell.chord("view.zoomIn");
+    shell.chord("tab.new");
+    let (two, before) = shell.wait(SETTLE, |d| tab_counts(d) == [2]);
+    let held = active_title(&before);
+    shell.click("titlebar-changes");
+    let (over_strip, _) = shell.wait(SETTLE, |d| {
+        painted(d, "drawer-scrim") && painted(d, "drawer:diff") && painted(d, "tab:1:1")
+    });
+    let through = shell.click("tab:1:1");
+    let (shut, d) = shell.wait(SETTLE, |d| drawer(d).is_none());
+    let occluded = active_title(&d) == held;
+    shell.chord("tab.selectLast");
+    shell.chord("tab.close");
+    let (one, _) = shell.wait(SETTLE, |d| tab_counts(d) == [1]);
+    for _ in 0..2 {
+        shell.chord("view.zoomIn");
+    }
+    let (compact, _) = shell.wait(SETTLE, |d| d["shell"]["compact"] == true);
+    shell.click("titlebar-sidebar");
+    let (opened, _) = shell.wait(SETTLE, |d| {
+        drawer(d).as_deref() == Some("project")
+            && painted(d, "drawer:project")
+            && painted(d, "drawer-scrim")
+    });
+    shell.key("escape");
+    let (escaped, _) = shell.wait(SETTLE, |d| {
+        drawer(d).is_none() && !painted(d, "drawer-scrim") && !painted(d, "drawer:project")
+    });
+    // `projectDrawerRoutable`: every page but Library and Settings keeps it, Home included.
+    shell.click("titlebar-sidebar");
+    shell.chord("nav.dashboard");
+    let (home, _) = shell.wait(SETTLE, |d| {
+        page(d) == "home" && drawer(d).as_deref() == Some("project") && painted(d, "drawer:project")
+    });
+    shell.chord("nav.library");
+    let (library, _) = shell.wait(SETTLE, |d| page(d) == "library" && drawer(d).is_none());
+    // `toggleSidebar` on Library is the library drawer's, never the projects panel's.
+    shell.chord("view.toggleProjectSidebar");
+    let (not_on_library, _) = shell.wait(SETTLE, |d| {
+        drawer(d).is_none() && !painted(d, "drawer:project") && !painted(d, "drawer-scrim")
+    });
+    shell.click("rail-projects");
+    let (railed, _) = shell.wait(SETTLE, |d| {
+        page(d) == "board"
+            && drawer(d).as_deref() == Some("project")
+            && painted(d, "drawer:project")
+    });
+    shell.chord("nav.back");
+    let (dropped, _) = shell.wait(SETTLE, |d| page(d) == "library" && drawer(d).is_none());
+    j.guard(
+        "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library keeps none, the rail opens it, and going back drops it",
+        two
+            && over_strip
+            && through
+            && shut
+            && occluded
+            && one
+            && compact
+            && opened
+            && escaped
+            && home
+            && library
+            && not_on_library
+            && railed
+            && dropped,
+        json!({
+            "occluded": occluded,
+            "held": held,
+            "escaped": escaped,
+            "onHome": home,
+            "onLibrary": library,
+            "notOnLibrary": not_on_library,
+            "fromRail": railed,
+            "wentBack": dropped,
+        }),
+    );
+    shell.chord("view.zoomReset");
+    // Library draws no sidebar, so the page goes back through the shell, not a row.
+    let back_to = ws.clone();
+    shell.nav(move |n, _, cx| n.open_workstream(&back_to, cx));
+    shell.wait(SETTLE, |d| {
+        page(d) == "workstream"
+            && route_ws(d).as_deref() == Some(ws.as_str())
+            && painted(d, "pane:1")
+    });
 
     j.step("every tab chord acts on the focused pane");
     let mut chords = serde_json::Map::new();
@@ -253,6 +422,54 @@ fn gpui_workstreams() {
         tab_counts(&d) == [4] && d["shell"]["tabs"]["focused"] == json!(1),
         json!({ "panes": d["shell"]["tabs"]["panes"] }),
     );
+
+    j.step("the strip's close-pane button drops a split pane, ending the agents of tabs it never showed");
+    // "Hidden" is never a pane's active tab, so it never renders and holds no view.
+    let pane_ws = ws.clone();
+    shell.nav(move |n, _, cx| {
+        let tabs = n.tabs(&pane_ws);
+        tabs.split(Dir::Row, TabSpec::agent("Hidden"));
+        tabs.append(TabSpec::agent("Shown"));
+        n.save();
+        cx.notify();
+    });
+    let (split, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4, 2]);
+    let pane = d["shell"]["tabs"]["focused"].as_u64().unwrap_or_default();
+    let button = format!("tab-close-pane:{pane}");
+    let (offered, _) = shell.wait(SETTLE, |d| painted(d, &button));
+    let before = closed_tabs.borrow().len();
+    let clicked = shell.click(&button);
+    let (gone, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);
+    let ended: Vec<(String, bool)> = closed_tabs.borrow()[before..].to_vec();
+    let both = |title: &str| ended.iter().any(|(t, archived)| t == title && !archived);
+    j.guard(
+        "both tabs end, the one that never rendered included, and the pane goes",
+        split && offered && clicked && gone && both("Hidden") && both("Shown"),
+        json!({ "ended": ended, "panes": d["shell"]["tabs"]["panes"] }),
+    );
+
+    j.step("an overflowing tab strip scrolls by its chevrons");
+    // Enough tabs that the strip cannot show them all; each new one scrolls to the end.
+    let added = (0..8).all(|_| shell.chord("tab.new").1);
+    let left = "tab-scroll-left:1";
+    let (overflows, before) = shell.wait(SETTLE, |d| painted(d, left));
+    let active = before["shell"]["tabs"]["panes"][0]["active"].clone();
+    let nudged = shell.click(left);
+    let (scrolled, d) = shell.wait(SETTLE, |d| painted(d, "tab-scroll-right:1"));
+    j.guard(
+        "the left chevron appears, scrolls back, and does not select the tab under it",
+        added && overflows && nudged && scrolled
+            && d["shell"]["tabs"]["panes"][0]["active"] == active,
+        json!({ "active": active, "chevrons": [painted(&d, left), painted(&d, "tab-scroll-right:1")] }),
+    );
+    // Back to the four tabs the round-trip guard below expects.
+    let shed = (0..8).all(|_| shell.chord("tab.close").1);
+    let (shrunk, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);
+    j.guard(
+        "closing them leaves the four tabs the strip started with",
+        shed && shrunk,
+        json!({ "panes": d["shell"]["tabs"]["panes"] }),
+    );
     let (h, d) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");
     let hidden = h && d["shell"]["sidebarCollapsed"] == json!(true) && !painted(&d, "projects");
     let (_, d) = press(&mut shell, &mut chords, "view.toggleProjectSidebar");
@@ -304,6 +521,7 @@ fn gpui_workstreams() {
     let update = TabUpdate {
         key: Some("session-g9".into()),
         title: Some("Planning".into()),
+        ..Default::default()
     };
     shell.cx.update(|cx| kinds::update(&place, update, cx));
     let d = shell.dump();
@@ -489,8 +707,8 @@ fn gpui_workstreams() {
         json!({ "label": label_of(&d, &ws) }),
     );
 
-    j.step("archive it from the header");
-    shell.click("workstream-archive");
+    j.step("archive it from the sidebar's menu");
+    shell.nav(|n, window, cx| n.archive_dialog(&ws, window, cx));
     let (asked, _) = shell.wait(SETTLE, |d| painted(d, "archive-confirm"));
     shell.click("archive-confirm");
     let row = format!("workstreams:{ws}");
@@ -510,6 +728,23 @@ fn gpui_workstreams() {
     shell.quit();
     drop(server);
     j.finish();
+}
+
+/// The keys the one host entry of `native-client-state.json` holds, sorted.
+fn saved_host_state(sandbox: &Sandbox) -> Vec<String> {
+    let file = sandbox.root.join("desktop/config/native-client-state.json");
+    let raw = std::fs::read_to_string(file).unwrap_or_default();
+    let state: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let mut keys: Vec<String> = state["hosts"]
+        .as_object()
+        .into_iter()
+        .flat_map(|hosts| hosts.values())
+        .flat_map(|host| host.as_object().into_iter().flat_map(|h| h.keys()))
+        .map(String::clone)
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// Sends a command's default chord, recording what was sent.
@@ -546,7 +781,7 @@ impl TabKind for Probe {
         cx.new(|_| Blank).into()
     }
 
-    fn close(&self, place: &TabPlace, _: &AnyView, archived: bool, _: &mut App) {
+    fn close(&self, place: &TabPlace, _: Option<&AnyView>, archived: bool, _: &mut App) {
         self.closed
             .borrow_mut()
             .push((place.spec.title.clone(), archived));

@@ -41,7 +41,7 @@ use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::note::{dismissible, error_note};
 use hyprlayer_ui::popover::{popover, trigger};
 use hyprlayer_ui::rows::{row, Tier};
-use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::scale::{zpx, BASE_REM};
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, PROSE};
@@ -52,15 +52,16 @@ use crate::error::UiError;
 use crate::features::files::diff::{At, DiffKey};
 use crate::features::files::{basename, renamed_label, rpc, short_sha, FILE};
 use crate::features::library::DOC;
+use crate::features::plan;
+use crate::features::session::tab::SessionTab;
 use crate::features::session::tools::doc_title;
 use crate::features::session::transcript::harness_label;
+use crate::features::session::{ready, rows};
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
+use crate::state::{AsideView, AsideWidth};
 use crate::tabs::tree::TabSpec;
 
-pub const WIDTH: f32 = 420.;
-/// `NARROW_WIDTH`, in CSS px.
-const NARROW: f32 = 900.;
 /// `list_workstream_commits` stops here.
 const LISTED_COMMITS: usize = 200;
 
@@ -255,7 +256,6 @@ pub struct ChangesPanel {
 pub fn aside(
     nav: &mut Navigation,
     workstream: &str,
-    window: &Window,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
     let view = nav.workstream(workstream, cx)?;
@@ -269,35 +269,218 @@ pub fn aside(
         let (ws, sessions) = (workstream.to_string(), nav.sessions.clone());
         nav.changes = Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, cx)));
     }
-    // `review=files` takes the sidebar's place too.
-    let reviewing = nav
-        .state
-        .tabs
-        .get(workstream)
-        .and_then(|t| t.active_tab())
-        .is_some_and(|t| t.spec.kind == crate::features::review::KIND);
-    // `isNarrow`: below 900px Tauri moves the sidebar into a drawer, off the page.
-    let narrow = window.viewport_size().width < zpx(NARROW).to_pixels(window.rem_size());
-    if nav.state.changes_hidden || reviewing || narrow {
+    if !shows(nav) {
         return None;
     }
     let t = tokens(cx);
-    let panel = nav.changes.clone()?;
+    let panel = panel(nav, workstream, cx)?;
+    // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
+    let handle = div()
+        .id("changes-resize")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(zpx(-5.))
+        .w(zpx(8.))
+        .cursor_col_resize()
+        .hover(move |s| s.bg(t.edge.opacity(0.6)))
+        .on_drag(Resize, |_, _, _, cx| cx.new(|_| gpui::Empty));
     Some(
         tracked(
             "changes",
             div()
                 .relative()
-                .w(zpx(WIDTH))
+                .w(zpx(nav.aside_width.get()))
                 .flex_none()
                 .h_full()
                 .border_l_1()
                 .border_color(t.edge)
                 .bg(t.panel)
-                .child(panel),
+                .child(panel)
+                .child(tracked("changes-resize", handle)),
         )
         .into_any_element(),
     )
+}
+
+/// The switcher row over the panel it picks: what the aside shows, and the narrow Diff drawer.
+pub fn panel(
+    nav: &mut Navigation,
+    workstream: &str,
+    cx: &mut Context<Navigation>,
+) -> Option<gpui::Div> {
+    let switcher = switcher(nav, cx);
+    let picked = match aside_view(nav, cx) {
+        AsideView::Plan => plan_panel(nav, workstream, cx)?,
+        _ => column(nav, cx)?.into_any_element(),
+    };
+    Some(
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(switcher)
+            .child(div().flex_1().min_h_0().child(picked)),
+    )
+}
+
+/// The aside's column: the changes panel, then the focused tab's session tasks
+/// (`SidebarTasksPanel`), which take the room they need below it.
+pub fn column(nav: &Navigation, cx: &App) -> Option<gpui::Div> {
+    let panel = nav.changes.clone()?;
+    let session = (nav.active_view())
+        .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
+        .and_then(|tab| tab.read(cx).model().cloned());
+    let tasks = session.and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx));
+    Some(
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(panel))
+            .children(tasks),
+    )
+}
+
+/// Tauri's `asideSessionId`: the focused tab's session, whose plan the aside follows.
+/// `usePlanKey`'s file, that is: an inline plan lives in the transcript, and the panel reads a
+/// file, so it leaves the aside with no Plan segment.
+fn plan_path(nav: &Navigation, cx: &App) -> Option<String> {
+    let view = nav.active_view()?;
+    let model = SessionTab::of(&view)?.read(cx).model().cloned()?;
+    let plan = ready::session_plan(&model.read(cx).entry()?.view.items)?;
+    (plan.key != rows::INLINE_PLAN_KEY).then_some(plan.key)
+}
+
+/// `resolveAsideView`: the picked panel while it has something to show, else Plan, else Changes.
+/// Goal is not ported, so nothing resolves to it.
+pub fn aside_view(nav: &Navigation, cx: &App) -> AsideView {
+    match nav.state.aside_view {
+        AsideView::Changes => AsideView::Changes,
+        _ if plan_path(nav, cx).is_some() => AsideView::Plan,
+        _ => AsideView::Changes,
+    }
+}
+
+/// The aside's slice of the drive bridge's `state`.
+pub fn dump(nav: &Navigation, cx: &App) -> Value {
+    let view = aside_view(nav, cx);
+    json!({
+        "hidden": nav.state.changes_hidden,
+        "width": nav.aside_width.get(),
+        "view": view.as_str(),
+        "segments": segments(nav, cx),
+        "plan": (view == AsideView::Plan)
+            .then(|| (nav.plan_aside.as_ref()).zip(crate::tabs::kinds::get(plan::KIND, cx)))
+            .flatten()
+            .map(|((_, _, panel), kind)| kind.dump(panel, cx)),
+    })
+}
+
+/// The segments the switcher offers, for the drive bridge.
+pub fn segments(nav: &Navigation, cx: &App) -> Vec<&'static str> {
+    match plan_path(nav, cx).is_some() {
+        true => vec!["plan", "changes"],
+        false => Vec::new(),
+    }
+}
+
+/// `SegmentedControl` over the aside's panels, shown only once one of Plan and Goal has
+/// something to show. A lone Changes segment is no switcher, so it stays hidden.
+fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement> {
+    if segments(nav, cx).is_empty() {
+        return None;
+    }
+    let (t, shown) = (tokens(cx), aside_view(nav, cx));
+    let segment = |label: &'static str, this: AsideView, cx: &mut Context<Navigation>| {
+        let (id, on) = (format!("aside-view:{}", this.as_str()), shown == this);
+        tracked(
+            id.clone(),
+            div()
+                .id(SharedString::from(id))
+                .relative()
+                .px(zpx(10.))
+                .py(zpx(2.))
+                .rounded(zpx(2.))
+                .cursor_pointer()
+                .typed(Type::Ui)
+                .font_weight(if on {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if on { t.ink } else { t.ink_2 })
+                .when(on, |el| el.bg(t.panel).shadow_sm())
+                .hover(move |s| s.text_color(t.ink))
+                .on_click(cx.listener(move |nav, _, _, cx| {
+                    nav.state.aside_view = this;
+                    nav.save();
+                    cx.notify();
+                }))
+                .child(label),
+        )
+    };
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .h(zpx(36.))
+            .items_center()
+            .px(zpx(8.))
+            .border_b_1()
+            .border_color(t.edge)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .rounded(zpx(3.))
+                    .bg(t.panel_2)
+                    .p(zpx(2.))
+                    .child(segment("Plan", AsideView::Plan, cx))
+                    .child(segment("Changes", AsideView::Changes, cx)),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The Plan panel, built once per plan and kept while it stays the focused session's.
+fn plan_panel(
+    nav: &mut Navigation,
+    workstream: &str,
+    cx: &mut Context<Navigation>,
+) -> Option<AnyElement> {
+    let path = plan_path(nav, cx)?;
+    let project = nav.workstream(workstream, cx)?.item.project_path;
+    if (nav.plan_aside.as_ref()).is_none_or(|(ws, at, _)| ws != workstream || *at != path) {
+        let services = nav.services();
+        let view = plan::aside(services, workstream, &project, &path, cx);
+        nav.plan_aside = Some((workstream.to_string(), path, view));
+    }
+    (nav.plan_aside.as_ref()).map(|(_, _, view)| view.clone().into_any_element())
+}
+
+/// The resize handle's drag.
+pub struct Resize;
+
+/// Whether the aside shows: `!diffHidden`, and not `isNarrow`, where Tauri moves it into a drawer.
+pub fn shows(nav: &Navigation) -> bool {
+    !nav.state.changes_hidden && !nav.narrow()
+}
+
+/// The aside's right edge is the window's, so its width is what lies right of the pointer.
+pub fn resize(
+    nav: &mut Navigation,
+    event: &gpui::DragMoveEvent<Resize>,
+    window: &mut Window,
+    cx: &mut Context<Navigation>,
+) {
+    let css = |p: gpui::Pixels| f32::from(p) / f32::from(window.rem_size()) * BASE_REM;
+    let width = css(window.viewport_size().width) - css(event.event.position.x);
+    let next = AsideWidth::new(width);
+    if next != nav.aside_width {
+        nav.aside_width = next;
+        cx.notify();
+    }
 }
 
 /// `view.toggleChangesSidebar`, on a workstream page.
@@ -305,8 +488,12 @@ pub fn toggle(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     if nav.route.item().is_none() {
         return;
     }
-    nav.state.changes_hidden = !nav.state.changes_hidden;
-    nav.save();
+    if nav.narrow() {
+        nav.toggle_drawer(crate::navigation::Drawer::Diff);
+    } else {
+        nav.state.changes_hidden = !nav.state.changes_hidden;
+        nav.save();
+    }
     cx.notify();
 }
 

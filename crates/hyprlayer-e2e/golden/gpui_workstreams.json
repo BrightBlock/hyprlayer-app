@@ -62,6 +62,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -77,9 +79,83 @@
           }
         },
         {
-          "guard": "the header names it",
+          "guard": "the breadcrumb names it",
           "ok": true,
           "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the title bar hides and shows the aside, and its edge resizes it within 380 to 700",
+      "guards": [
+        {
+          "guard": "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380",
+          "ok": true,
+          "evidence": {
+            "wider": 520.0,
+            "floor": 380.0
+          }
+        },
+        {
+          "guard": "the dragged width is the run's own: the saved state keeps nothing about it",
+          "ok": true,
+          "evidence": {
+            "width": 380.0,
+            "savedKeys": [
+              "aside_view",
+              "board_view",
+              "changes_hidden",
+              "collapsed_parents",
+              "collapsed_projects",
+              "diff_mode",
+              "docs_collapsed",
+              "lead",
+              "lead_panel_hidden",
+              "pins",
+              "pins_collapsed",
+              "scripts",
+              "show_dot_files",
+              "sidebar_collapsed",
+              "tabs",
+              "tasks_collapsed"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "zoomed below 900px the aside is a drawer over the page, and below 640 so is the sidebar",
+      "guards": [
+        {
+          "guard": "the aside toggle opens a drawer and the scrim closes it; compact, the sidebar toggle opens the projects drawer; zoom 1 docks both again",
+          "ok": true,
+          "evidence": {
+            "narrow": true,
+            "diff": true,
+            "dismissed": true,
+            "compact": true,
+            "project": true,
+            "docked": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page",
+      "guards": [
+        {
+          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library keeps none, the rail opens it, and going back drops it",
+          "ok": true,
+          "evidence": {
+            "occluded": true,
+            "held": "Agent 2",
+            "escaped": true,
+            "onHome": true,
+            "onLibrary": true,
+            "notOnLibrary": true,
+            "fromRail": true,
+            "wentBack": true
+          }
         }
       ]
     },
@@ -100,6 +176,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -107,6 +185,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -114,6 +194,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -186,6 +268,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -193,6 +277,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -200,6 +286,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -213,6 +301,8 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -259,6 +349,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -266,6 +358,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -273,6 +367,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -286,6 +382,8 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -307,6 +405,8 @@
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -314,6 +414,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -321,6 +423,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -328,6 +432,139 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the strip's close-pane button drops a split pane, ending the agents of tabs it never showed",
+      "guards": [
+        {
+          "guard": "both tabs end, the one that never rendered included, and the pane goes",
+          "ok": true,
+          "evidence": {
+            "ended": [
+              [
+                "Hidden",
+                false
+              ],
+              [
+                "Shown",
+                false
+              ]
+            ],
+            "panes": [
+              {
+                "id": 1,
+                "active": 3,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "origin": null,
+                    "dot": null,
+                    "view": null
+                  },
+                  {
+                    "id": 2,
+                    "title": "Agent 2",
+                    "kind": "session",
+                    "key": null,
+                    "origin": null,
+                    "dot": null,
+                    "view": null
+                  },
+                  {
+                    "id": 3,
+                    "title": "Agent 3",
+                    "kind": "session",
+                    "key": null,
+                    "origin": null,
+                    "dot": null,
+                    "view": null
+                  },
+                  {
+                    "id": 4,
+                    "title": "Agent 4",
+                    "kind": "session",
+                    "key": null,
+                    "origin": null,
+                    "dot": null,
+                    "view": null
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "an overflowing tab strip scrolls by its chevrons",
+      "guards": [
+        {
+          "guard": "the left chevron appears, scrolls back, and does not select the tab under it",
+          "ok": true,
+          "evidence": {
+            "active": 12,
+            "chevrons": [
+              true,
+              true
+            ]
+          }
+        },
+        {
+          "guard": "closing them leaves the four tabs the strip started with",
+          "ok": true,
+          "evidence": {
+            "panes": [
+              {
+                "id": 1,
+                "active": 4,
+                "tabs": [
+                  {
+                    "id": 1,
+                    "title": "Agent",
+                    "kind": "session",
+                    "key": null,
+                    "origin": null,
+                    "dot": null,
+                    "view": null
+                  },
+                  {
+                    "id": 2,
+                    "title": "Agent 2",
+                    "kind": "session",
+                    "key": null,
+                    "origin": null,
+                    "dot": null,
+                    "view": null
+                  },
+                  {
+                    "id": 3,
+                    "title": "Agent 3",
+                    "kind": "session",
+                    "key": null,
+                    "origin": null,
+                    "dot": null,
+                    "view": null
+                  },
+                  {
+                    "id": 4,
+                    "title": "Agent 4",
+                    "kind": "session",
+                    "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -363,13 +600,15 @@
             "panes": [
               {
                 "id": 1,
-                "active": 3,
+                "active": 4,
                 "tabs": [
                   {
                     "id": 1,
                     "title": "Agent",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -377,6 +616,8 @@
                     "title": "Agent 2",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -384,6 +625,8 @@
                     "title": "Agent 3",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   },
                   {
@@ -391,6 +634,8 @@
                     "title": "Agent 4",
                     "kind": "session",
                     "key": null,
+                    "origin": null,
+                    "dot": null,
                     "view": null
                   }
                 ]
@@ -429,7 +674,7 @@
                 true
               ],
               [
-                "Agent 4",
+                "Agent 3",
                 false
               ]
             ]
@@ -445,10 +690,12 @@
           "ok": true,
           "evidence": {
             "tab": {
-              "id": 4,
+              "id": 5,
               "title": "Web preview",
               "kind": "web",
               "key": null,
+              "origin": null,
+              "dot": null,
               "view": {
                 "url": null,
                 "opened": []
@@ -471,10 +718,12 @@
           "ok": true,
           "evidence": {
             "tab": {
-              "id": 4,
+              "id": 5,
               "title": "localhost:3000",
               "kind": "web",
               "key": "http://localhost:3000/",
+              "origin": null,
+              "dot": null,
               "view": {
                 "url": "http://localhost:3000/",
                 "opened": [
@@ -509,10 +758,12 @@
           "ok": true,
           "evidence": {
             "tab": {
-              "id": 4,
+              "id": 5,
               "title": "localhost:3000",
               "kind": "web",
               "key": "http://localhost:3000/",
+              "origin": null,
+              "dot": null,
               "view": {
                 "url": "http://localhost:3000/",
                 "opened": []
@@ -591,7 +842,7 @@
       ]
     },
     {
-      "step": "archive it from the header",
+      "step": "archive it from the sidebar's menu",
       "guards": [
         {
           "guard": "the confirm archives it, back to the board, and it leaves the sidebar",

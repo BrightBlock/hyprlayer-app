@@ -340,6 +340,7 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let width = self.aside_width.get();
         let project = self
             .workstream(ws, cx)
             .map(|w| w.item.project_path)
@@ -366,14 +367,14 @@ impl Navigation {
                     .child(div().flex_1().min_h_0().flex().child(panes))
                     .children(bottom),
             )
-            .children(aside.map(|aside| {
+            .children(aside.map(move |aside| {
                 match right {
                     None => aside,
                     Some(dock) => tracked(
                         "scripts-aside",
                         div()
                             .flex_none()
-                            .w(zpx(crate::features::changes::WIDTH))
+                            .w(zpx(width))
                             .h_full()
                             .flex()
                             .flex_col()

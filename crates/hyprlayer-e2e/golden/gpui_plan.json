@@ -2,13 +2,32 @@
   "scenario": "gpui_plan",
   "steps": [
     {
-      "step": "the workstream header shows the plan's chip",
+      "step": "the unstarted agent tab's composer shows the plan's chip",
       "guards": [
         {
-          "guard": "the plan attached as the workstream's plan has a header chip",
+          "guard": "the plan attached as the workstream's plan has a composer chip",
           "ok": true,
           "evidence": {
             "page": "workstream",
+            "chip": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the chip's ✕ detaches it from one tab, and only that tab",
+      "guards": [
+        {
+          "guard": "the chip goes from the tab that detached it and stays, while the other keeps its own",
+          "ok": true,
+          "evidence": {
+            "chip": false
+          }
+        },
+        {
+          "guard": "closing the detached tab leaves the first with its chip",
+          "ok": true,
+          "evidence": {
             "chip": true
           }
         }

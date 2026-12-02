@@ -187,8 +187,12 @@ fn heading(group: &Group, t: Tokens) -> Div {
 }
 
 impl Navigation {
+    /// None while the review replaces the panes, as Tauri's cluster unmounts with them.
     fn focused_session(&self) -> Option<Entity<SessionTab>> {
-        SessionTab::of(&self.active_view()?)
+        (!crate::features::review::shown(self))
+            .then(|| self.active_view())
+            .flatten()
+            .and_then(|view| SessionTab::of(&view))
     }
 
     /// Read once a chat tab is focused, as Tauri's chat pane reads them when it mounts.
