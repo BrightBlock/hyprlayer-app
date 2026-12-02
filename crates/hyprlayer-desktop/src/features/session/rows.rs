@@ -52,9 +52,10 @@ pub struct Row {
 )]
 pub enum Body {
     User(User),
-    /// A goal iteration's prompt, folded to a divider.
+    /// A goal iteration's prompt, folded to a divider; the id finds its iteration in the goal.
     GoalIteration {
         text: String,
+        client_message_id: Option<String>,
     },
     Assistant {
         text: String,
@@ -213,8 +214,42 @@ pub struct ReviewItem {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Incoming {
+    pub kind: IncomingKind,
     pub title: String,
     pub body: String,
+    /// The header's ids, for the title's tooltip.
+    pub ids: Vec<String>,
+    pub links: Vec<IncomingLink>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IncomingKind {
+    Wake,
+    Agent,
+    Hyprlayer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum IncomingLink {
+    Pr {
+        label: String,
+        url: String,
+    },
+    /// A session, terminal or agent, opened by its id.
+    Agent {
+        label: String,
+        id: String,
+    },
+}
+
+impl IncomingLink {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Pr { label, .. } | Self::Agent { label, .. } => label,
+        }
+    }
 }
 
 impl Row {
@@ -322,6 +357,19 @@ fn parent_id(item: &TranscriptItem) -> Option<&str> {
 
 pub fn is_top_level(item: &TranscriptItem) -> bool {
     parent_id(item).is_none()
+}
+
+/// The top-level item a tool call sits under: itself, or the Task a subagent's call ran in.
+pub fn top_level_of<'a>(items: &'a [TranscriptItem], tool: &str) -> Option<&'a TranscriptItem> {
+    let by_tool = |id: &str| {
+        items
+            .iter()
+            .find(|it| matches!(&it.kind, ItemKind::Tool { tool_use_id, .. } if tool_use_id == id))
+    };
+    std::iter::successors(by_tool(tool), |it| parent_id(it).and_then(by_tool))
+        .take(items.len())
+        .last()
+        .filter(|it| is_top_level(it))
 }
 
 /// `tailStart`: the first top-level item shown stays put; else the newest `TAIL_ITEMS`.
@@ -648,10 +696,14 @@ impl<'a> Fold<'a> {
                 attachments,
                 prompt_name,
                 author,
+                client_message_id,
                 ..
             } => {
                 if prompt_name.as_deref() == Some(GOAL_PROMPT) {
-                    Body::GoalIteration { text: text.clone() }
+                    Body::GoalIteration {
+                        text: text.clone(),
+                        client_message_id: client_message_id.clone(),
+                    }
                 } else {
                     let incoming = prompt_name
                         .is_none()
@@ -1055,8 +1107,63 @@ static WAKE: LazyLock<Regex> = LazyLock::new(|| {
 static AGENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^\[from agent "(.*)" · ([^\]\s]+)\]$"#).expect("a valid pattern")
 });
+static AGENT_REF: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b(session|terminal) ([0-9a-f][0-9a-f-]{7,})(?: "((?:[^"\\]|\\.)*)")?"#)
+        .expect("a valid pattern")
+});
+static PR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*?) — (https?://\S+)$").expect("a valid pattern"));
+static PR_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^PR #\d+").expect("a valid pattern"));
 
-/// `parseIncomingMessage`'s title and body; its links need navigation this client lacks.
+/// `wakeReport`: the summary's agent refs become their titles and links, a trailing PR url a link.
+fn wake_report(report: &str, wake: &str) -> Incoming {
+    let (line, more) = report.split_once('\n').unwrap_or((report, ""));
+    let refs: Vec<(String, String)> = AGENT_REF
+        .captures_iter(line)
+        .map(|c| (c[1].to_string(), c[2].to_string()))
+        .collect();
+    let summary = AGENT_REF
+        .replace_all(line, |c: &regex::Captures| {
+            c.get(3)
+                .map_or(c[1].to_string(), |t| t.as_str().to_string())
+        })
+        .into_owned();
+    let pr = PR
+        .captures(&summary)
+        .map(|c| (c[1].to_string(), c[2].to_string()));
+    let summary = pr.as_ref().map_or(summary.clone(), |(s, _)| s.clone());
+    let links = refs
+        .iter()
+        .map(|(kind, id)| IncomingLink::Agent {
+            label: if kind == "session" {
+                "Open session".into()
+            } else {
+                "Open terminal".into()
+            },
+            id: id.clone(),
+        })
+        .chain(pr.map(|(_, url)| {
+            IncomingLink::Pr {
+                label: PR_NUMBER
+                    .find(&summary)
+                    .map_or("Open PR".into(), |m| m.as_str().to_string()),
+                url,
+            }
+        }))
+        .collect();
+    Incoming {
+        kind: IncomingKind::Wake,
+        title: format!("Wake · {summary}"),
+        body: more.trim().to_string(),
+        ids: std::iter::once(format!("wake {wake}"))
+            .chain(refs.iter().map(|(kind, id)| format!("{kind} {id}")))
+            .collect(),
+        links,
+    }
+}
+
+/// `parseIncomingMessage`.
 fn parse_incoming(text: &str) -> Option<Incoming> {
     if !text.contains("[from ") {
         return None;
@@ -1074,25 +1181,29 @@ fn parse_incoming(text: &str) -> Option<Incoming> {
     };
     let body = rest.trim().to_string();
     if !trailing {
-        if WAKE.is_match(header) {
-            let summary = body.split('\n').next().unwrap_or_default();
-            let more = body.split_once('\n').map_or("", |(_, m)| m).trim();
-            return Some(Incoming {
-                title: format!("Wake · {summary}"),
-                body: more.to_string(),
-            });
+        if let Some(wake) = WAKE.captures(header) {
+            return Some(wake_report(&body, &wake[1]));
         }
         if header == "[from hyprlayer]" {
             return Some(Incoming {
+                kind: IncomingKind::Hyprlayer,
                 title: "Hyprlayer".into(),
                 body,
+                ids: Vec::new(),
+                links: Vec::new(),
             });
         }
     }
     let agent = AGENT.captures(header)?;
     Some(Incoming {
+        kind: IncomingKind::Agent,
         title: agent[1].to_string(),
         body,
+        ids: vec![agent[2].to_string()],
+        links: vec![IncomingLink::Agent {
+            label: "Open agent".into(),
+            id: agent[2].to_string(),
+        }],
     })
 }
 

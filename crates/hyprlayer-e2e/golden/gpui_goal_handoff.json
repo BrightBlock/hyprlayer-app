@@ -21,6 +21,26 @@
       ]
     },
     {
+      "step": "the goal's iteration divider counts it against the limit, and its checks close it",
+      "guards": [
+        {
+          "guard": "the divider reads Iteration 1 of the goal's limit with its time and spend, and a strip closes it with its checks",
+          "ok": true,
+          "evidence": {
+            "first": "Iteration 1 of 10",
+            "parts": 3,
+            "checks": [
+              {
+                "n": 1,
+                "summary": "All 2 passed",
+                "failed": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "Validate plan starts a validate session linked to the goal's session",
       "guards": [
         {

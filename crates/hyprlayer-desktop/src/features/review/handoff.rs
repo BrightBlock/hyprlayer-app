@@ -63,7 +63,7 @@ fn format_usd(n: f64) -> String {
 }
 
 /// `formatElapsed`.
-fn format_elapsed(ms: f64) -> String {
+pub fn format_elapsed(ms: f64) -> String {
     let secs = ms.max(0.0) / 1000.0;
     if secs < 60.0 {
         return format!("{secs:.1}s");
@@ -81,6 +81,24 @@ fn goal_spent(goal: &Goal) -> String {
         Some(_) => format_usd(goal.spent_cost_usd),
         None => format!("{} tokens", format_tokens(goal.spent_tokens)),
     }
+}
+
+/// `GoalIterationDivider`'s label: the count against the limit, then time and spend once it ended.
+pub fn iteration_label(goal: &Goal, it: &GoalIteration) -> String {
+    let spend = || match goal.limits.max_cost_usd {
+        Some(_) => it.cost_usd.map(format_usd),
+        None => it.tokens.map(|n| format!("{} tokens", format_tokens(n))),
+    };
+    let ended = it
+        .ended_at
+        .map(|end| std::iter::once(format_elapsed(end - it.started_at)).chain(spend()));
+    std::iter::once(format!(
+        "Iteration {} of {}",
+        it.n, goal.limits.max_iterations
+    ))
+    .chain(ended.into_iter().flatten())
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 /// `lastCheckLine`.
@@ -231,6 +249,20 @@ impl GoalCard {
             });
         }
         cx.notify();
+    }
+
+    /// `useIteration`: the iteration a divider's prompt started, with its goal.
+    pub fn iteration<'a>(
+        &self,
+        client_message_id: &str,
+        cx: &'a App,
+    ) -> Option<(&'a Goal, &'a GoalIteration)> {
+        let detail = self.detail.as_ref()?.1.read(cx).last()?;
+        detail
+            .iterations
+            .iter()
+            .find(|it| it.client_message_id == client_message_id)
+            .map(|it| (&detail.goal, it))
     }
 
     fn iterations<'a>(&self, cx: &'a App) -> &'a [GoalIteration] {

@@ -221,6 +221,8 @@ pub enum ComposerEvent {
     OpenDoc(String),
     /// A doc chip's ✕: detach it from this tab, dismissing a suggestion for good.
     DetachDoc(String),
+    /// A background task's row: the transcript shows its tool, by tool use id.
+    JumpTo(String),
 }
 
 /// One `AttachedDoc` as its chip shows it.
@@ -1432,7 +1434,7 @@ impl Composer {
                 let items = rows.iter().map(|(task, elapsed)| {
                     let id = format!("composer:background:{}", task.tool_use_id);
                     let awaiting = task.status == TaskStatus::Awaiting;
-                    let close = close.clone();
+                    let (close, tool) = (close.clone(), task.tool_use_id.clone());
                     tracked(
                         id.clone(),
                         div()
@@ -1447,10 +1449,14 @@ impl Composer {
                             .py(zpx(6.))
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.edge.opacity(0.4)))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Jump to transcript").build(window, cx)
+                            })
                             .on_click(move |_, _, cx| {
                                 let _ = close.update(cx, |this, cx| {
                                     this.open = Popup::None;
                                     this.retick(cx);
+                                    cx.emit(ComposerEvent::JumpTo(tool.clone()));
                                     cx.notify();
                                 });
                             })

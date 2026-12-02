@@ -38,6 +38,14 @@
             "toolbar": true,
             "copied": true
           }
+        },
+        {
+          "guard": "the copy button says Copied, then goes back after 1.2s",
+          "ok": true,
+          "evidence": {
+            "feedback": true,
+            "reverted": true
+          }
         }
       ]
     },
@@ -60,6 +68,17 @@
           "evidence": {
             "settling": 2,
             "redraws": 0
+          }
+        },
+        {
+          "guard": "with Explore scrolled out of view, its row in the composer's background list closes the list and brings Explore into view",
+          "ok": true,
+          "evidence": {
+            "hidden": true,
+            "listed": true,
+            "shown": true,
+            "listOpen": false,
+            "following": true
           }
         },
         {
@@ -103,13 +122,81 @@
               "E2E_NEXT"
             ],
             "draft": "E2E_REWIND_A",
-            "toast": "Rewound the transcript only. The agent still remembers the removed turns. Its memory couldn't be truncated in place.",
+            "toast": "Rewound the transcript only",
             "rewindControl": false,
             "after": [
               "E2E_SHOWCASE",
               "E2E_NEXT",
               "E2E_REWIND_A"
             ]
+          }
+        },
+        {
+          "guard": "the rewind's warning is a warn toast with Tauri's title and body",
+          "ok": true,
+          "evidence": {
+            "message": "Rewound the transcript only",
+            "tone": "warn",
+            "body": "The agent still remembers the removed turns. Its memory couldn't be truncated in place."
+          }
+        }
+      ]
+    },
+    {
+      "step": "a send a rewind cuts before its echo arrived is not kept for the next launch",
+      "guards": [
+        {
+          "guard": "the saved copy held the unechoed send, the rewind cuts it, and the copy drops it without sending it again",
+          "ok": true,
+          "evidence": {
+            "kept": true,
+            "settled": true,
+            "rewound": [
+              "E2E_SHOWCASE",
+              "E2E_NEXT"
+            ],
+            "dropped": true,
+            "reads": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "a plan card names its phases, and a second click closes the preview it opened",
+      "guards": [
+        {
+          "guard": "the card's meta reads Plan · 2 phases; a click opens its preview and marks it active, another closes both",
+          "ok": true,
+          "evidence": {
+            "meta": "Plan · 2 phases",
+            "opened": {
+              "preview": "t-plan",
+              "active": true
+            },
+            "closed": {
+              "preview": null,
+              "active": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a message from another agent shows its kind, and Open agent opens that agent's tab",
+      "guards": [
+        {
+          "guard": "the row carries the agent kind and its Open agent link, which shows the sender's workstream and tab",
+          "ok": true,
+          "evidence": {
+            "incoming": {
+              "kind": "agent",
+              "links": [
+                "Open agent"
+              ]
+            },
+            "linked": true,
+            "reached": true,
+            "route": "$WS"
           }
         }
       ]

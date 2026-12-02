@@ -39,14 +39,17 @@ use crate::features::plan;
 use crate::features::settings::{HarnessTab, Section};
 use crate::features::statusbar::controls::Picks;
 use crate::features::system::notifications;
+use crate::features::terminal::TERMINAL;
 use crate::features::workstreams::footer;
 use crate::io::Io;
 use crate::keymap::{
     SessionClear, SessionHistoryNext, SessionHistoryPrev, SessionStop, SessionTogglePlan, When,
 };
-use crate::navigation::Navigation;
+use crate::navigation::toast::{Toast, Tone};
+use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
+use crate::tabs::tree::TabSpec;
 
 type Sessions = Entity<Query<(), Vec<ActiveSession>>>;
 type Workstreams = Entity<Query<(), Vec<WorkstreamView>>>;
@@ -331,7 +334,7 @@ impl SessionTab {
                     ComposerEvent::DetachDoc(path) => {
                         kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
                     }
-                    ComposerEvent::Sent => {}
+                    ComposerEvent::Sent | ComposerEvent::JumpTo(_) => {}
                 },
             ),
         ];
@@ -549,13 +552,21 @@ impl SessionTab {
         self._model = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
-                if let TranscriptEvent::OpenSettings(harness) = event {
-                    let harness = harness.map(HarnessTab::from);
-                    if let Some(nav) = this.shared.navigation.upgrade() {
+                let Some(nav) = this.shared.navigation.upgrade() else {
+                    return;
+                };
+                match event {
+                    TranscriptEvent::OpenSettings(harness) => {
+                        let harness = harness.map(HarnessTab::from);
                         cx.defer(move |cx| {
                             nav.update(cx, |n, cx| n.open_settings(Section::Harnesses, harness, cx))
                         });
                     }
+                    TranscriptEvent::OpenSender(id) => {
+                        let id = id.clone();
+                        cx.defer(move |cx| open_sender(nav, id, cx));
+                    }
+                    TranscriptEvent::Preview(_) => {}
                 }
             }),
             cx.subscribe_in(
@@ -564,9 +575,10 @@ impl SessionTab {
                 move |this, _, notice, window, cx| match notice {
                     SessionNotice::NeedsYou => this.needs_you(&row, window, cx),
                     SessionNotice::Rewind { text, first } => this.rewound(text, *first, window, cx),
-                    SessionNotice::Toast { title, body } => {
+                    SessionNotice::Toast { title, body, tone } => {
                         if let Some(nav) = this.shared.navigation.upgrade() {
-                            nav.update(cx, |n, cx| n.note(format!("{title}. {body}"), cx));
+                            let toast = Toast::new(*title, *tone).body(body.clone());
+                            nav.update(cx, |n, cx| n.show_toast(toast, cx));
                         }
                     }
                     SessionNotice::Returned => {}
@@ -695,4 +707,52 @@ impl Render for SessionTab {
             .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
             .child(body)
     }
+}
+
+/// `openSender`: the live session's tab in its workstream, else the running terminal agent's;
+/// a warn toast when neither runs. An ended session isn't looked up.
+fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
+    let live = nav.read(cx).sessions.read(cx).last().and_then(|rows| {
+        rows.iter()
+            .find(|a| a.session.id == id)
+            .map(|a| (a.workstream.clone(), a.session.stage))
+    });
+    if let Some((ws, stage)) = live {
+        return nav.update(cx, |n, cx| {
+            n.go(Route::workstream(&ws.project_path, &ws.id), cx);
+            n.select_agent_tab(&ws.id, &id, stage.as_str(), cx);
+        });
+    }
+    let services = nav.read(cx).services.clone();
+    let Some(client) = services.connection.read(cx).client() else {
+        return;
+    };
+    let agents = services
+        .io
+        .spawn(async move { client.list_pty_agents(None).await });
+    cx.spawn(async move |cx| {
+        let agent = agents
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|list| list.into_iter().find(|a| a.terminal_id == id));
+        nav.update(cx, |n, cx| match agent {
+            Some(agent) => {
+                let spec = TabSpec {
+                    kind: TERMINAL.into(),
+                    key: Some(format!("attach@{}", agent.terminal_id)),
+                    title: agent.engine_id.clone(),
+                    adopted: true,
+                    ..Default::default()
+                };
+                n.open_tab(&agent.workstream_id, spec, cx);
+            }
+            None => n.show_toast(
+                Toast::new("Agent not found", Tone::Warn)
+                    .body("It has ended, or its workstream is archived."),
+                cx,
+            ),
+        });
+    })
+    .detach();
 }
