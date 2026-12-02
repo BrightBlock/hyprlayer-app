@@ -2,23 +2,10 @@
   "scenario": "gpui_plan_library",
   "steps": [
     {
-      "step": "a thoughts plan's tab offers Open in Library",
+      "step": "a plan chip opens the Library at its doc, with the project to go back to",
       "guards": [
         {
-          "guard": "the indexed plan's header carries the Open in Library action",
-          "ok": true,
-          "evidence": {
-            "indexed": true,
-            "action": true
-          }
-        }
-      ]
-    },
-    {
-      "step": "Open in Library lands on the doc with the project to go back to",
-      "guards": [
-        {
-          "guard": "the Library opens unscoped with the plan selected and loaded",
+          "guard": "the chip opens the Library unscoped with the plan selected and loaded",
           "ok": true,
           "evidence": {
             "route": {
@@ -43,6 +30,29 @@
                 "Counter plan"
               ]
             }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the plan's own tab still offers Open in Library",
+      "guards": [
+        {
+          "guard": "the indexed plan's header carries the Open in Library action",
+          "ok": true,
+          "evidence": {
+            "indexed": true,
+            "action": true
+          }
+        },
+        {
+          "guard": "it lands on the same doc",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "library"
+            },
+            "selected": "$PLAN_ID"
           }
         }
       ]

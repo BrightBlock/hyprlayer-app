@@ -42,7 +42,7 @@
       ]
     },
     {
-      "step": "the chip opens the plan in draft, and opening it writes nothing",
+      "step": "the plan opens in draft, and opening it writes nothing",
       "guards": [
         {
           "guard": "the plan tab is active, named by the plan's title once read",
@@ -577,16 +577,14 @@
       ]
     },
     {
-      "step": "a second plan with the same file name gets its own chip and opens its own tab",
+      "step": "a second plan with the same file name gets its own chip and opens its own doc",
       "guards": [
         {
-          "guard": "two chips, and the second opens a tab for its own path beside the first",
+          "guard": "two chips, and the second opens the Library at its own path, not the first's",
           "ok": true,
           "evidence": {
-            "planTabs": [
-              "$PLAN",
-              "$OTHER_PLAN"
-            ]
+            "page": "library",
+            "selected": "$OTHER_PLAN"
           }
         }
       ]

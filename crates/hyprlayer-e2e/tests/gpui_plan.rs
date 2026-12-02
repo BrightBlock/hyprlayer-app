@@ -187,9 +187,9 @@ fn gpui_plan() {
         json!({ "chip": painted(&d, &chip_id) }),
     );
 
-    j.step("the chip opens the plan in draft, and opening it writes nothing");
+    j.step("the plan opens in draft, and opening it writes nothing");
     let before = on_disk(&plan);
-    shell.click(&chip_id);
+    shell.open_plan_tab(&ws, &plan_path);
     let (ready, d) = shell.wait(SETTLE, |d| {
         let v = view(d, "plan");
         v["mode"] == "draft" && v["approve"]["blocked"].is_null() && v["approve"]["shown"] == true
@@ -580,10 +580,10 @@ fn gpui_plan() {
         reopened && pressed && sole && fresh && only_agent,
         json!({ "tabs": left }),
     );
-    // That tab carries no docs, so the plan is reopened from one that does.
+    // That tab carries no docs, so the plan's chip is seeded again beside it.
     shell.seed_doc_tab(&ws, &[(&plan_path, "plan")]);
     shell.wait(SETTLE, |d| painted(d, &chip_id));
-    shell.click(&chip_id);
+    shell.open_plan_tab(&ws, &plan_path);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["openManual"] == json!(["P2.3", "P3.4"])
     });
@@ -609,7 +609,7 @@ fn gpui_plan() {
         json!({ "chips": chips(&d), "titles": titles(&d) }),
     );
 
-    j.step("a second plan with the same file name gets its own chip and opens its own tab");
+    j.step("a second plan with the same file name gets its own chip and opens its own doc");
     let other = shared.join("archive").join("plans").join("counter.md");
     std::fs::create_dir_all(other.parent().expect("a plans dir"))
         .expect("create the second plans dir");
@@ -633,21 +633,22 @@ fn gpui_plan() {
     let both_tab = shell.seed_doc_tab(&ws, &[(&plan_path, "plan"), (&other_path, "plan")]);
     let (both, _) = shell.wait(SETTLE, |d| painted(d, &chip_id) && painted(d, &other_chip));
     shell.click(&other_chip);
-    let plan_keys = |d: &Value| -> Vec<Value> {
-        tabs(d)
-            .iter()
-            .filter(|t| t["kind"] == "plan")
-            .map(|t| t["key"].clone())
-            .collect()
-    };
-    let (opened, d) = shell.wait(SETTLE, |d| plan_keys(d).len() == 2);
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("library")
+            && d["shell"]["library"]["selected"] == other_path.as_str()
+    });
     j.guard(
-        "two chips, and the second opens a tab for its own path beside the first",
-        both_tab > 0 && both && opened && plan_keys(&d) == [json!(plan_path), json!(other_path)],
-        json!({ "planTabs": plan_keys(&d) }),
+        "two chips, and the second opens the Library at its own path, not the first's",
+        both_tab > 0 && both && opened,
+        json!({ "page": d["shell"]["route"]["page"], "selected": d["shell"]["library"]["selected"] }),
     );
+    shell.click("rail-projects");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    shell.wait(SETTLE, |d| painted(d, &ws_row));
+    shell.click(&ws_row);
     shell.show_tab(both_tab);
-    shell.click(&chip_id);
+    shell.open_plan_tab(&ws, &plan_path);
     shell.wait(SETTLE, |d| painted(d, "plan-check:P2.3"));
 
     j.step("with the server gone, a check-off writes nothing and says why");
