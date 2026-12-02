@@ -508,6 +508,58 @@ fn gpui_library() {
         json!({ "breadcrumb": library(&d)["breadcrumb"] }),
     );
 
+    j.step("the title bar carries the Library's crumb, with the open doc at its end");
+    let bar = |d: &Value| {
+        json!({
+            "back": painted(d, "breadcrumb-back"),
+            "library": painted(d, "breadcrumb-library"),
+            "box": painted(d, "breadcrumb-box"),
+            "doc": painted(d, "breadcrumb-doc"),
+        })
+    };
+    shell.click(&alpha_row);
+    let (crumbed, d) = shell.wait(SETTLE, |d| painted(d, "breadcrumb-doc"));
+    j.guard(
+        "it paints the project, Library, the box and the doc, as `Root.tsx` lays them out",
+        crumbed
+            && painted(&d, "breadcrumb-back")
+            && painted(&d, "breadcrumb-library")
+            && painted(&d, "breadcrumb-box")
+            && library(&d)["breadcrumb"]["segments"]
+                == json!(["Library", "All thoughts", "Alpha plan"]),
+        json!({ "bar": bar(&d), "segments": library(&d)["breadcrumb"]["segments"] }),
+    );
+    shell.click("breadcrumb-box");
+    let (cleared, d) = shell.wait(SETTLE, |d| library(d)["selected"].is_null());
+    j.guard(
+        "the box crumb drops the open doc",
+        cleared && painted(&d, "breadcrumb-box") && !painted(&d, "breadcrumb-doc"),
+        json!({ "selected": library(&d)["selected"], "bar": bar(&d) }),
+    );
+
+    j.step("a narrow window gives the Library's nav a drawer");
+    shell.resize(880.0, 1200.0);
+    let (narrow, d) = shell.wait(SETTLE, |d| d["shell"]["narrow"] == json!(true));
+    let docked = painted(&d, "library-nav");
+    shell.click("titlebar-sidebar");
+    let (opened, d) = shell.wait(SETTLE, |d| d["shell"]["drawer"] == json!("library"));
+    j.guard(
+        "narrow, the page drops its nav column and the sidebar toggle opens it over the page",
+        narrow
+            && !docked
+            && opened
+            && painted(&d, "library-nav")
+            && painted(&d, "drawer-scrim"),
+        json!({ "dockedWhenNarrow": docked, "drawer": d["shell"]["drawer"], "nav": painted(&d, "library-nav") }),
+    );
+    shell.click("library-box:plan");
+    let (picked, d) = shell.wait(SETTLE, |d| library(d)["box"] == json!("plan"));
+    j.guard(
+        "picking a box from the drawer closes it, as `LibraryView`'s effect does",
+        picked && d["shell"]["drawer"].is_null() && !painted(&d, "library-nav"),
+        json!({ "box": library(&d)["box"], "drawer": d["shell"]["drawer"] }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

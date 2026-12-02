@@ -267,6 +267,63 @@
           }
         }
       ]
+    },
+    {
+      "step": "the title bar carries the Library's crumb, with the open doc at its end",
+      "guards": [
+        {
+          "guard": "it paints the project, Library, the box and the doc, as `Root.tsx` lays them out",
+          "ok": true,
+          "evidence": {
+            "bar": {
+              "back": true,
+              "library": true,
+              "box": true,
+              "doc": true
+            },
+            "segments": [
+              "Library",
+              "All thoughts",
+              "Alpha plan"
+            ]
+          }
+        },
+        {
+          "guard": "the box crumb drops the open doc",
+          "ok": true,
+          "evidence": {
+            "selected": null,
+            "bar": {
+              "back": true,
+              "library": true,
+              "box": true,
+              "doc": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a narrow window gives the Library's nav a drawer",
+      "guards": [
+        {
+          "guard": "narrow, the page drops its nav column and the sidebar toggle opens it over the page",
+          "ok": true,
+          "evidence": {
+            "dockedWhenNarrow": false,
+            "drawer": "library",
+            "nav": true
+          }
+        },
+        {
+          "guard": "picking a box from the drawer closes it, as `LibraryView`'s effect does",
+          "ok": true,
+          "evidence": {
+            "box": "plan",
+            "drawer": null
+          }
+        }
+      ]
     }
   ]
 }

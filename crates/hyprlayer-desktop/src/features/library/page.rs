@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    deferred, div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render,
     ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use crate::events::Topic;
 use crate::features::files::Save;
 use crate::features::settings::ui::Menus;
-use crate::navigation::{Navigation, Services};
+use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Query};
 
 use super::detail::{DetailEvent, DocDetail};
@@ -515,6 +515,14 @@ impl LibraryPage {
             self.next = None;
             self.memory.last_doc = None;
         }
+        // Picking a box or a project closes the nav drawer it was picked from.
+        if self.search.boxed != before.boxed || self.search.project != before.project {
+            let _ = self.nav.update(cx, |n, _| {
+                if n.drawer == Some(Drawer::Library) {
+                    n.set_drawer(None);
+                }
+            });
+        }
         self.pages = 1;
         self.scroll.set_offset(Point::default());
         let search = self.search.clone();
@@ -699,12 +707,14 @@ impl LibraryPage {
     }
 
     /// The doc's crumb comes from the loaded doc, so one opened outside the list still has it.
-    pub fn breadcrumb(&self, cx: &App) -> Breadcrumb {
+    /// `projects` is passed in: the title bar asks for this while the shell is mid-render, where
+    /// reading `Navigation` back would panic.
+    pub fn breadcrumb(&self, projects: &[ProjectView], cx: &App) -> Breadcrumb {
         let back = self.from.as_ref().and_then(|path| {
-            self.projects(cx)
-                .into_iter()
+            projects
+                .iter()
                 .find(|p| &p.path == path)
-                .map(|p| (p.path, p.mapped_name))
+                .map(|p| (p.path.clone(), p.mapped_name.clone()))
         });
         let loaded = self.shown().and_then(|d| d.read(cx).title(cx));
         Breadcrumb {
@@ -806,7 +816,7 @@ impl LibraryPage {
             "picker": matches!(self.popup, Popup::Picker(_)).then(|| self.picker_dump(cx)),
             "filtersOpen": self.popup == Popup::Filters,
             "sortOpen": self.popup == Popup::Sort,
-            "breadcrumb": self.breadcrumb(cx).dump(),
+            "breadcrumb": self.breadcrumb(&self.projects(cx), cx).dump(),
             "detail": self.shown().map(|d| d.read(cx).dump(cx)),
             "sync": self.sync.read(cx).dump(cx),
         })
@@ -842,23 +852,58 @@ impl LibraryPage {
             )
     }
 
+    /// The nav column, docked beside the list or, when narrow, inside the shell's drawer.
+    pub(crate) fn nav_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        tracked(
+            "library-nav",
+            div()
+                .relative()
+                .flex_none()
+                .w(zpx(NAV_W))
+                .h_full()
+                .flex()
+                .flex_col()
+                .border_r_1()
+                .border_color(t.edge)
+                .bg(t.panel)
+                .child(self.render_nav(window, cx)),
+        )
+        .into_any_element()
+    }
+
+    /// `navShown` and `overlayNav`: a column beside the list, or — narrow — the nav the shell's
+    /// Library drawer opens, which the page overlays above that drawer's scrim.
+    fn nav_shown(&self, cx: &App) -> (bool, bool) {
+        let Some(nav) = self.nav.upgrade() else {
+            return (false, false);
+        };
+        let nav = nav.read(cx);
+        match nav.narrow() {
+            true => (nav.drawer == Some(Drawer::Library), true),
+            false => (!self.memory.nav_collapsed, false),
+        }
+    }
+
     fn render_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let nav = (!self.memory.nav_collapsed).then(|| {
-            tracked(
-                "library-nav",
-                div()
-                    .relative()
-                    .flex_none()
-                    .w(zpx(NAV_W))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .border_r_1()
-                    .border_color(t.edge)
-                    .bg(t.panel)
-                    .child(self.render_nav(window, cx)),
-            )
+        let (shown, overlay) = self.nav_shown(cx);
+        let nav = shown.then(|| self.nav_panel(window, cx)).map(|panel| {
+            match overlay {
+                false => panel,
+                // Deferred, so it paints and takes the press above the drawer's scrim.
+                true => deferred(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .shadow_lg()
+                        .occlude()
+                        .child(panel),
+                )
+                .into_any_element(),
+            }
         });
         let detail = tracked(
             "library-detail",
