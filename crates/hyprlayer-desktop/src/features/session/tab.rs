@@ -346,6 +346,12 @@ impl SessionTab {
         });
     }
 
+    pub fn clear_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view.is_some() {
+            self.clear(window, cx);
+        }
+    }
+
     fn on_clear(&mut self, _: &SessionClear, window: &mut Window, cx: &mut Context<Self>) {
         self.clear(window, cx);
     }
@@ -549,7 +555,19 @@ impl SessionTab {
             "Agent paused in {} . Waiting for your input.",
             row.session.stage.as_str()
         );
-        notifications::dispatch(settings.as_ref(), title, body, cx);
+        notifications::dispatch(settings.as_ref(), title, body, Some(ws.clone()), cx);
+    }
+
+    pub fn stop_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(model) = &self.model {
+            if model
+                .read(cx)
+                .entry()
+                .is_some_and(|e| store::is_busy(&e.view))
+            {
+                model.update(cx, |m, cx| m.stop(cx));
+            }
+        }
     }
 
     /// `session.stop`, bound only while a turn runs, as `ProjectPage` registers it.

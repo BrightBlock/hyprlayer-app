@@ -489,9 +489,16 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         colors.window_border = t.edge;
         colors.popover = t.panel;
         colors.popover_foreground = t.ink;
+        colors.primary = t.accent;
+        colors.primary_active = t.accent_hover;
+        colors.primary_foreground = t.accent_ink;
+        colors.primary_hover = t.accent_hover;
+        colors.button_primary = t.accent;
+        colors.button_primary_active = t.accent_hover;
+        colors.button_primary_foreground = t.accent_ink;
+        colors.button_primary_hover = t.accent_hover;
         colors.muted = t.panel_2;
-        // Input placeholders paint in it; Tauri's are `text-ink-dim/70` (`ui.tsx:170`).
-        colors.muted_foreground = t.ink_dim.opacity(0.7);
+        colors.muted_foreground = t.ink_dim;
         // `Dialog`'s scrim, `bg-surface/70` (`ui.tsx:658`); GPUI has no backdrop blur.
         colors.overlay = t.surface.opacity(0.7);
         theme.highlight_theme = code::highlight_theme(mode, &t);

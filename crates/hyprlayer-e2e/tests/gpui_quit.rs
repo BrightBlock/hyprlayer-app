@@ -241,6 +241,35 @@ fn gpui_quit() {
     let (quitted, d) = shell.wait(SETTLE, |d| quits(d) == 6 && closed(d));
     j.guard("its Quit records the quit", quitted, shown(&d));
 
+    j.step("Tab and Shift-Tab cycle the quit dialog's controls");
+    let (_, reopened, _) = ask(&mut shell);
+    let tab_to_dont_ask = shell.key("tab")
+        && shell.key("space")
+        && shell
+            .wait(PAINT, |d| quit(d)["dontAskAgain"] == json!(true))
+            .0;
+    let tab_to_cancel = shell.key("tab") && shell.key("enter") && shell.wait(PAINT, closed).0;
+    let (_, reopened_again, _) = ask(&mut shell);
+    let shift_tab_to_confirm = shell.key("shift-tab")
+        && shell.key("enter")
+        && shell.wait(SETTLE, |d| quits(d) == 7 && closed(d)).0;
+    let total_quits = quits(&shell.dump());
+    j.guard(
+        "Tab advances through checkbox and Cancel; Shift-Tab wraps back to Quit",
+        reopened
+            && tab_to_dont_ask
+            && tab_to_cancel
+            && reopened_again
+            && shift_tab_to_confirm
+            && total_quits == 7,
+        json!({
+            "tabToDontAsk": tab_to_dont_ask,
+            "tabToCancel": tab_to_cancel,
+            "shiftTabToConfirm": shift_tab_to_confirm,
+            "quits": total_quits,
+        }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

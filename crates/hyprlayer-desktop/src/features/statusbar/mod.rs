@@ -5,7 +5,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::spinner::Spinner;
 use gpui_component::Sizable as _;
@@ -24,8 +24,6 @@ mod cluster;
 pub mod controls;
 
 pub use cluster::ControlsState;
-
-const SESSION_ROW: &str = "session-row";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
@@ -161,12 +159,6 @@ impl Navigation {
             let outdated = !h.updating && h.link(cx).is_some_and(|l| l.outdated);
             (h.updating, outdated)
         };
-        let live = self
-            .sessions
-            .read(cx)
-            .last()
-            .map(|s| s.len())
-            .unwrap_or_default();
         let bar_button = |id: &'static str| {
             div()
                 .id(id)
@@ -179,24 +171,7 @@ impl Navigation {
                 .text_color(t.ink_dim)
                 .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
         };
-        let sessions = tracked(
-            "status-sessions",
-            bar_button("status-sessions")
-                .min_w(zpx(26.0))
-                .px(zpx(4.0))
-                .gap(zpx(4.0))
-                .justify_center()
-                .when(self.sessions_open, |el| {
-                    el.bg(t.edge.opacity(0.6)).text_color(t.ink)
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.sessions_open = !this.sessions_open;
-                    this.status_open = false;
-                    cx.notify();
-                }))
-                .child(icon(Key::Sessions, Size::Xs))
-                .when(live > 0, |el| el.child(live.to_string())),
-        );
+        let sessions = crate::features::session_extras::sessions::button(self.route.item(), cx);
         let server = tracked(
             "status",
             bar_button("status")
@@ -213,7 +188,7 @@ impl Navigation {
                             this.hosts.update(cx, |h, cx| h.reload(cx));
                         }
                     }
-                    this.sessions_open = false;
+                    crate::features::session_extras::sessions::close(cx);
                     cx.notify();
                 }))
                 .map(|el| {
@@ -260,13 +235,9 @@ impl Navigation {
                     .child("Update server"),
             )
         });
-        let popover = if self.status_open {
-            Some(self.render_server_popover(window, cx))
-        } else if self.sessions_open {
-            Some(self.render_sessions_popover(cx))
-        } else {
-            None
-        };
+        let popover = self
+            .status_open
+            .then(|| self.render_server_popover(window, cx));
         div()
             .relative()
             .h(zpx(34.0))
@@ -291,7 +262,9 @@ impl Navigation {
                     .flex()
                     .items_center()
                     .gap(zpx(4.0))
-                    .children(self.render_session_controls(cx)),
+                    .children(self.render_session_controls(cx))
+                    .children(crate::features::session_extras::pty::controls(self, cx))
+                    .children(self.scripts_button(cx)),
             ))
             .child(
                 div()
@@ -305,7 +278,7 @@ impl Navigation {
                     .border_l_1()
                     .border_color(t.edge)
                     // `SyncStatus` leads with the sessions button, flush against it.
-                    .child(div().flex().items_center().child(sessions).child(server))
+                    .child(div().flex().items_center().children(sessions).child(server))
                     .children(update),
             )
             .children(popover)
@@ -361,62 +334,6 @@ impl Navigation {
                 .child(menu),
         )
         .into_any_element()
-    }
-
-    fn render_sessions_popover(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
-        let sessions = self.sessions.read(cx).last().cloned().unwrap_or_default();
-        let mut panel = Self::panel(t).child(
-            div()
-                .typed(Type::Label)
-                .text_color(t.ink_dim)
-                .child("SESSIONS"),
-        );
-        if sessions.is_empty() {
-            panel = panel.child(div().text_color(t.ink_4).child("No sessions running."));
-        }
-        for a in sessions {
-            let key = format!("sessions:{}", a.session.id);
-            let (ws, project, session) = (
-                a.workstream.id.clone(),
-                a.workstream.project_path.clone(),
-                a.session.id.clone(),
-            );
-            let stage = a.session.stage.as_str().to_string();
-            panel = panel.child(tracked(
-                key.clone(),
-                hyprlayer_ui::rows::row(
-                    SharedString::from(key),
-                    hyprlayer_ui::rows::Tier::Compact,
-                    cx,
-                )
-                .gap(zpx(6.0))
-                .group(SESSION_ROW)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    // `go` leaves it open when the row's workstream is already shown.
-                    this.sessions_open = false;
-                    this.go(crate::navigation::Route::workstream(&project, &ws), cx);
-                    this.select_agent_tab(&ws, &session, &stage, cx);
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .typed(Type::Meta)
-                        .font_weight(FontWeight::MEDIUM)
-                        .group_hover(SESSION_ROW, |s| s.font_weight(FontWeight::SEMIBOLD))
-                        .child(a.workstream.title.clone()),
-                )
-                .child(
-                    div()
-                        .typed(Type::Meta)
-                        .text_color(t.ink_dim)
-                        .child(a.session.stage.as_str()),
-                ),
-            ));
-        }
-        tracked("sessions-popover", panel).into_any_element()
     }
 
     /// The lost-link notice (`ServerDisconnectedNotice`) and the last action's toast.

@@ -204,6 +204,18 @@
       ]
     },
     {
+      "step": "a failed browser open during sign-in shows Couldn't open the browser",
+      "guards": [
+        {
+          "guard": "sign-in surfaces Couldn't open the browser and does not stay waiting",
+          "ok": true,
+          "evidence": {
+            "message": "Couldn't open the browser: the recorder failed this link"
+          }
+        }
+      ]
+    },
+    {
       "step": "a dropped server closes it and keeps it shut",
       "guards": [
         {

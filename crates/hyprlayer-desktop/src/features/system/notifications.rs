@@ -17,14 +17,20 @@ pub fn sound(cx: &mut App) {
 }
 
 /// `dispatch`: nothing before settings load, as Tauri's failed settings read sends nothing.
-pub fn dispatch(settings: Option<&AppSettings>, title: String, body: String, cx: &mut App) {
+pub fn dispatch(
+    settings: Option<&AppSettings>,
+    title: String,
+    body: String,
+    workstream_id: Option<String>,
+    cx: &mut App,
+) {
     let Some(want) = settings.map(|s| s.notifications.clone()) else {
         return;
     };
     if !want.enabled {
         return;
     }
-    let posted = effects::notify(title, body, cx);
+    let posted = effects::notify(title, body, workstream_id, cx);
     cx.spawn(async move |cx| {
         if posted.await.is_ok() && want.sound {
             cx.update(sound);
@@ -35,7 +41,7 @@ pub fn dispatch(settings: Option<&AppSettings>, title: String, body: String, cx:
 
 /// `sendTestNotification`: the sound plays whatever the setting says.
 pub fn send_test(cx: &mut App) -> Task<Result<(), Refused>> {
-    let posted = effects::notify(TEST_TITLE.into(), TEST_BODY.into(), cx);
+    let posted = effects::notify(TEST_TITLE.into(), TEST_BODY.into(), None, cx);
     cx.spawn(async move |cx| {
         let result = posted.await;
         if result.is_ok() {

@@ -4,16 +4,10 @@ mod attach_pr;
 
 pub use attach_pr::attach_pr_dialog;
 
-use std::cell::Cell;
-use std::rc::Rc;
-
-use gpui::Focusable as _;
 use gpui::{
-    div, AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use gpui_component::input::{Input, InputState};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::WindowExt as _;
 use hyprlayer_models::Stage;
@@ -40,10 +34,6 @@ const STAGES: [Stage; 5] = [
     Stage::Implement,
     Stage::Validate,
 ];
-
-fn field(input: &Entity<InputState>) -> impl IntoElement {
-    div().w_full().child(Input::new(input).typed(Type::Body))
-}
 
 pub(crate) fn footer(
     cancel: impl Fn(&mut Window, &mut gpui::App) + 'static,
@@ -74,46 +64,6 @@ pub(crate) fn footer(
 }
 
 impl Navigation {
-    /// The globe's web preview, which opens in the Browser card's browser (Decision 4).
-    pub fn web_preview_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:3000"));
-        let first = Rc::new(Cell::new(true));
-        window.open_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
-                input.read(cx).focus_handle(cx).focus(window, cx);
-            }
-            let submit = {
-                let input = input.clone();
-                move |window: &mut Window, cx: &mut gpui::App| {
-                    let url = input.read(cx).value().trim().to_string();
-                    if url.is_empty() {
-                        return;
-                    }
-                    window.close_dialog(cx);
-                    let url = match url.contains("://") {
-                        true => url,
-                        false => format!("http://{url}"),
-                    };
-                    crate::effects::open_link(url, cx);
-                }
-            };
-            sized(dialog, Size::Md, window)
-                .title(hyprlayer_ui::dialog::title("Web preview"))
-                .child(tracked(
-                    "preview-url",
-                    div().relative().child(field(&input)),
-                ))
-                .footer(footer(
-                    |w, cx| w.close_dialog(cx),
-                    "preview-open",
-                    "Open",
-                    Variant::Primary,
-                    submit,
-                    cx,
-                ))
-        });
-    }
-
     pub fn rename_workstream(
         &mut self,
         id: &str,
@@ -381,14 +331,11 @@ impl Navigation {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_panes(id, window, cx))
-                    .children(crate::features::changes::aside(self, id, window, cx)),
-            )
+            .child({
+                let panes = self.render_panes(id, window, cx);
+                let aside = crate::features::changes::aside(self, id, window, cx);
+                self.with_scripts_dock(id, panes, aside, window, cx)
+            })
             .into_any_element()
     }
 }
