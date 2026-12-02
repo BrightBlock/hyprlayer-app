@@ -207,6 +207,39 @@ fn gpui_goal_handoff() {
         }),
     );
 
+    j.step("the goal's iteration divider counts it against the limit, and its checks close it");
+    let max = met.as_ref().map_or(0, |m| m.goal.limits.max_iterations);
+    let rows = |d: &Value| -> Vec<Value> {
+        session(d, &plain.session_id)["rows"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (labelled, d) = shell.wait(SETTLE, |d| {
+        rows(d).iter().any(|r| {
+            r["kind"] == "goalIteration"
+                && r["label"]
+                    .as_str()
+                    .is_some_and(|l| l.starts_with("Iteration 1 of "))
+        })
+    });
+    let label = rows(&d)
+        .into_iter()
+        .find(|r| r["kind"] == "goalIteration")
+        .map(|r| r["label"].clone())
+        .unwrap_or_default();
+    let parts: Vec<&str> = label.as_str().unwrap_or_default().split(" · ").collect();
+    let checks = session(&d, &plain.session_id)["goalChecks"].clone();
+    j.guard(
+        "the divider reads Iteration 1 of the goal's limit with its time and spend, and a strip closes it with its checks",
+        labelled
+            && parts.first() == Some(&format!("Iteration 1 of {max}").as_str())
+            && parts.len() == 3
+            && checks == json!([{ "n": 1, "summary": "All 2 passed", "failed": false }])
+            && painted(&d, "goal-checks:1"),
+        json!({ "first": parts.first(), "parts": parts.len(), "checks": checks }),
+    );
+
     j.step("Validate plan starts a validate session linked to the goal's session");
     shell.click("goal-handoff-validate");
     let linked = |io: &Io| {

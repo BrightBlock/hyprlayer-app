@@ -4,6 +4,7 @@
 //! `--features gpui`.
 #![cfg(unix)] // windows: not yet ported
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, Stage};
@@ -17,6 +18,11 @@ use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const SHOWCASE: &str = include_str!("../fixtures/transcript-showcase.jsonl");
+const PLAN_TURN: &str = concat!(
+    r##"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t-plan","name":"ExitPlanMode","input":{"plan":"# Ship plan\n\n## Phase 1: Count\n\n- [ ] Raise it\n\n## Phase 2: Ship\n\n- [ ] Tag it\n"}}]},"session_id":"{sid}"}"##,
+    "\n",
+    r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-plan","content":"ok","is_error":false}]},"session_id":"{sid}"}"#,
+);
 
 fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) -> String {
     let (session, _, stream, events) = io
@@ -57,6 +63,13 @@ fn row_id(dump: &Value, kind: &str, text: &str) -> Option<String> {
         .into_iter()
         .find(|r| r["kind"] == kind && r["text"].as_str().is_some_and(|t| t.contains(text)))
         .and_then(|r| r["id"].as_str().map(str::to_string))
+}
+
+fn row_of<'a>(dump: &'a Value, id: &str) -> &'a Value {
+    dump["session"]["rows"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == id))
+        .unwrap_or(&Value::Null)
 }
 
 fn running(dump: &Value, id: &str) -> Option<bool> {
@@ -146,6 +159,13 @@ fn gpui_transcript() {
         toolbar && copied,
         json!({ "toolbar": toolbar, "copied": copied }),
     );
+    let feedback = shell.dump()["session"]["copied"] == first.as_str();
+    let (reverted, _) = shell.wait(SETTLE, |d| d["session"]["copied"].is_null());
+    j.guard(
+        "the copy button says Copied, then goes back after 1.2s",
+        copied && feedback && reverted,
+        json!({ "feedback": feedback, "reverted": reverted }),
+    );
 
     j.step("a turn of every kind: the subagent runs in the background until its task ends");
     goal_stub::control(&sandbox, "script", SHOWCASE);
@@ -179,6 +199,38 @@ fn gpui_transcript() {
         "with Explore still spinning and no turn running, twenty frames ask for no view redraw",
         asked == 0,
         json!({ "settling": settling, "redraws": asked }),
+    );
+    let explore_row = format!("row:{explore}");
+    let jump = "composer:background:t-task";
+    // A shorter window puts Explore above the tail; failing that, the top of the list leaves it below.
+    shell.resize(1400., 620.);
+    let middle = shell
+        .bounds_of("transcript")
+        .map(|b| b.center())
+        .unwrap_or_default();
+    let hidden = shell
+        .wait(Duration::from_secs(2), |d| !painted(d, &explore_row))
+        .0
+        || {
+            shell.scroll(middle, 400.);
+            shell.wait(SETTLE, |d| !painted(d, &explore_row)).0
+        };
+    let listed = shell.click("composer:background") && shell.wait(SETTLE, |d| painted(d, jump)).0;
+    let picked = shell.click(jump);
+    let (revealed, r) = shell.wait(SETTLE, |d| painted(d, &explore_row) && !painted(d, jump));
+    shell.resize(1400., 860.);
+    shell.scroll(middle, -4000.);
+    let (following, _) = shell.wait(SETTLE, |d| d["session"]["following"] == true);
+    j.guard(
+        "with Explore scrolled out of view, its row in the composer's background list closes the list and brings Explore into view",
+        hidden && listed && picked && revealed && following,
+        json!({
+            "hidden": hidden,
+            "listed": listed,
+            "shown": painted(&r, &explore_row),
+            "listOpen": painted(&r, jump),
+            "following": following,
+        }),
     );
     goal_stub::control_for(
         &sandbox,
@@ -280,7 +332,8 @@ fn gpui_transcript() {
                 && s["state"] != "starting"
         });
         let draft = d["session"]["composer"]["text"].clone();
-        let toast = d["shell"]["toast"]["message"].clone();
+        let shown_toast = d["shell"]["toast"].clone();
+        let toast = shown_toast["message"].clone();
         let stdin = sandbox
             .root
             .join("goal-control")
@@ -311,7 +364,144 @@ fn gpui_transcript() {
                 "after": users(&after),
             }),
         );
+        j.guard(
+            "the rewind's warning is a warn toast with Tauri's title and body",
+            shown_toast["message"] == "Rewound the transcript only"
+                && shown_toast["tone"] == "warn"
+                && shown_toast["body"]
+                    == "The agent still remembers the removed turns. Its memory couldn't be truncated in place.",
+            json!({
+                "message": shown_toast["message"],
+                "tone": shown_toast["tone"],
+                "body": shown_toast["body"],
+            }),
+        );
+
+        j.step("a send a rewind cuts before its echo arrived is not kept for the next launch");
+        let stored = sandbox.root.join("desktop/config/native-unsent.json");
+        let holds = |text: &str| std::fs::read_to_string(&stored).is_ok_and(|s| s.contains(text));
+        let stdin = sandbox
+            .root
+            .join("goal-control")
+            .join(&showcase)
+            .join("stdin.log");
+        let reads = |text: &str| {
+            std::fs::read_to_string(&stdin)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains(text))
+                .count()
+        };
+        // The server's half held: the send goes out, its echo never comes back.
+        shell.link().stalled.store(true, Relaxed);
+        let typed = shell.click("composer:input");
+        shell.clear_field();
+        shell.type_text("E2E_CUT");
+        let sent = shell.click("composer:send");
+        let (kept, _) = shell.wait(SETTLE, |_| holds("E2E_CUT"));
+        let target = row_id(&shell.dump(), "user", "E2E_REWIND_A").unwrap_or_default();
+        let hovered = shell.hover(&format!("row:{target}"));
+        let clicked = shell.click(&format!("row:{target}:rewind"));
+        shell.link().stalled.store(false, Relaxed);
+        let (settled, d) = shell.wait(SETTLE, |d| {
+            !users(d)
+                .iter()
+                .any(|t| t.contains("E2E_REWIND") || t.contains("E2E_CUT"))
+                && d["session"]["phase"] == "inSync"
+                && d["session"]["state"] != "starting"
+        });
+        let (dropped, _) = shell.wait(SETTLE, |_| !holds("E2E_CUT"));
+        // Long enough for a send handed back to go out again.
+        shell.wait(Duration::from_secs(3), |_| false);
+        let once = reads("E2E_CUT");
+        j.guard(
+            "the saved copy held the unechoed send, the rewind cuts it, and the copy drops it without sending it again",
+            typed && sent && kept && hovered && clicked && settled && dropped && once == 1,
+            json!({
+                "kept": kept,
+                "settled": settled,
+                "rewound": users(&d),
+                "dropped": dropped,
+                "reads": once,
+            }),
+        );
     }
+
+    j.step("a plan card names its phases, and a second click closes the preview it opened");
+    goal_stub::control_for(&sandbox, &showcase, "script", PLAN_TURN);
+    let asked = io
+        .handle()
+        .block_on(client.send_user_message(
+            showcase.clone(),
+            "E2E_PLAN".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let card = "plan:t-plan";
+    let (planned, d) = shell.wait(SETTLE, |d| painted(d, card));
+    goal_stub::control_for(&sandbox, &showcase, "script", "");
+    let plan = rows(&d)
+        .into_iter()
+        .find(|r| r["kind"] == "plan")
+        .and_then(|r| r["id"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let meta = row_of(&d, &plan)["meta"].clone();
+    shell.click(card);
+    let (opened, o) = shell.wait(SETTLE, |d| {
+        d["session"]["preview"]["toolUseId"] == "t-plan" && row_of(d, &plan)["active"] == true
+    });
+    shell.click(card);
+    let (closed, c) = shell.wait(SETTLE, |d| {
+        d["session"]["preview"].is_null() && row_of(d, &plan)["active"].is_null()
+    });
+    j.guard(
+        "the card's meta reads Plan · 2 phases; a click opens its preview and marks it active, another closes both",
+        asked && planned && meta == "Plan · 2 phases" && opened && closed,
+        json!({
+            "meta": meta,
+            "opened": { "preview": o["session"]["preview"]["toolUseId"], "active": row_of(&o, &plan)["active"] },
+            "closed": { "preview": c["session"]["preview"], "active": row_of(&c, &plan)["active"] },
+        }),
+    );
+
+    j.step("a message from another agent shows its kind, and Open agent opens that agent's tab");
+    let from = format!("[from agent \"Scout\" · {quiet}]\nE2E_INCOMING");
+    let delivered = io
+        .handle()
+        .block_on(client.send_user_message(showcase.clone(), from, Vec::new(), None, None, None))
+        .is_ok();
+    let (arrived, d) = shell.wait(SETTLE, |d| {
+        rows(d)
+            .iter()
+            .any(|r| r["kind"] == "user" && r["incoming"].is_object())
+    });
+    let incoming = rows(&d)
+        .into_iter()
+        .find(|r| r["kind"] == "user" && r["incoming"].is_object())
+        .unwrap_or_default();
+    let link = format!("row:{}:link:0", incoming["id"].as_str().unwrap_or_default());
+    let linked = shell.click(&link);
+    let (reached, r) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == short.as_str() && d["session"]["id"] == quiet.as_str()
+    });
+    j.guard(
+        "the row carries the agent kind and its Open agent link, which shows the sender's workstream and tab",
+        delivered
+            && arrived
+            && incoming["incoming"]["kind"] == "agent"
+            && incoming["incoming"]["links"] == json!(["Open agent"])
+            && linked
+            && reached,
+        json!({
+            "incoming": incoming["incoming"],
+            "linked": linked,
+            "reached": reached,
+            "route": r["shell"]["route"]["workstream"],
+        }),
+    );
 
     shell.quit();
     j.finish();

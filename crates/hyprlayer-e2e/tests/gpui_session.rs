@@ -1897,9 +1897,27 @@ fn gpui_session() {
             .count()
     };
     let resumes = spawns();
+    // Read before the restart's answer can land: the card shows Retry busy in between.
+    run.draw();
     let retried = card
         .first()
-        .is_some_and(|id| run.press(&format!("auth:{id}:retry")));
+        .is_some_and(|id| run.click(&format!("auth:{id}:retry")));
+    let busy = run.dump();
+    run.cx.run_until_parked();
+    let card_row = card
+        .first()
+        .and_then(|id| {
+            busy["session"]["rows"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r["id"] == id.as_str()))
+        })
+        .cloned()
+        .unwrap_or_default();
+    j.guard(
+        "while Retry runs, the card's Retry is busy and its settings button is disabled",
+        retried && card_row["retrying"] == true,
+        json!({ "retrying": card_row["retrying"] }),
+    );
     let retry = run.settle(&s6, |s| {
         at_rest(s)
             && s["rows"]
