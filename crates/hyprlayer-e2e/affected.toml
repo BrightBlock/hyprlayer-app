@@ -71,7 +71,7 @@
 "crates/hyprlayer-desktop/src/features/web/*" = ["gpui_workstreams"]
 # every workstream page mounts the dock, and the status bar its button
 "crates/hyprlayer-desktop/src/features/scripts/*" = ["@window"]
-"crates/hyprlayer-desktop/src/features/plan/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan", "gpui_plan_library", "gpui_validate_flow", "gpui_ready_validate"]
+"crates/hyprlayer-desktop/src/features/plan/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan", "gpui_plan_library", "gpui_validate_flow", "gpui_ready_validate", "gpui_session"]
 "crates/hyprlayer-desktop/src/features/goals/*" = ["gpui_agent_tab", "gpui_goal_handoff", "gpui_goal_card", "gpui_goal_start", "gpui_plan", "gpui_validate_flow", "gpui_ready_validate"]
 "crates/hyprlayer-desktop/src/features/archive/*" = ["gpui_archive", "gpui_dashboard"]
 "crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams", "gpui_dashboard", "gpui_doc_preview"]
@@ -80,7 +80,7 @@
 "crates/hyprlayer-desktop/src/features/agents/*" = ["gpui_agents", "gpui_system_agents", "gpui_workshop"]
 "crates/hyprlayer-desktop/src/features/prompts/*" = ["gpui_prompt_run", "gpui_prompts", "gpui_workshop"]
 "crates/hyprlayer-desktop/src/features/workshop/*" = ["gpui_agents", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop"]
-"crates/hyprlayer-desktop/src/features/changes/*" = ["@workstream_page"]
+"crates/hyprlayer-desktop/src/features/changes/*" = ["@workstream_page", "gpui_lead_ask"]
 "crates/hyprlayer-desktop/src/features/files/*" = ["@editors", "gpui_doc_detail"]
 "crates/hyprlayer-desktop/src/features/library/*" = ["@editors", "gpui_library", "gpui_doc_detail", "gpui_doc_create", "gpui_thoughts_sync", "gpui_plan_library"]
 "crates/hyprlayer-desktop/src/features/review/*" = ["@editors", "gpui_goal_handoff", "gpui_goal_card", "gpui_session", "gpui_validate_flow", "gpui_ready_validate"]

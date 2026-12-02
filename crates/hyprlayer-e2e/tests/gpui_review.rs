@@ -200,6 +200,28 @@ fn gpui_review() {
         json!({ "reviewing": reviewing_controls, "panes": controls(&closed_dump), "reopened": controls(&dump) }),
     );
 
+    j.step("closing the review hands focus to the focused tab's composer, so typing lands there");
+    let composed = |d: &Value| {
+        all_tabs(d)
+            .find(|t| t["kind"] == json!("session"))
+            .and_then(|t| t["view"]["composer"]["text"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let left = shell.click("review-back");
+    let (back_at_chat, _) = shell.wait(SETTLE, |d| review(d).is_null());
+    shell.type_text("Z");
+    let typed = composed(&shell.dump());
+    shell.clear_field();
+    let cleared = composed(&shell.dump());
+    shell.chord("ws.review");
+    let (again, _) = shell.wait(SETTLE, |d| review(d)["loaded"] == json!(true));
+    j.guard(
+        "a character typed after ‹ Chat reaches the composer, not the page",
+        left && back_at_chat && typed == "Z" && cleared.is_empty() && again,
+        json!({ "typed": typed, "cleared": cleared }),
+    );
+
     j.step("select a file: its diff paints what an independent diff of the server's sides gives");
     let clicked = shell.click(&format!("review-file:{CALC}"));
     let (selected, _) = shell.wait(SETTLE, |d| {

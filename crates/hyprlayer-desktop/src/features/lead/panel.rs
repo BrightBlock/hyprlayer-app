@@ -273,7 +273,7 @@ impl Navigation {
             .collect()
     }
 
-    pub(super) fn render_lead_panel(
+    pub(crate) fn render_lead_panel(
         &mut self,
         project: &str,
         lead: &LeadView,

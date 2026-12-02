@@ -863,6 +863,7 @@ impl DocDetail {
             "mode": match self.mode { Mode::Read => "read", Mode::Edit => "edit" },
             "wide": !memory.doc_narrow,
             "rail": !memory.rail_hidden,
+            "webUrl": self.web_url(cx),
             "dirty": editor.is_dirty(),
             "saving": editor.saving(),
             "status": editor.status(),
