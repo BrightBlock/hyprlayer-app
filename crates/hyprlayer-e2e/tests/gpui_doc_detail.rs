@@ -624,6 +624,42 @@ fn gpui_doc_detail() {
     shell.click(&doc_row);
     shell.wait(SETTLE, |d| showing(d, &doc));
 
+    j.step("arriving from elsewhere on another doc with unsaved changes asks first");
+    // demo remembers the linked doc; "all" holds the edited one.
+    pick(&mut shell, Some("demo"));
+    shell.wait(SETTLE, |d| library(d)["scope"] == json!("demo"));
+    shell.click(&linked_row);
+    shell.wait(SETTLE, |d| showing(d, &linked_id));
+    pick(&mut shell, None);
+    shell.wait(SETTLE, |d| library(d)["scope"].is_null());
+    shell.click(&doc_row);
+    shell.wait(SETTLE, |d| showing(d, &doc));
+    shell.fill("fm-project", "arriving");
+    shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
+    let project_row = format!("projects:{project}");
+    shell.click("rail-projects");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
+    shell.chord("nav.projectDocs");
+    let (asked, d) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    j.guard(
+        "the project's remembered doc asks before it replaces the edited one",
+        asked && showing(&d, &doc) && detail(&d)["dirty"] == json!(true),
+        json!({ "asked": asked, "shown": detail(&d)["id"], "dirty": detail(&d)["dirty"] }),
+    );
+    shell.click("doc-unsaved-discard");
+    let (switched, d) = shell.wait(SETTLE, |d| showing(d, &linked_id));
+    j.guard(
+        "Discard opens the remembered doc and leaves the file alone",
+        switched && !painted(&d, "doc-unsaved") && !read(&path).contains("arriving"),
+        json!({ "selected": library(&d)["selected"] }),
+    );
+    pick(&mut shell, scope.as_deref());
+    shell.wait(SETTLE, |d| library(d)["scope"] == json!(scope));
+    shell.click(&doc_row);
+    shell.wait(SETTLE, |d| showing(d, &doc));
+
     j.step("the open doc is remembered with the last search");
     shell = shell.relaunch(&io, &sandbox);
     shell.wait(SETTLE, |d| painted(d, "rail-library"));
