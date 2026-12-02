@@ -548,10 +548,21 @@ impl AgentControlService<'_> {
                 "that session never started a conversation to resume",
             ));
         }
+        self.refuse_person_stopped(session_id).await?;
         sessions
             .resume_if_exited_held(session, workstream.project_path, &guard)
             .await?;
         Ok(())
+    }
+
+    async fn refuse_person_stopped(&self, session_id: &str) -> Result<()> {
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        match blocking(move || db.session_person_stopped(&id)).await? {
+            true => Err(denied(
+                "a person stopped that session; only they can resume it",
+            )),
+            false => Ok(()),
+        }
     }
 
     /// A message steers its target, so one running above the caller must be the caller's own child.
@@ -1161,6 +1172,7 @@ impl AgentControlService<'_> {
                 let sessions = self.runtime.sessions();
                 let _slot = match sessions.get(&session_id).await? {
                     Some(row) if !sessions.is_live(&session_id).await => {
+                        self.refuse_person_stopped(&session_id).await?;
                         self.admit_revive(identity, &row).await?
                     }
                     _ => None,

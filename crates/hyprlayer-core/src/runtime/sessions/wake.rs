@@ -180,6 +180,11 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
         return Ok(None);
     }
     let (db, sid) = (rt.db.clone(), id.to_string());
+    if blocking(move || db.session_person_stopped(&sid)).await? {
+        tracing::info!("session {id}: not woken: a person stopped it");
+        return Ok(None);
+    }
+    let (db, sid) = (rt.db.clone(), id.to_string());
     let unanswered = blocking(move || db.unanswered_restart_wakes(&sid)).await?;
     if unanswered >= MAX_RESTART_RESUMES {
         tracing::warn!(

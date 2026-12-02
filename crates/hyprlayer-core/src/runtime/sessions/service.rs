@@ -493,8 +493,21 @@ impl SessionService<'_> {
     }
 
     pub async fn kill(&self, session_id: &str) -> Result<()> {
+        self.kill_as(session_id, false).await
+    }
+
+    /// A person's kill, which agents' revives then leave alone.
+    pub async fn stop_by_person(&self, session_id: &str) -> Result<()> {
+        self.kill_as(session_id, true).await
+    }
+
+    async fn kill_as(&self, session_id: &str, by_person: bool) -> Result<()> {
         tracing::info!("session {session_id}: kill requested");
         let driver = self.require_live(session_id).await?;
+        if by_person {
+            let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+            blocking(move || db.set_session_person_stopped(&id, true)).await?;
+        }
         self.runtime.goals().note_session_killed(session_id).await;
         driver.kill();
         Ok(())
@@ -1925,6 +1938,8 @@ impl SessionService<'_> {
         );
         if resume {
             super::held::resend(self.runtime, &session_id, driver.as_ref()).await;
+            let (db, id) = (self.runtime.db.clone(), session_id.clone());
+            let _ = blocking(move || db.set_session_person_stopped(&id, false)).await;
         }
 
         Ok(driver)

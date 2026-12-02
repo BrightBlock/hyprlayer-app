@@ -1728,7 +1728,12 @@ impl Dispatch for Server {
     }
 
     async fn kill_session(&self, session_id: String) -> Result<(), WireError> {
-        self.runtime.sessions().kill(&session_id).await.wire()
+        let sessions = self.runtime.sessions();
+        match self.agent_token() {
+            Some(_) => sessions.kill(&session_id).await,
+            None => sessions.stop_by_person(&session_id).await,
+        }
+        .wire()
     }
 
     async fn set_session_model(
