@@ -53,13 +53,13 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[],"mcp_servers":[{"name":"claude.ai Atlassian Rovo","status":"connected","source":"claudeai"}]}\n' "$sid"
 turn=0
 while IFS= read -r line; do
   case "$line" in
     *control_response*) continue ;;
   esac
   turn=$((turn + 1))
+  [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[],"mcp_servers":[{"name":"claude.ai Atlassian Rovo","status":"connected","source":"claudeai"}]}\n' "$sid"
   case "$line" in
     *PARALLEL_ASKS*)
       printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"mcp__claude_ai_Atlassian_Rovo__getJiraIssue","input":{"key":"A"}},{"type":"tool_use","id":"toolu_b","name":"mcp__claude_ai_Atlassian_Rovo__getJiraIssue","input":{"key":"B"}}]},"session_id":"%s"}\n' "$sid"
@@ -109,7 +109,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$mode" ] && printf 'spawn %s\n' "$mode" >> "$(dirname "$0")/../spawns.log"
-printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","permissionMode":"%s","tools":[]}\n' "$sid" "$mode"
 turn=0
 while IFS= read -r line; do
   case "$line" in
@@ -117,9 +116,11 @@ while IFS= read -r line; do
     *set_permission_mode*)
       to=$(printf '%s' "$line" | sed -n 's/.*"mode":"\([A-Za-z]*\)".*/\1/p')
       printf '{"type":"system","subtype":"status","status":null,"permissionMode":"%s","session_id":"%s"}\n' "$to" "$sid"
+      mode=$to
       continue ;;
   esac
   turn=$((turn + 1))
+  [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","permissionMode":"%s","tools":[]}\n' "$sid" "$mode"
   case "$line" in
     *PRESENT_PLAN*)
       printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_phases","name":"ExitPlanMode","input":{"plan":"# Hello plan\\n\\n## Phase 1: Write it\\n\\n- [ ] Create hello.txt\\n\\n## Phase 2: Check it\\n\\n- [ ] Read hello.txt back\\n"}}]},"session_id":"%s"}\n' "$sid"

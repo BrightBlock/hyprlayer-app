@@ -178,6 +178,14 @@ fn add_reads(shell: &mut Shell) -> u64 {
     }
 }
 
+/// Reconnects plus missed-events gaps: each lets every cached query read once more.
+fn links(shell: &mut Shell) -> u64 {
+    shell.nav(|n, _, cx| {
+        let c = n.connection.read(cx);
+        c.live_generation().unwrap_or(0) + c.gaps()
+    })
+}
+
 /// gh's repo reads since `base`, less those Add project's query started.
 fn discover_reads(shell: &mut Shell, gh: &Path, (calls, add): (usize, u64)) -> usize {
     let add = add_reads(shell) - add;
@@ -566,6 +574,7 @@ fn gpui_discover() {
 
     j.step("when gh lists nothing, Discover says how to sign in and Refresh stays, after waiting out a lost server");
     set_repos(&gh_state, &[]);
+    let (add_before, links_before) = (add_reads(&mut shell), links(&mut shell));
     reopen(&mut shell);
     shell.link().cut(true);
     let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
@@ -592,6 +601,13 @@ fn gpui_discover() {
             && discover(&d)["scoped"] == json!(0)
             && !painted(&d, "discover:cloned"),
         json!({ "body": discover(&d)["body"], "scoped": discover(&d)["scoped"] }),
+    );
+    let (add_after, links_after) = (add_reads(&mut shell), links(&mut shell));
+    let extra = (add_after - add_before).saturating_sub(links_after - links_before);
+    j.guard(
+        "Add project's recent repos re-read at most once per reconnect or gap",
+        links_after > links_before && extra == 0,
+        json!({ "reconnected": links_after > links_before, "extraReads": extra }),
     );
     shell.click("discover:close");
     let (gone, _) = closed(&mut shell);
