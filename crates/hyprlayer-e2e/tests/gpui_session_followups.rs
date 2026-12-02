@@ -564,9 +564,11 @@ fn gpui_session_followups() {
         .as_array()
         .into_iter()
         .flatten()
-        .any(|p| {
-            p.as_str()
-                .is_some_and(|p| p.ends_with("thoughts/shared/handoffs/x.md"))
+        .any(|d| {
+            d["role"] == "handoff"
+                && d["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("thoughts/shared/handoffs/x.md"))
         });
     j.guard(
         "the tab is unstarted with no dialog, its draft /resume_handoff and its chip the handoff",
@@ -575,6 +577,11 @@ fn gpui_session_followups() {
     );
 
     j.step("Enter starts the next session with the handoff attached, which the tab then lets go");
+    // The draft opens the slash menu: the first Enter takes its row, the second sends.
+    shell.key("enter");
+    shell.wait(SETTLE, |d| {
+        start(d).is_some_and(|c| c["text"] == "/resume_handoff " && c["menu"].is_null())
+    });
     shell.key("enter");
     let (started, d) = shell.wait(START, |d| {
         d["session"]["id"].is_string() && d["session"]["id"] != session.as_str()
@@ -607,6 +614,7 @@ fn gpui_session_followups() {
             .then_some(())
     })
     .is_some();
+    shell.click("composer:input");
     shell.type_text("E2E_AGAIN");
     shell.key("enter");
     let (again, d) = shell.wait(START, |d| idle(d, 2));
