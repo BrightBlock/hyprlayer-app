@@ -13,6 +13,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use crate::features::lead::phase::DockPhase;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::SESSION;
 
@@ -73,8 +74,11 @@ impl Navigation {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(t.accent)
-                .child(hyprlayer_ui::brand::hyprlayer_mark(zpx(21.0)))
+                .child(hyprlayer_ui::brand::hyprlayer_mark(
+                    zpx(21.0),
+                    t.accent,
+                    false,
+                ))
         });
         let bar = div()
             .flex_1()
@@ -109,7 +113,7 @@ impl Navigation {
             .pl(left_inset(self.appearance.zoom_factor(), window))
             .bg(t.panel)
             .border_color(t.edge)
-            .on_close_window(|_, _, cx| cx.quit())
+            .on_close_window(|_, _, cx| crate::features::system::request_quit(cx))
             .child(bar)
     }
 
@@ -230,7 +234,10 @@ impl Navigation {
                     )
             });
         let lead_toggle = match &self.route {
-            Route::Project { path, item: None } if self.lead_for(path, cx).is_some() => {
+            // `LeadDockSplit` registers the toggle, so it shows only while the dock is expanded.
+            Route::Project { path, item: None }
+                if self.lead_for(path, cx).is_some() && self.lead.phase != DockPhase::Closed =>
+            {
                 Some(tracked(
                     "titlebar-panel",
                     control("titlebar-panel", t)
@@ -250,7 +257,19 @@ impl Navigation {
             .items_center()
             .gap(zpx(8.0))
             .children(ahead_behind)
+            .child(self.open_in.clone())
+            .child(self.quick_settings.clone())
             .children(lead_toggle)
+            // `mx-0.5 h-4 w-px shrink-0 bg-edge`, then the account button, last as in Root.tsx.
+            .child(
+                div()
+                    .flex_none()
+                    .mx(zpx(2.0))
+                    .h(zpx(16.0))
+                    .w(zpx(1.0))
+                    .bg(t.edge),
+            )
+            .child(self.account.clone())
             .into_any_element()
     }
 }

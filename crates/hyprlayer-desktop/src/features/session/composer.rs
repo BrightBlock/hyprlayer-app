@@ -4,14 +4,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Div,
-    Entity, EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    div, relative, Anchor, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity,
+    EventEmitter, Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task as GpuiTask, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
@@ -19,7 +20,6 @@ use gpui_component::input::{
 };
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::Selectable;
 use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
@@ -27,29 +27,37 @@ use hyprlayer_client::session::transcript::{is_terminal, Attachment, AttachmentK
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
-use hyprlayer_models::{GoalSource, Stage, Workstream};
+use hyprlayer_models::{GoalSource, Harness, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
-use hyprlayer_ui::icon::{icon, Key, Size};
-use hyprlayer_ui::popover::popover;
+use hyprlayer_ui::fonts;
+use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
+use hyprlayer_ui::popover::{self, popover, trigger as menu_tile};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use super::activity::{self, Activity, Clock};
+use super::background::{Task, TaskStatus};
 use super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
 use super::drafts::{self, Drafts};
+use super::history::{self, Nav, Recall, Shown};
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
 use super::store;
 use super::store::SessionEntry;
 use super::sync::{SyncPhase, SyncState};
-use super::tools::base_name;
-use super::transcript::attachments;
+use super::tools::{base_name, Naming};
+use super::transcript::{attachments, harness_label};
 use crate::connection::Connection;
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
+use crate::format;
 use crate::io::Io;
+
+/// Called while the composer is updated, so it is handed the stage rather than reading it.
+pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
 
 const FILE_LIMIT: u32 = 20;
 const CLIPBOARD_IMAGE: &str = "pasted-image.png";
@@ -88,27 +96,6 @@ pub(crate) fn mode_tone(stage: Stage, t: &Tokens) -> (Hsla, Hsla) {
     tone.map_or((t.edge.opacity(0.6), t.ink_dim), |c| (c.opacity(0.1), c))
 }
 
-/// A tile a `Popover` opens from; its open state is the composer's, not the tile's.
-#[derive(IntoElement)]
-struct MenuTile(Stateful<Div>, bool);
-
-impl Selectable for MenuTile {
-    fn selected(mut self, selected: bool) -> Self {
-        self.1 = selected;
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        self.1
-    }
-}
-
-impl RenderOnce for MenuTile {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.0
-    }
-}
-
 /// `OptionMenuList`: the current option is ink with a check, not a highlight.
 fn menu_rows(
     which: Popup,
@@ -145,7 +132,7 @@ fn menu_rows(
         )
     };
     match which {
-        Popup::None => Vec::new(),
+        Popup::None | Popup::Background => Vec::new(),
         Popup::Mode => MODES
             .iter()
             .map(|&mode| {
@@ -192,6 +179,7 @@ enum Popup {
     None,
     Mode,
     Attach,
+    Background,
 }
 
 pub enum ComposerEvent {
@@ -301,6 +289,8 @@ pub struct Composer {
     session: Option<Entity<SessionModel>>,
     /// The agent mode a start launches in; fixed once a session runs.
     stage: Stage,
+    /// What the tab's status-bar picks start on, read at the start; with none, Settings.
+    launch: Option<LaunchFor>,
     starting: bool,
     open: Popup,
     connection: Entity<Connection>,
@@ -317,6 +307,14 @@ pub struct Composer {
     error: Option<String>,
     /// The remote rev a dismissed "new turns" strip covered.
     dismissed: Option<u64>,
+    /// The prompt walk, the text it put in, and the stack bar under the pointer.
+    walk: Nav,
+    recalled: Option<String>,
+    hovered: Option<usize>,
+    /// The session row's; the entry learns it only once its stream attaches.
+    harness: Option<Harness>,
+    clock: Clock,
+    _tick: Option<GpuiTask<()>>,
     _subscriptions: Vec<Subscription>,
     _session: Vec<Subscription>,
 }
@@ -358,6 +356,7 @@ impl Composer {
         let mut this = Self {
             session: None,
             stage,
+            launch: None,
             starting: false,
             open: Popup::None,
             connection,
@@ -373,6 +372,12 @@ impl Composer {
             question: None,
             error: None,
             dismissed: None,
+            walk: Nav::default(),
+            recalled: None,
+            hovered: None,
+            harness: None,
+            clock: Clock::default(),
+            _tick: None,
             _subscriptions: subscriptions,
             _session: Vec::new(),
         };
@@ -406,7 +411,13 @@ impl Composer {
             }),
         ];
         self.session = Some(model);
+        self.end_walk();
+        self.clock = Clock::default();
         self.follow_model(cx);
+    }
+
+    pub fn set_harness(&mut self, harness: Harness) {
+        self.harness = Some(harness);
     }
 
     /// Back to an unstarted tab's composer, keeping the mode it ran in.
@@ -417,7 +428,83 @@ impl Composer {
         self._session.clear();
         self.question = None;
         self.dismissed = None;
+        self.hovered = None;
+        self.end_walk();
+        self.harness = None;
+        self.clock = Clock::default();
+        self.open = Popup::None;
+        self._tick = None;
         cx.notify();
+    }
+
+    fn end_walk(&mut self) {
+        self.walk = Nav::default();
+        self.recalled = None;
+    }
+
+    fn prompts(&self, cx: &App) -> Vec<String> {
+        self.entry(cx)
+            .map(|e| history::user_prompts(&e.view.items))
+            .unwrap_or_default()
+    }
+
+    /// What the history stack shows; `None` with no prompts, an ended session or a question.
+    pub fn history(&self, cx: &App) -> Option<Shown> {
+        let entry = self.entry(cx)?;
+        let gone = entry.sync.as_ref().is_some_and(|s| s.gone);
+        if gone || is_terminal(entry.view.state) || self.question.is_some() {
+            return None;
+        }
+        let prompts = history::user_prompts(&entry.view.items);
+        (!prompts.is_empty()).then_some(Shown {
+            prompts,
+            active: self.walk.index,
+            hovered: self.hovered,
+        })
+    }
+
+    /// `applyRecall`: the text in, focus back, the caret at its end.
+    fn recall(&mut self, recall: Option<Recall>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Recall { nav, draft }) = recall else {
+            return;
+        };
+        self.walk = nav;
+        self.recalled = Some(draft.clone());
+        self.set_text(&draft, draft.len(), window, cx);
+        self.focus(window, cx);
+    }
+
+    /// `session.historyPrev`: only from a focused composer, with no question open.
+    pub fn history_prev(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = (self.input.read(cx).focus_handle(cx)).contains_focused(window, cx);
+        if !focused || self.question.is_some() {
+            return;
+        }
+        let recall = history::prev(&self.prompts(cx), &self.walk, &self.text(cx));
+        self.recall(recall, window, cx);
+    }
+
+    /// `session.historyNext`: only while walking.
+    pub fn history_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let recall = history::next(&self.prompts(cx), &self.walk);
+        self.recall(recall, window, cx);
+    }
+
+    /// A stack bar's click.
+    pub fn recall_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let recall = history::at(&self.prompts(cx), &self.walk, &self.text(cx), index);
+        self.recall(recall, window, cx);
+    }
+
+    pub fn hover_prompt(&mut self, index: usize, over: bool, cx: &mut Context<Self>) {
+        let hovered = match over {
+            true => Some(index),
+            false => self.hovered.filter(|&i| i != index),
+        };
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            cx.notify();
+        }
     }
 
     fn entry<'a>(&self, cx: &'a App) -> Option<&'a SessionEntry> {
@@ -503,7 +590,62 @@ impl Composer {
             None if self.question.is_some() => self.question = None,
             _ => {}
         }
+        // A hidden stack gets no hover-out, as Tauri's unmounted one keeps no hover.
+        if self.history(cx).is_none() {
+            self.hovered = None;
+        }
+        self.clock = self
+            .entry(cx)
+            .map_or_else(Clock::default, |e| self.clock.next(e, format::now_ms()));
+        if self.open == Popup::Background && self.background(cx).is_empty() {
+            self.open = Popup::None;
+        }
+        self.retick(cx);
         cx.notify();
+    }
+
+    fn activity(&self, cx: &App) -> Option<Activity> {
+        let entry = self.entry(cx);
+        let harness = entry.and_then(|e| e.harness).or(self.harness);
+        let ctx = activity::Ctx {
+            harness: harness.map_or("the agent", |h| harness_label(Some(h))),
+            naming: Naming {
+                harness,
+                mcp_servers: entry.map_or(&[][..], |e| e.view.mcp_servers.as_slice()),
+                cwd: Some(self.workstream.worktree_path.as_str()),
+            },
+            started: self.session.is_some() || self.starting,
+        };
+        activity::status(entry, &self.clock, ctx)
+    }
+
+    /// `useSessionBackgroundTasks`: none once the harness is gone.
+    fn background(&self, cx: &App) -> &[(Task, f64)] {
+        match self
+            .entry(cx)
+            .is_some_and(|e| e.live && !is_terminal(e.view.state))
+        {
+            true => &self.clock.tasks,
+            false => &[],
+        }
+    }
+
+    /// The bar's elapsed time and the task list's tick each second, only while one shows.
+    fn retick(&mut self, cx: &mut Context<Self>) {
+        let ticking = self.activity(cx).is_some_and(|a| a.since.is_some())
+            || (self.open == Popup::Background && !self.background(cx).is_empty());
+        match (ticking, self._tick.is_some()) {
+            (true, false) => {
+                self._tick = Some(cx.spawn(async move |this, cx| loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }))
+            }
+            (false, true) => self._tick = None,
+            _ => {}
+        }
     }
 
     fn text(&self, cx: &App) -> String {
@@ -512,6 +654,10 @@ impl Composer {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
+        // Any other text ends the walk; a recall's own change events carry the recalled text.
+        if self.walk.index.is_some() && self.recalled.as_deref() != Some(text.as_str()) {
+            self.end_walk();
+        }
         let key = self.draft_key.clone();
         self.drafts.update(cx, |d, _| d.set(&key, &text));
         self.update_session(cx, |m, cx| m.note_composer_input(&text, cx));
@@ -525,6 +671,11 @@ impl Composer {
             s.set_selected_range(caret..caret, cx);
         });
         self.changed(cx);
+    }
+
+    /// Replaces the draft, caret at its end.
+    pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_text(text, text.len(), window, cx);
     }
 
     pub fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -729,10 +880,65 @@ impl Composer {
             self.deliver(text, None, steer, window, cx);
             return;
         };
-        let body = complete::effective_body(&prompt, &project).to_string();
         if complete::pending_arg(&prompt, &typed, &project).is_some() {
             return;
         }
+        self.run_prompt(
+            prompt,
+            typed,
+            window,
+            cx,
+            move |this, resolved, window, cx| this.deliver_prompt(resolved, steer, window, cx),
+        );
+    }
+
+    /// `pickPrompt`'s `runCustomPrompt`: a chip whose `/command` isn't its own sends its prompt
+    /// straight to the session, leaving the draft as it was.
+    pub fn run_pinned(
+        &mut self,
+        prompt: CustomPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(arg) = complete::pending_arg(&prompt, "", self.project()) {
+            self.error = Some(format!(
+                "{} takes an argument ({arg}), which this composer can't ask for yet.",
+                prompt.name
+            ));
+            cx.notify();
+            return;
+        }
+        self.run_prompt(
+            prompt,
+            String::new(),
+            window,
+            cx,
+            |this, resolved, window, cx| {
+                if resolved.text.trim().is_empty() {
+                    return;
+                }
+                this.error = None;
+                match this.session.clone() {
+                    Some(model) => model.update(cx, |m, cx| {
+                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx)
+                    }),
+                    None => this.start(resolved.text, Some(resolved.title), window, cx),
+                }
+            },
+        );
+    }
+
+    /// `resolveCustomPrompt`, reading the workstream's context only when the body names it.
+    fn run_prompt(
+        &mut self,
+        prompt: CustomPrompt,
+        typed: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, complete::Resolved, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let project = self.project().to_string();
+        let body = complete::effective_body(&prompt, &project).to_string();
         if complete::prompt_inputs(&body).len() > 1 {
             self.error = Some(format!(
                 "{} takes more than one argument, which this composer can't ask for yet.",
@@ -743,7 +949,7 @@ impl Composer {
         }
         if !complete::has_vars(&body) {
             let resolved = complete::resolve(&prompt, &typed, &project, None);
-            self.deliver_prompt(resolved, steer, window, cx);
+            done(self, resolved, window, cx);
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -760,7 +966,7 @@ impl Composer {
             let _ = this.update_in(cx, |this, window, cx| match context {
                 Ok(ctx) => {
                     let resolved = complete::resolve(&prompt, &typed, &project, Some(&ctx));
-                    this.deliver_prompt(resolved, steer, window, cx);
+                    done(this, resolved, window, cx);
                 }
                 Err(e) => {
                     this.error = Some(e.message);
@@ -810,6 +1016,14 @@ impl Composer {
         cx.emit(ComposerEvent::Sent);
     }
 
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    pub fn set_launch(&mut self, launch: LaunchFor) {
+        self.launch = Some(launch);
+    }
+
     /// `handleStart`: the text and attachments stay until the start succeeds.
     fn start(
         &mut self,
@@ -822,9 +1036,18 @@ impl Composer {
             return;
         };
         self.starting = true;
+        let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
         let docs = self.attachments.iter().map(|a| a.path.clone()).collect();
-        let reply = (self.io).spawn(start(client, workstream, stage, text, docs, prompt_name));
+        let reply = (self.io).spawn(start(
+            client,
+            workstream,
+            stage,
+            launch,
+            text,
+            docs,
+            prompt_name,
+        ));
         cx.spawn_in(window, async move |this, cx| {
             let result = reply
                 .await
@@ -1018,6 +1241,8 @@ impl Composer {
             manual: None,
             spec: None,
             target,
+            findings: Vec::new(),
+            with_validation: false,
         })));
         self.set_text("", 0, window, cx);
     }
@@ -1026,7 +1251,7 @@ impl Composer {
     fn menu_popover(
         &self,
         which: Popup,
-        tile: MenuTile,
+        tile: popover::Trigger,
         anchor: Anchor,
         cx: &mut Context<Self>,
     ) -> Popover {
@@ -1054,6 +1279,129 @@ impl Composer {
             })
     }
 
+    /// `BackgroundTasksIndicator`: the count chip, and a popover listing what still runs.
+    fn background_popover(
+        &self,
+        tasks: &[(Task, f64)],
+        now: f64,
+        cx: &mut Context<Self>,
+    ) -> Popover {
+        let t = tokens(cx);
+        let count = match tasks.len() {
+            1 => "1 background task".to_string(),
+            n => format!("{n} background tasks"),
+        };
+        let tip = count.clone();
+        let chip = tracked(
+            "composer:background",
+            div()
+                .id("composer:background")
+                .relative()
+                .h(zpx(24.))
+                .flex()
+                .items_center()
+                .gap(zpx(6.))
+                .rounded(zpx(4.))
+                .px(zpx(6.))
+                .cursor_pointer()
+                .text_color(t.tints.background)
+                .hover(move |s| s.bg(t.edge.opacity(0.6)))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(work_pulse(Key::Terminal, Size::Xs, t.tints.background))
+                .child(div().typed(Type::Meta).child(tasks.len().to_string())),
+        );
+        let rows: Vec<(Task, String)> = tasks
+            .iter()
+            .map(|(task, at)| (task.clone(), format::elapsed(now - at)))
+            .collect();
+        let weak = cx.weak_entity();
+        let close = weak.clone();
+        popover("composer:background:list")
+            .anchor(Anchor::BottomRight)
+            .open(self.open == Popup::Background)
+            .on_open_change(move |open, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.open = if *open {
+                        Popup::Background
+                    } else {
+                        Popup::None
+                    };
+                    this.retick(cx);
+                    cx.notify();
+                });
+            })
+            .p(zpx(6.))
+            .w(zpx(288.))
+            .rounded(zpx(5.))
+            .trigger(menu_tile(chip))
+            .content(move |_, _, cx| {
+                let t = tokens(cx);
+                let items = rows.iter().map(|(task, elapsed)| {
+                    let id = format!("composer:background:{}", task.tool_use_id);
+                    let awaiting = task.status == TaskStatus::Awaiting;
+                    let close = close.clone();
+                    tracked(
+                        id.clone(),
+                        div()
+                            .id(SharedString::from(id))
+                            .relative()
+                            .flex()
+                            .w_full()
+                            .items_center()
+                            .gap(zpx(8.))
+                            .rounded(zpx(6.))
+                            .px(zpx(6.))
+                            .py(zpx(6.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(t.edge.opacity(0.4)))
+                            .on_click(move |_, _, cx| {
+                                let _ = close.update(cx, |this, cx| {
+                                    this.open = Popup::None;
+                                    this.retick(cx);
+                                    cx.notify();
+                                });
+                            })
+                            .child(spinner(Size::Xs, t.ink_dim))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(fonts::MONO)
+                                    .text_color(t.ink)
+                                    .child(task.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(t.ink_dim)
+                                    .child(elapsed.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(if awaiting { t.warn_ink } else { t.ink_dim })
+                                    .child(if awaiting { "waiting…" } else { "running" }),
+                            ),
+                    )
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .typed(Type::Ui)
+                    .child(
+                        div()
+                            .px(zpx(6.))
+                            .pb(zpx(4.))
+                            .pt(zpx(2.))
+                            .typed(Type::Label)
+                            .text_color(t.ink_dim.opacity(0.6))
+                            .child(count.clone()),
+                    )
+                    .children(items)
+            })
+    }
+
     pub fn dump(&self, cx: &App) -> Value {
         let menu = self.menu(cx);
         let entry = self.entry(cx);
@@ -1075,6 +1423,9 @@ impl Composer {
             "notice": notice.as_ref().map(Notice::kind),
             "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
             "error": self.error,
+            "history": { "prompts": self.prompts(cx).len(), "active": self.walk.index },
+            "activity": self.activity(cx),
+            "background": self.background(cx).iter().map(|(t, _)| &t.label).collect::<Vec<_>>(),
         })
     }
 
@@ -1434,6 +1785,12 @@ impl Render for Composer {
                     .update(cx, |this, cx| this.paste(item, cx))
                     .unwrap_or(false)
             });
+        let now = format::now_ms();
+        let status = self
+            .activity(cx)
+            .map(|a| activity::bar(&a, now, cx).into_any_element());
+        let tasks = self.background(cx).to_vec();
+        let chip = (!tasks.is_empty()).then(|| self.background_popover(&tasks, now, cx));
         let started = self.session.is_some();
         let send_title = match (started, busy) {
             (false, _) => "Start session",
@@ -1482,12 +1839,7 @@ impl Render for Composer {
         let mode = match started {
             true => mode_tile.into_any_element(),
             false => self
-                .menu_popover(
-                    Popup::Mode,
-                    MenuTile(mode_tile, false),
-                    Anchor::BottomLeft,
-                    cx,
-                )
+                .menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx)
                 .into_any_element(),
         };
         let goal = tracked(
@@ -1517,7 +1869,7 @@ impl Render for Composer {
         );
         let attach = self.menu_popover(
             Popup::Attach,
-            MenuTile(attach_tile, false),
+            menu_tile(attach_tile),
             Anchor::BottomRight,
             cx,
         );
@@ -1576,6 +1928,15 @@ impl Render for Composer {
                 })
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
+                .children(crate::features::session_extras::above_composer(
+                    &self.prompts,
+                    &self.offered(),
+                    self.project(),
+                    &text,
+                    Self::set_text,
+                    cx,
+                ))
+                .when_some(status, |el, bar| el.child(bar))
                 .child(tracked(
                     "composer:box",
                     div()
@@ -1666,6 +2027,7 @@ impl Render for Composer {
                                                     .child(format!("‹{arg}›")),
                                             )
                                         })
+                                        .when_some(chip, |el, c| el.child(c))
                                         .child(goal)
                                         .when_some(clear, |el, c| el.child(c))
                                         .child(attach)
@@ -1695,12 +2057,15 @@ async fn start(
     client: Arc<RpcClient>,
     workstream: Workstream,
     stage: Stage,
+    launch: Option<Launch>,
     input: String,
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
 ) -> Result<ActiveSession, WireError> {
-    let settings = client.get_app_settings().await.ok();
-    let launch = Launch::from_settings(settings.as_ref());
+    let launch = match launch {
+        Some(launch) => launch,
+        None => Launch::from_settings(client.get_app_settings().await.ok().as_ref()),
+    };
     let request = StreamRequest::StartStageSession {
         workstream_id: workstream.id.clone(),
         stage,

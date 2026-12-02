@@ -16,6 +16,19 @@ use hyprlayer_e2e::{json, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
 
+/// A closing dialog unmounts on a frame drawn after its exit, and the test window draws only when
+/// notified, so each poll asks for one as a display would.
+fn closed(shell: &mut Shell, gone: impl Fn(&Value) -> bool) -> bool {
+    let deadline = std::time::Instant::now() + SETTLE;
+    std::iter::from_fn(|| {
+        (std::time::Instant::now() < deadline).then(|| {
+            shell.nav(|_, window, _| window.refresh());
+            shell.wait(Duration::from_millis(100), &gone).0
+        })
+    })
+    .any(|done| done)
+}
+
 fn route_ws(dump: &Value) -> Option<String> {
     dump["shell"]["route"]["workstream"]
         .as_str()
@@ -55,7 +68,7 @@ fn gpui_workstreams() {
     let dump = shell.dump();
     j.guard(
         "a click opens the project's board",
-        clicked && page(&dump) == "board" && painted(&dump, "board-new"),
+        clicked && page(&dump) == "board" && painted(&dump, "board-blank-new"),
         json!({ "route": dump["shell"]["route"] }),
     );
     j.guard(
@@ -72,13 +85,18 @@ fn gpui_workstreams() {
     j.note("ws.new", json!(keystroke));
     j.guard("the chord opens the dialog", handled && open, json!({}));
     shell.type_text("GPUI tabs");
+    // Create waits for the branch types, as Tauri's does.
+    shell.wait(SETTLE, |d| {
+        d["shell"]["createWorkstream"]["primary"]["enabled"] == json!(true)
+    });
     shell.click("create-submit");
     let (created, dump) = shell.wait(SETTLE, |d| page(d) == "workstream" && route_ws(d).is_some());
     let ws = route_ws(&dump).unwrap_or_default();
     j.alias(&ws, "$WS");
+    let dismissed = closed(&mut shell, |d| d["shell"]["createWorkstream"].is_null());
     j.guard(
         "the workstream opens with one Agent tab",
-        created && panes(&dump) == vec![(1, vec!["Agent".to_string()], Some(1))],
+        created && dismissed && panes(&dump) == vec![(1, vec!["Agent".to_string()], Some(1))],
         json!({ "panes": dump["shell"]["tabs"]["panes"] }),
     );
     let row = format!("workstreams:{ws}");
@@ -295,6 +313,86 @@ fn gpui_workstreams() {
         json!({ "closed": last_two }),
     );
 
+    j.step("the globe opens a web tab, and Enter opens the normalized URL in the browser");
+    let pane = shell.dump()["shell"]["tabs"]["focused"]
+        .as_u64()
+        .unwrap_or(1);
+    let clicked = shell.click(&format!("tab-preview:{pane}"));
+    let d = shell.dump();
+    let tab = shown_tab(&d);
+    let id = tab["id"].as_u64().unwrap_or_default();
+    j.guard(
+        "the globe adds a focused web tab titled Web preview, with no URL and its empty state",
+        clicked
+            && tab["kind"] == "web"
+            && tab["title"] == "Web preview"
+            && tab["key"].is_null()
+            && painted(&d, &format!("web-url:{id}"))
+            && painted(&d, &format!("web-empty:{id}")),
+        json!({ "tab": tab }),
+    );
+    let pressed =
+        shell.click(&format!("web-reload:{id}")) && shell.click(&format!("web-open:{id}"));
+    let d = shell.dump();
+    j.guard(
+        "Reload and Open in browser do nothing without a URL",
+        pressed && shown_tab(&d)["view"]["opened"] == json!([]) && browser_opens(&d).is_empty(),
+        json!({ "view": shown_tab(&d)["view"] }),
+    );
+    shell.click(&format!("web-url:{id}"));
+    shell.type_text("localhost:3000");
+    shell.key("enter");
+    let d = shell.dump();
+    let tab = shown_tab(&d);
+    let browser = browser_opens(&d).pop();
+    j.guard(
+        "Enter stores http://localhost:3000/, titles the tab by its host and opens it in the browser",
+        tab["key"] == "http://localhost:3000/"
+            && tab["title"] == "localhost:3000"
+            && tab["view"]["opened"] == json!(["http://localhost:3000/"])
+            && browser.as_deref() == Some("http://localhost:3000/"),
+        json!({ "tab": tab, "browser": browser }),
+    );
+    let pressed =
+        shell.click(&format!("web-reload:{id}")) && shell.click(&format!("web-open:{id}"));
+    let d = shell.dump();
+    j.guard(
+        "Reload and Open in browser open the stored URL again",
+        pressed
+            && shown_tab(&d)["view"]["opened"] == json!(vec!["http://localhost:3000/"; 3])
+            && browser_opens(&d).last().map(String::as_str) == Some("http://localhost:3000/"),
+        json!({ "view": shown_tab(&d)["view"] }),
+    );
+
+    j.step("the web tab survives a relaunch without opening the browser again");
+    // The tab state reaches disk on the io thread.
+    std::thread::sleep(Duration::from_secs(1));
+    shell = shell.reopen(&io, &sandbox);
+    shell
+        .cx
+        .update(|cx| kinds::register("session", Probe::default(), cx));
+    let row = format!("workstreams:{ws}");
+    let reopened = shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row);
+    let (shown, d) = shell.wait(SETTLE, |d| shown_tab(d)["kind"] == "web");
+    let tab = shown_tab(&d);
+    j.guard(
+        "the workstream reopens on the web tab with its URL and title, and nothing opened",
+        reopened
+            && shown
+            && tab["key"] == "http://localhost:3000/"
+            && tab["title"] == "localhost:3000"
+            && tab["view"]["url"] == "http://localhost:3000/"
+            && tab["view"]["opened"] == json!([])
+            && browser_opens(&d).is_empty(),
+        json!({ "tab": tab }),
+    );
+    let (closed, d) = press(&mut shell, &mut chords_after, "tab.close");
+    j.guard(
+        "tab.close drops the web tab",
+        closed && shown_tab(&d)["kind"] == "session",
+        json!({ "panes": tab_counts(&d) }),
+    );
+
     j.step("search finds the workstream and Enter opens it");
     shell.chord("nav.dashboard");
     shell.chord("search.open");
@@ -416,6 +514,35 @@ impl TabKind for Probe {
             .borrow_mut()
             .push((place.spec.title.clone(), archived));
     }
+}
+
+/// The focused pane's shown tab as the dump lists it.
+/// The URLs handed to the browser, oldest first, from the effects recorder.
+fn browser_opens(dump: &Value) -> Vec<String> {
+    dump["effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["op"] == "openUrl")
+        .filter_map(|e| e["url"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn shown_tab(dump: &Value) -> Value {
+    let tabs = &dump["shell"]["tabs"];
+    tabs["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"] == tabs["focused"])
+        .and_then(|p| {
+            p["tabs"]
+                .as_array()?
+                .iter()
+                .find(|t| t["id"] == p["active"])
+                .cloned()
+        })
+        .unwrap_or(Value::Null)
 }
 
 fn stage_of(dump: &Value, ws: &str) -> Option<String> {

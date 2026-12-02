@@ -26,6 +26,13 @@ use store::{ActiveTour, Status, TourStore};
 /// The product version the tour compares against, as the webview's `getVersion()`.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Runs `f` on the shell's tour, as quick settings' Help links do.
+pub fn with(nav: &Navigation, cx: &mut App, f: impl FnOnce(&mut Tour, &mut Context<Tour>)) {
+    if let Some(tour) = nav.tour.as_ref().and_then(|t| t.upgrade()) {
+        tour.update(cx, f);
+    }
+}
+
 /// How long a step waits for its anchor after a reveal before it shows unanchored.
 const ANCHOR_WAIT: Duration = Duration::from_millis(1500);
 

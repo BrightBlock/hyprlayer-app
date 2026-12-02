@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Subscription};
 use hyprlayer_client::client::RpcClient;
@@ -48,6 +49,7 @@ pub struct Query<K, T> {
     io: Io,
     /// With the connection generation it was read on.
     value: Option<(u64, T)>,
+    read_at: Option<Instant>,
     error: Option<UiError>,
     read: Read,
     fetches: u64,
@@ -80,6 +82,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             connection,
             io,
             value: None,
+            read_at: None,
             error: None,
             read: Read::Stale,
             fetches: 0,
@@ -117,12 +120,29 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         self.fetches
     }
 
+    /// `setQueryData`: a mutation's answer stands in until the next read; dropped while offline.
+    pub fn set(&mut self, value: T, cx: &mut Context<Self>) {
+        if let Some(generation) = self.connection.read(cx).live_generation() {
+            self.value = Some((generation, value));
+            self.error = None;
+            cx.notify();
+        }
+    }
+
     pub fn invalidate(&mut self, cx: &mut Context<Self>) {
         self.read = match self.read {
             Read::InFlight { .. } => Read::InFlight { again: true },
             Read::Fresh | Read::Stale => Read::Stale,
         };
         self.start(cx);
+    }
+
+    /// react-query's refetch on mount: a settled read older than `stale`, or one that failed.
+    pub fn refresh(&mut self, stale: Duration, cx: &mut Context<Self>) {
+        let old = self.read_at.is_none_or(|at| at.elapsed() > stale);
+        if self.read == Read::Fresh && (old || self.error.is_some()) {
+            self.invalidate(cx);
+        }
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -145,6 +165,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
                 match result {
                     Ok(Ok(value)) => {
                         this.value = Some((generation, value));
+                        this.read_at = Some(Instant::now());
                         this.error = None;
                     }
                     Ok(Err(error)) => this.error = Some(error),

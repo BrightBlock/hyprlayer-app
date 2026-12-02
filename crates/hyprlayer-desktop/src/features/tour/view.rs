@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use super::place::{grow, is_visible, place_coach, Placement};
 use super::steps::{self, Need, Side, Step, TourPath, TryIt};
 use super::{step_body, Frame, Search, Tour, Unmet};
+use crate::features::projects::add::Mode as AddMode;
 use crate::navigation::Route;
 
 const WIDTH: f32 = 344.0;
@@ -257,7 +258,9 @@ fn points(step: &Step, t: Tokens) -> Option<Div> {
 impl Tour {
     fn fix(&mut self, fix: Fix, window: &mut Window, cx: &mut Context<Self>) {
         match fix {
-            Fix::OpenProject => self.nav.update(cx, |n, cx| n.open_project(window, cx)),
+            Fix::OpenProject => self
+                .nav
+                .update(cx, |n, cx| n.add_project(AddMode::Disk, None, window, cx)),
             // Settings has no deep links yet (G11d).
             Fix::Binaries | Fix::AgentControl => {
                 self.nav.update(cx, |n, cx| n.go(Route::Settings, cx))

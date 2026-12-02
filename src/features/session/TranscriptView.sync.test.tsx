@@ -8,7 +8,7 @@ import { TranscriptView, type TranscriptSync } from "./TranscriptView";
 
 afterEach(cleanup);
 
-const OTHER: ClientRef = { clientId: "them", device: "jons-macbook-pro" };
+const OTHER: ClientRef = { clientId: "them", device: "example-laptop" };
 const NONE: TranscriptSync = { tail: null, divider: null, freshFromSeq: null, selfClientId: "me" };
 
 function user(id: string, seq: number, author: ClientRef | null): TranscriptItem {
@@ -48,24 +48,24 @@ function renderSync(items: TranscriptItem[], sync: Partial<TranscriptSync>) {
 describe("remote user-turn chip", () => {
   it("marks another device's turn, never this client's own", () => {
     renderSync([user("a", 1, { clientId: "me", device: "my-mac" }), user("b", 3, OTHER)], {});
-    expect(screen.getByText(/from jons-macbook-pro/)).toBeTruthy();
+    expect(screen.getByText(/from example-laptop/)).toBeTruthy();
     expect(screen.queryByText(/from my-mac/)).toBeNull();
   });
 
   it("marks nothing while this client's identity is unknown", () => {
     renderSync([user("b", 3, OTHER)], { selfClientId: null });
-    expect(screen.queryByText(/from jons-macbook-pro/)).toBeNull();
+    expect(screen.queryByText(/from example-laptop/)).toBeNull();
   });
 });
 
 describe("new-from divider", () => {
   it("sits before the first item at or past its seq", () => {
     const { container } = renderSync([user("a", 1, null), reply("r", 2), user("b", 5, OTHER), reply("s", 6)], {
-      divider: { seq: 4, device: "jons-macbook-pro" },
+      divider: { seq: 4, device: "example-laptop" },
     });
     const text = container.textContent ?? "";
-    expect(text.indexOf("New from jons-macbook-pro")).toBeGreaterThan(text.indexOf("reply r"));
-    expect(text.indexOf("New from jons-macbook-pro")).toBeLessThan(text.indexOf("prompt b"));
+    expect(text.indexOf("New from example-laptop")).toBeGreaterThan(text.indexOf("reply r"));
+    expect(text.indexOf("New from example-laptop")).toBeLessThan(text.indexOf("prompt b"));
   });
 
   it("fades in only the items the pull added", () => {
@@ -88,7 +88,7 @@ describe("skeleton tail", () => {
   });
 
   it("draws no placeholder while the other device's turn runs; the activity bar names it", () => {
-    const tail = { phase: "behind" as const, turns: [{ rev: 42, kinds: ["user" as const] }], count: 3, working: "nexus" };
+    const tail = { phase: "behind" as const, turns: [{ rev: 42, kinds: ["user" as const] }], count: 3, working: "buildbox" };
     const { container } = renderSync([], { tail });
     expect(container.querySelectorAll("[data-sync-placeholder]")).toHaveLength(0);
   });

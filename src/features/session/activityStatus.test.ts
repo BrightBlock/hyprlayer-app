@@ -111,8 +111,8 @@ describe("activityStatus", () => {
   });
 
   it("credits another device's turn to that device", () => {
-    const s = activityStatus(entry([user()], { turnAuthor: "other" }), { ...ctx, otherDevice: "Jon's MacBook" });
-    expect(s?.label).toBe("Jon's MacBook is working…");
+    const s = activityStatus(entry([user()], { turnAuthor: "other" }), { ...ctx, otherDevice: "Example Laptop" });
+    expect(s?.label).toBe("Example Laptop is working…");
   });
 
   it("times the whole turn, not just since the last approval", () => {
@@ -125,17 +125,17 @@ describe("activityStatus", () => {
         [user(), { kind: "permission", id: "p", requestId: "r", toolName: "Bash", input: "{}", decision: null }],
         { turnAuthor: "other", awaitingSince: 7 },
       ),
-      { ...ctx, otherDevice: "nexus" },
+      { ...ctx, otherDevice: "buildbox" },
     );
-    expect(s).toMatchObject({ label: "nexus is waiting for approval", tone: "quiet", since: 7 });
+    expect(s).toMatchObject({ label: "buildbox is waiting for approval", tone: "quiet", since: 7 });
   });
 
   it("names the other device while its turn waits on a question", () => {
     const s = activityStatus(
       entry([user()], { turnAuthor: "other", pendingQuestion: { requestId: "q", questions: [] } }),
-      { ...ctx, otherDevice: "nexus" },
+      { ...ctx, otherDevice: "buildbox" },
     );
-    expect(s).toMatchObject({ label: "nexus is waiting for an answer", tone: "quiet" });
+    expect(s).toMatchObject({ label: "buildbox is waiting for an answer", tone: "quiet" });
   });
 
   it("keeps a foreground subagent's name when a later background agent is running", () => {

@@ -6,7 +6,8 @@ mod advanced;
 mod agent_control;
 mod appearance;
 mod binaries;
-mod bundle;
+pub mod branch_types;
+pub(crate) mod bundle;
 mod general;
 mod git;
 mod goals;
@@ -41,6 +42,14 @@ use crate::io::Io;
 use crate::navigation::Navigation;
 use store::Settings;
 use ui::Menus;
+
+/// `DEFAULT_HARNESS_OPTIONS`: General's radio row and quick settings' dropdown.
+pub const DEFAULT_HARNESSES: [(&str, &str); 4] = [
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("opencode", "OpenCode"),
+    ("ollama", "Ollama"),
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

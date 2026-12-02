@@ -38,7 +38,15 @@ SOURCES = {
               "Version 1.000"),
     "serif-italic": (f"{GF}/5e0122a40050ed2cc20e9d5c387d19dd13c6c69f/ofl/instrumentserif", "InstrumentSerif-Italic.ttf",
                      "Version 1.000"),
+    # The Settings font pickers' other families.
+    "geist": (f"{GF}/87a44ad3d4535f7b3a5a715a08e8944f144afd06/ofl/geist", "Geist[wght].ttf", "Version 1.800"),
+    "ibmplexsans": (f"{GF}/8409f033cd7dee08914990602f0df5f5e70e0c14/ofl/ibmplexsans", "IBMPlexSans[wdth,wght].ttf",
+                    "Version 3.201"),
+    "geistmono": (f"{GF}/9e25e2ba265e5298f70f6182dd4e8a3ebf1b9123/ofl/geistmono", "GeistMono[wght].ttf",
+                  "Version 1.701"),
+    "firacode": (f"{GF}/30485dad1f47216a16c95042e455d0a3105e031c/ofl/firacode", "FiraCode[wght].ttf", "Version 5.002"),
 }
+LICENSED = ("inter", "jetbrains", "serif", "geist", "ibmplexsans", "geistmono", "firacode")
 SHA256 = {
     "Inter[opsz,wght].ttf": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031",
     "JetBrainsMono[wght].ttf": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
@@ -47,6 +55,14 @@ SHA256 = {
     "inter-OFL.txt": "5b9321a4298cfeb6b34354164a1c3afc3db114569984c502b9b35d988fd58c57",
     "jetbrains-OFL.txt": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
     "serif-OFL.txt": "129ed7618959716959f2941fdd5b49e0ad6e6c1d78726761786a00253d865521",
+    "Geist[wght].ttf": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659",
+    "IBMPlexSans[wdth,wght].ttf": "3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3",
+    "GeistMono[wght].ttf": "d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196",
+    "FiraCode[wght].ttf": "9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb",
+    "geist-OFL.txt": "1781d2806a07d91c4edf4740b88449fab7d0eadad53f7c351b94cd4d4eb8c00f",
+    "ibmplexsans-OFL.txt": "7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da",
+    "geistmono-OFL.txt": "1781d2806a07d91c4edf4740b88449fab7d0eadad53f7c351b94cd4d4eb8c00f",
+    "firacode-OFL.txt": "926041dac670e6922505e35ac1661a4e8d20f1ffeabbbcb5edb5544370702369",
 }
 
 STYLE = {400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold"}
@@ -66,6 +82,21 @@ FACES = [
     ("serif", "Hyprlayer Instrument Serif", 400, False, 0, "@fontsource/instrument-serif/files/instrument-serif-{s}-400-normal", None),
     ("serif-italic", "Hyprlayer Instrument Serif", 400, True, 0, "@fontsource/instrument-serif/files/instrument-serif-{s}-400-italic", None),
     ("serif", "Hyprlayer Instrument Serif -15", 400, False, -15, "@fontsource/instrument-serif/files/instrument-serif-{s}-400-normal", None),
+    # The pickers' families take the same weights and tracked faces as Inter and JetBrains Mono.
+    *[face
+      for key, family, pkg in (("geist", "Hyprlayer Geist", "geist"), ("ibmplexsans", "Hyprlayer IBM Plex Sans", "ibm-plex-sans"))
+      for face in (
+          *[(key, family, w, False, 0, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", w) for w in (400, 500, 600, 700)],
+          (key, f"{family} -20", 700, False, -20, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", 700),
+          (key, f"{family} -10", 700, False, -10, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", 700),
+      )],
+    *[face
+      for key, family, pkg in (("geistmono", "Hyprlayer Geist Mono", "geist-mono"), ("firacode", "Hyprlayer Fira Code", "fira-code"))
+      for face in (
+          *[(key, family, w, False, 0, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", w) for w in (400, 500, 600)],
+          (key, f"{family} +70", 600, False, 70, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", 600),
+          (key, f"{family} +20", 600, False, 20, f"@fontsource-variable/{pkg}/files/{pkg}-{{s}}-wght-normal", 600),
+      )],
 ]
 
 # CSS turns optional ligatures off under non-zero letter-spacing.
@@ -135,7 +166,10 @@ def set_names(font: TTFont, family: str, weight: int, italic: bool, version: str
 def build_face(src: bytes, wght, keep: set[str], tracking: int) -> TTFont:
     font = TTFont(io.BytesIO(src))
     if "fvar" in font:
-        coords = {"wght": wght, **({"opsz": 14} if any(a.axisTag == "opsz" for a in font["fvar"].axes) else {})}
+        axes = font["fvar"].axes
+        # fontsource's wght slices pin every other axis at its default (IBM Plex Sans' wdth at 100).
+        coords = {"wght": wght, **({"opsz": 14} if any(a.axisTag == "opsz" for a in axes) else {}),
+                  **{a.axisTag: a.defaultValue for a in axes if a.axisTag not in ("wght", "opsz")}}
         font = instancer.instantiateVariableFont(font, coords, static=True)
         # The instancer rounds some advances 1 unit off what a browser computes; take HarfBuzz's.
         hbf = hb.Font(hb.Face(src))
@@ -216,7 +250,7 @@ def glyph_box(font: TTFont, glyph: str) -> list[int]:
 def main() -> None:
     check = "--check" in sys.argv
     sources = {k: fetch(f"{base}/{file}", file, check) for k, (base, file, _) in SOURCES.items()}
-    for key in ("inter", "jetbrains", "serif"):
+    for key in LICENSED:
         base, _, _ = SOURCES[key]
         fetch(f"{base}/OFL.txt", f"{key}-OFL.txt", check)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -254,7 +288,7 @@ def main() -> None:
             sys.exit("manifest.json is stale")
     else:
         (OUT / "manifest.json").write_text(text)
-        for key in ("inter", "jetbrains", "serif"):
+        for key in LICENSED:
             (OUT / f"OFL-{key}.txt").write_bytes((CACHE / f"{key}-OFL.txt").read_bytes())
 
 

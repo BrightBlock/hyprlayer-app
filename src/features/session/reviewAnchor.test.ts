@@ -61,7 +61,7 @@ describe("reviewAnchor", () => {
       edit("e1", `${WT}/a.ts`),
       user("u2"),
       edit("e2", `${WT}/thoughts/shared/plans/p.md`),
-      edit("e3", "/home/jt/thoughts/plans/p.md"),
+      edit("e3", "/home/dev/thoughts/plans/p.md"),
       edit("e4", `${WT}-other/a.ts`),
     ];
     expect(reviewAnchor(items, false, WT)).toBe("u2");

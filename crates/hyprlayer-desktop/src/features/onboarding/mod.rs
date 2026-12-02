@@ -21,11 +21,9 @@ use hyprlayer_core::runtime::settings_service::{CliInstallMethod, CliInstallMeth
 use serde_json::{json, Value};
 
 use crate::error::UiError;
-use crate::features::terminal::{Kind, SetupCommand, TerminalView, TERMINAL};
+use crate::features::terminal::{Kind, SetupCommand, TerminalView};
 use crate::query::Query;
 use crate::services::Services;
-use crate::tabs::kinds::TabPlace;
-use crate::tabs::tree::TabSpec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
@@ -503,28 +501,9 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
-        let place = TabPlace {
-            workstream: String::new(),
-            project: String::new(),
-            tab: 0,
-            spec: TabSpec {
-                kind: TERMINAL.into(),
-                key: None,
-                title: "Setup".into(),
-                adopted: false,
-            },
-        };
         let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
         let view = cx.new(|cx| {
-            TerminalView::new(
-                Kind::Setup(command),
-                None,
-                place,
-                connection,
-                io,
-                window,
-                cx,
-            )
+            TerminalView::new(Kind::Setup(command), None, None, connection, io, window, cx)
         });
         cx.observe(&view, |this, view, cx| {
             if view.read(cx).exited().is_some() {

@@ -1,0 +1,395 @@
+//! Quick settings (`SettingsButton`, `SettingsPopover`) through the GPUI title bar: the gear and
+//! ⌘, open it, Escape and an outside press close it, appearance restyles, the machine toggles
+//! survive a relaunch, the server-backed rows land on an independent client, a failed save shows
+//! its note until dismissed, links navigate, open the tour, or wait for their feature, and a dropped server closes
+//! it for good. Needs `--features gpui`.
+
+use std::path::Path;
+use std::time::Duration;
+
+use hyprlayer_core::settings::AppSettings;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{page, painted, Shell};
+use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::{json, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const PAINT: Duration = Duration::from_secs(10);
+
+const GEAR: &str = "quick-settings";
+const PANEL: &str = "quick-settings:panel";
+const ROWS: [&str; 9] = [
+    "quick-settings:appearance:light",
+    "quick-settings:server-stats",
+    "quick-settings:harness",
+    "quick-settings:notify",
+    "quick-settings:confirm-quit",
+    "quick-settings:auto-update",
+    "quick-settings:link:archived",
+    "quick-settings:link:keyboard",
+    "quick-settings:link:all-settings",
+];
+/// Workshop (G11c) registers when it lands.
+const WAITING: [&str; 1] = ["workshop"];
+
+fn qs(d: &Value) -> &Value {
+    &d["shell"]["quickSettings"]
+}
+
+fn open(d: &Value) -> bool {
+    qs(d)["open"] == json!(true) && painted(d, PANEL)
+}
+
+fn closed(d: &Value) -> bool {
+    qs(d)["open"] == json!(false) && !painted(d, PANEL)
+}
+
+fn link<'a>(d: &'a Value, to: &str) -> &'a Value {
+    qs(d)["links"]
+        .as_array()
+        .and_then(|l| l.iter().find(|l| l["to"] == json!(to)))
+        .unwrap_or(&Value::Null)
+}
+
+fn counted(d: &Value) -> bool {
+    link(d, "workshop")["meta"]
+        .as_str()
+        .is_some_and(|m| m.contains(" agent") && m.contains(" skill"))
+}
+
+/// The links as the golden pins them; Workshop's counts follow the CLI's bundle, so only their shape.
+fn links(d: &Value) -> Value {
+    let rows = qs(d)["links"].as_array().cloned().unwrap_or_default();
+    Value::Array(
+        rows.into_iter()
+            .map(|mut l| {
+                if l["to"] == json!("workshop") {
+                    l["meta"] = json!(if counted(d) {
+                        "<agents> · <skills>"
+                    } else {
+                        "?"
+                    });
+                }
+                l
+            })
+            .collect(),
+    )
+}
+
+fn section(d: &Value) -> &str {
+    d["shell"]["settings"]["section"]
+        .as_str()
+        .unwrap_or_default()
+}
+
+fn idle(d: &Value) -> bool {
+    qs(d)["pending"] == json!(0)
+}
+
+async fn server_settings(j: &mut Journey, client: &RpcClient) -> AppSettings {
+    let raw = j
+        .call(client, Request::GetAppSettings {})
+        .await
+        .expect("get_app_settings");
+    serde_json::from_value(raw).expect("decode the settings")
+}
+
+/// A directory where the server writes its temp file fails `set_app_settings` on every platform.
+fn block_settings_writes(config: &Path, blocked: bool) {
+    let tmp = config.join("settings.json.tmp");
+    if blocked {
+        std::fs::create_dir_all(&tmp).expect("block the settings write");
+    } else {
+        std::fs::remove_dir(&tmp).expect("unblock the settings write");
+    }
+}
+
+/// The client state file's machine toggles, read from disk.
+fn stored_toggles(file: &Path) -> Value {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|v| v["toggles"].clone())
+        .unwrap_or(Value::Null)
+}
+
+fn open_popover(shell: &mut Shell) -> (bool, Value) {
+    shell.click(GEAR);
+    shell.wait(PAINT, open)
+}
+
+#[test]
+fn gpui_quick_settings() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_quick_settings", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    io.handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let before = io.handle().block_on(server_settings(&mut j, &client));
+    let mut shell = Shell::open(&io, &sandbox);
+
+    j.step("the title bar's gear opens quick settings, every row painted");
+    let (ready, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && painted(d, GEAR)
+    });
+    let (shown, d) = open_popover(&mut shell);
+    let (loaded, d) = if shown {
+        shell.wait(SETTLE, |d| !qs(d)["server"].is_null() && counted(d))
+    } else {
+        (false, d)
+    };
+    let missing: Vec<&str> = ROWS.iter().copied().filter(|id| !painted(&d, id)).collect();
+    j.guard(
+        "it opens on a click with the gear marked open",
+        ready && shown && qs(&d)["expanded"] == json!(true),
+        json!({ "open": qs(&d)["open"], "expanded": qs(&d)["expanded"], "chord": qs(&d)["chord"].is_string() }),
+    );
+    j.guard(
+        "every row paints with the state a fresh profile has",
+        loaded
+            && missing.is_empty()
+            && qs(&d)["appearance"] == json!("system")
+            && qs(&d)["serverStats"] == json!(false)
+            && qs(&d)["autoUpdate"] == json!(true)
+            && qs(&d)["server"]["defaultHarness"] == json!("claude")
+            && qs(&d)["error"].is_null(),
+        json!({
+            "missing": missing,
+            "appearance": qs(&d)["appearance"],
+            "serverStats": qs(&d)["serverStats"],
+            "autoUpdate": qs(&d)["autoUpdate"],
+            "server": qs(&d)["server"],
+            "links": links(&d),
+        }),
+    );
+
+    j.step("Escape, the chord and an outside press each close it");
+    let escaped = shell.key("escape");
+    let (gone, _) = shell.wait(PAINT, closed);
+    let (_, chorded) = shell.chord("nav.settings");
+    let (reopened, _) = shell.wait(PAINT, open);
+    let (_, toggled) = shell.chord("nav.settings");
+    let (shut, _) = shell.wait(PAINT, closed);
+    j.guard(
+        "Escape closes it, and the settings chord opens then closes it",
+        escaped && gone && chorded && reopened && toggled && shut,
+        json!({ "escape": escaped && gone, "chordOpens": reopened, "chordCloses": shut }),
+    );
+    let (again, _) = open_popover(&mut shell);
+    // The status bar's server item sits under the backdrop, which takes the press.
+    shell.click("status");
+    let (outside, d) = shell.wait(PAINT, closed);
+    j.guard(
+        "a press outside closes it without reaching what is under it",
+        again && outside && !painted(&d, "status-popover"),
+        json!({ "statusPopover": painted(&d, "status-popover") }),
+    );
+
+    j.step("Appearance switches the theme");
+    open_popover(&mut shell);
+    let mut themes = Vec::new();
+    for (segment, mode) in [("light", "light"), ("dark", "dark"), ("system", "")] {
+        shell.click(&format!("quick-settings:appearance:{segment}"));
+        let (applied, d) = shell.wait(PAINT, |d| {
+            d["theme"]["choice"] == json!(segment)
+                && (mode.is_empty() || d["theme"]["mode"] == json!(mode))
+        });
+        themes.push(json!({
+            "segment": segment,
+            "applied": applied,
+            "choice": d["theme"]["choice"],
+            "explicit": d["theme"]["explicit"],
+            "selected": qs(&d)["appearance"],
+            "stillOpen": open(&d),
+        }));
+    }
+    j.guard(
+        "Light, Dark and Auto each apply, as an explicit pick, and the popover stays open",
+        themes.iter().all(|t| {
+            t["applied"] == json!(true)
+                && t["explicit"] == json!(true)
+                && t["selected"] == t["segment"]
+                && t["stillOpen"] == json!(true)
+        }),
+        json!({ "themes": themes }),
+    );
+
+    j.step("the machine's toggles survive a relaunch");
+    shell.click("quick-settings:server-stats");
+    shell.click("quick-settings:auto-update");
+    let (flipped, _) = shell.wait(PAINT, |d| {
+        qs(d)["serverStats"] == json!(true) && qs(d)["autoUpdate"] == json!(false)
+    });
+    let file = sandbox.root.join("desktop/config/native-client-state.json");
+    let (saved, on_disk) = shell.wait(PAINT, |_| {
+        stored_toggles(&file) == json!({ "server_stats": true, "server_auto_update": false })
+    });
+    let on_disk = if saved {
+        stored_toggles(&file)
+    } else {
+        on_disk
+    };
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && painted(d, GEAR)
+    });
+    let (_, d) = open_popover(&mut shell);
+    j.guard(
+        "server stats on and server updates off, on disk and after a relaunch",
+        flipped
+            && saved
+            && qs(&d)["serverStats"] == json!(true)
+            && qs(&d)["autoUpdate"] == json!(false),
+        json!({
+            "onDisk": saved.then_some(on_disk),
+            "serverStats": qs(&d)["serverStats"],
+            "autoUpdate": qs(&d)["autoUpdate"],
+        }),
+    );
+
+    j.step("the server-backed rows land on the server");
+    shell.wait(SETTLE, |d| !qs(d)["server"].is_null());
+    shell.click("quick-settings:notify");
+    shell.wait(SETTLE, idle);
+    shell.click("quick-settings:confirm-quit");
+    shell.wait(SETTLE, idle);
+    shell.click("quick-settings:harness");
+    let (listed, _) = shell.wait(PAINT, |d| painted(d, "quick-settings:harness:codex"));
+    shell.click("quick-settings:harness:codex");
+    let (settled, d) = shell.wait(SETTLE, |d| {
+        idle(d) && qs(d)["server"]["defaultHarness"] == json!("codex")
+    });
+    let read = io.handle().block_on(server_settings(&mut j, &client));
+    j.guard(
+        "an independent client reads notify off, confirm-quit off and Codex as the default",
+        listed
+            && settled
+            && open(&d)
+            && read.notifications.enabled != before.notifications.enabled
+            && read.quit.confirm != before.quit.confirm
+            && read.providers.default_harness.as_deref() == Some("codex"),
+        json!({
+            "notify": read.notifications.enabled,
+            "confirmQuit": read.quit.confirm,
+            "defaultHarness": read.providers.default_harness,
+            "shown": qs(&d)["server"],
+        }),
+    );
+
+    j.step("a failed save shows its note until dismissed");
+    block_settings_writes(&sandbox.app_config, true);
+    shell.click("quick-settings:confirm-quit");
+    let (failed, d) = shell.wait(SETTLE, |d| {
+        idle(d) && qs(d)["error"].is_string() && painted(d, "quick-settings:error")
+    });
+    block_settings_writes(&sandbox.app_config, false);
+    let read = io.handle().block_on(server_settings(&mut j, &client));
+    j.guard(
+        "the note shows and the row keeps the stored value",
+        failed && qs(&d)["server"]["confirmQuit"] == json!(read.quit.confirm) && !read.quit.confirm,
+        json!({ "error": qs(&d)["error"].is_string(), "confirmQuit": qs(&d)["server"]["confirmQuit"] }),
+    );
+    shell.click("quick-settings:error:dismiss");
+    let (dismissed, d) = shell.wait(PAINT, |d| {
+        qs(d)["error"].is_null() && !painted(d, "quick-settings:error")
+    });
+    j.guard(
+        "Dismiss clears it and the popover stays open",
+        dismissed && open(&d),
+        json!({ "error": qs(&d)["error"] }),
+    );
+
+    j.step("links navigate and close the popover");
+    shell.click("quick-settings:link:keyboard");
+    let (keyboard, d) = shell.wait(SETTLE, |d| {
+        page(d) == "settings" && section(d) == "keyboard" && closed(d)
+    });
+    let keyboard_at = json!({ "page": page(&d), "section": section(&d) });
+    open_popover(&mut shell);
+    shell.click("quick-settings:link:servers");
+    let (servers, d) = shell.wait(SETTLE, |d| {
+        page(d) == "settings" && section(d) == "servers" && closed(d)
+    });
+    let servers_at = json!({ "page": page(&d), "section": section(&d) });
+    open_popover(&mut shell);
+    shell.click("quick-settings:link:all-settings");
+    let (all, d) = shell.wait(SETTLE, |d| {
+        page(d) == "settings" && section(d) == "general" && closed(d)
+    });
+    let all_at = json!({ "page": page(&d), "section": section(&d) });
+    open_popover(&mut shell);
+    shell.click("quick-settings:link:archived");
+    let (archive, d) = shell.wait(SETTLE, |d| painted(d, "archive") && closed(d));
+    j.guard(
+        "Keyboard shortcuts, Servers, All settings and Archived worktrees each open their page and close it",
+        keyboard && servers && all && archive && qs(&d)["expanded"] == json!(true),
+        json!({
+            "keyboard": keyboard_at,
+            "servers": servers_at,
+            "all": all_at,
+            "archive": painted(&d, "archive"),
+            "gearOpen": qs(&d)["expanded"],
+        }),
+    );
+    shell.key("escape");
+    shell.wait(PAINT, |d| !painted(d, "archive"));
+
+    j.step("Take the tour and What's new open the tour and close the popover");
+    open_popover(&mut shell);
+    shell.click("quick-settings:link:tour");
+    let (toured, d) = shell.wait(SETTLE, |d| {
+        d["tour"]["active"]["step"] == json!("fr.intro") && painted(d, "tour-coach") && closed(d)
+    });
+    let tour_at = d["tour"]["active"]["step"].clone();
+    shell.click("tour-skip-tour");
+    shell.wait(PAINT, |d| d["tour"]["active"].is_null());
+    open_popover(&mut shell);
+    shell.click("quick-settings:link:whats-new");
+    let (carded, d) = shell.wait(SETTLE, |d| {
+        d["tour"]["cardOpen"] == json!(true) && painted(d, "whats-new") && closed(d)
+    });
+    j.guard(
+        "Take the tour starts first run at its intro, and What's new opens the card",
+        toured && carded,
+        json!({ "tour": tour_at, "cardOpen": d["tour"]["cardOpen"] }),
+    );
+    shell.click("whats-new-dismiss");
+    shell.wait(PAINT, |d| !painted(d, "whats-new"));
+
+    j.step("links whose feature hasn't landed stay put");
+    let (_, d) = open_popover(&mut shell);
+    let route = d["shell"]["route"].clone();
+    let disabled: Vec<bool> = WAITING
+        .iter()
+        .map(|to| link(&d, to)["enabled"] == json!(false))
+        .collect();
+    for to in WAITING {
+        shell.click(&format!("quick-settings:link:{to}"));
+    }
+    let d = shell.dump();
+    j.guard(
+        "Workshop is disabled; a click neither navigates nor closes",
+        disabled.iter().all(|d| *d) && d["shell"]["route"] == route && open(&d),
+        json!({ "disabled": disabled, "route": d["shell"]["route"], "open": open(&d) }),
+    );
+
+    j.step("a dropped server closes it and keeps it shut");
+    let killed = io.handle().block_on(server.kill());
+    let (lost, d) = shell.wait(SETTLE, |d| d["connection"]["state"] != json!("connected"));
+    let closed_on_drop = closed(&d);
+    shell.click(GEAR);
+    let (_, chord) = shell.chord("nav.settings");
+    let d = shell.dump();
+    j.guard(
+        "the popover closes on the drop, and neither the gear nor the chord opens it",
+        killed && lost && closed_on_drop && closed(&d) && qs(&d)["expanded"] == json!(false),
+        json!({ "closedOnDrop": closed_on_drop, "afterClick": closed(&d), "chordHandled": chord }),
+    );
+
+    shell.quit();
+    j.finish();
+}

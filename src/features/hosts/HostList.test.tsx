@@ -28,7 +28,7 @@ const mutateAsync = vi.fn();
 const NO_SERVER_PROBE = {
   ok: false,
   serverVersion: null,
-  error: { code: "remote_cli_missing", message: "hyprlayer-server is not installed on nexus." },
+  error: { code: "remote_cli_missing", message: "hyprlayer-server is not installed on buildbox." },
 };
 
 beforeEach(() => {
@@ -43,8 +43,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const NEXUS: Host = { destination: "nexus", label: "Nexus" };
-const LAPTOP: Host = { destination: "jt@laptop.local", label: "Laptop" };
+const BUILDBOX: Host = { destination: "buildbox", label: "Buildbox" };
+const LAPTOP: Host = { destination: "dev@laptop.local", label: "Laptop" };
 
 function file(hosts: Host[], active: string | null = null): HostsFile {
   return { hosts, active };
@@ -82,7 +82,7 @@ describe("HostList", () => {
   it("refuses to add a host with a blank destination", () => {
     const { onChange } = renderList();
     fireEvent.click(addHost());
-    type(labels()[0], "Nexus");
+    type(labels()[0], "Buildbox");
 
     expect(confirmAdd().disabled).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -92,10 +92,10 @@ describe("HostList", () => {
   });
 
   it("refuses a destination that duplicates an existing host's", () => {
-    const { onChange } = renderList(file([NEXUS]));
+    const { onChange } = renderList(file([BUILDBOX]));
     fireEvent.click(addHost());
-    type(labels()[0], "Nexus again");
-    type(destinations()[0], "nexus");
+    type(labels()[0], "Buildbox again");
+    type(destinations()[0], "buildbox");
 
     expect(confirmAdd().disabled).toBe(true);
     expect(screen.getByRole("alert").textContent).toMatch(/already uses/);
@@ -116,52 +116,52 @@ describe("HostList", () => {
   it("refuses a destination with whitespace in it", () => {
     renderList();
     fireEvent.click(addHost());
-    type(labels()[0], "Nexus");
-    type(destinations()[0], "jt@nexus local");
+    type(labels()[0], "Buildbox");
+    type(destinations()[0], "dev@buildbox local");
 
     expect(confirmAdd().disabled).toBe(true);
     expect(screen.getByRole("alert").textContent).toContain("cannot contain spaces");
   });
 
   it("adds a valid host and commits the whole file", () => {
-    const { onChange } = renderList(file([NEXUS], "nexus"));
+    const { onChange } = renderList(file([BUILDBOX], "buildbox"));
     fireEvent.click(addHost());
     type(labels()[0], "Laptop");
-    type(destinations()[0], "jt@laptop.local");
+    type(destinations()[0], "dev@laptop.local");
     fireEvent.click(confirmAdd());
 
-    expect(onChange).toHaveBeenCalledWith({ hosts: [NEXUS, LAPTOP], active: "nexus", localProfile: null });
+    expect(onChange).toHaveBeenCalledWith({ hosts: [BUILDBOX, LAPTOP], active: "buildbox", localProfile: null });
   });
 
   it("does not clobber an in-flight edit when a refetch delivers the same file", () => {
-    const value = file([NEXUS, LAPTOP]);
+    const value = file([BUILDBOX, LAPTOP]);
     const onChange = vi.fn();
     const { rerender } = render(<HostList value={value} onChange={onChange} onSelect={vi.fn()} />);
 
-    openRowMenu("Nexus");
+    openRowMenu("Buildbox");
     fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
-    type(destinations()[0], "nexus.local");
+    type(destinations()[0], "buildbox.local");
 
     // What an invalidated ["hosts"] query hands back: a new object, same bytes.
-    rerender(<HostList value={file([NEXUS, LAPTOP])} onChange={onChange} onSelect={vi.fn()} />);
+    rerender(<HostList value={file([BUILDBOX, LAPTOP])} onChange={onChange} onSelect={vi.fn()} />);
 
-    expect(destinations()[0].value).toBe("nexus.local");
+    expect(destinations()[0].value).toBe("buildbox.local");
     expect(onChange).not.toHaveBeenCalled();
   });
 
   it("removes a row and commits immediately", () => {
-    const { onChange } = renderList(file([NEXUS, LAPTOP], "jt@laptop.local"));
+    const { onChange } = renderList(file([BUILDBOX, LAPTOP], "dev@laptop.local"));
 
-    openRowMenu("Nexus");
+    openRowMenu("Buildbox");
     fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
 
-    expect(onChange).toHaveBeenCalledWith({ hosts: [LAPTOP], active: "jt@laptop.local", localProfile: null });
+    expect(onChange).toHaveBeenCalledWith({ hosts: [LAPTOP], active: "dev@laptop.local", localProfile: null });
   });
 
   it("falls back to this machine when the active host is the one removed", () => {
-    const { onChange } = renderList(file([NEXUS, LAPTOP], "nexus"));
+    const { onChange } = renderList(file([BUILDBOX, LAPTOP], "buildbox"));
 
-    openRowMenu("Nexus");
+    openRowMenu("Buildbox");
     fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
 
     expect(onChange).toHaveBeenCalledWith({ hosts: [LAPTOP], active: null, localProfile: null });
@@ -187,16 +187,16 @@ describe("HostList", () => {
   }
 
   it("reorders by dragging a row onto another and commits the new order", () => {
-    const { onChange } = renderList(file([NEXUS, LAPTOP]));
+    const { onChange } = renderList(file([BUILDBOX, LAPTOP]));
     stubRowGeometry();
 
     dragRow(0, 60); // into the second row's band
 
-    expect(onChange).toHaveBeenCalledWith({ hosts: [LAPTOP, NEXUS], active: null, localProfile: null });
+    expect(onChange).toHaveBeenCalledWith({ hosts: [LAPTOP, BUILDBOX], active: null, localProfile: null });
   });
 
   it("treats a press that never moves as a click, not a reorder", () => {
-    const { onChange } = renderList(file([NEXUS, LAPTOP]));
+    const { onChange } = renderList(file([BUILDBOX, LAPTOP]));
     stubRowGeometry();
 
     dragRow(0, 21); // one pixel: under the drag threshold
@@ -205,14 +205,14 @@ describe("HostList", () => {
   });
 
   it("does not start a reorder from a press on a row control", () => {
-    const { onChange } = renderList(file([NEXUS, LAPTOP]));
+    const { onChange } = renderList(file([BUILDBOX, LAPTOP]));
     stubRowGeometry();
     const row = screen.getAllByRole("listitem")[0].firstElementChild as HTMLElement;
     row.setPointerCapture = () => {};
     row.hasPointerCapture = () => false;
     row.releasePointerCapture = () => {};
 
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Test Nexus" }), {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Test Buildbox" }), {
       button: 0,
       pointerId: 1,
       clientY: 20,
@@ -224,10 +224,10 @@ describe("HostList", () => {
   });
 
   it("hands a clicked row up as a switch, not an edit, and marks the active one", () => {
-    const { onChange, onSelect } = renderList(file([NEXUS, LAPTOP], "nexus"));
+    const { onChange, onSelect } = renderList(file([BUILDBOX, LAPTOP], "buildbox"));
 
     // The row itself is the control; the active one is inert and aria-current.
-    const activeRow = screen.getByTitle("Nexus is the active server") as HTMLButtonElement;
+    const activeRow = screen.getByTitle("Buildbox is the active server") as HTMLButtonElement;
     expect(activeRow.getAttribute("aria-current")).toBe("true");
     expect(activeRow.disabled).toBe(true);
 
@@ -235,15 +235,15 @@ describe("HostList", () => {
 
     // A switch is confirmed and relaunched by the caller; the list writes nothing.
     expect(onSelect).toHaveBeenCalledWith({
-      hosts: [NEXUS, LAPTOP],
-      active: "jt@laptop.local",
+      hosts: [BUILDBOX, LAPTOP],
+      active: "dev@laptop.local",
       localProfile: null,
     });
     expect(onChange).not.toHaveBeenCalled();
   });
 
   it("selects on a real press-and-release, not just a synthetic click", () => {
-    const { onSelect } = renderList(file([NEXUS, LAPTOP], "nexus"));
+    const { onSelect } = renderList(file([BUILDBOX, LAPTOP], "buildbox"));
     stubRowGeometry();
     const row = screen.getAllByRole("listitem")[1].firstElementChild as HTMLElement;
     const captured: number[] = [];
@@ -260,42 +260,42 @@ describe("HostList", () => {
 
     expect(captured).toEqual([]);
     expect(onSelect).toHaveBeenCalledWith({
-      hosts: [NEXUS, LAPTOP],
-      active: "jt@laptop.local",
+      hosts: [BUILDBOX, LAPTOP],
+      active: "dev@laptop.local",
       localProfile: null,
     });
   });
 
   it("does not select the row a reorder was dragged from", () => {
-    const { onSelect } = renderList(file([NEXUS, LAPTOP]));
+    const { onSelect } = renderList(file([BUILDBOX, LAPTOP]));
     stubRowGeometry();
 
     dragRow(0, 60);
     // The drop lands as a click on the row that was dragged.
-    fireEvent.click(screen.getByTitle("Use Nexus"));
+    fireEvent.click(screen.getByTitle("Use Buildbox"));
 
     expect(onSelect).not.toHaveBeenCalled();
   });
 
   it("commits an edited row on blur", () => {
-    const { onChange } = renderList(file([NEXUS]));
+    const { onChange } = renderList(file([BUILDBOX]));
 
-    openRowMenu("Nexus");
+    openRowMenu("Buildbox");
     fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
-    type(destinations()[0], "jt@nexus.local");
+    type(destinations()[0], "dev@buildbox.local");
     fireEvent.blur(destinations()[0]);
 
     expect(onChange).toHaveBeenCalledWith({
-      hosts: [{ destination: "jt@nexus.local", label: "Nexus" }],
+      hosts: [{ destination: "dev@buildbox.local", label: "Buildbox" }],
       active: null,
       localProfile: null,
     });
   });
 
   it("keeps a blanked row in edit mode rather than committing it", () => {
-    const { onChange } = renderList(file([NEXUS]));
+    const { onChange } = renderList(file([BUILDBOX]));
 
-    openRowMenu("Nexus");
+    openRowMenu("Buildbox");
     fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
     type(destinations()[0], "");
     fireEvent.blur(destinations()[0]);
@@ -306,9 +306,9 @@ describe("HostList", () => {
   });
 
   it("escapes out of a row that has been blanked, restoring what was saved", () => {
-    const { onChange } = renderList(file([NEXUS]));
+    const { onChange } = renderList(file([BUILDBOX]));
 
-    openRowMenu("Nexus");
+    openRowMenu("Buildbox");
     fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
     type(destinations()[0], "");
     // Without a way out this row is a trap: it will not commit and Enter is
@@ -316,33 +316,33 @@ describe("HostList", () => {
     fireEvent.keyDown(destinations()[0], { key: "Escape" });
 
     expect(editingRows()).toHaveLength(0);
-    expect(screen.getByText("nexus")).toBeTruthy();
+    expect(screen.getByText("buildbox")).toBeTruthy();
     expect(onChange).not.toHaveBeenCalled();
   });
 
   it("cancels an edit with the row's own button, keeping the saved value", () => {
-    const { onChange } = renderList(file([NEXUS]));
+    const { onChange } = renderList(file([BUILDBOX]));
 
-    openRowMenu("Nexus");
+    openRowMenu("Buildbox");
     fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
-    type(destinations()[0], "jt@somewhere.else");
-    fireEvent.click(screen.getByRole("button", { name: "Cancel editing Nexus" }));
+    type(destinations()[0], "dev@somewhere.else");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel editing Buildbox" }));
 
     expect(editingRows()).toHaveLength(0);
-    expect(screen.getByText("nexus")).toBeTruthy();
+    expect(screen.getByText("buildbox")).toBeTruthy();
     expect(onChange).not.toHaveBeenCalled();
   });
 
   it("commits and leaves edit mode from the row's Done button", () => {
-    const { onChange } = renderList(file([NEXUS]));
+    const { onChange } = renderList(file([BUILDBOX]));
 
-    openRowMenu("Nexus");
+    openRowMenu("Buildbox");
     fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
-    type(destinations()[0], "jt@nexus.local");
-    fireEvent.click(screen.getByRole("button", { name: "Done editing Nexus" }));
+    type(destinations()[0], "dev@buildbox.local");
+    fireEvent.click(screen.getByRole("button", { name: "Done editing Buildbox" }));
 
     expect(onChange).toHaveBeenCalledWith({
-      hosts: [{ destination: "jt@nexus.local", label: "Nexus" }],
+      hosts: [{ destination: "dev@buildbox.local", label: "Buildbox" }],
       active: null,
       localProfile: null,
     });
@@ -351,26 +351,26 @@ describe("HostList", () => {
 
   it("reports a passing test in the status column", async () => {
     mutateAsync.mockResolvedValue({ ok: true, serverVersion: 3, error: null });
-    renderList(file([NEXUS]));
+    renderList(file([BUILDBOX]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Buildbox" }));
 
     // The outcome, not a version number to decode.
     expect(await screen.findByText("Answered")).toBeTruthy();
-    expect(mutateAsync).toHaveBeenCalledWith(NEXUS);
+    expect(mutateAsync).toHaveBeenCalledWith(BUILDBOX);
   });
 
   it("summarises a failure in the column and keeps the ssh text as the tooltip", async () => {
     mutateAsync.mockResolvedValue(NO_SERVER_PROBE);
-    renderList(file([NEXUS]));
+    renderList(file([BUILDBOX]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Buildbox" }));
 
     const short = await screen.findByText("No server");
     expect(short).toBeTruthy();
     // The detail is not lost, just not setting the width of the list.
     expect(short.closest("[title]")?.getAttribute("title")).toContain(
-      "hyprlayer-server is not installed on nexus.",
+      "hyprlayer-server is not installed on buildbox.",
     );
   });
 
@@ -380,9 +380,9 @@ describe("HostList", () => {
       serverVersion: null,
       error: { code: "something_new", message: "Whatever ssh said." },
     });
-    renderList(file([NEXUS]));
+    renderList(file([BUILDBOX]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Buildbox" }));
 
     expect(await screen.findByText("Failed")).toBeTruthy();
   });
@@ -393,9 +393,9 @@ describe("HostList", () => {
       serverVersion: null,
       error: { code: "remote_auth_failed", message: "Permission denied (publickey)." },
     });
-    renderList(file([NEXUS]));
+    renderList(file([BUILDBOX]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Buildbox" }));
 
     expect(await screen.findByText("Auth failed")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
@@ -405,13 +405,13 @@ describe("HostList", () => {
     mutateAsync
       .mockResolvedValueOnce(NO_SERVER_PROBE)
       .mockResolvedValueOnce({ ok: true, serverVersion: 3, error: null });
-    const { onChange, onSelect } = renderList(file([NEXUS]));
+    const { onChange, onSelect } = renderList(file([BUILDBOX]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Buildbox" }));
     fireEvent.click(await screen.findByRole("button", { name: "Install" }));
 
     await waitFor(() =>
-      expect(install.runProvision).toHaveBeenCalledWith(NEXUS, expect.any(Function)),
+      expect(install.runProvision).toHaveBeenCalledWith(BUILDBOX, expect.any(Function)),
     );
     // Preparing a host is not choosing it: nothing is written and nothing
     // restarts, which is the whole point of doing it from here.
@@ -429,9 +429,9 @@ describe("HostList", () => {
       emit = onStep;
       return new Promise<void>(() => {});
     });
-    renderList(file([NEXUS]));
+    renderList(file([BUILDBOX]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Buildbox" }));
     fireEvent.click(await screen.findByRole("button", { name: "Install" }));
 
     expect(await screen.findByText(/Checking the host/)).toBeTruthy();
@@ -439,7 +439,7 @@ describe("HostList", () => {
     expect(await screen.findByText(/Copying to the host/)).toBeTruthy();
     // A second push cannot start while one is in flight.
     expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
-    expect((screen.getByRole("button", { name: "Test Nexus" }) as HTMLButtonElement).disabled).toBe(
+    expect((screen.getByRole("button", { name: "Test Buildbox" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
   });
@@ -447,9 +447,9 @@ describe("HostList", () => {
   it("keeps the install offered when the push fails, and the ssh text as the tooltip", async () => {
     mutateAsync.mockResolvedValue(NO_SERVER_PROBE);
     install.runProvision.mockRejectedValue(new Error("ssh: connection closed by remote host"));
-    renderList(file([NEXUS]));
+    renderList(file([BUILDBOX]));
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Buildbox" }));
     fireEvent.click(await screen.findByRole("button", { name: "Install" }));
 
     const short = await screen.findByText("Install failed");
@@ -460,9 +460,9 @@ describe("HostList", () => {
 
   it("reconnects when the active host answers, so the header stops contradicting the row", async () => {
     mutateAsync.mockResolvedValue({ ok: true, serverVersion: 3, error: null });
-    renderList(file([NEXUS], "nexus"));
+    renderList(file([BUILDBOX], "buildbox"));
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Buildbox" }));
 
     expect(await screen.findByText("Answered")).toBeTruthy();
     await waitFor(() => expect(reconnect.retryConnection).toHaveBeenCalledTimes(1));
@@ -470,11 +470,11 @@ describe("HostList", () => {
 
   it("leaves the connection alone when the host that answered is not the active one", async () => {
     mutateAsync.mockResolvedValue({ ok: true, serverVersion: 3, error: null });
-    renderList(file([NEXUS, LAPTOP], "nexus"));
+    renderList(file([BUILDBOX, LAPTOP], "buildbox"));
 
     fireEvent.click(screen.getByRole("button", { name: "Test Laptop" }));
 
-    // Laptop answering says nothing about the connection to Nexus.
+    // Laptop answering says nothing about the connection to Buildbox.
     expect(await screen.findByText("Answered")).toBeTruthy();
     expect(reconnect.retryConnection).not.toHaveBeenCalled();
   });
@@ -483,9 +483,9 @@ describe("HostList", () => {
     mutateAsync
       .mockResolvedValueOnce(NO_SERVER_PROBE)
       .mockResolvedValueOnce({ ok: true, serverVersion: 3, error: null });
-    renderList(file([NEXUS], "nexus"));
+    renderList(file([BUILDBOX], "buildbox"));
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Buildbox" }));
     fireEvent.click(await screen.findByRole("button", { name: "Install" }));
 
     expect(await screen.findByText("Answered")).toBeTruthy();
@@ -494,15 +494,15 @@ describe("HostList", () => {
 
   it("leaves the live connection to the dialog header, marking the active row only", () => {
     q.useConnectionStatus.mockReturnValue({
-      data: { state: "connected", host: { destination: "nexus", label: "Nexus" } },
+      data: { state: "connected", host: { destination: "buildbox", label: "Buildbox" } },
     });
-    renderList(file([NEXUS, LAPTOP], "nexus"));
+    renderList(file([BUILDBOX, LAPTOP], "buildbox"));
 
     // The status slot carries probe results; a live connection is the header's
     // one statement of that fact, and the row is already marked active by its
     // check and tint. Repeating it here said the same thing a third time.
     expect(screen.queryByText("Connected")).toBeNull();
     expect(screen.queryByText("Answered")).toBeNull();
-    expect(screen.getByTitle("Nexus is the active server")).toBeTruthy();
+    expect(screen.getByTitle("Buildbox is the active server")).toBeTruthy();
   });
 });

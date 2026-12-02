@@ -132,8 +132,8 @@ fn gpui_settings() {
         json!({ "theme": theme(&d) }),
     );
 
-    j.step("the settings chord opens Settings on General");
-    let (_, handled) = shell.chord("nav.settings");
+    j.step("the settings chord's All settings opens Settings on General");
+    let handled = open_settings(&mut shell);
     let (open, d) = shell.wait(SETTLE, |d| {
         page(d) == "settings" && painted(d, "settings-nav:appearance")
     });
@@ -392,7 +392,7 @@ fn server_settings_through_the_ui(
 
     j.step("General: three clicks land in order");
     shell.resize(1280.0, 2400.0);
-    shell.chord("nav.settings");
+    open_settings(shell);
     let shown = open(shell, "general", "settings:general:recaps");
     let writes = |d: &Value| {
         d["shell"]["settings"]["store"]["writes"]
@@ -419,6 +419,20 @@ fn server_settings_through_the_ui(
             "recapsUnchanged": read.recaps.enabled == before.recaps.enabled,
             "confirmFlipped": read.quit.confirm != before.quit.confirm,
         }),
+    );
+
+    j.step("General: Re-run setup opens the wizard");
+    shell.click("settings:general:rerun-setup");
+    let (wizard, d) = shell.wait(SETTLE, |d| d["setup"]["step"] == json!(1));
+    let step = d["setup"]["step"].clone();
+    shell.click("setup-exit");
+    let (back, _) = shell.wait(SETTLE, |d| {
+        d["setup"].is_null() && painted(d, "settings:general:recaps")
+    });
+    j.guard(
+        "it opens at step 1, and Exit returns to General",
+        wizard && back,
+        json!({ "step": step, "back": back }),
     );
 
     j.step("Git: a switch and a custom branch prefix typed and committed with Enter");
@@ -532,6 +546,14 @@ fn server_settings_through_the_ui(
             && read.providers.claude.default_plan_mode != before.providers.claude.default_plan_mode,
         json!({}),
     );
+}
+
+/// The settings chord opens quick settings, whose All settings link opens the page.
+fn open_settings(shell: &mut Shell) -> bool {
+    let (_, handled) = shell.chord("nav.settings");
+    let link = "quick-settings:link:all-settings";
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, link));
+    handled && shown && shell.click(link)
 }
 
 fn settings_store_of(shell: &Shell) -> Entity<Settings> {

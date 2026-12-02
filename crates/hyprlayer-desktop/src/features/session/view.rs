@@ -20,11 +20,14 @@ use serde_json::{json, Value};
 
 use super::composer::{Composer, ComposerEvent};
 use super::drafts::Drafts;
+use super::history;
 use super::model::SessionModel;
 use super::ready::Ready;
 use super::rows::Plan;
 use super::transcript::{Transcript, TranscriptEvent};
 use crate::connection::Connection;
+use crate::features::review::handoff::GoalCard;
+use crate::features::review::Review;
 use crate::io::Io;
 
 enum Shown {
@@ -40,7 +43,6 @@ struct Preview {
 
 pub struct SessionView {
     model: Entity<SessionModel>,
-    title: String,
     pub transcript: Entity<Transcript>,
     pub composer: Entity<Composer>,
     connection: Entity<Connection>,
@@ -62,6 +64,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        super::live::register(&row.session.id, &model, cx);
         let cwd = row.workstream.worktree_path.clone();
         let ready = cx.new(|cx| {
             Ready::new(
@@ -72,7 +75,11 @@ impl SessionView {
                 cx,
             )
         });
-        let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, cwd, cx));
+        let goal = cx
+            .try_global::<Review>()
+            .cloned()
+            .map(|review| cx.new(|cx| GoalCard::new(review, row, cx)));
+        let transcript = cx.new(|cx| Transcript::new(model.clone(), ready, goal, cwd, cx));
         let (stage, id) = (row.session.stage, row.session.id.clone());
         let composer = match composer {
             Some(composer) => {
@@ -95,11 +102,13 @@ impl SessionView {
                 )
             }),
         };
+        composer.update(cx, |c, _| c.set_harness(row.session.harness));
         let subscriptions = vec![
             cx.subscribe(
                 &transcript,
                 |this, _, event: &TranscriptEvent, cx| match event {
                     TranscriptEvent::Preview(plan) => this.preview(plan.clone(), cx),
+                    TranscriptEvent::OpenSettings(_) => {}
                 },
             ),
             cx.subscribe(
@@ -115,7 +124,6 @@ impl SessionView {
         ];
         Self {
             model,
-            title: format!("{} · {}", row.workstream.title, row.session.stage.as_str()),
             transcript,
             composer,
             connection,
@@ -198,39 +206,16 @@ impl SessionView {
 impl Render for SessionView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let state = self
-            .model
-            .read(cx)
-            .entry()
-            .map(|e| e.view.state.as_str().replace('_', " "));
-        let header = div()
-            .h(zpx(28.))
-            .px(zpx(20.))
-            .flex()
-            .items_center()
-            .gap(zpx(8.))
-            .border_b_1()
-            .border_color(t.edge)
-            .typed(Type::Ui)
-            .text_color(t.ink_dim)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(t.ink)
-                    .child(self.title.clone()),
-            )
-            .when_some(state, |el, s| {
-                el.child(div().ml_auto().typed(Type::Meta).child(s))
-            });
         let chat = div()
+            .relative()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(header)
             .child(self.transcript.clone())
-            .child(self.composer.clone());
+            .child(self.composer.clone())
+            // `PromptHistoryStack`, over the chat's top right corner.
+            .children(history::stack(&self.composer, cx));
         let pane = self.preview.as_ref().map(|p| {
             let body = match &p.shown {
                 Shown::Loading => div()

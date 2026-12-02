@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use hyprlayer_client::client_identity::{self, ClientIdentity};
+use hyprlayer_client::editors::EditorTarget;
 use hyprlayer_client::hosts::{self, Target};
 use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::{Ssh, SshSetup};
+use hyprlayer_core::system::{self, FullDiskAccess};
 use hyprlayer_server::APP_IDENTIFIER;
 
 /// The Tauri dev app's identifier: both dev clients share one profile until G14 (ADR-0013).
@@ -73,6 +75,70 @@ impl Launch {
     }
 }
 
+/// Where a list of apps comes from: the Open in menu's (`detect_editors`) or the Browser card's
+/// (`detect_browsers`).
+#[derive(Clone, Debug)]
+pub enum Editors {
+    /// This machine's, read off the foreground; no editors for a remote server's paths.
+    Detect,
+    Fixed(Vec<EditorTarget>),
+}
+
+impl Editors {
+    /// A drive build takes `<var>=<json file>` (`HYPRLAYER_EDITORS`, `HYPRLAYER_BROWSERS`)
+    /// instead, so a parity run shows one list on both clients.
+    pub fn for_launch(var: &str) -> Self {
+        let file = cfg!(any(debug_assertions, feature = "drive-bridge"))
+            .then(|| std::env::var_os(var))
+            .flatten();
+        let Some(file) = file else {
+            return Self::Detect;
+        };
+        std::fs::read(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+            .map(Self::Fixed)
+            .unwrap_or_else(|e| {
+                log::warn!("{var} {}: {e}; detecting instead", file.display());
+                Self::Detect
+            })
+    }
+}
+
+/// Where Full Disk Access's status comes from (`full_disk_access_status`).
+#[derive(Clone, Copy, Debug)]
+pub enum DiskAccess {
+    /// This machine's, probed at launch; `Unknown` off macOS.
+    Detect,
+    Fixed(FullDiskAccess),
+}
+
+impl DiskAccess {
+    /// A drive build takes `HYPRLAYER_FULL_DISK_ACCESS=granted|denied|unknown` instead.
+    pub fn for_launch() -> Self {
+        let fixed = cfg!(any(debug_assertions, feature = "drive-bridge"))
+            .then(|| std::env::var("HYPRLAYER_FULL_DISK_ACCESS").ok())
+            .flatten();
+        let Some(fixed) = fixed else {
+            return Self::Detect;
+        };
+        serde_json::from_value(serde_json::Value::String(fixed.clone()))
+            .map(Self::Fixed)
+            .unwrap_or_else(|e| {
+                log::warn!("HYPRLAYER_FULL_DISK_ACCESS {fixed}: {e}; detecting instead");
+                Self::Detect
+            })
+    }
+
+    /// Reads a protected file, so call it off the foreground.
+    pub fn status(self) -> FullDiskAccess {
+        match self {
+            Self::Detect => system::full_disk_access(dirs::home_dir().as_deref()),
+            Self::Fixed(status) => status,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub identifier: String,
@@ -85,6 +151,15 @@ pub struct Config {
     pub omarchy: Option<PathBuf>,
     /// Setup opens on its own when the CLI has no config; a test of something else turns it off.
     pub setup_gate: bool,
+    /// The Cloud sign-in's loopback candidates; a test takes `[0]` over the registered ports.
+    pub loopback_ports: Vec<u16>,
+    /// `main` sets it, so a test never probes the machine's apps.
+    pub editors: Editors,
+    pub browsers: Editors,
+    /// This machine's home, where Claude's `settings.json` opens from; `main` sets it.
+    pub home: Option<PathBuf>,
+    /// `main` sets it, so a test never reads the machine's privacy database.
+    pub disk_access: DiskAccess,
 }
 
 impl Config {
@@ -106,6 +181,11 @@ impl Config {
             ssh: Ssh::new(SshSetup::for_app(&paths.data)),
             omarchy: None,
             setup_gate: true,
+            loopback_ports: hyprlayer_client::account::LOOPBACK_PORTS.to_vec(),
+            editors: Editors::Fixed(Vec::new()),
+            browsers: Editors::Fixed(Vec::new()),
+            home: None,
+            disk_access: DiskAccess::Fixed(FullDiskAccess::Unknown),
             identifier,
             paths,
         })
