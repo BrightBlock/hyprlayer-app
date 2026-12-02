@@ -1065,6 +1065,7 @@ impl ActorState {
                         "session {}: failed to encode {kind} event at seq {seq}: {err}",
                         self.session_id
                     );
+                    self.announce_working_if_flipped(was_working);
                     return;
                 }
             };
@@ -1095,6 +1096,7 @@ impl ActorState {
                     if announce_close {
                         self.announce_revision(self.current_author());
                     }
+                    self.announce_working_if_flipped(was_working);
                     return;
                 }
             }
@@ -1126,9 +1128,7 @@ impl ActorState {
                 state,
             });
         }
-        if self.in_turn != was_working {
-            self.announce_working();
-        }
+        self.announce_working_if_flipped(was_working);
         if self.agent_spawned {
             self.announce_ask(&event);
         }
@@ -1283,6 +1283,12 @@ impl ActorState {
             workstream_id: self.workstream_id.clone(),
             working: self.in_turn,
         });
+    }
+
+    fn announce_working_if_flipped(&self, was_working: bool) {
+        if self.in_turn != was_working {
+            self.announce_working();
+        }
     }
 
     fn announce_revision(&mut self, author: Option<ClientRef>) {
