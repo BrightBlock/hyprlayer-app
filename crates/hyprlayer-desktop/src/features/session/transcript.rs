@@ -1699,13 +1699,11 @@ pub(super) fn review_card(card: &Card, workstream: &Workstream, cx: &App) -> Any
                             Variant::Primary,
                             cx,
                         ))
-                        .children(keymap::shown_chord("ws.review", cx).map(|chord| {
-                            div()
-                                .typed(Type::Meta)
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .opacity(0.7)
-                                .child(chord)
-                        }))
+                        .children(
+                            keymap::shown_chord("ws.review", cx).map(|chord| {
+                                hyprlayer_ui::type_scale::chord_hint(&chord).opacity(0.7)
+                            }),
+                        )
                         .on_click({
                             let workstream = workstream.clone();
                             move |_, _, cx| {

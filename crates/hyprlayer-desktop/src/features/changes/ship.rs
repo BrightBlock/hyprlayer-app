@@ -313,13 +313,10 @@ pub fn ship_button(
                 .children(busy)
                 .child(icon(Key::Ship, IconSize::Sm))
                 .child("Ship")
-                .children(keymap::shown_chord("ws.ship", cx).map(|chord| {
-                    div()
-                        .typed(Type::Meta)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .opacity(0.7)
-                        .child(chord)
-                }))
+                .children(
+                    keymap::shown_chord("ws.ship", cx)
+                        .map(|chord| hyprlayer_ui::type_scale::chord_hint(&chord).opacity(0.7)),
+                )
                 .when(off, |b| b.opacity(0.6))
                 .when(!off, |b| {
                     b.on_click(move |_, window, cx| {
