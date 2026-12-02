@@ -1,6 +1,7 @@
 //! Sessions as `session` tabs (`tabs::kinds`): each tab builds its model and view once the
 //! session's row is listed. A closed tab ends its session unless an agent spawned it.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::composer::{Composer, ComposerEvent};
@@ -28,6 +30,7 @@ use super::kept::Kept;
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
 use super::tasks;
+use super::tools::detect_handoff_doc;
 use super::transcript::TranscriptEvent;
 use super::view::SessionView;
 use crate::connection::Connection;
@@ -336,12 +339,22 @@ impl SessionTab {
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let live = (self.model.as_ref())
+        let entry = (self.model.as_ref())
             .and_then(|m| m.read(cx).entry())
-            .is_some_and(|e| e.live && !is_terminal(e.view.state));
-        if !live {
+            .filter(|e| e.live && !is_terminal(e.view.state));
+        let Some(entry) = entry else {
             return self.reset(window, cx);
-        }
+        };
+        let (id, message) = match detect_handoff_doc(&entry.view.items, &HashSet::new()) {
+            Some(_) => (
+                "clear-context:handoff",
+                "Clear this conversation and start fresh? The captured handoff doc will attach to the next session in this tab.",
+            ),
+            None => (
+                "clear-context:message",
+                "Clear this conversation and start fresh? The current session ends and its context is discarded.",
+            ),
+        };
         let tab = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let confirm = {
@@ -353,11 +366,14 @@ impl SessionTab {
             };
             sized(dialog, DialogSize::Md, window)
                 .title("Clear context?")
-                .child(
-                    div().typed(Type::Body).text_color(tokens(cx).ink_dim).child(
-                        "Clear this conversation and start fresh? The current session ends and its context is discarded.",
-                    ),
-                )
+                .child(tracked(
+                    id,
+                    div()
+                        .relative()
+                        .typed(Type::Body)
+                        .text_color(tokens(cx).ink_dim)
+                        .child(message),
+                ))
                 .footer(footer(
                     |w, cx| w.close_dialog(cx),
                     "clear-context-confirm",

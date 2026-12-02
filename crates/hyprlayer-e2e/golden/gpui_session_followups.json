@@ -192,6 +192,50 @@
           }
         }
       ]
+    },
+    {
+      "step": "alt+down walks back to the draft with focus outside the session tab",
+      "guards": [
+        {
+          "guard": "the chord is handled and the composer shows the draft, no longer walking",
+          "ok": true,
+          "evidence": {
+            "walking": true,
+            "handled": true,
+            "composer": "E2E_AWAY",
+            "active": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "Enter in an Other… answer submits it",
+      "guards": [
+        {
+          "guard": "the typed answer reaches the provider and the turn ends",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "opened": true,
+            "answered": true,
+            "reached": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "with a handoff doc written, the clear confirm says it attaches to the next session",
+      "guards": [
+        {
+          "guard": "session.clear opens the confirm with the handoff message",
+          "ok": true,
+          "evidence": {
+            "written": true,
+            "asked": true,
+            "named": true
+          }
+        }
+      ]
     }
   ]
 }
