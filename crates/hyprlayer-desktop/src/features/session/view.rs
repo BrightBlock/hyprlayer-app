@@ -117,7 +117,10 @@ impl SessionView {
                     ComposerEvent::Sent => {
                         this.transcript.update(cx, |t, cx| t.scroll_to_bottom(cx))
                     }
-                    ComposerEvent::Started(_) | ComposerEvent::Goal(_) | ComposerEvent::Clear => {}
+                    ComposerEvent::Started(_)
+                    | ComposerEvent::Goal(_)
+                    | ComposerEvent::Clear
+                    | ComposerEvent::OpenDoc(_) => {}
                 },
             ),
             cx.observe(&model, |_, _, cx| cx.notify()),
