@@ -32,7 +32,7 @@ use crate::features::tour::Tour;
 use crate::features::{terminal, web};
 use crate::io::Io;
 use crate::keymap::{Dismiss, HelpResumeTour, HelpTour, HelpWhatsNew};
-use crate::navigation::{AppearanceChanged, NavEvent, Navigation};
+use crate::navigation::{AppearanceChanged, NavEvent, Navigation, Route};
 use crate::omarchy;
 use crate::query::{fetch, Fetch, Query};
 use crate::services::Services;
@@ -310,9 +310,11 @@ impl Desktop {
         cx.notify();
     }
 
+    /// Every way out lands on Home, as `Onboarding.tsx` navigates to `/`.
     fn close_setup(&mut self, cx: &mut Context<Self>) {
         self.setup = Setup::Hidden;
         self.setup_dismissed = true;
+        self.navigation.update(cx, |n, cx| n.go(Route::Home, cx));
         self.tour.update(cx, |t, cx| t.set_suspended(false, cx));
         cx.notify();
     }

@@ -33,6 +33,11 @@ pub fn with(nav: &Navigation, cx: &mut App, f: impl FnOnce(&mut Tour, &mut Conte
     }
 }
 
+/// Help › Take the tour's meta: first run's length in this client.
+pub fn first_run_length() -> usize {
+    path_steps(TourPath::FirstRun).len()
+}
+
 /// How long a step waits for its anchor after a reveal before it shows unanchored.
 const ANCHOR_WAIT: Duration = Duration::from_millis(1500);
 
@@ -240,6 +245,11 @@ impl Tour {
         f(&mut self.store);
         self.resume_open = false;
         cx.notify();
+    }
+
+    /// Help › What's new's meta: the version the card would open on.
+    pub fn whats_new_since(&self) -> Option<&'static str> {
+        self.card().steps.first().map(|s| s.since)
     }
 
     fn card(&self) -> selection::CardContent {

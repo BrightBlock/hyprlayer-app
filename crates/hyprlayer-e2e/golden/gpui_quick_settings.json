@@ -49,12 +49,12 @@
               {
                 "to": "tour",
                 "enabled": true,
-                "meta": null
+                "meta": "4 steps"
               },
               {
                 "to": "whats-new",
                 "enabled": true,
-                "meta": null
+                "meta": "0.8.25"
               },
               {
                 "to": "keyboard",
