@@ -16,6 +16,21 @@
       ]
     },
     {
+      "step": "with codex not installed, the cluster never asks for its models",
+      "guards": [
+        {
+          "guard": "the bootstrap reports codex missing, and only claude's catalog was read",
+          "ok": true,
+          "evidence": {
+            "codexMissing": true,
+            "probes": [
+              "claude"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "the context meter shows the turn's fill, and its popover the numbers",
       "guards": [
         {
@@ -108,6 +123,67 @@
       ]
     },
     {
+      "step": "a menu takes the keyboard: focus starts on the checked item, arrows move it, Enter picks, Escape gives the composer back",
+      "guards": [
+        {
+          "guard": "the cursor walks the permission menu without wrapping, Enter asks for Plan, and Escape leaves typing in the composer",
+          "ok": true,
+          "evidence": {
+            "walk": [
+              "status:permission:acceptEdits",
+              "status:permission:plan",
+              "status:permission:bypassPermissions",
+              "status:permission:default",
+              "status:permission:default",
+              "status:permission:acceptEdits",
+              "status:permission:plan"
+            ],
+            "requested": "plan",
+            "modelCursor": "status:model:claude:haiku",
+            "dismissed": true,
+            "typed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "at 620 tall the model menu stops at 60% of the window and scrolls",
+      "guards": [
+        {
+          "guard": "the catalog overflows, the menu's border box is 372 tall, and the wheel reaches Harnesses",
+          "ok": true,
+          "evidence": {
+            "overflows": true,
+            "height": 372.0,
+            "scrolled": true
+          }
+        },
+        {
+          "guard": "after End the last row sits 4px above the bottom, rows are 158 wide beside the gutter, and a line sits above Harnesses",
+          "ok": true,
+          "evidence": {
+            "ended": true,
+            "inset": 4.0,
+            "row": 158.0,
+            "separator": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "at 1180 wide the model button gives way to its padding, as Tauri's truncates",
+      "guards": [
+        {
+          "guard": "the model button is narrower than its label at 1180, and never below its 12px padding",
+          "ok": true,
+          "evidence": {
+            "shrinks": true,
+            "floor": true
+          }
+        }
+      ]
+    },
+    {
       "step": "an unstarted tab's picks are what its first send starts on",
       "guards": [
         {
@@ -122,6 +198,34 @@
               "model": "haiku",
               "effort": "high",
               "mode": "plan"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "an unstarted tab's picks survive a relaunch, and its first send starts on them",
+      "guards": [
+        {
+          "guard": "the relaunched workstream's unstarted tab takes typing with no click",
+          "ok": true,
+          "evidence": {
+            "text": "E2E_AFTER"
+          }
+        },
+        {
+          "guard": "the relaunched tab shows Sonnet and Accept edits, and its session launches on them",
+          "ok": true,
+          "evidence": {
+            "restored": {
+              "model": "claude:sonnet",
+              "mode": "acceptEdits"
+            },
+            "keyed": true,
+            "launch": {
+              "model": "sonnet",
+              "effort": "high",
+              "mode": "acceptEdits"
             }
           }
         }

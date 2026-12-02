@@ -31,8 +31,7 @@ pub fn tab() -> TabSpec {
         title: "Web preview".into(),
         adopted: false,
         origin: None,
-        dismissed_docs: Vec::new(),
-        docs: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -127,7 +126,7 @@ impl WebPreview {
             let update = TabUpdate {
                 key: Some(href.clone()),
                 title: Some(next.host),
-                origin: None,
+                ..Default::default()
             };
             kinds::update(&self.place, update, cx);
             self.url = Some(href);

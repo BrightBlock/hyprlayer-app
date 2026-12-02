@@ -155,3 +155,26 @@ impl RenderOnce for Trigger {
         self.0
     }
 }
+
+/// `MenuPanel`'s first stop: the cursor's, else the checked one, else the first.
+pub fn roving_start<T>(
+    stops: &[T],
+    is_cursor: impl Fn(&T) -> bool,
+    checked: impl Fn(&T) -> bool,
+) -> Option<usize> {
+    (stops.iter().position(is_cursor))
+        .or_else(|| stops.iter().position(checked))
+        .or_else(|| (!stops.is_empty()).then_some(0))
+}
+
+/// `MenuPanel`'s moves over `len` stops: arrows without wrapping, Home and End jump.
+pub fn roving_step(from: usize, len: usize, key: &str) -> Option<usize> {
+    let last = len.saturating_sub(1);
+    match key {
+        "down" => Some((from + 1).min(last)),
+        "up" => Some(from.saturating_sub(1)),
+        "home" => Some(0),
+        "end" => Some(last),
+        _ => None,
+    }
+}

@@ -525,6 +525,24 @@
           }
         },
         {
+          "guard": "the right chevron glides the strip over several frames, ends 70% of its width on, then asks no frames",
+          "ok": true,
+          "evidence": {
+            "glided": true,
+            "landed": true,
+            "redraws": 0
+          }
+        },
+        {
+          "guard": "a right click while the left glide runs lands one step back from that glide's target",
+          "ok": true,
+          "evidence": {
+            "midGlide": true,
+            "landedOnTarget": true,
+            "stoppedAtLeftTarget": false
+          }
+        },
+        {
           "guard": "closing them leaves the four tabs the strip started with",
           "ok": true,
           "evidence": {

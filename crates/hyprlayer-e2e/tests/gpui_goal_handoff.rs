@@ -7,11 +7,14 @@
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use hyprlayer_core::models::goal::{Goal, GoalCheck, GoalDetail, GoalSpec, GoalStatus};
+use hyprlayer_core::models::goal::{
+    Goal, GoalCheck, GoalDetail, GoalLimits, GoalPauseReason, GoalSource, GoalSpec, GoalStatus,
+    GoalStep,
+};
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{notified, notified_since, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control};
 use hyprlayer_e2e::plans::shared_thoughts;
@@ -147,18 +150,81 @@ async fn implement(
 }
 
 fn wait_met(io: &Io, client: &RpcClient, goal: &str) -> Option<GoalDetail> {
+    wait_goal(io, client, goal, |g| g.status != GoalStatus::Running)
+}
+
+fn wait_goal(
+    io: &Io,
+    client: &RpcClient,
+    goal: &str,
+    done: impl Fn(&Goal) -> bool,
+) -> Option<GoalDetail> {
     let deadline = Instant::now() + GOAL_WAIT;
     loop {
         let detail = io.handle().block_on(client.get_goal(goal.to_string())).ok();
-        if detail
-            .as_ref()
-            .is_some_and(|d| d.goal.status != GoalStatus::Running)
-            || Instant::now() >= deadline
-        {
+        if detail.as_ref().is_some_and(|d| done(&d.goal)) || Instant::now() >= deadline {
             return detail;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// A goal on a fresh general session, closed by one command check.
+async fn start_checked(
+    j: &mut Journey,
+    client: &RpcClient,
+    ws: &str,
+    command: &str,
+    alias: &str,
+) -> Goal {
+    let spec = GoalSpec {
+        condition: format!("E2E_{alias}"),
+        work_prompt: "Work toward the goal.".into(),
+        source: GoalSource::Composer,
+        source_ref: None,
+        source_phase: None,
+        checks: vec![GoalCheck::Command {
+            command: command.into(),
+            timeout_secs: 2,
+            label: None,
+            cwd: None,
+            phases: vec![],
+        }],
+        limits: GoalLimits {
+            max_iterations: 5,
+            max_cost_usd: Some(10.0),
+            max_tokens: None,
+            max_active_secs: 3600,
+        },
+    };
+    let started = j
+        .call(
+            client,
+            Request::StartGoal {
+                request: StartGoalRequest {
+                    target: GoalTarget::NewSession {
+                        workstream_id: ws.into(),
+                        stage: Stage::General,
+                        harness: Some(Harness::Claude),
+                        model: None,
+                        effort: None,
+                        permission_mode: None,
+                        attached_docs: vec![],
+                    },
+                    spec,
+                },
+            },
+        )
+        .await
+        .expect("start_goal");
+    let goal: Goal = serde_json::from_value(started).expect("start_goal answers a goal");
+    j.alias(&goal.id, format!("${alias}_GOAL"));
+    j.alias(&goal.session_id, format!("${alias}_SESSION"));
+    goal
+}
+
+fn titles(posted: &[(String, String)]) -> Vec<&str> {
+    posted.iter().map(|(t, _)| t.as_str()).collect()
 }
 
 /// Opens or focuses a session's tab from the status bar's sessions popover.
@@ -258,6 +324,39 @@ fn gpui_goal_handoff() {
         json!({ "phase": s["readyPhase"], "held": s["readyHeld"], "ready": s["ready"].is_object() }),
     );
 
+    j.step("the goal's iteration divider counts it against the limit, and its checks close it");
+    let max = met.as_ref().map_or(0, |m| m.goal.limits.max_iterations);
+    let rows = |d: &Value| -> Vec<Value> {
+        session(d, &plain.session_id)["rows"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (labelled, d) = shell.wait(SETTLE, |d| {
+        rows(d).iter().any(|r| {
+            r["kind"] == "goalIteration"
+                && r["label"]
+                    .as_str()
+                    .is_some_and(|l| l.starts_with("Iteration 1 of "))
+        })
+    });
+    let label = rows(&d)
+        .into_iter()
+        .find(|r| r["kind"] == "goalIteration")
+        .map(|r| r["label"].clone())
+        .unwrap_or_default();
+    let parts: Vec<&str> = label.as_str().unwrap_or_default().split(" · ").collect();
+    let checks = session(&d, &plain.session_id)["goalChecks"].clone();
+    j.guard(
+        "the divider reads Iteration 1 of the goal's limit with its time and spend, and a strip closes it with its checks",
+        labelled
+            && parts.first() == Some(&format!("Iteration 1 of {max}").as_str())
+            && parts.len() == 3
+            && checks == json!([{ "n": 1, "summary": "All 2 passed", "failed": false }])
+            && painted(&d, "goal-check-strip:1"),
+        json!({ "first": parts.first(), "parts": parts.len(), "checks": checks }),
+    );
+
     j.step("Validate plan starts a validate session linked to the goal's session");
     shell.click("goal-handoff-validate");
     let linked = |io: &Io| {
@@ -312,10 +411,18 @@ fn gpui_goal_handoff() {
     spec.checks.push(GoalCheck::Validation {
         plan_path: plan_b.clone(),
     });
+    let from = notified(&shell.dump()).len();
     let validated = io
         .handle()
         .block_on(start(&mut j, &client, &ws, &plan_b, spec, "VALIDATED"));
     let met = wait_met(&io, &client, &validated.id);
+    let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
+    let posted = notified_since(&d, from);
+    j.guard(
+        "met out of view, it posts Goal met under the workstream's title once",
+        told && titles(&posted) == ["Hand off: Goal met"],
+        json!({ "posted": titles(&posted) }),
+    );
     let opened = open_session(&mut shell, &validated.session_id);
     let (shown, d) = shell.wait(SETTLE, |d| {
         card(d, &validated.session_id)["handoff"].is_object()
@@ -435,6 +542,164 @@ fn gpui_goal_handoff() {
             "ship": d["shell"]["changes"]["ship"],
             "busy": handoff_list(&d, &validated.session_id, "busy"),
         }),
+    );
+
+    j.step("a goal out of view posts once as it pauses for a human, waits on an ask or fails; met in view posts nothing");
+    let watch = |shell: &mut Shell, from: usize| {
+        let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
+        (told, notified_since(&d, from))
+    };
+    control(&sandbox, "needs-human", "");
+    let from = notified(&shell.dump()).len();
+    let human = io
+        .handle()
+        .block_on(start_checked(&mut j, &client, &ws, "false", "HUMAN"));
+    let paused = wait_goal(&io, &client, &human.id, |g| g.status != GoalStatus::Running);
+    clear(&sandbox, "needs-human");
+    let (told_paused, pause_posts) = watch(&mut shell, from);
+    control(&sandbox, "ask", "");
+    let from = notified(&shell.dump()).len();
+    let asking = io
+        .handle()
+        .block_on(start_checked(&mut j, &client, &ws, "false", "ASKING"));
+    let waiting = wait_goal(&io, &client, &asking.id, |g| {
+        g.step == Some(GoalStep::Waiting)
+    });
+    clear(&sandbox, "ask");
+    let (told_waiting, wait_posts) = watch(&mut shell, from);
+    let from = notified(&shell.dump()).len();
+    let broken = io
+        .handle()
+        .block_on(start_checked(&mut j, &client, &ws, "sleep 5", "BROKEN"));
+    let failed = wait_met(&io, &client, &broken.id);
+    let (told_failed, fail_posts) = watch(&mut shell, from);
+    let statuses: Vec<_> = [&paused, &waiting, &failed]
+        .iter()
+        .map(|d| {
+            d.as_ref()
+                .map(|d| (d.goal.status.as_str(), d.goal.step.map(GoalStep::as_str)))
+        })
+        .collect();
+    j.guard(
+        "a human pause, an ask and broken checks each post Tauri's title once",
+        paused
+            .as_ref()
+            .is_some_and(|d| d.goal.status == GoalStatus::Paused)
+            && told_paused
+            && titles(&pause_posts) == ["Hand off: Goal needs you: a decision is needed"]
+            && waiting
+                .as_ref()
+                .is_some_and(|d| d.goal.step == Some(GoalStep::Waiting))
+            && told_waiting
+            && wait_posts == [("Hand off: Goal needs you".into(), "Bash".into())]
+            && failed
+                .as_ref()
+                .is_some_and(|d| d.goal.status == GoalStatus::Failed)
+            && told_failed
+            && titles(&fail_posts) == ["Hand off: Goal failed: checks broken"],
+        json!({
+            "statuses": statuses,
+            "paused": pause_posts,
+            "waiting": wait_posts,
+            "failed": titles(&fail_posts),
+        }),
+    );
+    // Held at its first turn, so its tab is shown before the check meets it.
+    let left = shell.dump()["shell"]["review"].is_null()
+        || (shell.click("review-back") && shell.wait(SETTLE, |d| d["shell"]["review"].is_null()).0);
+    control(&sandbox, "hold", "");
+    let shown_goal = io
+        .handle()
+        .block_on(start_checked(&mut j, &client, &ws, "true", "SHOWN"));
+    let opened = open_session(&mut shell, &shown_goal.session_id);
+    let (in_view, _) = shell.wait(SETTLE, |d| !session(d, &shown_goal.session_id).is_null());
+    shell.set_active(true);
+    let from = notified(&shell.dump()).len();
+    clear(&sandbox, "hold");
+    control(&sandbox, "release", "");
+    let met_shown = wait_met(&io, &client, &shown_goal.id);
+    let (carded, d) = shell.wait(SETTLE, |d| {
+        card(d, &shown_goal.session_id)["status"] == "met"
+    });
+    let quiet = notified_since(&d, from);
+    j.guard(
+        "met while its tab is shown and the window active, nothing posts",
+        left && opened
+            && in_view
+            && met_shown
+                .as_ref()
+                .is_some_and(|d| d.goal.status == GoalStatus::Met)
+            && carded
+            && quiet.is_empty(),
+        json!({
+            "opened": left && opened && in_view,
+            "status": met_shown.as_ref().map(|d| d.goal.status.as_str()),
+            "card": carded,
+            "posted": titles(&quiet),
+        }),
+    );
+
+    j.step("a goal paused by harness crashes opens from the sessions popover on its transcript, and a reply relaunches it");
+    control(&sandbox, "crash", "");
+    let crashing = io
+        .handle()
+        .block_on(start_checked(&mut j, &client, &ws, "false", "CRASHED"));
+    let paused = wait_goal(&io, &client, &crashing.id, |g| {
+        g.status != GoalStatus::Running
+    });
+    clear(&sandbox, "crash");
+    let state = io.handle().block_on(async {
+        (client
+            .list_sessions(ws.clone())
+            .await
+            .ok()
+            .into_iter()
+            .flatten())
+        .find(|s| s.id == crashing.session_id)
+        .map(|s| s.state.as_str().to_string())
+    });
+    let opened = open_session(&mut shell, &crashing.session_id);
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        let view = session(d, &crashing.session_id);
+        view["rows"].as_array().is_some_and(|r| !r.is_empty()) && painted(d, "composer:input")
+    });
+    j.guard(
+        "the crash-paused session's tab shows its transcript and composer, not a blank placeholder",
+        paused.as_ref().is_some_and(|d| {
+            d.goal.status == GoalStatus::Paused
+                && d.goal.pause_reason == Some(GoalPauseReason::HarnessCrashes)
+        }) && opened
+            && shown,
+        json!({
+            "pauseReason": paused.as_ref().and_then(|d| d.goal.pause_reason).map(GoalPauseReason::as_str),
+            "state": state,
+            "opened": opened,
+            "view": !session(&d, &crashing.session_id).is_null(),
+        }),
+    );
+    shell.click("composer:input");
+    shell.type_text("E2E_REPLY_AFTER_CRASH");
+    shell.key("enter");
+    let replied = io.handle().block_on(async {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let live = (client
+                .list_active_sessions()
+                .await
+                .ok()
+                .into_iter()
+                .flatten())
+            .any(|a| a.session.id == crashing.session_id);
+            if live || Instant::now() > deadline {
+                return live;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    j.guard(
+        "a reply from that composer relaunches the session",
+        replied,
+        json!({ "live": replied }),
     );
 
     j.step("the sessions end");

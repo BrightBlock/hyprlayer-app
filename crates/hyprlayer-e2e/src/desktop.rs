@@ -684,6 +684,23 @@ pub fn shell(dump: &Value) -> &Value {
     &dump["shell"]
 }
 
+/// The recorder's notifications as (title, body), oldest first.
+pub fn notified(dump: &Value) -> Vec<(String, String)> {
+    let field = |e: &Value, key: &str| e[key].as_str().unwrap_or_default().to_string();
+    dump["effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["op"] == "notify")
+        .map(|e| (field(e, "title"), field(e, "body")))
+        .collect()
+}
+
+/// The notifications recorded after the first `from`.
+pub fn notified_since(dump: &Value, from: usize) -> Vec<(String, String)> {
+    notified(dump).into_iter().skip(from).collect()
+}
+
 pub fn page(dump: &Value) -> &str {
     dump["shell"]["route"]["page"].as_str().unwrap_or_default()
 }
