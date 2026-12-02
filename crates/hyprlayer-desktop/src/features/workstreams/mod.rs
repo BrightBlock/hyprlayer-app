@@ -19,6 +19,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::plan;
+use crate::features::session::composer::DocChip;
 use crate::navigation::{Navigation, Route, Toast, Tone};
 
 pub mod create;
@@ -288,29 +289,33 @@ impl Navigation {
         }
     }
 
-    /// The shown workstream's plans as (path, title): an open tab's title once read, else the file
-    /// name. The unstarted composer shows them as chips.
-    pub fn plan_chips(&self, id: &str, cx: &gpui::App) -> Vec<(String, String)> {
-        let tabs = self.state.tabs.get(id);
+    /// A tab's chips: the workstream's plans, less the ones detached from it; titled by its tab.
+    pub fn tab_doc_chips(&self, id: &str, tab: u32, cx: &gpui::App) -> Vec<DocChip> {
+        let Some(tabs) = self.state.tabs.get(id) else {
+            return Vec::new();
+        };
+        let Some(spec) = tabs.tabs.iter().find(|t| t.id == tab).map(|t| &t.spec) else {
+            return Vec::new();
+        };
+        let title = |path: &str| {
+            (tabs.tabs.iter())
+                .find(|t| t.spec.kind == plan::KIND && t.spec.key.as_deref() == Some(path))
+                .map_or_else(
+                    || plan::chip_label(path).to_string(),
+                    |t| t.spec.title.clone(),
+                )
+        };
         (self.docs.as_ref())
             .filter(|(ws, _, _)| ws == id)
             .and_then(|(_, docs, _)| docs.read(cx).last().cloned())
             .unwrap_or_default()
-            .iter()
-            .filter(|d| plan::is_plan(d))
-            .map(|d| {
-                let path = d.doc_path.clone();
-                let title = tabs
-                    .and_then(|t| {
-                        t.tabs.iter().find(|tab| {
-                            tab.spec.kind == plan::KIND && tab.spec.key.as_deref() == Some(&path)
-                        })
-                    })
-                    .map_or_else(
-                        || plan::chip_label(&path).to_string(),
-                        |tab| tab.spec.title.clone(),
-                    );
-                (path, title)
+            .into_iter()
+            .filter(plan::is_plan)
+            .filter(|d| !spec.dismissed_docs.contains(&d.doc_path))
+            .map(|d| DocChip {
+                title: title(&d.doc_path),
+                path: d.doc_path,
+                role: d.role,
             })
             .collect()
     }
@@ -326,16 +331,22 @@ impl Navigation {
         }
         self.tabs(id);
         self.follow_docs(id, cx);
+        self.follow_pty_agents(id, cx);
+        let body = match crate::features::review::workspace(self, id, window, cx) {
+            Some(review) => div().flex_1().min_h_0().child(review).into_any_element(),
+            None => {
+                let panes = self.render_panes(id, window, cx);
+                let aside = crate::features::changes::aside(self, id, cx);
+                self.with_scripts_dock(id, panes, aside, window, cx)
+            }
+        };
         div()
             .id(SharedString::from(format!("workstream:{id}")))
             .size_full()
             .flex()
             .flex_col()
-            .child({
-                let panes = self.render_panes(id, window, cx);
-                let aside = crate::features::changes::aside(self, id, window, cx);
-                self.with_scripts_dock(id, panes, aside, window, cx)
-            })
+            .on_drag_move(cx.listener(crate::features::changes::resize))
+            .child(body)
             .into_any_element()
     }
 }

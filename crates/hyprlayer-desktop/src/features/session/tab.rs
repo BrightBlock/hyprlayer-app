@@ -95,16 +95,20 @@ impl TabKind for SessionTabs {
             .into()
     }
 
-    fn close(&self, place: &TabPlace, view: &AnyView, archived: bool, cx: &mut App) {
+    fn close(&self, place: &TabPlace, view: Option<&AnyView>, archived: bool, cx: &mut App) {
         let Some(id) = place.spec.key.clone() else {
             // Tab ids are reused, so an unstarted tab's draft would reach the next one.
             let target = self.0.connection.read(cx).target().name();
             let key = drafts::key(&target, &format!("tab:{}:{}", place.workstream, place.tab));
             return self.0.drafts.update(cx, |d, _| d.set(&key, ""));
         };
-        let origin = (SessionTab::of(view).and_then(|tab| tab.read(cx).origin))
-            .or_else(|| self.0.row(&id, cx).map(|r| r.session.origin))
-            .unwrap_or_default();
+        // A tab the shell restored but never showed has no view; its spec kept what it learned
+        // (`agentTabsSeen`), and the row names it while the list is current.
+        let origin = (view
+            .and_then(SessionTab::of)
+            .and_then(|tab| tab.read(cx).origin))
+        .or(place.spec.origin)
+        .or_else(|| self.0.row(&id, cx).map(|r| r.session.origin));
         // Its sends stay saved, as `dropSession` leaves `keepUnsent`'s copy, for the next open.
         match Leave::of(origin, place.spec.adopted, archived) {
             Leave::Detach => {}
@@ -157,12 +161,15 @@ enum Leave {
 }
 
 impl Leave {
-    fn of(origin: SessionOrigin, adopted: bool, archived: bool) -> Self {
+    fn of(origin: Option<SessionOrigin>, adopted: bool, archived: bool) -> Self {
         match (origin, adopted, archived) {
-            (SessionOrigin::Agent, _, _) => Self::Detach,
+            (Some(SessionOrigin::Agent), _, _) => Self::Detach,
             (_, _, true) => Self::Archive,
             (_, true, false) => Self::Detach,
-            (_, false, false) => Self::End,
+            // An origin nothing has named may be an agent's, and ending another desktop's
+            // session is the worse miss.
+            (None, false, false) => Self::Detach,
+            (Some(_), false, false) => Self::End,
         }
     }
 }
@@ -227,7 +234,7 @@ pub struct SessionTab {
     pending: Option<Entity<Composer>>,
     /// The status bar's picks for this tab.
     pub picks: Picks,
-    _composer: Option<Subscription>,
+    _composer: Vec<Subscription>,
     _sessions: Subscription,
     _model: Vec<Subscription>,
 }
@@ -256,7 +263,7 @@ impl SessionTab {
             view: None,
             pending: None,
             picks: Picks::default(),
-            _composer: None,
+            _composer: Vec::new(),
             _sessions: sessions,
             _model: vec![workstreams],
         };
@@ -288,14 +295,17 @@ impl SessionTab {
             self.shared.navigation.clone(),
             self.place.workstream.clone(),
         );
+        let tab = self.place.tab;
         composer.update(cx, |c, _| {
             c.set_docs(Rc::new(move |cx: &App| {
                 (nav.upgrade())
-                    .map(|n| n.read(cx).plan_chips(&ws, cx))
+                    .map(|n| n.read(cx).tab_doc_chips(&ws, tab, cx))
                     .unwrap_or_default()
             }))
         });
-        self._composer = Some(
+        // Its mode badges the tab's pill, which the shell paints, so the shell hears of a change.
+        self._composer = vec![
+            cx.observe(composer, |_, _, cx| cx.notify()),
             cx.subscribe_in(composer, window, |this, _, event, window, cx| match event {
                 ComposerEvent::Started(row) => this.started(row, window, cx),
                 ComposerEvent::Goal(start) => {
@@ -306,9 +316,12 @@ impl SessionTab {
                 ComposerEvent::OpenDoc(path) => {
                     kinds::request(&this.place, Change::Open(plan::tab(path)), cx)
                 }
+                ComposerEvent::DetachDoc(path) => {
+                    kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
+                }
                 ComposerEvent::Sent => {}
             }),
-        );
+        ];
     }
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.
@@ -424,7 +437,7 @@ impl SessionTab {
         self.place.spec.key = Some(row.session.id.clone());
         let update = TabUpdate {
             key: Some(row.session.id.clone()),
-            title: None,
+            ..Default::default()
         };
         kinds::update(&self.place, update, cx);
         self.shared.sessions.update(cx, |q, cx| q.invalidate(cx));
@@ -460,6 +473,15 @@ impl SessionTab {
     /// `unsentFromLastLoad`: the model starts from the sends saved for its session.
     fn open(&mut self, row: ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
         self.origin = Some(row.session.origin);
+        // Kept on the tab, so closing it later never has to guess (`markAgentTabSeen`).
+        if self.place.spec.origin != self.origin {
+            self.place.spec.origin = self.origin;
+            let update = TabUpdate {
+                origin: self.origin,
+                ..Default::default()
+            };
+            kinds::update(&self.place, update, cx);
+        }
         let s = &self.shared;
         let key = drafts::key(&s.connection.read(cx).target().name(), &row.session.id);
         let unsent = s.kept.read(cx).get(&key);

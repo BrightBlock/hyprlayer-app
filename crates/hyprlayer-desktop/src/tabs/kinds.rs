@@ -33,7 +33,7 @@ pub trait TabKind: 'static {
 
     /// The tab left. `archived` is `tab.archive`, which keeps it to reopen: `archiveShellNow`
     /// ends the session and marks it archived. `tab.close` ends it outright.
-    fn close(&self, _place: &TabPlace, _view: &AnyView, _archived: bool, _cx: &mut App) {}
+    fn close(&self, _place: &TabPlace, _view: Option<&AnyView>, _archived: bool, _cx: &mut App) {}
 
     /// Still mid-turn, so `tab.archive` asks before it stops it (`StopAgentDialog`).
     fn working(&self, _view: &AnyView, _cx: &App) -> bool {
@@ -70,6 +70,8 @@ pub struct TabUpdate {
     /// The session or terminal it started, so `select_agent_tab` finds it and a relaunch reopens it.
     pub key: Option<String>,
     pub title: Option<String>,
+    /// Its session's origin, once its row lists one.
+    pub origin: Option<hyprlayer_models::SessionOrigin>,
 }
 
 /// What a kind's view asks of the tabs; applied in order on the shell's next render.
@@ -80,6 +82,8 @@ pub enum Change {
     Open(TabSpec),
     /// The view's own tab.
     Close,
+    /// `detachDoc`: drop this path from the view's own tab's docs.
+    DetachDoc(String),
     /// The view's own tab holds no session any more (`resetSession`).
     Unbind,
 }

@@ -1,4 +1,4 @@
-//! `review_lifecycle` through the GPUI review tab, driven by clicks and keys: open it with the
+//! `review_lifecycle` through the GPUI review workspace, driven by clicks and keys: open it with the
 //! chord, walk the file list and both diff layouts against an independent diff of the server's
 //! sides, leave threads from the gutter, reply, resolve, keep threads through a binary file,
 //! survive a failed send and keep one in flight, mark viewed, submit a comment round and then a
@@ -37,10 +37,7 @@ fn all_tabs(dump: &Value) -> impl Iterator<Item = &Value> {
 }
 
 fn review(dump: &Value) -> Value {
-    all_tabs(dump)
-        .find(|t| t["kind"] == "review")
-        .map(|t| t["view"].clone())
-        .unwrap_or(Value::Null)
+    dump["shell"]["review"].clone()
 }
 
 /// Whether the pane's above-the-diff items hold this thread.
@@ -60,26 +57,6 @@ fn composer<'a>(view: &'a Value, key: &str) -> Option<&'a Value> {
 #[cfg(unix)]
 fn session_tab(dump: &Value, id: &str) -> bool {
     all_tabs(dump).any(|t| t["kind"] == "session" && t["key"] == id)
-}
-
-/// Clicks the review tab: the last delivery brought its session tab forward.
-#[cfg(unix)]
-fn to_review(shell: &mut Shell) {
-    let dump = shell.dump();
-    let tab = dump["shell"]["tabs"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find_map(|p| {
-            let t = p["tabs"]
-                .as_array()?
-                .iter()
-                .find(|t| t["kind"] == "review")?;
-            Some(format!("tab:{}:{}", p["id"], t["id"]))
-        });
-    if let Some(tab) = tab {
-        shell.click(&tab);
-    }
 }
 
 fn send_chord() -> &'static str {
@@ -180,7 +157,7 @@ fn gpui_review() {
         .filter_map(|f| f["path"].as_str().map(str::to_string))
         .collect();
     j.guard(
-        "the chord opens the review tab, which lists get_review's files in folder order",
+        "the chord opens the review, which lists get_review's files in folder order",
         handled && loaded && listed == walked && walked == [README, CALC],
         json!({ "listed": listed, "server": walked }),
     );
@@ -192,13 +169,35 @@ fn gpui_review() {
             && view["selected"] == json!(README),
         json!({ "selected": view["selected"] }),
     );
+    // The status bar's session controls belong to the focused pane, which the review replaces.
+    let controls = |d: &Value| {
+        !d["shell"]["controls"].is_null()
+            || d["painted"].as_array().is_some_and(|p| {
+                p.iter()
+                    .any(|id| id.as_str().is_some_and(|id| id.starts_with("status:")))
+            })
+    };
+    let reviewing_controls = controls(&dump);
     shell.chord("ws.review");
-    let dump = shell.dump();
-    let again = all_tabs(&dump).filter(|t| t["kind"] == "review").count();
+    let (closed, closed_dump) = shell.wait(SETTLE, |d| {
+        review(d).is_null() && !painted(d, "review-back")
+    });
+    shell.chord("ws.review");
+    let (reopened, _) = shell.wait(SETTLE, |d| review(d)["loaded"] == json!(true));
+    let backed = shell.click("review-back");
+    let (chat, _) = shell.wait(SETTLE, |d| review(d).is_null());
+    shell.chord("ws.review");
+    let (shown, dump) = shell.wait(SETTLE, |d| review(d)["loaded"] == json!(true));
+    let review_tabs = all_tabs(&dump).filter(|t| t["kind"] == "review").count();
     j.guard(
-        "the chord again focuses the same tab",
-        again == 1 && review(&dump)["loaded"] == json!(true),
-        json!({ "review_tabs": again }),
+        "the chord toggles the review over the panes, and ‹ Chat closes it, as no tab",
+        closed && reopened && backed && chat && shown && review_tabs == 0,
+        json!({ "closed": closed, "reopened": reopened, "back": backed && chat, "shown": shown, "review_tabs": review_tabs }),
+    );
+    j.guard(
+        "the status bar's session controls go while the review shows and come back over the panes",
+        !reviewing_controls && controls(&closed_dump) && !controls(&dump),
+        json!({ "reviewing": reviewing_controls, "panes": controls(&closed_dump), "reopened": controls(&dump) }),
     );
 
     j.step("select a file: its diff paints what an independent diff of the server's sides gives");
@@ -702,7 +701,6 @@ fn resume(
 ) -> bool {
     use hyprlayer_core::{SessionState, Stage};
 
-    to_review(shell);
     let (back, _) = shell.wait(SETTLE, |d| painted(d, "diff-add:m:3"));
     let (opened, sent) = comment(shell, "m", 3, "Say what it reviews.");
     io.handle()
@@ -800,7 +798,6 @@ fn relaunch(
             .filter(|s| s.stage == Stage::General && !earlier.contains(&s.id))
             .collect::<Vec<_>>()
     };
-    to_review(shell);
     // Above round 3's thread, which can push later lines out of view.
     let (back, _) = shell.wait(SETTLE, |d| painted(d, "diff-add:m:1"));
     let (opened, sent) = comment(shell, "m", 1, "Say when.");

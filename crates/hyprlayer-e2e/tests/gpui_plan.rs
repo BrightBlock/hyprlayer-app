@@ -147,6 +147,30 @@ fn gpui_plan() {
         json!({ "page": d["shell"]["route"]["page"], "chip": chip }),
     );
 
+    j.step("the chip's ✕ detaches it from one tab, and only that tab");
+    // On a second tab, so the first keeps its chip for the steps that follow.
+    let second = shell.chord("tab.new").1;
+    let (offered, _) = shell.wait(SETTLE, |d| painted(d, &chip_id));
+    let detached = shell.click(&format!("doc-detach:{plan_path}"));
+    let (dropped, _) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
+    let first = shell.chord("tab.select1").1;
+    let (kept, _) = shell.wait(SETTLE, |d| painted(d, &chip_id));
+    let back = shell.chord("tab.select2").1;
+    let (still_gone, d) = shell.wait(SETTLE, |d| !painted(d, &chip_id));
+    j.guard(
+        "the chip goes from the tab that detached it and stays, while the other keeps its own",
+        second && offered && detached && dropped && first && kept && back && still_gone,
+        json!({ "chip": painted(&d, &chip_id) }),
+    );
+    // Back to one tab, so the plan steps below read the first tab's composer.
+    let closed = shell.chord("tab.close").1;
+    let (alone, d) = shell.wait(SETTLE, |d| painted(d, &chip_id));
+    j.guard(
+        "closing the detached tab leaves the first with its chip",
+        closed && alone,
+        json!({ "chip": painted(&d, &chip_id) }),
+    );
+
     j.step("the chip opens the plan in draft, and opening it writes nothing");
     let before = on_disk(&plan);
     shell.click(&chip_id);

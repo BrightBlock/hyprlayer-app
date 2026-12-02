@@ -559,6 +559,8 @@ impl AgentSessions {
                     key: Some(format!("attach@{}", agent.terminal_id)),
                     title: title.clone(),
                     adopted: true,
+                    origin: None,
+                    dismissed_docs: Vec::new(),
                 };
                 nav.update(cx, |n, cx| {
                     n.open_tab(&ws, spec, cx);

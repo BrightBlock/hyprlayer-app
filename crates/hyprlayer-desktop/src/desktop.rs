@@ -67,12 +67,12 @@ pub struct Desktop {
     os: Mode,
     /// Every window draw renders the root, so an idle window's count stands still.
     renders: u64,
+    /// The zoom the macOS traffic lights were last placed for.
+    #[cfg(target_os = "macos")]
+    lights_zoom: f32,
     /// The drive bridge's type specimen, shown in place of the page for parity captures.
     #[cfg(any(debug_assertions, feature = "drive-bridge"))]
     pub specimen: bool,
-    /// The drive bridge's `tasks` op: the focused session's tasks panel in a stand-in aside.
-    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-    pub tasks_aside: bool,
     _subscriptions: Vec<Subscription>,
     _omarchy_watch: Option<Task<()>>,
 }
@@ -266,10 +266,10 @@ impl Desktop {
             setup_gate,
             services,
             renders: 0,
+            #[cfg(target_os = "macos")]
+            lights_zoom: 1.0,
             #[cfg(any(debug_assertions, feature = "drive-bridge"))]
             specimen: false,
-            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-            tasks_aside: false,
             _subscriptions: subscriptions,
             _omarchy_watch: omarchy_watch,
         }
@@ -488,7 +488,17 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         Tracker::clear(cx);
-        window.set_rem_size(self.navigation.read(cx).appearance.rem_size());
+        let appearance = &self.navigation.read(cx).appearance;
+        window.set_rem_size(appearance.rem_size());
+        // Only macOS lets a window move the platform's buttons.
+        #[cfg(target_os = "macos")]
+        {
+            let zoom = appearance.zoom_factor();
+            if zoom != self.lights_zoom {
+                self.lights_zoom = zoom;
+                window.set_traffic_light_position(crate::shell::traffic_lights(zoom));
+            }
+        }
         let t = tokens(cx);
         // The shell draws its own title bar; the type specimen gets a bare one.
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -506,14 +516,6 @@ impl Render for Desktop {
                         .flex_col()
                         .child(crate::drive::specimen(t)),
                 )
-                .child(self.hosts_layer.clone());
-        }
-        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-        if self.tasks_aside {
-            let model = (self.session_tab(cx)).and_then(|tab| tab.read(cx).model().cloned());
-            let page = self.navigation.clone().into_any_element();
-            return root(t)
-                .child(crate::drive::tasks_aside(page, model, cx))
                 .child(self.hosts_layer.clone());
         }
         let blocked = matches!(self.connection.read(cx).status(), Status::Blocked { .. });

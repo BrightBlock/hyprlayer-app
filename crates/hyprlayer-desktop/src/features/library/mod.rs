@@ -431,8 +431,10 @@ impl TabKind for Kind {
             .into()
     }
 
-    fn close(&self, _: &TabPlace, view: &AnyView, _: bool, cx: &mut App) {
-        editor::stash(view, cx);
+    fn close(&self, _: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
+        if let Some(view) = view {
+            editor::stash(view, cx);
+        }
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
