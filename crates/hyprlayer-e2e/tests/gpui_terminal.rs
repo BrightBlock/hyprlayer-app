@@ -1056,14 +1056,36 @@ printf '\033[?2004l'; stty sane
     });
     // Off the terminal the same Escape closes it, as the webview's own handler does.
     let shell_focus = cx.read(|cx| desktop.read(cx).navigation.clone());
-    cx.update_window(any, |_, window, cx| {
-        let focus = shell_focus.read(cx).focus_handle(cx);
-        window.focus(&focus, cx)
-    })
-    .expect("the window");
+    let focus_shell = |cx: &mut TestAppContext| {
+        cx.update_window(any, |_, window, cx| {
+            let focus = shell_focus.read(cx).focus_handle(cx);
+            window.focus(&focus, cx)
+        })
+        .expect("the window");
+    };
+    focus_shell(&mut cx);
     key(&mut cx, any, "escape");
     let (closed, d) = wait(&mut cx, &desktop, SETTLE, |d| {
         d["shell"]["drawer"].is_null()
+    });
+    // An overlay takes focus, as the webview's palettes trap it, so Escape is the overlay's and
+    // the program never hears it: the next line `cat` reads is only what was typed into it.
+    chord(&mut cx, any, "search.open");
+    let (searching, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        !d["shell"]["overlay"].is_null()
+    });
+    key(&mut cx, any, "escape");
+    let (dismissed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["overlay"].is_null()
+    });
+    click(&mut cx, any, "terminal-grid");
+    for k in ["shift-o", "shift-k", "enter"] {
+        key(&mut cx, any, k);
+    }
+    // A leaked escape would sit in the line ahead of OK, which `cat -v` would print as `^[OK`.
+    let (quiet, after) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 5);
+        agrees(t) && lines(t, "painted").iter().any(|l| l.trim() == "OK")
     });
     io.handle()
         .block_on(client.terminal_write(shell_pty, keystrokes("\u{4}")))
@@ -1075,12 +1097,16 @@ printf '\033[?2004l'; stty sane
         d["shell"]["narrow"] == json!(false) && t["size"] == t["fit"]
     });
     j.guard(
-        "the program takes the escape and the drawer stays; from the shell's own focus it closes",
-        narrowed && over_page && ready && reached && closed && refit,
+        "the program takes the escape and the drawer stays; off the terminal it closes the drawer, and an overlay's Escape reaches no program",
+        narrowed && over_page && ready && reached && closed && searching && dismissed && quiet && refit,
         json!({
             "drawerAfterEscape": "diff",
             "escaped": shows(tab(&d, 5), "^["),
             "drawerOffTerminal": d["shell"]["drawer"],
+            "leakedAfterOverlay": lines(tab(&after, 5), "painted")
+                .iter()
+                .filter(|l| l.trim() == "^[OK")
+                .count(),
             "refit": tab(&back, 5)["size"].clone(),
         }),
     );
