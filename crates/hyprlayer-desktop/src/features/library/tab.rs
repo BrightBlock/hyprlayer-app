@@ -197,8 +197,8 @@ impl DocPreviewTab {
             kinds::update(
                 &self.place,
                 TabUpdate {
-                    key: None,
                     title: Some(doc_title(&doc.meta)),
+                    ..Default::default()
                 },
                 cx,
             );
@@ -729,8 +729,8 @@ impl TabKind for Kind {
         cx.new(|cx| DocPreviewTab::new(place, window, cx)).into()
     }
 
-    fn close(&self, _: &TabPlace, view: &AnyView, _: bool, cx: &mut App) {
-        if let Ok(tab) = view.clone().downcast::<DocPreviewTab>() {
+    fn close(&self, _: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
+        if let Some(tab) = view.and_then(|v| v.clone().downcast::<DocPreviewTab>().ok()) {
             tab.update(cx, |t, cx| t.keep(cx));
         }
     }

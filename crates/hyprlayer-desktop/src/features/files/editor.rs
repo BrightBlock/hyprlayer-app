@@ -354,8 +354,8 @@ impl TextEditor {
             kinds::update(
                 place,
                 TabUpdate {
-                    key: None,
                     title: Some(title),
+                    ..Default::default()
                 },
                 cx,
             );

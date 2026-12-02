@@ -7,6 +7,7 @@ mod view;
 pub use view::HOLD_USER_GESTURE;
 
 pub use kind::{
-    active, agent_tab, attached_tab, font_size, key, register, set_font_size, TERMINAL,
+    active, agent_tab, attached_tab, engine, font_size, glyph_engine, is_agent_tab, key, register,
+    set_font_size, tab_engine, TERMINAL,
 };
 pub use view::{AgentLaunch, Kind, Lifecycle, SetupCommand, TerminalView};

@@ -10,7 +10,7 @@
           "evidence": {}
         },
         {
-          "guard": "the chord opens the review tab, which lists get_review's files in folder order",
+          "guard": "the chord opens the review, which lists get_review's files in folder order",
           "ok": true,
           "evidence": {
             "listed": [
@@ -31,10 +31,23 @@
           }
         },
         {
-          "guard": "the chord again focuses the same tab",
+          "guard": "the chord toggles the review over the panes, and ‹ Chat closes it, as no tab",
           "ok": true,
           "evidence": {
-            "review_tabs": 1
+            "closed": true,
+            "reopened": true,
+            "back": true,
+            "shown": true,
+            "review_tabs": 0
+          }
+        },
+        {
+          "guard": "the status bar's session controls go while the review shows and come back over the panes",
+          "ok": true,
+          "evidence": {
+            "reviewing": false,
+            "panes": true,
+            "reopened": false
           }
         }
       ]

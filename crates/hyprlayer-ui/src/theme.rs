@@ -436,6 +436,7 @@ impl Tokens {
             diff_del: rgb3(bad),
             brand: rgb3(p.brand),
             brand_soft: rgb3(p.brand_soft),
+            commit: c(if light { 0x0f766e } else { 0x2dd4bf }),
             attention: rgb3(attention),
             handoff: rgb3(hex3(if light { 0xc2410c } else { 0xfb923c })),
             // A palette sets neither `--color-ship` nor `--color-commit`.

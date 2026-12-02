@@ -415,6 +415,8 @@ pub fn open_session(place: &TabPlace, session: &str, title: &str, cx: &mut App) 
         key: Some(session.to_string()),
         title: title.into(),
         adopted: false,
+        origin: None,
+        dismissed_docs: Vec::new(),
     };
     kinds::request(place, Change::Open(spec), cx);
 }

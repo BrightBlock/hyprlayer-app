@@ -219,10 +219,20 @@ pub enum ComposerEvent {
     Library,
     /// A doc chip's path, to open in its tab.
     OpenDoc(String),
+    /// A doc chip's ✕: detach it from this tab, dismissing a suggestion for good.
+    DetachDoc(String),
 }
 
-/// The workstream's docs as (path, title), read at render; an unstarted composer shows them.
-pub type DocSource = Rc<dyn Fn(&App) -> Vec<(String, String)>>;
+/// One `AttachedDoc` as its chip shows it.
+#[derive(Clone, Debug)]
+pub struct DocChip {
+    pub path: String,
+    pub title: String,
+    pub role: String,
+}
+
+/// The tab's docs, read at render; an unstarted composer shows them.
+pub type DocSource = Rc<dyn Fn(&App) -> Vec<DocChip>>;
 
 impl EventEmitter<ComposerEvent> for Composer {}
 
@@ -454,6 +464,17 @@ impl Composer {
 
     pub fn set_docs(&mut self, docs: DocSource) {
         self.docs = Some(docs);
+    }
+
+    /// `WorkstreamDocChips`' docs, less any the composer already stages (`suggestDocToShell`).
+    fn chips(&self, cx: &App) -> Vec<DocChip> {
+        match (&self.session, &self.docs) {
+            (None, Some(source)) => source(cx)
+                .into_iter()
+                .filter(|c| !self.attachments.iter().any(|a| a.path == c.path))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn set_harness(&mut self, harness: Harness) {
@@ -1078,6 +1099,8 @@ impl Composer {
         self.starting = true;
         let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
+        // The chips are the workstream's plans, not the tab's docs, so they stay out until a
+        // per-tab doc source exists.
         let docs = self.attachments.iter().map(|a| a.path.clone()).collect();
         let reply = (self.io).spawn(start(
             client,
@@ -1839,10 +1862,7 @@ impl Render for Composer {
                         .children(removes),
                 )
         });
-        let docs = match (&self.session, &self.docs) {
-            (None, Some(source)) => source(cx),
-            _ => Vec::new(),
-        };
+        let docs = self.chips(cx);
         let doc_chips = (!docs.is_empty()).then(|| {
             div()
                 .flex()
@@ -1851,10 +1871,7 @@ impl Render for Composer {
                 .gap(zpx(6.))
                 .px(zpx(12.))
                 .pt(zpx(10.))
-                .children(
-                    docs.into_iter()
-                        .map(|(path, title)| doc_chip(path, title, &t, cx)),
-                )
+                .children(docs.into_iter().map(|chip| doc_chip(chip, &t, cx)))
         });
         let paste = cx.weak_entity();
         // Its own text size is 14px; Tauri's composer is the body scale with a 20px line.
@@ -2125,15 +2142,44 @@ impl Render for Composer {
     }
 }
 
-/// `WorkstreamDocChips`' chip, without detach: GPUI's tabs keep no per-tab doc list.
-fn doc_chip(
-    path: String,
-    title: String,
-    t: &Tokens,
-    cx: &mut Context<Composer>,
-) -> impl IntoElement {
-    let id = format!("plan-chip:{path}");
+/// `RoleIcon`: a research or plan doc takes its stage's glyph, anything else the doc glyph.
+fn role_icon(role: &str) -> Key {
+    match role {
+        "research" => mode_icon(Stage::Research),
+        "plan" => mode_icon(Stage::Plan),
+        _ => Key::Doc,
+    }
+}
+
+/// `WorkstreamDocChips`' chip. Tests click a plan's by `plan-chip:<path>`.
+fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoElement {
+    let DocChip { path, title, role } = chip;
+    let id = match role.as_str() {
+        "plan" => format!("plan-chip:{path}"),
+        _ => format!("doc-chip:{path}"),
+    };
     let (ink, ink_dim) = (t.ink, t.ink_dim);
+    let open = path.clone();
+    let detach_id = format!("doc-detach:{path}");
+    let detach = tracked(
+        detach_id.clone(),
+        div()
+            .id(SharedString::from(detach_id))
+            .relative()
+            .flex_none()
+            .size(zpx(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(4.))
+            .hover(move |s| s.bg(t.edge).text_color(ink))
+            .tooltip(|window, cx| Tooltip::new("Detach from this tab").build(window, cx))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(ComposerEvent::DetachDoc(path.clone()))
+            }))
+            .child(icon(Key::Close, Size::Xs)),
+    );
     tracked(
         id.clone(),
         div()
@@ -2145,7 +2191,7 @@ fn doc_chip(
             // `py-1` around a 16.875 line, plus the border.
             .h(zpx(27.))
             .pl(zpx(6.))
-            .pr(zpx(8.))
+            .pr(zpx(2.))
             .max_w(zpx(224.))
             .rounded(zpx(6.))
             .border_1()
@@ -2155,14 +2201,15 @@ fn doc_chip(
             .typed(Type::Ui)
             .text_color(ink_dim)
             .hover(move |s| s.text_color(ink))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComposerEvent::OpenDoc(path.clone()))))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComposerEvent::OpenDoc(open.clone()))))
             .child(
                 div()
                     .flex_none()
                     .text_color(t.accent)
-                    .child(icon(mode_icon(Stage::Plan), Size::Xs)),
+                    .child(icon(role_icon(&role), Size::Xs)),
             )
-            .child(div().min_w_0().truncate().child(title)),
+            .child(div().min_w_0().truncate().child(title))
+            .child(detach),
     )
 }
 

@@ -165,6 +165,8 @@ impl GoalCard {
                 key: None,
                 title: String::new(),
                 adopted: false,
+                origin: None,
+                dismissed_docs: Vec::new(),
             },
         };
         Self {
