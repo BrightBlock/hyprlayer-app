@@ -322,7 +322,11 @@ pub fn panel(
 ) -> Option<gpui::Div> {
     let switcher = switcher(nav, cx);
     let picked = match aside_view(nav, cx) {
-        AsideView::Plan => plan_panel(nav, workstream, cx)?,
+        // The Lead panel belongs to the Changes segment, so its host poll stops with that segment.
+        AsideView::Plan => {
+            nav.lead.stop_host();
+            plan_panel(nav, workstream, cx)?
+        }
         _ => column(nav, cx)?.into_any_element(),
     };
     Some(
