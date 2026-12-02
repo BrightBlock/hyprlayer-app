@@ -49,6 +49,7 @@ use serde_json::{json, Value};
 
 use crate::connection::Notice;
 use crate::error::UiError;
+use crate::events::Topic;
 use crate::features::files::diff::{At, DiffKey};
 use crate::features::files::{basename, renamed_label, rpc, short_sha, FILE};
 use crate::features::library::DOC;
@@ -524,6 +525,12 @@ pub fn ship_for(workstream: &str, cx: &App) -> Option<(Entity<ChangesPanel>, shi
     Some((panel, gate))
 }
 
+/// Re-renders `cx`'s view as `workstream`'s Ship gate moves.
+pub fn observe_ship<V: 'static>(workstream: &str, cx: &mut Context<V>) -> Option<Subscription> {
+    let (panel, _) = ship_for(workstream, cx)?;
+    Some(cx.observe(&panel, |_, _, cx| cx.notify()))
+}
+
 /// `ws.commit` from the shell.
 pub fn commit(nav: &mut Navigation, window: &mut Window, cx: &mut Context<Navigation>) {
     let Some(panel) = shown(nav, cx) else {
@@ -764,8 +771,20 @@ fn read<K: Clone + Send + 'static, T: Send + 'static>(
     subscriptions: &mut Vec<Subscription>,
     cx: &mut Context<ChangesPanel>,
 ) -> Read<K, T> {
+    read_on(services, key, &[], fetch, subscriptions, cx)
+}
+
+/// `read`, re-read on `topics`.
+fn read_on<K: Clone + Send + 'static, T: Send + 'static>(
+    services: &Services,
+    key: K,
+    topics: &'static [Topic],
+    fetch: Fetch<K, T>,
+    subscriptions: &mut Vec<Subscription>,
+    cx: &mut Context<ChangesPanel>,
+) -> Read<K, T> {
     let (connection, io) = (services.connection.clone(), services.io.clone());
-    let query = cx.new(|cx| Query::new(key, &[], fetch, connection, io, cx));
+    let query = cx.new(|cx| Query::new(key, topics, fetch, connection, io, cx));
     subscriptions.push(cx.observe(&query, |_, _, cx| cx.notify()));
     query
 }
@@ -851,6 +870,19 @@ impl ChangesPanel {
                 cx,
             )
         });
+        // `useWorkstreamSessions`: the gate's newest implement session may have ended.
+        let history = (!folder).then(|| {
+            let list =
+                fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await });
+            read_on(
+                &services,
+                workstream.clone(),
+                &[Topic::ActiveSessions],
+                list,
+                &mut subscriptions,
+                cx,
+            )
+        });
         let (status, docs) =
             if folder {
                 (None, None)
@@ -908,7 +940,7 @@ impl ChangesPanel {
             sessions,
             pr,
             review: None,
-            history: None,
+            history,
             _subscriptions: subscriptions,
         };
         this.watch(cx);
@@ -1245,14 +1277,28 @@ impl ChangesPanel {
         ship::newest(self.active(cx), Stage::Implement)
     }
 
-    /// `newestImplementSession` over every session, for the check's agent label.
-    fn implement_label(&self, cx: &App) -> &'static str {
-        let ended = self
-            .history
+    /// `useImplementWorking`: an open implement tab's turn wins over the row.
+    fn implement_working(&self, cx: &App) -> bool {
+        crate::features::review::flow::implement_working(
+            &self.workstream,
+            self.newest_implement(cx),
+            None,
+            cx,
+        )
+    }
+
+    /// `newestImplementSession` over every session, ended ones too.
+    fn newest_implement<'a>(&self, cx: &'a App) -> Option<&'a Session> {
+        self.history
             .as_ref()
             .and_then(|q| q.read(cx).last())
-            .and_then(|all| ship::newest(all.iter(), Stage::Implement));
-        harness_label(ended.or(self.implement(cx)).map(|s| s.harness))
+            .and_then(|all| ship::newest(all.iter(), Stage::Implement))
+            .or_else(|| self.implement(cx))
+    }
+
+    /// The check's agent label.
+    fn implement_label(&self, cx: &App) -> &'static str {
+        harness_label(self.newest_implement(cx).map(|s| s.harness))
     }
 
     /// Ship for this git workstream; `None` for a folder or before the lists load.
@@ -1263,7 +1309,9 @@ impl ChangesPanel {
             &view,
             self.changed(cx),
             self.pr.as_ref().and_then(|q| q.read(cx).last()),
-            self.implement(cx),
+            self.newest_implement(cx)
+                .filter(|_| self.implement_working(cx))
+                .map(|s| s.harness),
             ship::shipping(&self.workstream, cx),
         ))
     }
@@ -1280,28 +1328,19 @@ impl ChangesPanel {
 
     /// `doShip`: the Ship check, when Ship is ready.
     pub fn ship_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ship_gate(cx).is_some_and(|g| g.ready && !g.shipping) {
+        if !self.ship_gate(cx).is_some_and(|g| g.open()) {
             return;
         }
-        match (&self.review, &self.history) {
-            (Some(review), Some(history)) => {
-                review.update(cx, |q, cx| q.invalidate(cx));
-                history.update(cx, |q, cx| q.invalidate(cx));
-            }
-            _ => {
+        if let Some(history) = &self.history {
+            history.update(cx, |q, cx| q.invalidate(cx));
+        }
+        match &self.review {
+            Some(review) => review.update(cx, |q, cx| q.invalidate(cx)),
+            None => {
                 let get =
                     fetch(|c: Arc<RpcClient>, ws: String| async move { c.get_review(ws).await });
-                let list =
-                    fetch(|c: Arc<RpcClient>, ws: String| async move { c.list_sessions(ws).await });
                 let ws = self.workstream.clone();
-                self.review = Some(read(
-                    &self.services,
-                    ws.clone(),
-                    get,
-                    &mut self._subscriptions,
-                    cx,
-                ));
-                self.history = Some(read(&self.services, ws, list, &mut self._subscriptions, cx));
+                self.review = Some(read(&self.services, ws, get, &mut self._subscriptions, cx));
             }
         }
         ship::open_check(cx.entity(), window, cx);
@@ -1981,7 +2020,7 @@ impl ChangesPanel {
             .ship_gate(cx)
             .filter(|g| g.ready || g.blocked.is_some())
             .map(|gate| {
-                let off = !gate.ready || gate.shipping;
+                let off = !gate.open();
                 tracked(
                     "changes-ship",
                     git_button("changes-ship", Key::PullRequest, "Ship", true, &t)

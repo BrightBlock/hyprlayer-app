@@ -20,10 +20,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
-use super::flow::{
-    open_session, pr_query, sessions_query, ship_gate, start_validate, LaunchAs, PrQuery,
-    SessionsQuery,
-};
+use super::flow::{open_session, start_validate, LaunchAs};
 use super::seams;
 use super::steps::ValidateStep;
 use super::widgets::{self, card_shadow, Btn};
@@ -121,13 +118,6 @@ enum Act {
 
 type GoalQuery = Entity<Query<String, GoalDetail>>;
 
-/// What the gate reads once a met goal shows the hand-off.
-struct Gate {
-    sessions: SessionsQuery,
-    pr: PrQuery,
-    _subscriptions: [Subscription; 3],
-}
-
 pub struct GoalCard {
     review: Review,
     session: String,
@@ -135,7 +125,8 @@ pub struct GoalCard {
     from: LaunchAs,
     goals: Entity<Query<String, Vec<Goal>>>,
     detail: Option<(String, GoalQuery, Subscription)>,
-    gate: Option<Gate>,
+    /// The Changes panel's Ship gate, watched once a met goal shows the hand-off.
+    gate: Option<Subscription>,
     validating: bool,
     error: Option<UiError>,
     _subscriptions: Vec<Subscription>,
@@ -217,18 +208,7 @@ impl GoalCard {
             });
         }
         if self.gate.is_none() && self.met(cx).is_some() {
-            let services = self.review.services.clone();
-            let sessions = sessions_query(&services, &self.place.workstream, cx);
-            let (pr, pr_changed) = pr_query(&services, &self.place.workstream, cx);
-            self.gate = Some(Gate {
-                _subscriptions: [
-                    cx.observe(&sessions, |_, _, cx| cx.notify()),
-                    cx.observe(&pr, |_, _, cx| cx.notify()),
-                    pr_changed,
-                ],
-                sessions,
-                pr,
-            });
+            self.gate = crate::features::changes::observe_ship(&self.place.workstream, cx);
         }
         cx.notify();
     }
@@ -274,17 +254,8 @@ impl GoalCard {
             .then_some(goal.source_ref.as_ref())
             .flatten()
             .filter(|_| !validated);
-        let can_ship = self.gate.as_ref().is_some_and(|g| {
-            let view = self
-                .review
-                .services
-                .workstreams
-                .read(cx)
-                .last()
-                .and_then(|l| l.iter().find(|w| w.item.id == self.place.workstream));
-            let sessions = g.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
-            ship_gate(view, g.pr.read(cx).last(), sessions, None, cx).can_ship
-        });
+        let can_ship = crate::features::changes::ship_for(&self.place.workstream, cx)
+            .is_some_and(|(_, gate)| gate.open());
         plan.map(|path| {
             Btn::new(
                 "goal-handoff-validate",

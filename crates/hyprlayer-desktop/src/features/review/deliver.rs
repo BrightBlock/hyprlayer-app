@@ -1,10 +1,11 @@
 //! `deliverReview` and `useReviewDelivery`: a change request handed to the implement agent,
 //! resumed if it ended, and marked delivered only once the agent has the text.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui::{App, Context, Global};
+use gpui::{App, Context, Global, Subscription};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::models::session::ExitOutcome;
@@ -15,9 +16,11 @@ use hyprlayer_models::{Session, SessionState, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::StreamStartOpts;
 
+use super::flow::{harness_label, newest_implement};
 use super::model;
 use super::ReviewTab;
 use crate::error::UiError;
+use crate::navigation::Services;
 
 const REVIEW_PROMPT: &str = "hyprlayer:review";
 /// How long a relaunched failed start has to replay its first turn.
@@ -48,15 +51,20 @@ enum Delivery {
     Stopped(Prior),
 }
 
-/// Per (workstream, round), across every review tab, so no round goes out twice.
+/// Per (workstream, round), across every surface, so no round goes out twice.
 #[derive(Default)]
-struct Deliveries(HashMap<(String, u32), Delivery>);
+struct Deliveries {
+    rounds: HashMap<(String, u32), Delivery>,
+    /// Bumped as each attempt ends, for the surfaces that reread its mark.
+    settled: u64,
+}
 
 impl Global for Deliveries {}
 
 pub fn delivering(ws: &str, cx: &App) -> bool {
     cx.try_global::<Deliveries>().is_some_and(|d| {
-        d.0.iter()
+        d.rounds
+            .iter()
             .any(|((w, _), s)| w == ws && matches!(s, Delivery::Sending))
     })
 }
@@ -66,6 +74,8 @@ pub fn delivering(ws: &str, cx: &App) -> bool {
 struct Outcome {
     target: Option<Target>,
     handed: bool,
+    /// The implement session's, which names the agent.
+    harness: Option<Harness>,
     error: Option<UiError>,
 }
 
@@ -365,6 +375,150 @@ async fn fresh_harness(c: &RpcClient, implement: Option<&Session>) -> Option<Har
     })
 }
 
+/// `useReviewDelivery`'s `deliver` for `ws`'s round `number`, from any surface. A round goes out
+/// once across all of them; `resend` is a Resend with no attempt on record, as after a restart.
+pub fn deliver(
+    ws: &str,
+    number: u32,
+    comments: usize,
+    message: String,
+    resend: bool,
+    cx: &mut App,
+) {
+    let Some(services) = cx.try_global::<Services>().cloned() else {
+        return;
+    };
+    let fail = |e: UiError, cx: &mut App| {
+        let _ = services.nav.update(cx, |n, cx| n.fail(&e, cx));
+    };
+    let key = (ws.to_string(), number);
+    let prior = match cx.default_global::<Deliveries>().rounds.get(&key) {
+        Some(Delivery::Sending) => return,
+        Some(Delivery::Stopped(prior)) => prior.clone(),
+        None if resend => Prior::Unknown,
+        None => Prior::None,
+    };
+    let Some(client) = services.connection.read(cx).client() else {
+        return fail(
+            UiError {
+                code: "server_disconnected".into(),
+                message: "Not delivered: not connected to the Hyprlayer server.".into(),
+                remedy: None,
+            },
+            cx,
+        );
+    };
+    cx.default_global::<Deliveries>()
+        .rounds
+        .insert(key.clone(), Delivery::Sending);
+    let unknown = matches!(prior, Prior::Unknown);
+    let ws = ws.to_string();
+    // On the io thread, so closing a surface never drops a launch or skips the mark.
+    let landed = services.io.spawn(async move {
+        let implement = match client.list_sessions(ws.clone()).await {
+            Ok(sessions) => newest_implement(&sessions).cloned(),
+            Err(e) => {
+                return Outcome {
+                    target: None,
+                    handed: false,
+                    harness: None,
+                    error: Some(e.into()),
+                }
+            }
+        };
+        let harness = implement.as_ref().map(|s| s.harness);
+        let (target, handed) = hand_over(&client, ws.clone(), implement, prior, message).await;
+        let (handed, error) = match handed {
+            Ok(()) => {
+                let marked = client.mark_review_round_delivered(ws, number).await;
+                (true, marked.err().map(UiError::from))
+            }
+            Err(e) => (false, Some(e)),
+        };
+        Outcome {
+            target,
+            handed,
+            harness,
+            error,
+        }
+    });
+    cx.spawn(async move |cx| {
+        let outcome = landed.await.unwrap_or(Outcome {
+            target: None,
+            handed: false,
+            harness: None,
+            error: Some(UiError {
+                code: "cancelled".into(),
+                message: "The call was cancelled.".into(),
+                remedy: None,
+            }),
+        });
+        cx.update(|cx| {
+            let deliveries = cx.default_global::<Deliveries>();
+            deliveries.settled += 1;
+            match (&outcome.error, &outcome.target) {
+                (None, _) => {
+                    deliveries.rounds.remove(&key);
+                }
+                (Some(_), Some(t)) => {
+                    deliveries
+                        .rounds
+                        .insert(key.clone(), Delivery::Stopped(Prior::At(t.clone())));
+                }
+                (Some(_), None) => {
+                    let prior = if unknown { Prior::Unknown } else { Prior::None };
+                    deliveries
+                        .rounds
+                        .insert(key.clone(), Delivery::Stopped(prior));
+                }
+            }
+            let agent = outcome
+                .harness
+                .map_or("the agent", |h| harness_label(Some(h)));
+            let _ = services.nav.update(cx, |n, cx| {
+                if let Some(t) = outcome.target.as_ref().filter(|_| outcome.handed) {
+                    n.select_agent_tab(&key.0, &t.session, &t.title, cx);
+                }
+                match &outcome.error {
+                    None => n.note(
+                        format!("{} sent to {agent}", model::plural(comments, "comment")),
+                        cx,
+                    ),
+                    Some(e) => n.fail(
+                        &UiError {
+                            message: format!(
+                                "Not delivered: {agent} didn't receive the review. {}",
+                                e.message
+                            ),
+                            ..e.clone()
+                        },
+                        cx,
+                    ),
+                }
+            });
+        })
+    })
+    .detach();
+}
+
+/// Calls `reread` on `cx`'s view each time a delivery settles, since its round's mark changed.
+pub fn observe_settled<V: 'static>(
+    reread: impl Fn(&mut V, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> Subscription {
+    let seen = Cell::new(settled(cx));
+    cx.observe_global::<Deliveries>(move |this, cx| {
+        let now = settled(cx);
+        if seen.replace(now) != now {
+            reread(this, cx);
+        }
+    })
+}
+
+fn settled(cx: &App) -> u64 {
+    cx.try_global::<Deliveries>().map_or(0, |d| d.settled)
+}
+
 impl ReviewTab {
     /// "Not delivered · Resend": the latest round, from wherever its last attempt stopped.
     pub(super) fn resend(&mut self, cx: &mut Context<Self>) {
@@ -383,96 +537,8 @@ impl ReviewTab {
         resend: bool,
         cx: &mut Context<Self>,
     ) {
-        let key = (self.ws.clone(), round.number);
-        let prior = match cx.default_global::<Deliveries>().0.get(&key) {
-            Some(Delivery::Sending) => return,
-            Some(Delivery::Stopped(prior)) => prior.clone(),
-            None if resend => Prior::Unknown,
-            None => Prior::None,
-        };
-        let Some(client) = self.services.connection.read(cx).client() else {
-            self.fail(
-                &UiError {
-                    code: "server_disconnected".into(),
-                    message: "Not delivered: not connected to the Hyprlayer server.".into(),
-                    remedy: None,
-                },
-                cx,
-            );
-            return;
-        };
-        cx.default_global::<Deliveries>()
-            .0
-            .insert(key.clone(), Delivery::Sending);
+        let count = round.comment_count as usize;
+        deliver(&self.ws, round.number, count, message, resend, cx);
         cx.notify();
-        let (ws, number, count) = (self.ws.clone(), round.number, round.comment_count as usize);
-        let implement = self.implement(cx).cloned();
-        let agent = self.agent_label(cx);
-        let unknown = matches!(prior, Prior::Unknown);
-        // On the io thread, so closing the tab never drops a launch or skips the mark.
-        let landed = self.services.io.spawn(async move {
-            let (target, handed) = hand_over(&client, ws.clone(), implement, prior, message).await;
-            let (handed, error) = match handed {
-                Ok(()) => {
-                    let marked = client.mark_review_round_delivered(ws, number).await;
-                    (true, marked.err().map(UiError::from))
-                }
-                Err(e) => (false, Some(e)),
-            };
-            Outcome {
-                target,
-                handed,
-                error,
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let outcome = landed.await.unwrap_or(Outcome {
-                target: None,
-                handed: false,
-                error: Some(UiError {
-                    code: "cancelled".into(),
-                    message: "The call was cancelled.".into(),
-                    remedy: None,
-                }),
-            });
-            cx.update(|cx| {
-                let deliveries = &mut cx.default_global::<Deliveries>().0;
-                match (&outcome.error, &outcome.target) {
-                    (None, _) => {
-                        deliveries.remove(&key);
-                    }
-                    (Some(_), Some(t)) => {
-                        deliveries.insert(key, Delivery::Stopped(Prior::At(t.clone())));
-                    }
-                    (Some(_), None) => {
-                        let prior = if unknown { Prior::Unknown } else { Prior::None };
-                        deliveries.insert(key, Delivery::Stopped(prior));
-                    }
-                }
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(t) = outcome.target.as_ref().filter(|_| outcome.handed) {
-                        this.open_session(&t.session, &t.title, cx);
-                    }
-                    match &outcome.error {
-                        None => this.note(
-                            format!("{} sent to {agent}", model::plural(count, "comment")),
-                            cx,
-                        ),
-                        Some(e) => this.fail(
-                            &UiError {
-                                message: format!(
-                                    "Not delivered: {agent} didn't receive the review. {}",
-                                    e.message
-                                ),
-                                ..e.clone()
-                            },
-                            cx,
-                        ),
-                    }
-                    this.reread(cx);
-                });
-            });
-        })
-        .detach();
     }
 }

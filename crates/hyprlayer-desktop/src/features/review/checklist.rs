@@ -41,7 +41,8 @@ pub struct Summary {
     pub round: Option<usize>,
     pub requested: bool,
     /// The newest round, a request never delivered: its number and message.
-    pub undelivered: Option<(u32, Option<String>)>,
+    /// The round, its message and comment count.
+    pub undelivered: Option<(u32, Option<String>, usize)>,
     pub changed: Vec<ChangedFile>,
     pub untouched_viewed: usize,
     pub sent: usize,
@@ -84,7 +85,7 @@ pub fn summarize(review: &ReviewView) -> Summary {
             .rounds
             .last()
             .filter(|r| r.verdict == ReviewVerdict::RequestChanges && !r.delivered)
-            .map(|r| (r.number, r.message.clone())),
+            .map(|r| (r.number, r.message.clone(), r.comment_count as usize)),
         changed: files
             .iter()
             .filter(|f| touched.contains(f.path.as_str()))
@@ -137,8 +138,15 @@ impl Body {
     }
 }
 
-/// `implement` is the newest implement session's harness, whose notes these are.
-pub fn body(review: &ReviewView, s: &Summary, implement: Option<Harness>, seams: &Seams) -> Body {
+/// `implement` is the newest implement session's harness, whose notes these are; `delivering`
+/// holds Resend while a round goes out.
+pub fn body(
+    review: &ReviewView,
+    s: &Summary,
+    implement: Option<Harness>,
+    delivering: bool,
+    seams: &Seams,
+) -> Body {
     let open_review = seams.open_review.is_some();
     let in_round = s.round.is_some();
     let updated = in_round && !s.changed.is_empty();
@@ -147,10 +155,11 @@ pub fn body(review: &ReviewView, s: &Summary, implement: Option<Harness>, seams:
             0 => 0.0,
             total => s.viewed_count as f32 / total as f32,
         },
-        resend: s.undelivered.as_ref().map(|(round, message)| {
-            let act = Act::Resend(*round, message.clone().unwrap_or_default());
+        resend: s.undelivered.as_ref().map(|(round, message, comments)| {
+            let act = Act::Resend(*round, message.clone().unwrap_or_default(), *comments);
             Btn::new("review-resend", "Not delivered · Resend", act)
                 .enabled(seams.resend.is_some() && message.is_some())
+                .busy(delivering)
         }),
         comments: in_round.then_some((s.addressed, s.sent)),
         notes: (s.notes > 0).then(|| {
