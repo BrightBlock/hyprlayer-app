@@ -1463,6 +1463,50 @@ fn gpui_session() {
         }),
     );
 
+    j.step("switching to a finished tab with an inline plan shows its plan at once");
+    // Another session presents its own plan, so the aside's Plan view is rebuilt on the way back.
+    let other = run.start(
+        &mut j,
+        &ws,
+        Stage::General,
+        "PRESENT_PLAN now",
+        Some(PermissionMode::Plan),
+    );
+    j.alias(&other, "$SESSION_3_PEER");
+    let (peer, _) = run.open(&other);
+    run.settle(&other, at_rest);
+    let (planned, _) = run.wait(SETTLE, |d| {
+        d["shell"]["aside"]["view"] == "plan"
+            && d["shell"]["aside"]["plan"]["title"] == "Hello plan"
+    });
+    let home = run.dump()["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|p| {
+            (p["tabs"].as_array().into_iter().flatten())
+                .find(|t| t["key"] == s3)
+                .map(|t| format!("tab:{}:{}", p["id"], t["id"]))
+        })
+        .unwrap_or_default();
+    // `usePlan` parses at render: a panel built for a quiet session waits on no event.
+    let switched = run.press(&home);
+    run.draw();
+    let d = run.dump();
+    j.guard(
+        "with the aside on Plan, the quiet session's plan is there a frame after the switch",
+        peer && planned
+            && switched
+            && d["session"]["id"] == s3
+            && d["shell"]["aside"]["view"] == "plan"
+            && d["shell"]["aside"]["plan"]["title"] == "Hello plan",
+        json!({
+            "switched": switched,
+            "view": d["shell"]["aside"]["view"],
+            "title": d["shell"]["aside"]["plan"]["title"],
+        }),
+    );
+
     j.step("the panel's Show in chat scrolls the transcript to the plan's card");
     // The turn's long reply left the card above the viewport, and the transcript follows the tail.
     let d = run.dump();

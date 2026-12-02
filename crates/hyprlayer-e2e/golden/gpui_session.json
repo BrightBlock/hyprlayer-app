@@ -750,6 +750,20 @@
       ]
     },
     {
+      "step": "switching to a finished tab with an inline plan shows its plan at once",
+      "guards": [
+        {
+          "guard": "with the aside on Plan, the quiet session's plan is there a frame after the switch",
+          "ok": true,
+          "evidence": {
+            "switched": true,
+            "view": "plan",
+            "title": "Hello plan"
+          }
+        }
+      ]
+    },
+    {
       "step": "the panel's Show in chat scrolls the transcript to the plan's card",
       "guards": [
         {
