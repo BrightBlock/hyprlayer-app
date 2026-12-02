@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity,
-    FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, WeakEntity, Window,
+    FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, WeakEntity, Window,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -273,6 +273,7 @@ pub fn aside(
         return None;
     }
     let t = tokens(cx);
+    let width = nav.aside_width.get();
     let panel = panel(nav, workstream, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
     let handle = div()
@@ -284,6 +285,12 @@ pub fn aside(
         .w(zpx(8.))
         .cursor_col_resize()
         .hover(move |s| s.bg(t.edge.opacity(0.6)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |nav, e: &MouseDownEvent, window, _| {
+                nav.aside_resize_from = Some((width, css(window, e.position.x)));
+            }),
+        )
         .on_drag(Resize, |_, _, _, cx| cx.new(|_| gpui::Empty));
     Some(
         tracked(
@@ -467,16 +474,24 @@ pub fn shows(nav: &Navigation) -> bool {
     !nav.state.changes_hidden && !nav.narrow()
 }
 
-/// The aside's right edge is the window's, so its width is what lies right of the pointer.
+/// A window length in CSS px, at the current zoom.
+fn css(window: &Window, length: gpui::Pixels) -> f32 {
+    f32::from(length) / f32::from(window.rem_size()) * BASE_REM
+}
+
+/// `startEdgeDrag`: the delta from where the drag started, since the pointer sits anywhere in the
+/// 8px handle and GPUI starts a drag only once it has moved.
 pub fn resize(
     nav: &mut Navigation,
     event: &gpui::DragMoveEvent<Resize>,
     window: &mut Window,
     cx: &mut Context<Navigation>,
 ) {
-    let css = |p: gpui::Pixels| f32::from(p) / f32::from(window.rem_size()) * BASE_REM;
-    let width = css(window.viewport_size().width) - css(event.event.position.x);
-    let next = AsideWidth::new(width);
+    let Some((width, from)) = nav.aside_resize_from else {
+        return;
+    };
+    // The aside's right edge is the window's, so dragging left widens it.
+    let next = AsideWidth::new(width + from - css(window, event.event.position.x));
     if next != nav.aside_width {
         nav.aside_width = next;
         cx.notify();

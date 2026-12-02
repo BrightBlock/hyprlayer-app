@@ -206,6 +206,8 @@ pub struct Navigation {
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
     /// `diffWidth`, which the webview keeps for the run only.
     pub aside_width: AsideWidth,
+    /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
+    pub aside_resize_from: Option<(f32, f32)>,
     /// The aside's Plan panel, kept while it stays the focused session's plan: (workstream, path).
     pub plan_aside: Option<(String, String, AnyView)>,
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
@@ -483,6 +485,7 @@ impl Navigation {
             pty_agents: None,
             changes: None,
             aside_width: AsideWidth::default(),
+            aside_resize_from: None,
             plan_aside: None,
             reviewing: None,
             review: None,
