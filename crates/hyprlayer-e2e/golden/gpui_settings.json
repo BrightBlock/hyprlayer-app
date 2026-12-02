@@ -296,6 +296,19 @@
       ]
     },
     {
+      "step": "General: Re-run setup opens the wizard",
+      "guards": [
+        {
+          "guard": "it opens at step 1, and Exit returns to General",
+          "ok": true,
+          "evidence": {
+            "step": 1,
+            "back": true
+          }
+        }
+      ]
+    },
+    {
       "step": "Git: a switch and a custom branch prefix typed and committed with Enter",
       "guards": [
         {
