@@ -1,0 +1,152 @@
+{
+  "scenario": "gpui_pr_status",
+  "steps": [
+    {
+      "step": "with no PR, the panel's Attach an existing PR… opens the attach dialog",
+      "guards": [
+        {
+          "guard": "the link opens the dialog, and Escape closes it",
+          "ok": true,
+          "evidence": {
+            "linked": true,
+            "dialog": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a PR with failing checks offers Fix CI, and Merge stays disabled with its reason under it",
+      "guards": [
+        {
+          "guard": "Fix CI shows, Address comments does not, and the reason sits under the disabled Merge",
+          "ok": true,
+          "evidence": {
+            "bar": {
+              "number": 7,
+              "state": "open",
+              "merge": {
+                "can": false,
+                "queues": false,
+                "label": "Merge",
+                "reason": "Fix the failing checks before merging"
+              },
+              "merging": false,
+              "error": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Fix CI with no live Ship session starts a Revise session with the instruction",
+      "guards": [
+        {
+          "guard": "one Revise session, fed the failing checks",
+          "ok": true,
+          "evidence": {
+            "revise": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "Address comments hands the review feedback to the live Ship session",
+      "guards": [
+        {
+          "guard": "Address comments shows instead of Fix CI, and the Ship session takes the feedback, starting nothing",
+          "ok": true,
+          "evidence": {
+            "bar": {
+              "number": 7,
+              "state": "open",
+              "merge": {
+                "can": false,
+                "queues": false,
+                "label": "Merge",
+                "reason": "A reviewer requested changes. Address them before merging"
+              },
+              "merging": false,
+              "error": null
+            },
+            "sent": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "with automerge on, running checks queue an Auto-merge",
+      "guards": [
+        {
+          "guard": "the button reads Auto-merge and is enabled, with no reason line",
+          "ok": true,
+          "evidence": {
+            "bar": {
+              "number": 7,
+              "state": "open",
+              "merge": {
+                "can": true,
+                "queues": true,
+                "label": "Auto-merge",
+                "reason": "Queue auto-merge. GitHub merges once requirements are met"
+              },
+              "merging": false,
+              "error": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a merge gh refuses shows its error until dismissed",
+      "guards": [
+        {
+          "guard": "the error note shows under the bar and its dismiss clears it",
+          "ok": true,
+          "evidence": {
+            "error": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "Merge offers the three methods, and Squash merges the PR",
+      "guards": [
+        {
+          "guard": "squash, merge and rebase are offered; gh merges with --squash; Archive replaces Merge",
+          "ok": true,
+          "evidence": {
+            "methods": [
+              "squash",
+              "merge",
+              "rebase"
+            ],
+            "merged": true,
+            "state": "merged"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Archive on a merged PR opens the archive confirm",
+      "guards": [
+        {
+          "guard": "the confirm opens",
+          "ok": true,
+          "evidence": {}
+        }
+      ]
+    },
+    {
+      "step": "the sessions end",
+      "guards": [
+        {
+          "guard": "every session ends",
+          "ok": true,
+          "evidence": {
+            "failures": []
+          }
+        }
+      ]
+    }
+  ]
+}

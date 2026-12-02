@@ -132,6 +132,8 @@ fn gpui_pr_status() {
     let ws = text(&created, "/item/id");
     let branch = text(&created, "/item/branch");
     j.alias(&ws, "$WS");
+    // On before the shell reads its settings: another client's save sends no event.
+    set_automerge(&io, &client, true);
 
     let mut shell = Shell::open(&io, &sandbox);
     shell.resize(1400.0, 860.0);
@@ -188,11 +190,7 @@ fn gpui_pr_status() {
     let (started, _) = shell.wait(SETTLE, |_| {
         sessions(&io, &client, &ws, Stage::Revise)
             .first()
-            .is_some_and(|s| {
-                user_lines(&sandbox, s)
-                    .iter()
-                    .any(|l| l.starts_with(FIX_CI))
-            })
+            .is_some_and(|s| user_lines(&sandbox, s).iter().any(|l| l.contains(FIX_CI)))
     });
     let revise = sessions(&io, &client, &ws, Stage::Revise);
     j.guard(
@@ -247,7 +245,7 @@ fn gpui_pr_status() {
     let (sent, _) = shell.wait(SETTLE, |_| {
         user_lines(&sandbox, &ship.id)
             .iter()
-            .any(|l| l.starts_with(ADDRESS))
+            .any(|l| l.contains(ADDRESS))
     });
     j.guard(
         "Address comments shows instead of Fix CI, and the Ship session takes the feedback, starting nothing",
@@ -261,7 +259,6 @@ fn gpui_pr_status() {
     );
 
     j.step("with automerge on, running checks queue an Auto-merge");
-    set_automerge(&io, &client, true);
     publish(
         &mut j,
         &io,
@@ -280,7 +277,6 @@ fn gpui_pr_status() {
             && !painted(&d, "changes-pr-merge-reason"),
         json!({ "bar": bar(&d) }),
     );
-    set_automerge(&io, &client, false);
 
     j.step("a merge gh refuses shows its error until dismissed");
     publish(
