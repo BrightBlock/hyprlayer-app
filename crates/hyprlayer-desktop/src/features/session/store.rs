@@ -2331,10 +2331,14 @@ pub fn apply_model(
 }
 
 /// The opening stream would bring the harness up without the pick: it waits for that stream. A
-/// relaunch carries the entry's mode, so it covers a switch in place.
+/// relaunch carries the entry's mode, so it covers a switch in place, and one with no model keeps
+/// the held model and effort.
 fn owe(entry: &mut SessionEntry, owed: Owed) -> Vec<Effect> {
     entry.owed = match (entry.owed.take(), owed) {
-        (Some(held @ Owed::Relaunch(_)), Owed::Mode) => Some(held),
+        (
+            Some(held @ Owed::Relaunch(_)),
+            Owed::Mode | Owed::Relaunch(Relaunch { model: None, .. }),
+        ) => Some(held),
         (_, owed) => Some(owed),
     };
     Vec::new()
