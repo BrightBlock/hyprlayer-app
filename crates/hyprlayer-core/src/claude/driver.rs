@@ -44,7 +44,16 @@ pub struct SpawnConfig {
     /// `--mcp-config` JSON; variadic, which is safe here because `-p` stream-json takes no positional.
     pub mcp_config: Option<String>,
     pub plugin_dir: Option<PathBuf>,
+    /// Holds the payloads too long for a command line; removed once claude exits.
+    pub launch_dir: PathBuf,
+    /// `None` reads as current.
+    pub claude_version: Option<[u64; 3]>,
 }
+
+/// The first claude that reads `--agents` from a file.
+const AGENTS_FILE_MIN: [u64; 3] = [2, 1, 281];
+/// Leaves room under cmd.exe's cap for the other args and batch quoting.
+const INLINE_AGENTS_MAX: usize = 4096;
 
 const STDERR_RING_LINES: usize = 200;
 const EVENT_CHANNEL_CAP: usize = 1024;
@@ -115,6 +124,33 @@ impl Inbox {
     }
 }
 
+/// cmd.exe, which runs claude's npm shim on Windows, refuses a command line over 8191 chars,
+/// and the Lead's prompt alone nears that.
+fn launch_file(dir: &Path, name: &str, contents: &str) -> std::io::Result<PathBuf> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        builder.mode(0o700);
+        options.mode(0o600);
+    }
+    builder.create(dir)?;
+    let path = dir.join(name);
+    std::io::Write::write_all(&mut options.open(&path)?, contents.as_bytes())?;
+    Ok(path)
+}
+
+fn remove_launch_dir(dir: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!("could not remove {}: {e}", dir.display());
+        }
+    }
+}
+
 fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -139,6 +175,12 @@ pub struct ClaudeDriver {
 
 impl ClaudeDriver {
     pub fn spawn(config: SpawnConfig) -> Result<(Self, broadcast::Receiver<SessionEvent>)> {
+        let launch_dir = config.launch_dir.clone();
+        Self::spawn_in(config).inspect_err(|_| remove_launch_dir(&launch_dir))
+    }
+
+    fn spawn_in(config: SpawnConfig) -> Result<(Self, broadcast::Receiver<SessionEvent>)> {
+        let dir = &config.launch_dir;
         let mut cmd = Command::new(&config.claude_bin);
         cmd.arg("-p")
             .args(["--output-format", "stream-json"])
@@ -168,7 +210,8 @@ impl ClaudeDriver {
             cmd.args(["--disallowedTools", &config.disallowed_tools.join(" ")]);
         }
         if let Some(mcp) = &config.mcp_config {
-            cmd.args(["--mcp-config", mcp]);
+            cmd.arg("--mcp-config")
+                .arg(launch_file(dir, "mcp.json", mcp)?);
         }
         if let Some(dir) = &config.plugin_dir {
             cmd.arg("--plugin-dir").arg(dir);
@@ -204,12 +247,28 @@ impl ClaudeDriver {
             if let Some(hooks) = &agent.hooks {
                 def["hooks"] = hooks.clone();
             }
-            let defs = serde_json::json!({ agent.name: def });
-            cmd.args(["--agents", &defs.to_string()])
-                .args(["--agent", agent.name]);
+            let defs = serde_json::json!({ agent.name: def }).to_string();
+            match config.claude_version.filter(|v| *v < AGENTS_FILE_MIN) {
+                None => cmd
+                    .arg("--agents")
+                    .arg(launch_file(dir, "agents.json", &defs)?),
+                Some(found) if cfg!(windows) && defs.len() > INLINE_AGENTS_MAX => {
+                    return Err(CoreError::BinaryTooOld {
+                        name: "claude".into(),
+                        found: found.map(|n| n.to_string()).join("."),
+                        min: AGENTS_FILE_MIN.map(|n| n.to_string()).join("."),
+                    })
+                }
+                Some(_) => cmd.args(["--agents", &defs]),
+            }
+            .args(["--agent", agent.name]);
         }
         if let Some(prompt) = &config.append_system_prompt {
-            cmd.args(["--append-system-prompt", prompt]);
+            cmd.arg("--append-system-prompt-file").arg(launch_file(
+                dir,
+                "append-system-prompt.md",
+                prompt,
+            )?);
         }
 
         crate::process::appimage::scrub_tokio(&mut cmd);
@@ -274,6 +333,7 @@ impl ClaudeDriver {
             inbox.clone(),
             cost_so_far.clone(),
             stdin_tx.downgrade(),
+            config.launch_dir.clone(),
         ));
 
         Ok((
@@ -722,6 +782,7 @@ async fn read_and_wait(
     inbox: Arc<StdMutex<Inbox>>,
     cost_so_far: Arc<StdMutex<Option<f64>>>,
     stdin: mpsc::WeakUnboundedSender<String>,
+    launch_dir: PathBuf,
 ) {
     let mut saw_result = false;
     let mut saw_error_result = false;
@@ -886,6 +947,7 @@ async fn read_and_wait(
     }
 
     let status = child.wait().await;
+    remove_launch_dir(&launch_dir);
     let code = status.as_ref().ok().and_then(|s| s.code());
     let stderr_tail = stderr_ring.lock().map(|r| r.join("\n")).unwrap_or_default();
 
@@ -1512,6 +1574,8 @@ mod tests {
             claude_config_dir: None,
             mcp_config: None,
             plugin_dir: None,
+            launch_dir: dir.path().join("launch"),
+            claude_version: None,
         })
         .unwrap();
         let mut resolutions = Vec::new();
