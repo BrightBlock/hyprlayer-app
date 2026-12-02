@@ -261,6 +261,7 @@ impl Transcript {
         json!({
             "ready": self.ready.read(cx).card(cx),
             "readyPhase": self.ready.read(cx).phase(cx),
+            "readyHeld": self.ready.read(cx).held(cx),
             "readyBefore": self.ready_before,
             "goalCard": self.goal.as_ref().map_or(Value::Null, |g| g.read(cx).dump(self.goal_before.as_deref(), cx)),
             "rows": self.built.rows.iter().map(|r| {

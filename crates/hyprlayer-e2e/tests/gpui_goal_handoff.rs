@@ -197,6 +197,9 @@ fn gpui_goal_handoff() {
     let shared = io
         .handle()
         .block_on(shared_thoughts(&mut j, &client, &project));
+    let worktree = std::path::PathBuf::from(text(&created, "/item/worktreePath"));
+    // The ready card needs changes to review.
+    std::fs::write(worktree.join("work.txt"), "work\n").expect("write a change");
     let plan_a = write_plan(&shared, "counter-a.md");
     let plan_b = write_plan(&shared, "counter-b.md");
     control(&sandbox, "validation-report", REPORT_CLEAN);
@@ -244,6 +247,17 @@ fn gpui_goal_handoff() {
         }),
     );
 
+    let (held, d) = shell.wait(SETTLE, |d| {
+        let s = session(d, &plain.session_id);
+        s["readyPhase"] == "choosing" && s["readyHeld"] == true
+    });
+    let s = session(&d, &plain.session_id);
+    j.guard(
+        "the ready card steps aside while the met goal offers the next step",
+        held && s["ready"].is_null(),
+        json!({ "phase": s["readyPhase"], "held": s["readyHeld"], "ready": s["ready"].is_object() }),
+    );
+
     j.step("Validate plan starts a validate session linked to the goal's session");
     shell.click("goal-handoff-validate");
     let linked = |io: &Io| {
@@ -280,6 +294,17 @@ fn gpui_goal_handoff() {
         found.len() == 1 && gone,
         json!({ "validations": found.len(), "handoff": card(&d, &plain.session_id)["handoff"] }),
     );
+    let back = open_session(&mut shell, &plain.session_id);
+    let (returned, d) = shell.wait(SETTLE, |d| {
+        let s = session(d, &plain.session_id);
+        s["readyHeld"] == false && s["ready"].is_object()
+    });
+    let s = session(&d, &plain.session_id);
+    j.guard(
+        "once a validate step exists the goal no longer owns the next step, and the ready card returns",
+        back && returned,
+        json!({ "held": s["readyHeld"], "ready": s["ready"].is_object() }),
+    );
 
     j.step("a goal that carried a Validation check offers no Validate plan");
     control(&sandbox, "tick-plan", &format!("{plan_b}\n1\n"));
@@ -310,7 +335,6 @@ fn gpui_goal_handoff() {
     );
 
     j.step("Ship opens G10's Ship check and Review changes opens the review");
-    let worktree = std::path::PathBuf::from(text(&created, "/item/worktreePath"));
     std::fs::write(worktree.join("README.md"), "# demo\n\nShipped.\n").expect("edit the readme");
     let both = ["goal-handoff-review", "goal-handoff-ship"];
     let (enabled, _) = shell.wait(SETTLE, |d| {
