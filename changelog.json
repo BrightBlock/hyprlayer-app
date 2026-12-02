@@ -1,6 +1,22 @@
 {
   "versions": [
     {
+      "version": "0.9.2",
+      "date": "2026-12-02",
+      "summary": "Agents see and answer their children's prompts, and status dots stay live.",
+      "notes": [
+        "An agent that spawned others now hears their questions, permission asks and turn-end reports as they happen, and can read and answer a waiting prompt itself, in chat or terminal agents.",
+        "A child agent's reports to the agent that spawned it no longer count against Max agent hops, so a busy Lead Engineer keeps hearing from finished agents.",
+        "Claude Code and Antigravity terminal agents that Hyprlayer starts in its own worktrees get past the folder-trust prompt. Codex's prompt there would trust the whole repository, so it waits for you.",
+        "Sidebar status dots and the Lead Engineer's steps stay live for sessions no window is showing.",
+        "The pull request card is down to two rows: the branch and its base, then the actions.",
+        "Terminals keep wrapped lines intact when you scroll back.",
+        "Terminals on a slow remote link stay responsive while other traffic shares it.",
+        "Fixed archiving a workstream on Windows failing while a terminal or watcher still held the worktree, and README files under a plan's assets folder showing as plans.",
+        "This version works with hyprlayer-server 0.9.0 and later. The agent and terminal fixes above come with hyprlayer-server 0.9.1, which Hyprlayer offers as an update."
+      ]
+    },
+    {
       "version": "0.9.1",
       "date": "2026-11-25",
       "summary": "Updates the release download URL.",
