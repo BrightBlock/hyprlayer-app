@@ -5,6 +5,9 @@ import sys
 
 root = os.path.realpath(sys.argv[1])
 keep = {p for p in sys.stdin.buffer.read().decode().split("\0") if p}
+# An empty list means the file listing failed, not an empty tree.
+if not keep:
+    sys.exit("prune: no synced files listed; refusing to prune")
 synced_dirs = {os.path.dirname(p) for p in keep} | {""}
 built = {"target", "src-tauri/binaries", ".git"} | {os.path.join(d, "node_modules") for d in synced_dirs}
 freed, dirs_seen = 0, []
