@@ -492,6 +492,25 @@ impl SessionTab {
             )
         });
         self.follow(&composer, window, cx);
+        // `requestComposerFocus`: the shell took focus while the workstreams were still listing.
+        let (nav, ws, tab) = (
+            self.shared.navigation.clone(),
+            self.place.workstream.clone(),
+            self.place.tab,
+        );
+        let focus = composer.clone();
+        window.defer(cx, move |window, cx| {
+            // The focused pane's tab only: a split's other unstarted tab must not take it.
+            let focused = nav.upgrade().is_some_and(|n| {
+                (n.read(cx).current_tabs())
+                    .filter(|(shown, _)| *shown == ws)
+                    .and_then(|(_, tabs)| tabs.active_tab())
+                    .is_some_and(|t| t.id == tab)
+            });
+            if focused {
+                focus.update(cx, |c, cx| c.focus(window, cx));
+            }
+        });
         self.pending = Some(composer);
         cx.notify();
     }
