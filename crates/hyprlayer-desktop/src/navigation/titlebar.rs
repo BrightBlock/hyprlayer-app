@@ -209,9 +209,11 @@ impl Navigation {
             .items_center()
             .gap(zpx(8.0))
             .typed(Type::Body)
-            .children(crumbs.enumerate().flat_map(|(at, el)| {
-                (at > 0).then(chevron).into_iter().chain([el])
-            }))
+            .children(
+                crumbs
+                    .enumerate()
+                    .flat_map(|(at, el)| (at > 0).then(chevron).into_iter().chain([el])),
+            )
             .into_any_element()
     }
 

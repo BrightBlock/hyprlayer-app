@@ -58,6 +58,9 @@ use model::Search;
 
 pub const DOC: &str = "doc";
 
+/// `useDocWebUrl`'s read for the open doc, with the shell's watch on it.
+type WebUrl = (Entity<Query<String, Option<String>>>, gpui::Subscription);
+
 /// Each popover anchor's bounds from the last frame, recorded at prepaint.
 pub(crate) type Anchors = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
 
@@ -249,7 +252,7 @@ pub struct Library {
     /// `ThoughtsSyncStatus`'s, built on its first mount so nothing syncs until the bar shows it.
     status_sync: Option<Entity<ThoughtsSync>>,
     /// The open doc's web-URL read, watched so the title bar's action paints when it lands.
-    web_url: Option<(Entity<Query<String, Option<String>>>, gpui::Subscription)>,
+    web_url: Option<WebUrl>,
 }
 
 /// The editor a doc or file tab types into: the file tab itself, or a doc tab while editing.
