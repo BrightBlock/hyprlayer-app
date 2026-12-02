@@ -13,7 +13,7 @@
         "Terminals keep wrapped lines intact when you scroll back.",
         "Terminals on a slow remote link stay responsive while other traffic shares it.",
         "Fixed archiving a workstream on Windows failing while a terminal or watcher still held the worktree, and README files under a plan's assets folder showing as plans.",
-        "This version works with hyprlayer-server 0.9.0 and later."
+        "This version works with hyprlayer-server 0.9.0 and later. The agent and terminal fixes above come with hyprlayer-server 0.9.1, which Hyprlayer offers as an update."
       ]
     },
     {
