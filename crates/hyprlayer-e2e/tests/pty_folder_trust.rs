@@ -1,6 +1,6 @@
-//! A PTY agent spawned into a worktree hyprlayer made gets past its engine's folder-trust prompt,
-//! then its brief: Antigravity's (no hooks, its path wrapped) and codex's. In a folder hyprlayer
-//! didn't make the prompt stays the person's, and the brief waits for their answer.
+//! A PTY agent spawned into a worktree hyprlayer made gets past Antigravity's folder-trust prompt
+//! (no hooks, its path wrapped), then its brief. codex's prompt there trusts the repository root,
+//! and in a folder hyprlayer didn't make any prompt is the person's: the brief waits for their answer.
 //!
 //! The lead is `goal_stub`'s claude stand-in; the engines are `agent_stub`'s `PTY_AGY` and `PTY_CODEX`.
 #![cfg(unix)] // windows: not yet ported: its PTY stub agents are `#!/bin/sh` scripts
@@ -60,15 +60,21 @@ async fn pty_folder_trust() {
         json!({ "firstLine": lines(&stdin).first(), "briefed": briefed }),
     );
 
-    j.step("codex in a worktree hyprlayer made: trusted, then briefed");
+    j.step("codex in a worktree hyprlayer made waits on the person: a yes would trust the repository root");
     let owned = spawn(&mut mcp, "codex", "E2E_CODEX", None).await;
     j.alias(&owned, "$CODEX");
     let stdin = launch_log(&sandbox, &owned).join("stdin.log");
+    tokio::time::sleep(QUIET).await;
+    let untouched = lines(&stdin).is_empty();
+    let state = pty_state(&mut mcp, &owned).await;
+    c.terminal_write(owned.clone(), keystrokes("\r"))
+        .await
+        .expect("terminal_write");
     let briefed = eventually(IO, || briefed_after_trust(&lines(&stdin), "E2E_CODEX")).await;
     j.guard(
-        "codex's \"Trust and continue\" is confirmed before the brief is typed, so the brief isn't lost to the prompt",
-        briefed,
-        json!({ "firstLine": lines(&stdin).first(), "briefed": briefed }),
+        "nothing is typed at codex's prompt, the agent shows as awaiting, and the brief arrives once the person trusts",
+        untouched && state == "awaiting_permission" && briefed,
+        json!({ "untouched": untouched, "state": state, "briefed": briefed }),
     );
 
     j.step("Antigravity in a folder hyprlayer didn't make waits on the person");
@@ -177,6 +183,16 @@ async fn driver(j: &mut Journey, sandbox: &Sandbox, session_id: &str) -> McpDriv
     let mut mcp = McpDriver::start(&env, false);
     mcp.initialize("2025-06-18").await;
     mcp
+}
+
+async fn pty_state(mcp: &mut McpDriver, terminal_id: &str) -> String {
+    let agents = parsed(&mcp.call("list_agents", json!({})).await);
+    agents["ptyAgents"]
+        .as_array()
+        .and_then(|all| all.iter().find(|a| a["terminalId"] == json!(terminal_id)))
+        .and_then(|a| a["state"].as_str())
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn parsed(result: &Value) -> Value {

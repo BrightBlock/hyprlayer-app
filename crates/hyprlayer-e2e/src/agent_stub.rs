@@ -560,6 +560,7 @@ done
 /// it) and `plan` (`thread_settings_applied` for sol, high effort and Plan, then a `Stop`).
 /// `--stub-trust` first shows codex 0.169's folder-trust prompt, firing no hook: "1. Trust and
 /// continue" is highlighted, ↓/↑ move, and Enter confirms, logging `trust` and going on, or `no` and exiting.
+/// In a linked worktree it notes, as codex does, that trust applies to the repository root.
 pub const PTY_CODEX: &str = r#"#!/bin/sh
 base="$(dirname "$0")/../agent-control"
 mkdir -p "$base"
@@ -603,10 +604,14 @@ ev() { printf '{"session_id":"%s","turn_id":"turn-1","hook_event_name":"%s"%s}' 
 case " $* " in *" --stub-trust "*)
   stty -icanon -echo min 1 time 0
   esc=$(printf '\033'); cr=$(printf '\r'); lf=$(printf '\nx'); lf=${lf%x}; yes=1
+  root=""
+  [ -f .git ] && root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
   trust_screen() {
     a="  "; b="  "
     if [ -n "$yes" ]; then a="\342\200\272 "; else b="\342\200\272 "; fi
-    printf "\033[2J\033[H\n  Folder access\n  %s\n\n  Trust this folder? Codex can read, edit, and run files here.\n\n$a""1. Trust and continue\n$b""2. Quit\n\n  enter continue \302\267 esc quit\n" "$PWD"
+    printf "\033[2J\033[H\n  Folder access\n  %s\n\n" "$PWD"
+    [ -z "$root" ] || printf "  Note: You\342\200\231re in a subdirectory of a Git project. Trusting will apply to the repository root:\n  %s\n\n" "$root"
+    printf "  Trust this folder? Codex can read, edit, and run files here.\n\n$a""1. Trust and continue\n$b""2. Quit\n\n  enter continue \302\267 esc quit\n"
   }
   trust_screen
   while :; do

@@ -806,16 +806,23 @@ const TRUST_YES: [&str; 2] = ["Yes, I trust this folder", "1. Trust and continue
 /// A highlighted option's marker: claude's, Antigravity's, codex's.
 const HIGHLIGHT: [char; 3] = ['❯', '>', '›'];
 
+/// codex's note that a yes trusts the main checkout: a linked worktree resolves to its repository.
+const REPO_ROOT_NOTE: &str = "Trusting will apply to the repository root";
+
 /// A folder-trust prompt on screen, and the folder it names; codex shortens its path, so names none.
 #[derive(Debug, PartialEq)]
 pub(super) struct TrustPrompt {
     pub folder: Option<String>,
+    /// A yes would trust the repository root, which hyprlayer didn't make.
+    pub repo_root: bool,
 }
 
 impl TrustPrompt {
     /// Whether answering yes trusts only `folders`, the launch's own worktree as given and resolved.
     pub fn names(&self, folders: &[String]) -> bool {
-        !folders.is_empty() && self.folder.as_ref().is_none_or(|f| folders.contains(f))
+        !self.repo_root
+            && !folders.is_empty()
+            && self.folder.as_ref().is_none_or(|f| folders.contains(f))
     }
 }
 
@@ -829,7 +836,12 @@ pub(super) fn folder_trust(rows: &[String]) -> Option<TrustPrompt> {
         return None;
     }
     if rows.iter().any(|r| r.trim() == "Folder access") {
-        return Some(TrustPrompt { folder: None });
+        // The note wraps at the terminal's width.
+        let text = rows.iter().map(|r| r.trim()).collect::<Vec<_>>().join(" ");
+        return Some(TrustPrompt {
+            folder: None,
+            repo_root: text.contains(REPO_ROOT_NOTE),
+        });
     }
     let at = rows
         .iter()
@@ -842,6 +854,7 @@ pub(super) fn folder_trust(rows: &[String]) -> Option<TrustPrompt> {
         .collect();
     Some(TrustPrompt {
         folder: Some(folder),
+        repo_root: false,
     })
 }
 

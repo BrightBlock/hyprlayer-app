@@ -19,13 +19,14 @@
         {
           "evidence": {
             "briefed": true,
-            "firstLine": "trust"
+            "state": "awaiting_permission",
+            "untouched": true
           },
-          "guard": "codex's \"Trust and continue\" is confirmed before the brief is typed, so the brief isn't lost to the prompt",
+          "guard": "nothing is typed at codex's prompt, the agent shows as awaiting, and the brief arrives once the person trusts",
           "ok": true
         }
       ],
-      "step": "codex in a worktree hyprlayer made: trusted, then briefed"
+      "step": "codex in a worktree hyprlayer made waits on the person: a yes would trust the repository root"
     },
     {
       "guards": [
