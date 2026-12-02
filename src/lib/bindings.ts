@@ -391,6 +391,7 @@ export const events = {
 	sessionRevised: makeEvent<SessionRevised>("session-revised"),
 	sessionViewers: makeEvent<SessionViewers>("session-viewers"),
 	sessionWorking: makeEvent<SessionWorking>("session-working"),
+	settingsChanged: makeEvent<SettingsChanged>("settings-changed"),
 	sshPromptsChanged: makeEvent<SshPromptsChanged>("ssh-prompts-changed"),
 	thoughtsIndexUpdated: makeEvent<ThoughtsIndexUpdated>("thoughts-index-updated"),
 	uiRequested: makeEvent<UiRequested>("ui-requested"),
@@ -2184,6 +2185,8 @@ export type SetReviewFileViewedRequest = {
 	contentOid: string,
 	viewed: boolean,
 };
+
+export type SettingsChanged = null;
 
 export type SkillAsset = {
 	relPath: string,

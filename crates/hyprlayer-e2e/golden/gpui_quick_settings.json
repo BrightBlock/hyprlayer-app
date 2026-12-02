@@ -186,6 +186,18 @@
       ]
     },
     {
+      "step": "another client's write reaches the open popover",
+      "guards": [
+        {
+          "guard": "the row reads the new value with no re-read of its own",
+          "ok": true,
+          "evidence": {
+            "confirmQuit": true
+          }
+        }
+      ]
+    },
+    {
       "step": "links navigate and close the popover",
       "guards": [
         {

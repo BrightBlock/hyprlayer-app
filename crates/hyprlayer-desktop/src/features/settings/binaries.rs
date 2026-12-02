@@ -140,8 +140,6 @@ impl BinaryCard {
                 if let Err(error) = result {
                     this.error = Some(error);
                 }
-                // The store must adopt the server's new `binary_overrides` before its next write.
-                this.ctx.settings.update(cx, |s, cx| s.refresh(cx));
                 cx.notify();
             },
             cx,

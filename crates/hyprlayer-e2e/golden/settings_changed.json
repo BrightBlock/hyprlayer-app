@@ -1,0 +1,42 @@
+{
+  "scenario": "settings_changed",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": true
+          },
+          "guard": "B hears SettingsChanged",
+          "ok": true
+        }
+      ],
+      "step": "A flips a setting through set_app_settings"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": false
+          },
+          "guard": "a write that changes nothing sends nothing",
+          "ok": true
+        }
+      ],
+      "step": "A writes the same settings again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": true,
+            "unannounced": false
+          },
+          "guard": "B hears it, and a client that never announced the kind hears nothing",
+          "ok": true
+        }
+      ],
+      "step": "A flips quit confirm through its own RPC"
+    }
+  ]
+}
