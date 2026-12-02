@@ -1336,9 +1336,10 @@ impl ChangesPanel {
         self.mutate(
             |c| &mut c.merge,
             move |c, ws| async move { c.merge_workstream_pr(ws, method).await },
+            // `invalidateWorkstreamPr` and `invalidateWorkstream`.
             |this, ok, cx| {
-                if let Some(q) = this.pr.as_ref().filter(|_| ok) {
-                    q.update(cx, |q, cx| q.invalidate(cx));
+                if ok {
+                    this.reread_git(true, cx);
                 }
             },
             window,
@@ -1375,8 +1376,13 @@ impl ChangesPanel {
                     }
                     cx.background_executor().timer(SEND_TICK).await;
                 }
+                let unread = UiError {
+                    code: "dropped".into(),
+                    message: "The Ship chat didn't load, so the feedback wasn't sent.".into(),
+                    remedy: None,
+                };
                 cx.update(|cx| {
-                    let _ = nav.update(cx, |n, cx| n.fail(&UiError::disconnected(), cx));
+                    let _ = nav.update(cx, |n, cx| n.fail(&unread, cx));
                 });
             })
             .detach();
