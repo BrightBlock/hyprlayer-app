@@ -279,6 +279,8 @@ impl Navigation {
             .child(self.quick_settings.clone())
             .children(lead_toggle)
             .children(changes_toggle)
+            // `toggleDocRail`, after the changes toggle as in `Root.tsx`.
+            .children(crate::features::library::rail_toggle(self, cx))
             // `mx-0.5 h-4 w-px shrink-0 bg-edge`, then the account button, last as in Root.tsx.
             .child(
                 div()

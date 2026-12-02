@@ -315,6 +315,24 @@ fn gpui_doc_detail() {
         json!({ "unread": row(&d, &doc)["unread"], "serverRead": server_read }),
     );
 
+    j.step("the title bar's panels toggle folds the doc's rail");
+    let (toggle, d) = shell.wait(SETTLE, |d| painted(d, "library-rail-toggle"));
+    let shown = detail(&d)["rail"] == json!(true);
+    shell.click("library-rail-toggle");
+    let (folded, d) = shell.wait(SETTLE, |d| detail(d)["rail"] == json!(false));
+    j.guard(
+        "with a doc open the bar carries the toggle, and it hides the rail",
+        toggle && shown && folded && !painted(&d, "doc-rail"),
+        json!({ "toggle": toggle, "rail": detail(&d)["rail"], "painted": painted(&d, "doc-rail") }),
+    );
+    shell.click("library-rail-toggle");
+    let (back, d) = shell.wait(SETTLE, |d| detail(d)["rail"] == json!(true));
+    j.guard(
+        "a second press brings it back",
+        back && painted(&d, "doc-rail"),
+        json!({ "rail": detail(&d)["rail"], "painted": painted(&d, "doc-rail") }),
+    );
+
     j.step("Edit raw shows the frontmatter block in place of the properties");
     // Folding Contents gives Properties the rail, as a long property list needs.
     shell.click("doc-rail-contents");
