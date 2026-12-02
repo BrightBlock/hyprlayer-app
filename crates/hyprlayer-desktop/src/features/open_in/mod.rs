@@ -331,6 +331,10 @@ impl OpenIn {
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            cx.propagate();
+            return;
+        }
         self.close(window, cx);
     }
 
