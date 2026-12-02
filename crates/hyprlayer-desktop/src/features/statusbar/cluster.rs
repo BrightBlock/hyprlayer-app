@@ -32,6 +32,7 @@ use super::controls::{
     self, permission_items, permission_short, Choice, Confirm, ContextUse, Facts, Group, Item, Op,
     Permission, Pick, Picks, Plan, Resolved, Sources,
 };
+use super::goal_chip::GoalChip;
 use crate::catalog;
 use crate::error::UiError;
 use crate::features::goals::permission_label;
@@ -82,6 +83,14 @@ fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'stati
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
+/// A popover trigger's wrapper that lets a `min-w-0 shrink` button truncate, as in CSS.
+pub(super) fn shrinking() -> gpui::StyleRefinement {
+    gpui::StyleRefinement::default()
+        .flex()
+        .min_w_0()
+        .flex_shrink_1()
+}
+
 /// `BAR_BUTTON`: 24px, 6px apart and padded, `hover` behind it, half opacity when disabled.
 fn bar_button(id: &'static str, enabled: bool, hover: gpui::Hsla) -> Stateful<Div> {
     div()
@@ -101,7 +110,7 @@ fn bar_button(id: &'static str, enabled: bool, hover: gpui::Hsla) -> Stateful<Di
 }
 
 /// `meterClasses`: a usage limit is not an error, so nothing is `bad`.
-fn meter_colors(percent: u32, t: Tokens) -> (gpui::Hsla, gpui::Hsla, FontWeight) {
+pub(super) fn meter_colors(percent: u32, t: Tokens) -> (gpui::Hsla, gpui::Hsla, FontWeight) {
     match percent {
         100.. => (t.ink, t.ink, FontWeight::SEMIBOLD),
         90.. => (t.warn, t.ink, FontWeight::SEMIBOLD),
@@ -251,12 +260,22 @@ impl Navigation {
         self.with_facts(tab, stage_of(tab, cx), cx, controls::resolve)
     }
 
+    /// The goal chip, while the focused session has a goal.
+    fn goal_chip(&self, tab: &Entity<SessionTab>, cx: &App) -> Option<Entity<GoalChip>> {
+        let session = tab.read(cx).session_id()?;
+        let chip = &self.goal.as_ref()?.chip;
+        (chip.read(cx).shows(cx) && chip.read(cx).session(cx) == session).then(|| chip.clone())
+    }
+
     pub fn controls_dump(&self, cx: &App) -> Value {
         let Some(tab) = self.focused_session() else {
             return Value::Null;
         };
         let mut dump = self.resolve_for(&tab, cx).controls.dump();
         dump["open"] = json!(self.controls.open.map(|m| format!("{m:?}").to_lowercase()));
+        dump["goal"] = self
+            .goal_chip(&tab, cx)
+            .map_or(Value::Null, |c| c.read(cx).dump(cx));
         dump
     }
 
@@ -276,6 +295,7 @@ impl Navigation {
         let model = self.model_picker(&c.model, &c.groups, c.interactive, &tab, cx);
         let effort = (c.effort.as_ref())
             .map(|(choice, items)| self.effort_picker(choice, items, c.interactive, &tab, cx));
+        let goal = self.goal_chip(&tab, cx);
         Some(
             div()
                 .flex()
@@ -293,6 +313,7 @@ impl Navigation {
                         .child(model)
                         .children(effort),
                 )
+                .when_some(goal, |el, chip| el.child(divider(t)).child(chip))
                 .into_any_element(),
         )
     }
@@ -521,6 +542,7 @@ impl Navigation {
         let (groups, active) = (groups.to_vec(), model.active.clone());
         let expanded = self.controls.expanded.clone();
         self.menu(Menu::Model, "status:model", trigger, cx)
+            .trigger_style(shrinking())
             .min_w(zpx(176.))
             .max_w(zpx(352.))
             .content(move |_, window, cx| {

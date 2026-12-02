@@ -26,7 +26,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::composer::{Composer, ComposerEvent};
 use super::drafts::{self, Drafts};
-use super::kept::Kept;
+use super::live;
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
 use super::tasks;
@@ -61,8 +61,6 @@ struct Shared {
     watch: Entity<Watch>,
     drafts: Entity<Drafts>,
     navigation: WeakEntity<Navigation>,
-    /// Every session's sends, saved as they change; a tab's model starts from them.
-    kept: Entity<Kept>,
 }
 
 pub struct SessionTabs(Rc<Shared>);
@@ -76,7 +74,6 @@ impl SessionTabs {
         workstreams: Workstreams,
         watch: Entity<Watch>,
         drafts: Entity<Drafts>,
-        kept: Entity<Kept>,
         navigation: WeakEntity<Navigation>,
     ) -> Self {
         Self(Rc::new(Shared {
@@ -87,7 +84,6 @@ impl SessionTabs {
             watch,
             drafts,
             navigation,
-            kept,
         }))
     }
 }
@@ -543,27 +539,12 @@ impl SessionTab {
             };
             kinds::update(&self.place, update, cx);
         }
+        // The review may already hold the session's model; the tab shares it.
+        let Some(model) = live::restore(&row.session, cx) else {
+            return;
+        };
         let s = &self.shared;
-        let key = drafts::key(&s.connection.read(cx).target().name(), &row.session.id);
-        let unsent = s.kept.read(cx).get(&key);
-        let (connection, io, watch, kept) = (
-            s.connection.clone(),
-            s.io.clone(),
-            s.watch.clone(),
-            s.kept.clone(),
-        );
-        let model = cx.new(|cx| {
-            SessionModel::open(
-                &row,
-                unsent,
-                connection.clone(),
-                io.clone(),
-                watch,
-                kept,
-                cx,
-            )
-        });
-        s.watch.update(cx, |w, _| w.track(&model));
+        let (connection, io) = (s.connection.clone(), s.io.clone());
         let drafts = s.drafts.clone();
         let pending = self.pending.take();
         let view = cx.new(|cx| {

@@ -1,0 +1,393 @@
+//! The Changes panel's PR bar (`PrStatusBar`) through the GPUI shell, against the stub `gh` and
+//! `goal_stub`'s claude: Fix CI, Address comments, Merge and its methods, Auto-merge, the reason
+//! under a disabled Merge, a failed merge, and Archive once merged. Needs `--features gpui`.
+#![cfg(unix)] // windows: the stub's checks are POSIX shell
+
+use std::path::Path;
+use std::time::Duration;
+
+use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::fake_gh::{self, set_pr, FakePr};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const FIX_CI: &str = "CI checks are failing on PR #7.";
+const ADDRESS: &str = "Address the review feedback on PR #7.";
+
+fn run(status: &str, conclusion: Option<&str>) -> Value {
+    json!({
+        "__typename": "CheckRun", "name": "ci", "status": status,
+        "conclusion": conclusion, "startedAt": "2026-01-01T00:00:00Z",
+        "checkSuite": { "workflowRun": { "event": "pull_request", "workflow": { "name": "ci" } } },
+    })
+}
+
+fn bar(dump: &Value) -> &Value {
+    &dump["shell"]["changes"]["pr"]
+}
+
+/// Publishes PR #7 under its number and the branch, then re-attaches it so the panel re-reads.
+fn publish(
+    j: &mut Journey,
+    io: &Io,
+    client: &RpcClient,
+    gh: &Path,
+    ws: &str,
+    branch: &str,
+    pr: FakePr,
+) {
+    set_pr(gh, "7", &pr);
+    set_pr(gh, branch, &pr);
+    io.handle()
+        .block_on(j.call(
+            client,
+            Request::AttachWorkstreamPr {
+                id: ws.to_string(),
+                pr_number: 7,
+            },
+        ))
+        .expect("attach_workstream_pr");
+}
+
+fn pr(checks: Vec<Value>, review: &'static str) -> FakePr {
+    FakePr {
+        merge_state: "CLEAN",
+        review_decision: review,
+        checks,
+        head: Some("e2e/pr"),
+        ..FakePr::new(7, "OPEN")
+    }
+}
+
+/// The text of each user message the stub read from stdin, in order.
+fn user_lines(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
+    std::fs::read_to_string(
+        sandbox
+            .root
+            .join("goal-control")
+            .join(session_id)
+            .join("stdin.log"),
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    .filter(|line| line["type"] == "user")
+    .filter_map(|line| line["message"]["content"].as_str().map(str::to_string))
+    .collect()
+}
+
+fn sessions(io: &Io, client: &RpcClient, ws: &str, stage: Stage) -> Vec<String> {
+    io.handle()
+        .block_on(client.list_sessions(ws.to_string()))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.stage == stage)
+        .map(|s| s.id)
+        .collect()
+}
+
+/// The key of the session tab any pane shows.
+fn shown_tab(dump: &Value) -> Option<String> {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()?
+        .iter()
+        .flat_map(|p| {
+            let active = p["active"].clone();
+            p["tabs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(move |t| t["id"] == active && t["kind"] == "session")
+                .filter_map(|t| t["key"].as_str().map(str::to_string))
+        })
+        .next()
+}
+
+fn merges(gh: &Path) -> Vec<String> {
+    std::fs::read_to_string(gh.join("calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with("pr merge "))
+        .map(str::to_string)
+        .collect()
+}
+
+fn set_automerge(io: &Io, client: &RpcClient, on: bool) {
+    io.handle().block_on(async {
+        let mut settings = client.get_app_settings().await.expect("get_app_settings");
+        settings.git.automerge = on;
+        client
+            .set_app_settings(settings)
+            .await
+            .expect("set_app_settings");
+    });
+}
+
+#[test]
+fn gpui_pr_status() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let gh = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
+    let mut j = Journey::new("gpui_pr_status", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    sandbox.git(&repo, &["remote", "add", "github", fake_gh::GITHUB_REMOTE]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let created = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Ship me"));
+    let ws = text(&created, "/item/id");
+    let branch = text(&created, "/item/branch");
+    j.alias(&ws, "$WS");
+    // On before the shell reads its settings: another client's save sends no event.
+    set_automerge(&io, &client, true);
+
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1400.0, 860.0);
+    let project_row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let row = format!("workstreams:{ws}");
+    shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+
+    j.step("with no PR, the panel's Attach an existing PR… opens the attach dialog");
+    let (linked, _) = shell.wait(SETTLE, |d| painted(d, "changes-attach-pr"));
+    shell.click("changes-attach-pr");
+    let (dialog, _) = shell.wait(SETTLE, |d| painted(d, "attach-pr-input"));
+    shell.key("escape");
+    let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "attach-pr-input"));
+    j.guard(
+        "the link opens the dialog, and Escape closes it",
+        linked && dialog && closed,
+        json!({ "linked": linked, "dialog": dialog }),
+    );
+
+    j.step(
+        "a PR with failing checks offers Fix CI, and Merge stays disabled with its reason under it",
+    );
+    let failing = vec![run("COMPLETED", Some("FAILURE"))];
+    publish(
+        &mut j,
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        pr(failing.clone(), ""),
+    );
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        bar(d)["number"] == 7 && painted(d, "changes-pr-fix-ci")
+    });
+    let reason = "Fix the failing checks before merging";
+    j.guard(
+        "Fix CI shows, Address comments does not, and the reason sits under the disabled Merge",
+        shown
+            && !painted(&d, "changes-pr-address")
+            && painted(&d, "changes-pr-merge")
+            && bar(&d)["merge"]["can"] == false
+            && bar(&d)["merge"]["label"] == "Merge"
+            && bar(&d)["merge"]["reason"] == reason
+            && painted(&d, "changes-pr-merge-reason"),
+        json!({ "bar": bar(&d) }),
+    );
+
+    j.step("Fix CI with no live Ship session starts a Revise session with the instruction");
+    shell.click("changes-pr-fix-ci");
+    let (started, _) = shell.wait(SETTLE, |_| {
+        sessions(&io, &client, &ws, Stage::Revise)
+            .first()
+            .is_some_and(|s| user_lines(&sandbox, s).iter().any(|l| l.contains(FIX_CI)))
+    });
+    let revise = sessions(&io, &client, &ws, Stage::Revise);
+    j.guard(
+        "one Revise session, fed the failing checks",
+        started && revise.len() == 1,
+        json!({ "revise": revise.len() }),
+    );
+
+    j.step("a second Fix CI goes to the live Revise session, as Tauri's Ship tab holds it");
+    let first = revise.first().cloned().unwrap_or_default();
+    let fed = |n: usize| {
+        user_lines(&sandbox, &first)
+            .iter()
+            .filter(|l| l.contains(FIX_CI))
+            .count()
+            >= n
+    };
+    let (idle, _) = shell.wait(SETTLE, |_| {
+        io.handle()
+            .block_on(client.list_sessions(ws.clone()))
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.id == first && !s.working)
+    });
+    shell.click("changes-pr-fix-ci");
+    let (again, d) = shell.wait(SETTLE, |_| fed(2));
+    let revise = sessions(&io, &client, &ws, Stage::Revise);
+    j.guard(
+        "one Revise session still, fed twice, and its tab is shown",
+        idle && again && revise.len() == 1 && shown_tab(&d) == Some(first.clone()),
+        json!({ "revise": revise.len(), "fedTwice": again, "shown": shown_tab(&d).is_some() }),
+    );
+
+    j.step("Address comments hands the review feedback to the live Ship session");
+    let (ship, _, stream, events) = io
+        .handle()
+        .block_on(client.start_stage_session_stream(
+            ws.clone(),
+            Stage::Ship,
+            String::new(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        ))
+        .expect("start_stage_session");
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: ship.id.clone(),
+            },
+        ))
+        .expect("launch_and_converse");
+    let _ = io.handle().block_on(client.cancel_stream(stream));
+    drop(events);
+    let passing = vec![run("COMPLETED", Some("SUCCESS"))];
+    publish(
+        &mut j,
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        pr(passing.clone(), "CHANGES_REQUESTED"),
+    );
+    let idle = |io: &Io| {
+        io.handle()
+            .block_on(client.list_sessions(ws.clone()))
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.id == ship.id && !s.working)
+    };
+    let (offered, d) = shell.wait(SETTLE, |d| painted(d, "changes-pr-address") && idle(&io));
+    shell.click("changes-pr-address");
+    let (sent, _) = shell.wait(SETTLE, |_| {
+        user_lines(&sandbox, &ship.id)
+            .iter()
+            .any(|l| l.contains(ADDRESS))
+    });
+    j.guard(
+        "Address comments shows instead of Fix CI, and the Ship session takes the feedback, starting nothing",
+        offered
+            && !painted(&d, "changes-pr-fix-ci")
+            && bar(&d)["merge"]["reason"]
+                == "A reviewer requested changes. Address them before merging"
+            && sent
+            && sessions(&io, &client, &ws, Stage::Revise).len() == 1,
+        json!({ "bar": bar(&d), "sent": sent }),
+    );
+
+    j.step("with automerge on, running checks queue an Auto-merge");
+    publish(
+        &mut j,
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        pr(vec![run("IN_PROGRESS", None)], ""),
+    );
+    let (queued, d) = shell.wait(SETTLE, |d| bar(d)["merge"]["queues"] == true);
+    j.guard(
+        "the button reads Auto-merge and is enabled, with no reason line",
+        queued
+            && bar(&d)["merge"]["can"] == true
+            && bar(&d)["merge"]["label"] == "Auto-merge"
+            && !painted(&d, "changes-pr-merge-reason"),
+        json!({ "bar": bar(&d) }),
+    );
+
+    j.step("a merge gh refuses shows its error until dismissed");
+    publish(
+        &mut j,
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        pr(passing.clone(), ""),
+    );
+    let (ready, _) = shell.wait(SETTLE, |d| {
+        bar(d)["merge"]["can"] == true && bar(d)["merge"]["label"] == "Merge"
+    });
+    std::fs::write(gh.join("FAIL"), "").expect("fail gh");
+    shell.click("changes-pr-merge");
+    let (menu, _) = shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+    shell.click("changes-pr-merge:squash");
+    let (failed, _) = shell.wait(SETTLE, |d| painted(d, "changes-pr-merge-error"));
+    std::fs::remove_file(gh.join("FAIL")).expect("let gh answer");
+    shell.click("changes-pr-merge-dismiss");
+    let (dismissed, d) = shell.wait(SETTLE, |d| !painted(d, "changes-pr-merge-error"));
+    j.guard(
+        "the error note shows under the bar and its dismiss clears it",
+        ready && menu && failed && dismissed,
+        json!({ "error": bar(&d)["error"] }),
+    );
+
+    j.step("Merge offers the three methods, and Squash merges the PR");
+    shell.click("changes-pr-merge");
+    let (menu, d) = shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+    let methods: Vec<&str> = ["squash", "merge", "rebase"]
+        .into_iter()
+        .filter(|m| painted(&d, &format!("changes-pr-merge:{m}")))
+        .collect();
+    shell.click("changes-pr-merge:squash");
+    let (merged, d) = shell.wait(SETTLE, |d| painted(d, "changes-pr-archive"));
+    let calls = merges(&gh);
+    j.guard(
+        "squash, merge and rebase are offered; gh merges with --squash; Archive replaces Merge",
+        menu && methods == ["squash", "merge", "rebase"]
+            && merged
+            && calls.last().is_some_and(|c| c.contains("--squash"))
+            && !painted(&d, "changes-pr-merge"),
+        json!({ "methods": methods, "merged": merged, "state": bar(&d)["state"] }),
+    );
+
+    j.step("Archive on a merged PR opens the archive confirm");
+    shell.click("changes-pr-archive");
+    let (confirm, _) = shell.wait(SETTLE, |d| painted(d, "archive-confirm"));
+    shell.key("escape");
+    j.guard("the confirm opens", confirm, json!({}));
+
+    j.step("the sessions end");
+    let failures: Vec<String> = io.handle().block_on(async {
+        let mut failures = Vec::new();
+        for active in client.list_active_sessions().await.unwrap_or_default() {
+            if let Err(e) = client.kill_session(active.session.id).await {
+                failures.push(format!("kill_session: {}", e.code));
+            }
+        }
+        failures
+    });
+    j.guard(
+        "every session ends",
+        failures.is_empty(),
+        json!({ "failures": failures }),
+    );
+    shell.quit();
+    drop(server);
+    j.finish();
+}
