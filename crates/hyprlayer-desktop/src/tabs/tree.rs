@@ -27,7 +27,7 @@ pub struct TabSpec {
     /// A tab saved before this field names none, and closing it only detaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<SessionOrigin>,
-    /// `dismissedSuggestions`: docs detached from this tab, which stay detached from it.
+    /// `dismissedSuggestions`: suggestions dismissed on this tab, never offered to it again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_docs: Vec<String>,
     /// `docs`: the tab's own attached docs. A tab saved before this field carries none.

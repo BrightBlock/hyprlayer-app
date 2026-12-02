@@ -485,7 +485,7 @@ impl Navigation {
     }
 
     /// `useMostRecentDoc`'s scan, rerun only when a transcript grows, so the render path parses no
-    /// tool input. Called where `follow_docs` is, before the tabs render.
+    /// tool input. Called as the workstream renders, before its tabs do.
     pub fn follow_written(&mut self, id: &str, cx: &gpui::App) {
         let models = live::all(cx);
         let mine = || {
@@ -540,7 +540,6 @@ impl Navigation {
             return div().into_any_element();
         }
         self.tabs(id);
-        self.follow_docs(id, cx);
         self.follow_written(id, cx);
         self.follow_pty_agents(id, cx);
         // The review and the panes replace each other, dropping whichever held focus; the page's

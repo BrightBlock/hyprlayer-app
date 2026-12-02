@@ -20,9 +20,7 @@ use hyprlayer_core::runtime::avatars::{github_owner, AvatarFormat};
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_models::{
-    LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState, WorkstreamDoc,
-};
+use hyprlayer_models::{LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
@@ -125,7 +123,6 @@ pub enum Overlay {
 }
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
-pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
 
 /// A pane's tab scroller and the tab it last brought into view.
 #[derive(Default)]
@@ -170,8 +167,6 @@ pub struct Navigation {
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
-    /// The shown workstream's docs, for its unstarted composer's plan chips.
-    pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     /// The shown workstream's newest written docs, for a tab's suggested chip.
     pub written: Option<crate::features::workstreams::Written>,
     /// The shown workstream's PTY agents, for its terminal tabs' dots and glyphs.
@@ -406,7 +401,6 @@ impl Navigation {
             seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
-            docs: None,
             written: None,
             pty_agents: None,
             changes: None,
@@ -690,22 +684,6 @@ impl Navigation {
             .filter(|(id, ..)| id == workstream)?;
         let listed = agents.read(cx).last()?;
         listed.iter().find(|a| a.terminal_id == terminal).cloned()
-    }
-
-    /// Read-only: a doc counts as a plan by its role or its directory, never by attaching it.
-    pub fn follow_docs(&mut self, workstream: &str, cx: &mut Context<Self>) -> WorkstreamDocs {
-        if let Some((_, docs, _)) = self.docs.as_ref().filter(|(id, _, _)| id == workstream) {
-            return docs.clone();
-        }
-        let (connection, io) = (self.connection.clone(), self.io.clone());
-        let read =
-            fetch(|c: Arc<RpcClient>, id: String| async move { c.list_workstream_docs(id).await });
-        let topics = &[Topic::Docs, Topic::Workstreams];
-        let docs =
-            cx.new(|cx| Query::new(workstream.to_string(), topics, read, connection, io, cx));
-        let observed = cx.observe(&docs, |_, _, cx| cx.notify());
-        self.docs = Some((workstream.to_string(), docs.clone(), observed));
-        docs
     }
 
     // Tabs

@@ -7,7 +7,6 @@ mod view;
 pub(crate) mod widgets;
 
 use gpui::{AnyView, App, AppContext as _};
-use hyprlayer_models::WorkstreamDoc;
 
 use crate::services::Services;
 use crate::tabs::kinds::{self, TabPlace};
@@ -43,14 +42,6 @@ pub fn tab(path: &str) -> TabSpec {
         key: Some(path.to_string()),
         title: stem(path).to_string(),
         ..Default::default()
-    }
-}
-
-/// Attached as the plan, or in a `plans` directory on either separator.
-pub fn is_plan(doc: &WorkstreamDoc) -> bool {
-    doc.role == "plan" || {
-        let parts: Vec<&str> = doc.doc_path.split(['/', '\\']).collect();
-        parts[..parts.len().saturating_sub(1)].contains(&"plans")
     }
 }
 

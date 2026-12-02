@@ -704,7 +704,9 @@ fn gpui_agent_tab() {
     // A tab's mode is its composer's and no part of the saved spec, so plan is picked again.
     let back =
         select_tab(&mut shell, |t| t["id"] == dismissed_tab) && pick_mode(&mut shell, "plan");
-    let (still_gone, d) = shell.wait(SETTLE, |d| start_text(d).is_some() && !painted(d, &chip));
+    let (still_gone, d) = shell.wait(SETTLE, |d| {
+        start_text(d).is_some() && mode_badge(d).as_deref() == Some("plan") && !painted(d, &chip)
+    });
     let another = shell.chord("tab.new").1 && pick_mode(&mut shell, "plan");
     let (offered, d2) = shell.wait(SETTLE, |d| painted(d, &chip));
     j.guard(
