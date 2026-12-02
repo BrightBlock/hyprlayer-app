@@ -5,6 +5,7 @@
 #![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use hyprlayer_client::session::transcript::is_terminal;
@@ -629,6 +630,42 @@ fn gpui_validate_flow() {
         }),
     );
 
+    j.step("an approved review moves the plan to Ship, whose Ship shows busy while a ship starts");
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::SubmitReview {
+                req: SubmitReviewRequest {
+                    workstream_id: ws.clone(),
+                    verdict: ReviewVerdict::Approve,
+                    summary: None,
+                },
+            },
+        ))
+        .expect("submit_review");
+    let focused = focus_plan(&mut shell);
+    let (offered, _) = shell.wait(SETTLE, |d| {
+        lifecycle(d)["stage"] == "ship"
+            && lifecycle(d)["canShip"] == true
+            && painted(d, "lifecycle-ship")
+    });
+    let checked =
+        shell.click("lifecycle-ship") && shell.wait(SETTLE, |d| painted(d, "ship-check-ship")).0;
+    shell.link().stalled.store(true, Relaxed);
+    let shipped = shell.click("ship-check-ship");
+    let (busy, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["changes"]["ship"]["shipping"] == true && painted(d, "lifecycle-ship:spinner")
+    });
+    shell.link().stalled.store(false, Relaxed);
+    let (done, _) = shell.wait(START, |d| {
+        d["shell"]["changes"]["ship"]["shipping"] == false
+    });
+    j.guard(
+        "Ship draws its spinner until the Ship session has started",
+        focused && offered && checked && shipped && busy && done,
+        json!({ "ship": d["shell"]["changes"]["ship"], "buttons": buttons(&d) }),
+    );
+
     j.step("an open PR moves the plan to Ship, and a merged one to Shipped");
     let pr = |state: &'static str| FakePr {
         title: Some("Theme the app"),
@@ -646,7 +683,10 @@ fn gpui_validate_flow() {
             },
         ))
         .expect("attach_workstream_pr");
-    let (ship, d) = shell.wait(SETTLE, |d| lifecycle(d)["stage"] == "ship");
+    // The approval already moved the stage to Ship; wait on the PR itself.
+    let (ship, d) = shell.wait(SETTLE, |d| {
+        lifecycle(d)["stage"] == "ship" && lifecycle(d)["badge"]["detail"] == "PR #7 open"
+    });
     let l = lifecycle(&d);
     let rows = l["rows"].clone();
     j.guard(

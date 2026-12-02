@@ -342,6 +342,27 @@
       ]
     },
     {
+      "step": "an approved review moves the plan to Ship, whose Ship shows busy while a ship starts",
+      "guards": [
+        {
+          "guard": "Ship draws its spinner until the Ship session has started",
+          "ok": true,
+          "evidence": {
+            "ship": {
+              "livePr": false,
+              "ready": true,
+              "blocked": null,
+              "shipping": true
+            },
+            "buttons": [
+              "validation-report",
+              "lifecycle-ship"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "an open PR moves the plan to Ship, and a merged one to Shipped",
       "guards": [
         {
@@ -353,6 +374,10 @@
               "detail": "PR #7 open"
             },
             "rows": [
+              {
+                "label": "Review approved",
+                "done": true
+              },
               {
                 "label": "PR #7 open",
                 "done": false
@@ -373,6 +398,10 @@
               "detail": "PR #7 merged"
             },
             "rows": [
+              {
+                "label": "Review approved",
+                "done": true
+              },
               {
                 "label": "PR #7 merged",
                 "done": true

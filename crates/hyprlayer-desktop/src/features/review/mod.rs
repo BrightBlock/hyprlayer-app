@@ -3,7 +3,9 @@
 //! Also the plan's lifecycle after it is built: validation, review and ship, read by the plan tab
 //! and the transcript; the `Review` global holds what those surfaces share.
 
+mod attribution;
 pub mod checklist;
+mod coverage;
 mod deliver;
 pub mod flow;
 pub mod goal_actions;
@@ -31,10 +33,11 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_client::session::transcript::{is_terminal, TranscriptItem};
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::pr::{PrLookup, PrState};
 use hyprlayer_core::review::diff::{ReviewFile, ReviewFileSides};
+use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::{
     AddReviewCommentRequest, ReviewView, SetReviewFileViewedRequest,
 };
@@ -46,7 +49,11 @@ use serde_json::{json, Value};
 
 use crate::connection::Notice;
 use crate::error::UiError;
+use crate::events::Topic;
+use crate::features::plan::doc::{self as plan_doc, PlanDoc};
+use crate::features::plan::tracker;
 use crate::features::session::transcript::harness_label;
+use crate::features::session::{live, rows};
 use crate::io::Io;
 use crate::navigation::{Navigation, Services};
 use crate::query::{fetch, Query};
@@ -252,6 +259,8 @@ struct Composer {
     _events: Subscription,
 }
 
+type DocQuery = Query<String, Document>;
+
 pub struct ReviewTab {
     ws: String,
     services: Services,
@@ -273,7 +282,26 @@ pub struct ReviewTab {
     goto: Option<Goto>,
     /// A `Goto`'s line, scrolled to once its file's diff is built.
     line: Option<u32>,
+    showing: Showing,
+    /// The implement session's plan doc, by path.
+    plan_doc: Option<(String, Entity<DocQuery>, Subscription)>,
+    /// The implement session's open tab, whose transcript attributes the files.
+    live: Option<(EntityId, Subscription)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// `ReviewTab`: the strip's Files and Plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Showing {
+    Files,
+    Plan,
+}
+
+/// What the Plan tab reads: the plan, its key, and the transcript that built it.
+struct PlanRead {
+    doc: Option<PlanDoc>,
+    error: Option<UiError>,
+    since: Option<String>,
 }
 
 impl ReviewTab {
@@ -323,7 +351,7 @@ impl ReviewTab {
                 }
             }),
             cx.observe(&review, |this, _, cx| this.follow(cx)),
-            cx.observe(&sessions, |_, _, cx| cx.notify()),
+            cx.observe(&sessions, |this, _, cx| this.follow_plan(cx)),
             cx.observe(&pr, |_, _, cx| cx.notify()),
             deliver::observe_settled(Self::reread, cx),
             cx.observe_global::<Gotos>(|this, cx| {
@@ -336,6 +364,9 @@ impl ReviewTab {
                 }
             }),
         ];
+        if let Some(review) = cx.try_global::<Review>().cloned() {
+            subscriptions.push(cx.observe(&review.keys, |this, _, cx| this.follow_plan(cx)));
+        }
         if let Some(nav) = services.nav.upgrade() {
             subscriptions.push(cx.observe(&nav, |this, nav, cx| {
                 let mode = nav.read(cx).state.diff_mode;
@@ -360,6 +391,9 @@ impl ReviewTab {
             mode: DiffMode::default(),
             goto: None,
             line: None,
+            showing: Showing::Files,
+            plan_doc: None,
+            live: None,
             _subscriptions: subscriptions,
         }
         .with_goto(cx)
@@ -474,6 +508,126 @@ impl ReviewTab {
                     .total_cmp(&b.started_at)
                     .then_with(|| a.id.cmp(&b.id))
             })
+    }
+
+    /// `usePlanTracker`'s key for the implement session; `None` until read or without a plan.
+    fn plan_key<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        let id = self.implement(cx)?.id.as_str();
+        cx.try_global::<Review>()?.keys.read(cx).get(id).flatten()
+    }
+
+    fn implement_items<'a>(&self, cx: &'a App) -> &'a [TranscriptItem] {
+        self.implement(cx)
+            .and_then(|s| live::get(&s.id, cx))
+            .and_then(|m| m.read(cx).entry().map(|e| e.view.items.as_slice()))
+            .map_or(&[], |items| items)
+    }
+
+    /// Reads the implement session's plan key and doc, and watches its open tab.
+    fn follow_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.implement(cx).map(|s| s.id.clone()) else {
+            return cx.notify();
+        };
+        if let Some(review) = cx.try_global::<Review>().cloned() {
+            review.keys.update(cx, |k, cx| k.want(&id, cx));
+        }
+        let path = self
+            .plan_key(cx)
+            .filter(|k| *k != rows::INLINE_PLAN_KEY)
+            .map(str::to_string);
+        if self.plan_doc.as_ref().map(|(p, _, _)| p) != path.as_ref() {
+            self.plan_doc = path.map(|path| {
+                let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
+                let read =
+                    fetch(|c: Arc<RpcClient>, path: String| async move { c.get_doc(path).await });
+                let query =
+                    cx.new(|cx| Query::new(path.clone(), &[Topic::Docs], read, connection, io, cx));
+                let observed = cx.observe(&query, |_, _, cx| cx.notify());
+                (path, query, observed)
+            });
+        }
+        self.watch_live(cx);
+        cx.notify();
+    }
+
+    /// Follows the implement session's tab, which may open after the review does.
+    fn watch_live(&mut self, cx: &mut Context<Self>) {
+        let model = self.implement(cx).and_then(|s| live::get(&s.id, cx));
+        if self.live.as_ref().map(|(m, _)| *m) != model.as_ref().map(|m| m.entity_id()) {
+            self.live = model.map(|m| (m.entity_id(), cx.observe(&m, |_, _, cx| cx.notify())));
+        }
+    }
+
+    /// The plan the Plan tab covers: the doc, else the inline plan the transcript holds.
+    fn plan_read(&self, cx: &App) -> Option<PlanRead> {
+        let key = self.plan_key(cx)?.to_string();
+        let items = self.implement_items(cx);
+        let presented = rows::newest_plan(items).filter(|p| p.key == key);
+        let since = presented
+            .as_ref()
+            .map(|p| p.tool_use_id.clone())
+            .filter(|id| !id.is_empty());
+        let (doc, error) = match &self.plan_doc {
+            Some((path, query, _)) => {
+                let q = query.read(cx);
+                (
+                    q.last().map(|d| plan_doc::parse(&d.content, path)),
+                    q.error().cloned(),
+                )
+            }
+            None => (
+                presented
+                    .and_then(|p| p.text)
+                    .map(|text| plan_doc::parse(&text, &key)),
+                None,
+            ),
+        };
+        Some(PlanRead { doc, error, since })
+    }
+
+    /// `Plan done/total`, as the strip labels it.
+    fn plan_label(plan: &PlanRead) -> String {
+        plan.doc.as_ref().map_or_else(
+            || "Plan".to_string(),
+            |doc| {
+                let t = tracker::track(doc, tracker::Signal::default());
+                format!("Plan {}/{}", t.done, t.total)
+            },
+        )
+    }
+
+    fn coverage(&self, plan: &PlanRead, cx: &App) -> Option<Vec<coverage::PhaseCard>> {
+        let (doc, review) = (plan.doc.as_ref()?, self.data(cx)?);
+        let worktree = self
+            .services
+            .nav
+            .upgrade()
+            .and_then(|n| n.read(cx).workstream(&self.ws, cx))
+            .map(|w| w.item.worktree_path.clone())
+            .unwrap_or_default();
+        let attribution = attribution::attribute_files(
+            self.implement_items(cx),
+            &doc.phases,
+            &worktree,
+            plan.since.as_deref(),
+        );
+        Some(coverage::coverage(
+            doc,
+            &review.files.files,
+            &attribution,
+            &self.viewed(cx),
+        ))
+    }
+
+    fn show(&mut self, showing: Showing, cx: &mut Context<Self>) {
+        self.showing = showing;
+        cx.notify();
+    }
+
+    /// A Plan tab chip: its file, in Files.
+    fn select_from_plan(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.showing = Showing::Files;
+        self.select(path, cx);
     }
 
     /// `knownPr`'s number while that PR is open or merged.
@@ -1211,9 +1365,13 @@ impl ReviewTab {
                 })
             })
             .collect();
+        let plan = self.plan_read(cx);
         json!({
             "workstream": self.ws,
             "loaded": true,
+            "tab": match self.showing { Showing::Files => "files", Showing::Plan => "plan" },
+            "planTab": plan.as_ref().map(Self::plan_label),
+            "plan": plan.as_ref().and_then(|p| self.coverage(p, cx)).map(|c| coverage::dump(&c)),
             "status": self.chip(cx),
             "unsent": model::unsent(review),
             "baseResolved": review.files.base_resolved,

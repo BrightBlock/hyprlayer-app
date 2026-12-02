@@ -90,6 +90,26 @@
       ]
     },
     {
+      "step": "the hand-off's Ship shows busy while a ship starts",
+      "guards": [
+        {
+          "guard": "Ship draws its spinner until the Ship session has started",
+          "ok": true,
+          "evidence": {
+            "ship": {
+              "livePr": false,
+              "ready": true,
+              "blocked": null,
+              "shipping": true
+            },
+            "busy": [
+              "goal-handoff-ship"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "the sessions end",
       "guards": [
         {

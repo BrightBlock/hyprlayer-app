@@ -1,0 +1,405 @@
+{
+  "scenario": "gpui_ready_validate",
+  "steps": [
+    {
+      "step": "while the implement turn runs, the card waits on the build",
+      "guards": [
+        {
+          "guard": "the implement tab shows no card while its plan isn't built",
+          "ok": true,
+          "evidence": {
+            "phase": "waiting",
+            "card": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "once the build ends, the card offers validation",
+      "guards": [
+        {
+          "guard": "Validate the plan names the plan, with a new agent, a subagent, Skip and Implement until validated",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "phase": "choosing",
+              "heading": "Validate the plan",
+              "title": "Theme plan",
+              "branch": "hyprlayer/ready-me-$SUFFIX",
+              "base": "main",
+              "additions": 1,
+              "deletions": 0,
+              "files": 1,
+              "notes": 0,
+              "unresolved": 0,
+              "passed": false,
+              "findings": [],
+              "more": null,
+              "inValidateTab": false,
+              "buttons": [
+                "ready-validate-agent",
+                "ready-validate-inline",
+                "ready-validate-skip",
+                "ready-implement-until-validated"
+              ],
+              "enabled": [
+                "ready-validate-agent",
+                "ready-validate-inline",
+                "ready-validate-skip",
+                "ready-implement-until-validated"
+              ],
+              "busy": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Implement until validated opens the goal sheet with a validation check",
+      "guards": [
+        {
+          "guard": "the sheet starts from the plan with Validation on, in the implement session",
+          "ok": true,
+          "evidence": {
+            "source": "plan",
+            "withValidation": true,
+            "runIn": "this"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Validate in new agent starts a linked validate session, and its tab shows no card",
+      "guards": [
+        {
+          "guard": "the validate tab opens, maps to the implement session's validating step, and hides its card",
+          "ok": true,
+          "evidence": {
+            "active": "session",
+            "phase": "validating",
+            "card": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "the implement tab says it's validating in a new agent, and Open reaches that tab",
+      "guards": [
+        {
+          "guard": "one line with Open, which focuses the validate session's tab",
+          "ok": true,
+          "evidence": {
+            "buttons": [
+              "ready-validate-open"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "while the summary is out, there is no card",
+      "guards": [
+        {
+          "guard": "the implement tab's card steps aside while summarizing",
+          "ok": true,
+          "evidence": {
+            "phase": "summarizing",
+            "card": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "the summary's issues show on the card, in both tabs",
+      "guards": [
+        {
+          "guard": "Validation found 4 issues: the first three, a more line, Fix all, Fix until met and Accept",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "phase": "issues",
+              "heading": "Validation found 4 issues",
+              "title": "Theme plan",
+              "branch": "hyprlayer/ready-me-$SUFFIX",
+              "base": "main",
+              "additions": 1,
+              "deletions": 0,
+              "files": 1,
+              "notes": 0,
+              "unresolved": 0,
+              "passed": false,
+              "findings": [
+                "render() ignores the theme",
+                "The theme cache never expires",
+                "The docs skip the theme"
+              ],
+              "more": "1 more issue",
+              "inValidateTab": false,
+              "buttons": [
+                "ready-fix-all",
+                "ready-fix-until-met",
+                "ready-accept"
+              ],
+              "enabled": [
+                "ready-fix-all",
+                "ready-fix-until-met",
+                "ready-accept"
+              ],
+              "busy": []
+            },
+            "validateTab": {
+              "phase": "issues",
+              "heading": "Validation found 4 issues",
+              "title": "Theme plan",
+              "branch": "hyprlayer/ready-me-$SUFFIX",
+              "base": "main",
+              "additions": 1,
+              "deletions": 0,
+              "files": 1,
+              "notes": 0,
+              "unresolved": 0,
+              "passed": false,
+              "findings": [
+                "render() ignores the theme",
+                "The theme cache never expires",
+                "The docs skip the theme"
+              ],
+              "more": "1 more issue",
+              "inValidateTab": true,
+              "buttons": [
+                "ready-fix-all",
+                "ready-fix-until-met",
+                "ready-accept"
+              ],
+              "enabled": [
+                "ready-fix-all",
+                "ready-fix-until-met",
+                "ready-accept"
+              ],
+              "busy": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Fix until met opens the goal sheet on the findings",
+      "guards": [
+        {
+          "guard": "the sheet starts from the validation, carrying every finding",
+          "ok": true,
+          "evidence": {
+            "source": "validation",
+            "findings": [
+              "render() ignores the theme",
+              "The theme cache never expires",
+              "The docs skip the theme",
+              "The theme flag is unnamed"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Fix all sends every finding to the implement chat, and the card steps aside while it fixes",
+      "guards": [
+        {
+          "guard": "the fix prompt carries all four findings, no card while fixing, then the choice returns",
+          "ok": true,
+          "evidence": {
+            "fixPrompt": true,
+            "fixing": true,
+            "hidden": true,
+            "offered": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Accept on the validate tab's card settles the step, and the card turns to Ready for review",
+      "guards": [
+        {
+          "guard": "Ready for review in both tabs, with Review changes and Ship",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "phase": "review",
+              "heading": "Ready for review",
+              "title": "Theme plan",
+              "branch": "hyprlayer/ready-me-$SUFFIX",
+              "base": "main",
+              "additions": 1,
+              "deletions": 0,
+              "files": 1,
+              "notes": 0,
+              "unresolved": 0,
+              "passed": false,
+              "findings": [],
+              "more": null,
+              "inValidateTab": false,
+              "buttons": [],
+              "enabled": [],
+              "busy": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the review's Plan tab maps the plan's tasks to the files they changed",
+      "guards": [
+        {
+          "guard": "two phase cards; the tracked task holds counter.txt, viewed; the others say no code changed; criteria grouped",
+          "ok": true,
+          "evidence": {
+            "planTab": "Plan 5/5",
+            "plan": {
+              "phases": [
+                {
+                  "label": "1",
+                  "title": "Phase 1 · Theme",
+                  "files": null,
+                  "tasks": [
+                    {
+                      "title": "Render with the theme",
+                      "files": [
+                        {
+                          "path": "counter.txt",
+                          "viewed": true
+                        }
+                      ]
+                    },
+                    {
+                      "title": "Cache the theme",
+                      "files": []
+                    }
+                  ],
+                  "criteria": [
+                    {
+                      "label": "Automated",
+                      "rows": [
+                        {
+                          "title": "Counter file exists: test -f counter.txt",
+                          "checked": true
+                        }
+                      ]
+                    },
+                    {
+                      "label": "Manual",
+                      "rows": [
+                        {
+                          "title": "The theme looks right",
+                          "checked": true
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "label": "2",
+                  "title": "Phase 2 · Docs",
+                  "files": null,
+                  "tasks": [
+                    {
+                      "title": "Document the theme",
+                      "files": []
+                    }
+                  ],
+                  "criteria": []
+                }
+              ]
+            }
+          }
+        },
+        {
+          "guard": "a chip opens its file in Files",
+          "ok": true,
+          "evidence": {
+            "tab": "files",
+            "selected": "counter.txt"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the card's Ship shows busy while a ship starts",
+      "guards": [
+        {
+          "guard": "Ship draws its spinner until the Ship session has started",
+          "ok": true,
+          "evidence": {
+            "ship": {
+              "livePr": false,
+              "ready": true,
+              "blocked": null,
+              "shipping": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Validate as subagent sends /validate_plan to the implement chat",
+      "guards": [
+        {
+          "guard": "the implement chat's next turn is /validate_plan for this plan",
+          "ok": true,
+          "evidence": {
+            "validatePlan": true,
+            "namesPlan": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Skip settles the step, and the card turns to Ready for review",
+      "guards": [
+        {
+          "guard": "Skip leaves no validation, and the card offers Review changes and Ship",
+          "ok": true,
+          "evidence": {
+            "phase": "skipped",
+            "card": {
+              "phase": "review",
+              "heading": "Ready for review",
+              "title": "Theme plan",
+              "branch": "hyprlayer/ready-me-$SUFFIX",
+              "base": "main",
+              "additions": 2,
+              "deletions": 0,
+              "files": 2,
+              "notes": 0,
+              "unresolved": 0,
+              "passed": false,
+              "findings": [],
+              "more": null,
+              "inValidateTab": false,
+              "buttons": [],
+              "enabled": [],
+              "busy": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "the sessions end",
+      "guards": [
+        {
+          "guard": "every session ended",
+          "ok": true,
+          "evidence": {
+            "failures": []
+          }
+        },
+        {
+          "guard": "the server shuts down cleanly",
+          "ok": true,
+          "evidence": {
+            "exit": 0
+          }
+        }
+      ]
+    }
+  ]
+}

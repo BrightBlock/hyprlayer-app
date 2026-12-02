@@ -548,9 +548,10 @@ impl LifecycleSteps {
                                 Btn::new("lifecycle-ship", "Ship", Act::Ship)
                                     .icon(Key::Ship)
                                     .enabled(
-                                        gate.as_ref().is_some_and(ship::Gate::open)
+                                        gate.as_ref().is_some_and(|g| g.ready)
                                             && seams.ship.is_some(),
-                                    ),
+                                    )
+                                    .busy(gate.as_ref().is_some_and(|g| g.shipping)),
                             ),
                         }));
                         if let Some(blocked) = gate.as_ref().and_then(|g| g.blocked.as_ref()) {

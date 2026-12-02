@@ -1,10 +1,13 @@
-//! `ReadyForReviewCard.tsx`'s "Ready for review" card for an implement session: its plan once the
-//! turn is over, and the review's diff and notes. The validate steps are `review::flow`'s; the
-//! card's use of them, the plan's tasks and Ship aren't ported yet.
+//! `ReadyForReviewCard.tsx`'s card after an implement session: Validate the plan, Validation found
+//! N issues, Validating in a new agent, and Ready for review. A validate tab shows its implement
+//! session's card. An inline plan, which can't be validated, keeps its own read of the review.
 
 use std::sync::{Arc, LazyLock};
 
-use gpui::{Context, Entity, Subscription};
+use gpui::{
+    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window,
+};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::docs::vocab::DocStatus;
@@ -13,6 +16,11 @@ use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::Stage;
 use hyprlayer_proto::WireError;
+use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::type_scale::{Type, Typed as _};
 use regex::Regex;
 use serde::Serialize;
 
@@ -21,20 +29,37 @@ use super::rows::{self, Plan};
 use super::store;
 use super::tools;
 use crate::connection::{Connection, Notice};
+use crate::features::goals::GoalRequest;
+use crate::features::review::checklist::plural;
+use crate::features::review::flow::{self, open_session, How, Phase as FlowPhase, ValidateFlow};
+use crate::features::review::goal_actions::{fix_until_met, implement_until_validated};
+use crate::features::review::lifecycle::Act;
+use crate::features::review::steps::ValidateStep;
+use crate::features::review::widgets::{self, Btn};
+use crate::features::review::Review;
 use crate::io::Io;
+use crate::query::{fetch, Query};
+use crate::tabs::kinds::{self, Change, TabPlace};
+use crate::tabs::tree::TabSpec;
 
-/// `AfterImplement`'s card. The validation layer adds its `Validate the plan`, `Validation found N
-/// issues` and `Validating in a new agent` cards here (ReadyForReviewCard.tsx:80-133).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `AfterImplement`'s variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Phase {
+    Choosing,
+    Issues,
+    Validating,
     Review,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// The issues card lists this many findings before its `N more issues` line.
+const SHOWN_FINDINGS: usize = 3;
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {
-    #[serde(skip)]
     pub phase: Phase,
+    pub heading: String,
     pub title: String,
     pub branch: String,
     pub base: String,
@@ -45,7 +70,38 @@ pub struct Card {
     pub unresolved: usize,
     /// Validated: the card stays while the agent works again.
     pub passed: bool,
+    pub findings: Vec<String>,
+    pub more: Option<String>,
+    pub in_validate_tab: bool,
+    #[serde(skip)]
+    pub actions: Vec<Btn<Act>>,
+    pub buttons: Vec<String>,
+    pub enabled: Vec<String>,
+    pub busy: Vec<String>,
 }
+
+impl Card {
+    fn with(self, phase: Phase, heading: String, actions: Vec<Btn<Act>>) -> Self {
+        let ids = |keep: fn(&Btn<Act>) -> bool| {
+            actions
+                .iter()
+                .filter(|b| keep(b))
+                .map(|b| b.id.clone())
+                .collect()
+        };
+        Self {
+            phase,
+            heading,
+            buttons: ids(|_| true),
+            enabled: ids(|b| b.enabled),
+            busy: ids(|b| b.busy),
+            actions,
+            ..self
+        }
+    }
+}
+
+type ReviewQuery = Entity<Query<String, ReviewView>>;
 
 pub struct Ready {
     model: Entity<SessionModel>,
@@ -59,6 +115,13 @@ pub struct Ready {
     card: Option<Card>,
     /// Only the newest read lands.
     reads: u64,
+    review: Option<Review>,
+    place: TabPlace,
+    sessions: Option<flow::SessionsQuery>,
+    /// The implement session whose card this is, and its validation.
+    flow: Option<(String, Entity<ValidateFlow>, Subscription)>,
+    /// `useReview(id, flow.built)`, made once the card may show, since a read creates the review.
+    reviewed: Option<(ReviewQuery, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -70,8 +133,15 @@ impl Ready {
         io: Io,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![
-            cx.observe(&model, |this, _, cx| this.check(cx)),
+        let review = cx.try_global::<Review>().cloned();
+        let sessions = review
+            .as_ref()
+            .map(|r| flow::sessions_query(&r.services, &workstream.id, cx));
+        let mut subscriptions = vec![
+            cx.observe(&model, |this, _, cx| {
+                this.check(cx);
+                this.follow(cx);
+            }),
             // TS refetches the review on `reviewChanged` and with the worktree.
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
                 let ours = match notice {
@@ -85,13 +155,36 @@ impl Ready {
                     },
                     Notice::Lost | Notice::EventsMissed => false,
                 };
-                if ours && !this.busy {
+                if !ours {
+                    return;
+                }
+                if let Some((query, _)) = &this.reviewed {
+                    query.update(cx, |q, cx| q.invalidate(cx));
+                }
+                if !this.busy {
                     if let Some(plan) = this.asked.clone() {
                         this.read(plan, cx);
                     }
                 }
             }),
+            crate::features::changes::observe_ship(cx),
         ];
+        subscriptions.extend(
+            sessions
+                .iter()
+                .map(|s| cx.observe(s, |this, _, cx| this.follow(cx))),
+        );
+        subscriptions.extend(
+            review
+                .iter()
+                .map(|r| cx.observe(&r.steps, |this, _, cx| this.follow(cx))),
+        );
+        let place = TabPlace {
+            workstream: workstream.id.clone(),
+            project: workstream.project_path.clone(),
+            tab: 0,
+            spec: TabSpec::default(),
+        };
         let mut this = Self {
             model,
             workstream,
@@ -102,19 +195,238 @@ impl Ready {
             busy: false,
             card: None,
             reads: 0,
+            review,
+            place,
+            sessions,
+            flow: None,
+            reviewed: None,
             _subscriptions: subscriptions,
         };
         this.check(cx);
+        this.follow(cx);
         this
     }
 
-    /// `None` while a turn runs, unless the plan already passed validation.
     pub fn workstream(&self) -> &Workstream {
         &self.workstream
     }
 
-    pub fn card(&self) -> Option<&Card> {
-        self.card.as_ref().filter(|c| c.passed || !self.busy)
+    fn validates(&self, cx: &App) -> bool {
+        self.model
+            .read(cx)
+            .entry()
+            .is_some_and(|e| e.stage == Stage::Validate)
+    }
+
+    /// `ReadyCard`: an implement tab's own card, or a validate tab's implement session's.
+    fn implement_id(&self, cx: &App) -> Option<String> {
+        let model = self.model.read(cx);
+        match model.entry()?.stage {
+            Stage::Implement => Some(model.id().to_string()),
+            Stage::Validate => {
+                let rows = self.sessions.as_ref()?.read(cx).last()?;
+                let steps = self.review.as_ref()?.steps.read(cx);
+                steps.implement_for(model.id(), rows)
+            }
+            _ => None,
+        }
+    }
+
+    /// Builds the flow for the implement session the card is for. A validate tab needs no restore
+    /// (`useRestoreImplement`): the flow reads the implement session's log itself.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let (Some(review), Some(sessions)) = (self.review.clone(), self.sessions.clone()) else {
+            return;
+        };
+        let implement = self.implement_id(cx);
+        if self.flow.as_ref().map(|(id, _, _)| id) != implement.as_ref() {
+            self.flow = implement.map(|id| {
+                let (services, ws) = (review.services.clone(), self.workstream.id.clone());
+                let implement = id.clone();
+                let flow = cx.new(|cx| ValidateFlow::build(services, sessions, ws, implement, cx));
+                let observed = cx.observe(&flow, |this, flow, cx| {
+                    this.toast(&flow, cx);
+                    this.follow_review(cx);
+                    cx.notify();
+                });
+                (id, flow, observed)
+            });
+            cx.notify();
+        }
+        self.follow_review(cx);
+    }
+
+    /// Tauri toasts a card's failed start; the plan tab keeps its own inline.
+    fn toast(&mut self, flow: &Entity<ValidateFlow>, cx: &mut Context<Self>) {
+        let Some(error) = flow.read(cx).error().cloned() else {
+            return;
+        };
+        flow.update(cx, |f, cx| f.clear_error(cx));
+        if let Some(nav) = cx
+            .try_global::<crate::navigation::Services>()
+            .map(|s| s.nav.clone())
+        {
+            let _ = nav.update(cx, |n, cx| n.fail(&error, cx));
+        }
+    }
+
+    fn follow_review(&mut self, cx: &mut Context<Self>) {
+        let (Some(review), Some((_, flow, _))) = (&self.review, &self.flow) else {
+            return;
+        };
+        let flow = flow.read(cx);
+        let reviewing = matches!(flow.phase(cx), FlowPhase::Done | FlowPhase::Skipped);
+        if self.reviewed.is_some() || flow.plan_path(cx).is_none() || !(flow.built(cx) || reviewing)
+        {
+            return;
+        }
+        let query = review.services.query(
+            self.workstream.id.clone(),
+            &[],
+            fetch(|c: Arc<RpcClient>, ws: String| async move { c.get_review(ws).await }),
+            cx,
+        );
+        let observed = cx.observe(&query, |_, _, cx| cx.notify());
+        self.reviewed = Some((query, observed));
+    }
+
+    /// Whether a card shows; its place in the transcript is the transcript's.
+    pub fn shows(&self, cx: &App) -> bool {
+        self.card(cx).is_some()
+    }
+
+    /// The validate step's phase, which a hidden card still has.
+    pub fn phase(&self, cx: &App) -> Option<&'static str> {
+        let (_, flow, _) = self.flow.as_ref()?;
+        let flow = flow.read(cx);
+        flow.plan_path(cx)?;
+        Some(flow.phase(cx).as_str())
+    }
+
+    /// `AfterImplement`; an inline plan's card is the turn-ended read's, `None` while a turn runs
+    /// unless the plan already passed validation.
+    pub fn card(&self, cx: &App) -> Option<Card> {
+        let flow = self.flow.as_ref().map(|(_, f, _)| f.read(cx));
+        let Some((flow, path)) = flow.and_then(|f| f.plan_path(cx).map(|p| (f, p))) else {
+            return self.card.clone().filter(|c| c.passed || !self.busy);
+        };
+        let doc = flow.plan_document(cx)?;
+        let phase = flow.phase(cx);
+        let reviewing = matches!(phase, FlowPhase::Done | FlowPhase::Skipped);
+        if !(flow.built(cx) || reviewing) {
+            return None;
+        }
+        let review = self.reviewed.as_ref()?.0.read(cx).last()?;
+        if review.files.files.is_empty() || review.status == ReviewStatus::Approved {
+            return None;
+        }
+        // Layer 4b: `goalOwnsNextStep(goal, flow.step)` returns `None` here.
+        let base = Card {
+            in_validate_tab: self.validates(cx),
+            passed: flow.passed(),
+            ..review_card(doc_title(path, doc), &self.workstream.branch, review)
+        };
+        let busy = flow.busy();
+        match phase {
+            FlowPhase::Choosing => {
+                let agent = Btn::new(
+                    "ready-validate-agent",
+                    "Validate in new agent",
+                    Act::Run(How::Agent),
+                )
+                .primary()
+                .enabled(flow.can_start(cx))
+                .busy(busy == Some(flow::Busy::Agent));
+                let inline = Btn::new(
+                    "ready-validate-inline",
+                    "Validate as subagent",
+                    Act::Run(How::Inline),
+                )
+                .enabled(flow.can_start(cx))
+                .busy(busy == Some(flow::Busy::Inline));
+                let skip =
+                    Btn::new("ready-validate-skip", "Skip", Act::Skip).enabled(busy.is_none());
+                let until = Btn {
+                    id: "ready-implement-until-validated".into(),
+                    ..implement_until_validated(flow, cx)
+                };
+                let actions = vec![agent, inline, skip, until];
+                Some(base.with(Phase::Choosing, "Validate the plan".into(), actions))
+            }
+            FlowPhase::Summarizing | FlowPhase::Fixing => None,
+            FlowPhase::Issues => {
+                let findings = flow.findings(cx);
+                let fix = Btn::new("ready-fix-all", "Fix all", Act::Fix(None))
+                    .primary()
+                    .icon(Key::Agents)
+                    .enabled(flow.implement_row(cx).is_some() && busy.is_none())
+                    .busy(busy == Some(flow::Busy::Fix));
+                let until = Btn {
+                    id: "ready-fix-until-met".into(),
+                    ..fix_until_met(flow, cx)
+                };
+                let accept =
+                    Btn::new("ready-accept", "Accept", Act::Accept).enabled(busy.is_none());
+                let heading = format!("Validation found {}", plural(findings.len(), "issue"));
+                let more = findings
+                    .len()
+                    .checked_sub(SHOWN_FINDINGS)
+                    .filter(|n| *n > 0);
+                let card = Card {
+                    more: more.map(|n| plural(n, "more issue")),
+                    findings: findings.into_iter().take(SHOWN_FINDINGS).collect(),
+                    ..base
+                };
+                Some(card.with(Phase::Issues, heading, vec![fix, until, accept]))
+            }
+            FlowPhase::Validating(_) => {
+                let agent = matches!(flow.step(cx), Some(ValidateStep::Agent { .. }));
+                if base.in_validate_tab || !agent {
+                    return None;
+                }
+                // `OpenValidateButton`: nothing until the validate row is read.
+                let open = flow.validate_row(cx).map(|row| {
+                    Btn::new(
+                        "ready-validate-open",
+                        "Open",
+                        Act::Open {
+                            session: row.id.clone(),
+                            title: "Validate",
+                        },
+                    )
+                });
+                let heading = "Validating in a new agent".into();
+                Some(base.with(Phase::Validating, heading, open.into_iter().collect()))
+            }
+            _ => Some(base),
+        }
+    }
+
+    fn act(&mut self, act: &Act, _: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place.clone();
+        let Some(flow) = self.flow.as_ref().map(|(_, f, _)| f.clone()) else {
+            return;
+        };
+        match act {
+            Act::Run(how) => flow.update(cx, |f, cx| f.run(*how, &place, cx)),
+            Act::Skip => flow.update(cx, |f, cx| f.skip(cx)),
+            Act::Accept => flow.update(cx, |f, cx| f.accept(cx)),
+            Act::Fix(only) => flow.update(cx, |f, cx| f.fix(only.clone(), &place, cx)),
+            Act::Sheet(start) => {
+                let tab = GoalRequest::Start(start.clone()).tab();
+                kinds::request(&place, Change::Open(tab), cx);
+            }
+            Act::Open { session, title } => open_session(&place, session, title, cx),
+            Act::OpenPr(_) | Act::Ship | Act::Review(_) | Act::Resend(..) => {}
+        }
+    }
+
+    /// `ValidateActions` and the issues card's row: the buttons, `Skip` pushed right.
+    fn buttons(&self, card: &Card, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        card.actions
+            .iter()
+            .map(|b| widgets::render(b, Self::act, cx).into_any_element())
+            .collect()
     }
 
     // `useReview(id, flow.built)`: a read creates the review, so it waits for a turn to end, and
@@ -143,8 +455,11 @@ impl Ready {
             .entry()
             .and_then(|e| session_plan(&e.view.items, e.stage));
         match plan {
-            Some(plan) => self.read(plan, cx),
-            None => {
+            // A plan doc's card is the flow's.
+            Some(plan) if plan.key == rows::INLINE_PLAN_KEY || self.review.is_none() => {
+                self.read(plan, cx)
+            }
+            _ => {
                 self.asked = None;
                 self.card = None;
             }
@@ -160,7 +475,7 @@ impl Ready {
         let read = self.reads;
         let (id, key) = (self.workstream.id.clone(), plan.key.clone());
         let inline = key == rows::INLINE_PLAN_KEY;
-        let landed = self.io.spawn(fetch(client, id, key, inline));
+        let landed = self.io.spawn(fetch_review(client, id, key, inline));
         cx.spawn(async move |this, cx| {
             let fetched = landed
                 .await
@@ -170,7 +485,7 @@ impl Ready {
                     return;
                 }
                 this.card = match fetched {
-                    Ok((review, doc)) => card(&plan, &this.workstream.branch, &review, doc),
+                    Ok((review, doc)) => turn_card(&plan, &this.workstream.branch, &review, doc),
                     Err(e) => {
                         log::warn!(
                             "reading the review for the ready card failed: {}",
@@ -186,7 +501,129 @@ impl Ready {
     }
 }
 
-async fn fetch(
+impl Render for Ready {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(card) = self.card(cx) else {
+            return div().into_any_element();
+        };
+        let t = tokens(cx);
+        let frame = || {
+            tracked("ready", div().relative())
+                .max_w(zpx(520.))
+                .rounded(zpx(5.))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel)
+                .px(zpx(12.))
+                .py(zpx(10.))
+        };
+        let head = |key: Key, color, text: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(6.))
+                .child(icon(key, Size::Sm).text_color(color))
+                .child(
+                    div()
+                        .typed(Type::Ui)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.ink)
+                        .child(text),
+                )
+        };
+        match card.phase {
+            Phase::Review => super::transcript::review_card(&card, &self.workstream, cx),
+            Phase::Choosing => {
+                let mut buttons = self.buttons(&card, cx).into_iter();
+                let row: Vec<AnyElement> = buttons.by_ref().take(2).collect();
+                let skip = buttons.next();
+                let until = buttons.next();
+                frame()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(10.))
+                    .child(head(Key::Validate, t.stages.validate, card.heading.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .typed(Type::Body)
+                            .text_color(t.ink)
+                            .child(card.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(zpx(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(zpx(8.))
+                                    .children(row)
+                                    .child(div().flex_1())
+                                    .children(skip),
+                            )
+                            .child(div().flex().children(until)),
+                    )
+                    .into_any_element()
+            }
+            Phase::Issues => {
+                let findings = card.findings.iter().enumerate().map(|(i, f)| {
+                    tracked(format!("ready-issue:{i}"), div().relative())
+                        .line_clamp(2)
+                        .typed(Type::Ui)
+                        .text_color(t.ink_2)
+                        .child(f.clone())
+                });
+                let more = card.more.clone().map(|more| {
+                    tracked("ready-issues-more", div().relative())
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .child(more)
+                });
+                frame()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(10.))
+                    .child(head(Key::Warning, t.warn_ink, card.heading.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(zpx(4.))
+                            .children(findings)
+                            .children(more),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(8.))
+                            .children(self.buttons(&card, cx)),
+                    )
+                    .into_any_element()
+            }
+            Phase::Validating => frame()
+                .flex()
+                .items_center()
+                .gap(zpx(6.))
+                .child(icon(Key::Validate, Size::Sm).text_color(t.stages.validate))
+                .child(
+                    div()
+                        .flex_1()
+                        .typed(Type::Ui)
+                        .text_color(t.ink)
+                        .child(card.heading.clone()),
+                )
+                .children(self.buttons(&card, cx))
+                .into_any_element(),
+        }
+    }
+}
+
+async fn fetch_review(
     client: Arc<RpcClient>,
     workstream_id: String,
     key: String,
@@ -200,10 +637,37 @@ async fn fetch(
     Ok((review, doc))
 }
 
-/// `AfterImplement`'s gates for the phases this client has: an inline plan (`unavailable`) or an
-/// implemented one (`done`). An unvalidated plan doc's phases live in `review::flow::ValidateFlow`;
-/// the card's validation variants arrive with G10's hook.
-fn card(plan: &Plan, branch: &str, review: &ReviewView, doc: Option<Document>) -> Option<Card> {
+/// `ReviewCard`'s numbers for `title`.
+fn review_card(title: String, branch: &str, review: &ReviewView) -> Card {
+    Card {
+        phase: Phase::Review,
+        heading: "Ready for review".into(),
+        title,
+        branch: branch.to_string(),
+        base: review.files.base.clone(),
+        additions: review.files.additions,
+        deletions: review.files.deletions,
+        files: review.files.files.len(),
+        notes: review.notes.len(),
+        unresolved: review.notes.iter().filter(|n| !n.resolved).count(),
+        passed: false,
+        findings: Vec::new(),
+        more: None,
+        in_validate_tab: false,
+        actions: Vec::new(),
+        buttons: Vec::new(),
+        enabled: Vec::new(),
+        busy: Vec::new(),
+    }
+}
+
+/// The turn-ended card: an inline plan (`unavailable`), or an implemented doc where no flow runs.
+fn turn_card(
+    plan: &Plan,
+    branch: &str,
+    review: &ReviewView,
+    doc: Option<Document>,
+) -> Option<Card> {
     if review.files.files.is_empty() || review.status == ReviewStatus::Approved {
         return None;
     }
@@ -218,16 +682,8 @@ fn card(plan: &Plan, branch: &str, review: &ReviewView, doc: Option<Document>) -
         }
     };
     Some(Card {
-        phase: Phase::Review,
-        title,
-        branch: branch.to_string(),
-        base: review.files.base.clone(),
-        additions: review.files.additions,
-        deletions: review.files.deletions,
-        files: review.files.files.len(),
-        notes: review.notes.len(),
-        unresolved: review.notes.iter().filter(|n| !n.resolved).count(),
         passed,
+        ..review_card(title, branch, review)
     })
 }
 

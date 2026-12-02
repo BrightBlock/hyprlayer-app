@@ -218,8 +218,8 @@ impl Transcript {
     // Only with a card to place: the anchor reads every edit's input.
     fn place_ready(&mut self, cx: &mut Context<Self>) {
         let entry = self.model.read(cx).entry();
-        self.ready_before = match (entry, self.ready.read(cx).card()) {
-            (Some(entry), Some(_)) => {
+        self.ready_before = match (entry, self.ready.read(cx).shows(cx)) {
+            (Some(entry), true) => {
                 let busy = store::is_busy(&entry.view);
                 ready::anchor(&entry.view.items, busy, &self.cwd).map(str::to_string)
             }
@@ -303,7 +303,8 @@ impl Transcript {
     /// The rendered rows for the drive bridge and the E2E.
     pub fn dump(&self, cx: &App) -> Value {
         json!({
-            "ready": self.ready.read(cx).card(),
+            "ready": self.ready.read(cx).card(cx),
+            "readyPhase": self.ready.read(cx).phase(cx),
             "readyBefore": self.ready_before,
             "goalCard": self.goal.as_ref().map_or(Value::Null, |g| g.read(cx).dump(self.goal_before.as_deref(), cx)),
             "rows": self.built.rows.iter().map(|r| {
@@ -1639,14 +1640,8 @@ impl Transcript {
     }
 }
 
-fn ready_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
-    match card.phase {
-        ready::Phase::Review => review_card(card, workstream, cx),
-    }
-}
-
 /// `ReviewCard`: the diff and notes the review holds, `Review changes` and Ship.
-fn review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
+pub(super) fn review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let stat = |label: &'static str, value: String| {
         div()
@@ -1748,13 +1743,11 @@ fn review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElement {
                             Variant::Primary,
                             cx,
                         ))
-                        .children(keymap::shown_chord("ws.review", cx).map(|chord| {
-                            div()
-                                .typed(Type::Meta)
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .opacity(0.7)
-                                .child(chord)
-                        }))
+                        .children(
+                            keymap::shown_chord("ws.review", cx).map(|chord| {
+                                hyprlayer_ui::type_scale::chord_hint(&chord).opacity(0.7)
+                            }),
+                        )
                         .on_click({
                             let workstream = workstream.clone();
                             move |_, _, cx| {
@@ -2196,8 +2189,7 @@ impl Render for Transcript {
             );
         }
         let divider = self.divider.clone();
-        let card = self.ready.read(cx).card().cloned();
-        let workstream = self.ready.read(cx).workstream().clone();
+        let card = self.ready.read(cx).shows(cx).then(|| self.ready.clone());
         let before = card.as_ref().and(self.ready_before.clone());
         let goal = self.goal.clone().filter(|g| g.read(cx).met(cx).is_some());
         let goal_before = goal.as_ref().and(self.goal_before.clone());
@@ -2212,12 +2204,7 @@ impl Render for Transcript {
                 .as_ref()
                 .filter(|_| before.as_deref() == Some(row.id.as_str()))
             {
-                children.push(
-                    div()
-                        .mt(zpx(16.))
-                        .child(ready_card(card, &workstream, cx))
-                        .into_any_element(),
-                );
+                children.push(div().mt(zpx(16.)).child(card.clone()).into_any_element());
             }
             if let Some((at, device)) = divider.as_ref().filter(|(at, _)| *at == i) {
                 let _ = at;
@@ -2256,13 +2243,8 @@ impl Render for Transcript {
         if let Some(goal) = goal.filter(|_| goal_before.is_none()) {
             children.push(goal.into_any_element());
         }
-        if let Some(card) = card.as_ref().filter(|_| before.is_none()) {
-            children.push(
-                div()
-                    .mt(zpx(16.))
-                    .child(ready_card(card, &workstream, cx))
-                    .into_any_element(),
-            );
+        if let Some(card) = card.filter(|_| before.is_none()) {
+            children.push(div().mt(zpx(16.)).child(card).into_any_element());
         }
         self.built.rows = rows;
         self.painted = self.built_at;
