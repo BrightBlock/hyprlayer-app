@@ -2,7 +2,8 @@
 //! the scripts dock's.
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity, Focusable as _, Global, Window};
-use hyprlayer_models::ScriptKind;
+use hyprlayer_core::settings::Engine;
+use hyprlayer_models::{PtyAgent, ScriptKind};
 use serde_json::Value;
 
 use super::view::{Kind, TerminalView};
@@ -74,6 +75,55 @@ fn parse(workstream: &str, key: &str) -> Option<(Kind, Option<String>)> {
     Some((kind, terminal))
 }
 
+/// What a tab's key runs, without the PTY id a started one carries.
+fn what(spec: &TabSpec) -> Option<&str> {
+    let key = spec.key.as_deref()?;
+    Some(key.split_once('@').map_or(key, |(what, _)| what))
+}
+
+/// The engine an agent tab runs, from its key; a shell, script or attached tab names none.
+pub fn tab_engine(spec: &TabSpec) -> Option<&str> {
+    what(spec)?.strip_prefix("agent:")
+}
+
+/// `isLivePty`: a tab that runs or watches a PTY agent, so it has a dot before one launches.
+pub fn is_agent_tab(spec: &TabSpec) -> bool {
+    spec.kind == TERMINAL && what(spec).is_some_and(|w| w.starts_with("agent:") || w == "attach")
+}
+
+/// The glyph's engine: the tab's own, else the PTY agent it watches. Tauri reads `isTerminalShell`
+/// first, so a shell or script tab keeps the terminal icon whatever PTY its key names.
+pub fn glyph_engine(spec: &TabSpec, agent: Option<&PtyAgent>) -> Option<String> {
+    tab_engine(spec).map(str::to_string).or_else(|| {
+        agent
+            .filter(|_| is_agent_tab(spec))
+            .map(|a| a.engine_id.clone())
+    })
+}
+
+/// `resolveEngine`: as configured, else its builtin, else generic; an empty field falls back too.
+pub fn engine(id: &str, settings: Option<&hyprlayer_core::settings::AppSettings>) -> Engine {
+    let configured = (settings
+        .map(|s| &s.multiplexer.engines)
+        .into_iter()
+        .flatten())
+    .find(|e| e.id == id)
+    .cloned();
+    let mut engine = configured
+        .or_else(|| Engine::builtins().into_iter().find(|e| e.id == id))
+        .unwrap_or_else(|| Engine {
+            id: id.to_string(),
+            ..Engine::default()
+        });
+    if engine.glyph.is_empty() {
+        engine.glyph = "▸".into();
+    }
+    if engine.accent_token.is_empty() {
+        engine.accent_token = "--color-accent".into();
+    }
+    engine
+}
+
 /// An agent tab that runs `engine` in a PTY of its own.
 pub fn agent_tab(engine: &str, title: String) -> TabSpec {
     let kind = Kind::Agent {
@@ -84,7 +134,7 @@ pub fn agent_tab(engine: &str, title: String) -> TabSpec {
         kind: TERMINAL.into(),
         key: Some(key(&kind, None)),
         title,
-        adopted: false,
+        ..Default::default()
     }
 }
 
@@ -98,6 +148,7 @@ pub fn attached_tab(terminal: &str, title: String) -> TabSpec {
         key: Some(key(&kind, None)),
         title,
         adopted: true,
+        ..Default::default()
     }
 }
 
@@ -131,10 +182,21 @@ impl TabKind for TerminalKind {
         true
     }
 
-    fn close(&self, _: &TabPlace, view: &AnyView, _: bool, cx: &mut App) {
-        if let Ok(view) = view.clone().downcast::<TerminalView>() {
-            view.update(cx, |view, cx| view.close(cx));
+    fn close(&self, place: &TabPlace, view: Option<&AnyView>, _: bool, cx: &mut App) {
+        if let Some(Ok(view)) = view.map(|v| v.clone().downcast::<TerminalView>()) {
+            return view.update(cx, |view, cx| view.close(cx));
         }
+        // No view means the shell restored it and never showed it; an attached PTY still detaches.
+        let owned = (place.spec.key.as_deref())
+            .and_then(|key| parse(&place.workstream, key))
+            .filter(|(kind, _)| kind.owns_pty())
+            .and_then(|(_, terminal)| terminal);
+        let (Some(terminal), Some(client)) = (owned, self.connection.read(cx).client()) else {
+            return;
+        };
+        self.io.handle().spawn(async move {
+            let _ = client.terminal_close(terminal).await;
+        });
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
@@ -160,7 +222,7 @@ impl Navigation {
             kind: TERMINAL.into(),
             key: Some(key(&kind, None)),
             title: kind.label(),
-            adopted: false,
+            ..Default::default()
         };
         self.open_tab(workstream, spec, cx).is_some()
     }

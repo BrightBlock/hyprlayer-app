@@ -315,7 +315,6 @@ fn gpui_session_followups() {
     });
     let reset = active(&shell.dump()).is_null();
     // The turn works and "Ship it" is in progress, so the spinner and the icon's pulse animate.
-    let mounted = shell.ask(json!({ "op": "tasks" }))["ok"] == true;
     let (animating, d) = shell.wait(SETTLE, |d| {
         rows_painted(d) == 4 && painted(d, "tasks:spinner") && d["session"]["streaming"] == true
     });
@@ -323,10 +322,9 @@ fn gpui_session_followups() {
     let settling = shell.next_frames(20);
     let redraws = shell.next_frames(20);
     j.note("tasks.working.settling", json!(settling));
-    let unmounted = shell.ask(json!({ "op": "tasks", "on": false }))["ok"] == true;
     j.guard(
         "the tasks panel spins and pulses while the held turn works, and twenty frames ask for no view redraw",
-        mounted && animating && redraws == 0 && unmounted,
+        animating && redraws == 0,
         json!({ "rows": rows_painted(&d), "spinner": painted(&d, "tasks:spinner"), "streaming": d["session"]["streaming"], "redraws": redraws }),
     );
     shell.type_text("E2E_QUEUED");
@@ -382,7 +380,9 @@ fn gpui_session_followups() {
         ("Tag the release", "pending"),
     ]
     .map(|(s, st)| (s.to_string(), st.to_string()));
-    let mounted = shell.ask(json!({ "op": "tasks" }))["ok"] == true;
+    let (mounted, _) = shell.wait(SETTLE, |d| {
+        painted(d, "tasks:panel") && painted(d, "changes")
+    });
     let (open_rows, d) = shell.wait(SETTLE, |d| rows_painted(d) == 4);
     let header = size(shell.bounds_of("tasks:header"));
     let derived = tasks(&d);

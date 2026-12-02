@@ -82,6 +82,8 @@ fn first_tabs(
             key: Some(s.id),
             title: s.title.unwrap_or_else(|| "Agent".into()),
             adopted: true,
+            origin: Some(s.origin),
+            ..Default::default()
         })
         .chain(
             running
