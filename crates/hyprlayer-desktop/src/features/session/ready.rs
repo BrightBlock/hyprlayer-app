@@ -183,14 +183,7 @@ impl Ready {
             workstream: workstream.id.clone(),
             project: workstream.project_path.clone(),
             tab: 0,
-            spec: TabSpec {
-                kind: String::new(),
-                key: None,
-                title: String::new(),
-                adopted: false,
-                origin: None,
-                dismissed_docs: Vec::new(),
-            },
+            spec: TabSpec::default(),
         };
         let mut this = Self {
             model,
