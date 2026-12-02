@@ -225,17 +225,7 @@ impl AgentControlService<'_> {
         identity: &AgentIdentity,
         target: &Session,
     ) -> Result<Option<OwnedMutexGuard<()>>> {
-        let parent = self
-            .runtime
-            .agent_links
-            .get(&target.id)
-            .map(|link| link.parent)
-            .or_else(|| {
-                target.spawn_parent().map(|id| AgentCaller::Session {
-                    session_id: id.to_string(),
-                })
-            });
-        Ok(match parent {
+        Ok(match self.spawner_of(target) {
             Some(parent) if parent == identity.caller => {
                 Some(self.admit_child(&parent, "this agent").await?)
             }
@@ -245,6 +235,38 @@ impl AgentControlService<'_> {
             ),
             None => None,
         })
+    }
+
+    fn spawner_of(&self, target: &Session) -> Option<AgentCaller> {
+        self.runtime
+            .agent_links
+            .get(&target.id)
+            .map(|link| link.parent)
+            .or_else(|| {
+                target.spawn_parent().map(|id| AgentCaller::Session {
+                    session_id: id.to_string(),
+                })
+            })
+    }
+
+    /// Resumes an exited spawner for its child's notice, within its own spawner's live slots.
+    pub(super) async fn revive_spawner(&self, session_id: &str) -> Result<()> {
+        let target = self
+            .runtime
+            .sessions()
+            .get(session_id)
+            .await?
+            .ok_or_else(|| CoreError::SessionNotFound {
+                session_id: session_id.to_string(),
+            })?;
+        let _slot = match self.spawner_of(&target) {
+            Some(parent) => Some(
+                self.admit_child(&parent, "the agent that spawned it")
+                    .await?,
+            ),
+            None => None,
+        };
+        self.revive_session(session_id).await
     }
 
     /// A child that names no model runs the user's default for its harness, as a new chat does;
@@ -362,6 +384,21 @@ impl AgentControlService<'_> {
         timeout_ms: u32,
     ) -> Result<WaitOutcome> {
         self.check_session(identity, session_id).await?;
+        let awaiting = self
+            .runtime
+            .child_notices
+            .awaiting(session_id, identity.caller.id());
+        let outcome = self.wait_session_until(session_id, until, timeout_ms).await;
+        awaiting.returned(returned_idle(&outcome));
+        outcome
+    }
+
+    async fn wait_session_until(
+        &self,
+        session_id: &str,
+        until: WaitUntil,
+        timeout_ms: u32,
+    ) -> Result<WaitOutcome> {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.into()).min(WAIT_CAP);
         let actors = self.runtime.session_actors.clone();
         // Lost or ended, the watch only stops waking the loop early; the poll still runs.
@@ -440,35 +477,8 @@ impl AgentControlService<'_> {
                 .await?;
         }
         if !sessions.is_live(session_id).await {
-            let workstream = self
-                .runtime
-                .workstreams()
-                .find(&target.workstream_id)
-                .await?;
-            if workstream.status == WorkstreamStatus::Archived {
-                return Err(denied("that session's workstream is archived"));
-            }
             let _slot = self.admit_revive(identity, &target).await?;
-            let op = sessions.op_lock(session_id).await;
-            let guard = op.lock().await;
-            let session =
-                sessions
-                    .get(session_id)
-                    .await?
-                    .ok_or_else(|| CoreError::SessionNotFound {
-                        session_id: session_id.to_string(),
-                    })?;
-            if session.archived_at.is_some() {
-                return Err(denied("that session is archived"));
-            }
-            if session.provider_session_id.is_none() {
-                return Err(denied(
-                    "that session never started a conversation to resume",
-                ));
-            }
-            sessions
-                .resume_if_exited_held(session, workstream.project_path, &guard)
-                .await?;
+            self.revive_session(session_id).await?;
         }
         let interrupted = interrupt && !is_idle(&self.runtime.session_actors, session_id).await;
         if interrupted {
@@ -506,6 +516,42 @@ impl AgentControlService<'_> {
             true => MessageDelivery::Interrupted,
             false => MessageDelivery::Sent,
         })
+    }
+
+    /// Resumes an exited session in place so a message can reach it.
+    pub(super) async fn revive_session(&self, session_id: &str) -> Result<()> {
+        let sessions = self.runtime.sessions();
+        let found = || async {
+            sessions
+                .get(session_id)
+                .await?
+                .ok_or_else(|| CoreError::SessionNotFound {
+                    session_id: session_id.to_string(),
+                })
+        };
+        let workstream = self
+            .runtime
+            .workstreams()
+            .find(&found().await?.workstream_id)
+            .await?;
+        if workstream.status == WorkstreamStatus::Archived {
+            return Err(denied("that session's workstream is archived"));
+        }
+        let op = sessions.op_lock(session_id).await;
+        let guard = op.lock().await;
+        let session = found().await?;
+        if session.archived_at.is_some() {
+            return Err(denied("that session is archived"));
+        }
+        if session.provider_session_id.is_none() {
+            return Err(denied(
+                "that session never started a conversation to resume",
+            ));
+        }
+        sessions
+            .resume_if_exited_held(session, workstream.project_path, &guard)
+            .await?;
+        Ok(())
     }
 
     /// A message steers its target, so one running above the caller must be the caller's own child.
@@ -1040,6 +1086,23 @@ impl AgentControlService<'_> {
                 "that agent's engine reports no state to wait on; read its terminal instead",
             ));
         }
+        let awaiting = self
+            .runtime
+            .child_notices
+            .awaiting(terminal_id, identity.caller.id());
+        let outcome = self.wait_pty_until(first, until, timeout_ms).await;
+        awaiting.returned(returned_idle(&outcome));
+        outcome
+    }
+
+    async fn wait_pty_until(
+        &self,
+        first: PtySnapshot,
+        until: WaitUntil,
+        timeout_ms: u32,
+    ) -> Result<WaitOutcome> {
+        let terminal_id = first.agent.terminal_id.clone();
+        let terminal_id = terminal_id.as_str();
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.into()).min(WAIT_CAP);
         let (mut signals, mut last_reply) = (first.signals, first.agent.last_reply);
         let mut moved = Instant::now();
@@ -1518,6 +1581,12 @@ async fn first_prompt(
 }
 
 /// `false` once the PTY has ended.
+fn returned_idle(outcome: &Result<WaitOutcome>) -> bool {
+    outcome
+        .as_ref()
+        .is_ok_and(|o| o.state == Observed::Idle.as_str())
+}
+
 pub(super) async fn quiet_spell(reader: &mut RingReader) -> bool {
     loop {
         match tokio::time::timeout(PROMPT_QUIET, reader.skip()).await {
