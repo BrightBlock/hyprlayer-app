@@ -30,10 +30,12 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 
+use super::detect::{self, AgentState, Tail};
 use crate::connection::{Connection, Notice};
 use crate::effects::{self, Effect};
 use crate::io::Io;
 use crate::keymap::COMMANDS;
+use crate::navigation::Services;
 use crate::tabs::kinds::{self, TabPlace, TabUpdate};
 
 /// The browsers' transient-activation window `terminalEngine.ts` gates a program's copy by.
@@ -102,6 +104,14 @@ impl Kind {
         }
     }
 
+    /// The engine whose blocked prompts its output is read for; an attached PTY's is its listing's.
+    fn engine(&self) -> &str {
+        match self {
+            Self::Agent { engine, .. } => engine,
+            _ => "",
+        }
+    }
+
     /// A shell or agent PTY is the tab's own, so closing the tab ends it.
     pub(super) fn owns_pty(&self) -> bool {
         matches!(
@@ -118,6 +128,7 @@ enum Msg {
         stream: u64,
         resumed: bool,
         session: Option<String>,
+        hooked: bool,
     },
     Event(u64, TerminalEvent),
     Ended(u64),
@@ -133,6 +144,16 @@ pub enum Lifecycle {
 }
 
 impl gpui::EventEmitter<Lifecycle> for TerminalView {}
+
+/// An unhooked agent's detected state changed, so its tab's dot repaints.
+pub struct Detected;
+
+impl gpui::EventEmitter<Detected> for TerminalView {}
+
+/// An agent PTY, whose state its output tells while no hooks report it.
+fn watches(kind: &Kind) -> bool {
+    matches!(kind, Kind::Agent { .. } | Kind::Attach { .. })
+}
 
 /// The stream's own state; a reattach starts a new generation and drops the old one's messages.
 #[derive(Default)]
@@ -194,6 +215,9 @@ pub struct TerminalView {
     attaches: u64,
     resumes: u64,
     copies: Vec<String>,
+    /// An agent's output tail while no hooks report its state.
+    tail: Option<Tail>,
+    quiet: Option<Task<()>>,
     _drain: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -275,6 +299,7 @@ impl TerminalView {
                 }
             }),
         ];
+        let tail = watches(&kind).then(Tail::default);
         Self {
             kind,
             launch: PtyLaunchSession::default(),
@@ -310,6 +335,8 @@ impl TerminalView {
             attaches: 0,
             resumes: 0,
             copies: Vec::new(),
+            tail,
+            quiet: None,
             _drain: drain,
             _subscriptions: subscriptions,
         }
@@ -364,6 +391,8 @@ impl TerminalView {
             ..Link::default()
         };
         self.clear();
+        self.tail = Some(Tail::default());
+        self.quiet = None;
         self.start(cx);
         cx.notify();
     }
@@ -392,13 +421,14 @@ impl TerminalView {
         self.io.handle().spawn(async move {
             let opened = open(&client, kind, terminal, launch, cols, rows).await;
             match opened {
-                Ok((terminal, stream, events, session)) => {
+                Ok((terminal, stream, events, session, hooked)) => {
                     let _ = tx.send(Msg::Opened {
                         generation,
                         terminal: terminal.clone(),
                         stream,
                         resumed: false,
                         session,
+                        hooked,
                     });
                     let owned = owned.then_some(terminal);
                     relay_until_closed(&client, &tx, generation, events, stream, owned, closed)
@@ -435,6 +465,7 @@ impl TerminalView {
                         stream,
                         resumed: attached.resumed,
                         session: None,
+                        hooked: false,
                     });
                     let owned = owned.then_some(terminal);
                     relay_until_closed(
@@ -466,7 +497,12 @@ impl TerminalView {
                 stream,
                 resumed,
                 session,
+                hooked,
             } if generation == self.link.generation => {
+                if hooked {
+                    self.tail = None;
+                    self.quiet = None;
+                }
                 self.link.stream = Some(stream);
                 self.session = session.or(self.session.take());
                 self.attaches += 1;
@@ -527,6 +563,7 @@ impl TerminalView {
                 let bytes = B64.decode(data).unwrap_or_default();
                 self.screen.write(&bytes);
                 self.frames += 1;
+                self.read_state(&bytes, cx);
                 if let Some(seq) = frame {
                     self.link.history = offset;
                     if let (Some(stream), Some(client)) = (self.link.stream, self.client(cx)) {
@@ -550,10 +587,53 @@ impl TerminalView {
             }
             TerminalEvent::Exited { code } => {
                 self.exited = Some(code);
+                self.quiet = None;
+                if let Some(tail) = self.tail.as_mut() {
+                    if std::mem::replace(&mut tail.state, AgentState::Idle) != AgentState::Idle {
+                        cx.emit(Detected);
+                    }
+                }
                 self.screen.write(b"\r\n\x1b[2m[process exited]\x1b[0m\r\n");
                 cx.emit(Lifecycle::Exited);
             }
         }
+    }
+
+    /// `onDetectEvent`: each chunk reads as working, and output stopped for `QUIET` reads again.
+    fn read_state(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let Some(tail) = self.tail.as_mut() else {
+            return;
+        };
+        tail.push(bytes);
+        let engine = self.detect_engine(cx);
+        if (self.tail.as_mut()).is_some_and(|t| t.settle(&engine, false)) {
+            cx.emit(Detected);
+        }
+        self.quiet = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(detect::QUIET).await;
+            let _ = this.update(cx, |this, cx| {
+                if (this.tail.as_mut()).is_some_and(|t| t.settle(&engine, true)) {
+                    cx.emit(Detected);
+                }
+            });
+        }));
+    }
+
+    /// `rt.engine.id`: an attached PTY's engine is its listing's.
+    fn detect_engine(&self, cx: &App) -> String {
+        match &self.kind {
+            Kind::Attach { terminal } => (self.place.as_ref())
+                .zip(cx.try_global::<Services>().and_then(|s| s.nav.upgrade()))
+                .and_then(|(place, nav)| nav.read(cx).pty_agent(&place.workstream, terminal, cx))
+                .map(|a| a.engine_id)
+                .unwrap_or_default(),
+            kind => kind.engine().to_string(),
+        }
+    }
+
+    /// An unhooked agent's state as its output reads; `None` while hooks report it.
+    pub fn detected(&self) -> Option<AgentState> {
+        self.tail.as_ref().map(|t| t.state)
     }
 
     /// One write in flight per PTY, anything typed meanwhile batched behind it (`terminalInput.ts`).
@@ -1160,7 +1240,8 @@ fn clipboard(k: &Keystroke) -> Option<&str> {
 }
 
 /// The PTY's id, its stream, and the provider session an agent's launch reported.
-type Opened = (String, u64, TerminalStream, Option<String>);
+/// The PTY, its stream, the provider session an agent launch reported, and whether hooks report it.
+type Opened = (String, u64, TerminalStream, Option<String>, bool);
 
 async fn open(
     client: &RpcClient,
@@ -1177,13 +1258,15 @@ async fn open(
             .await
             .map_err(wire)?;
         match attached {
-            Some(attached) => return Ok((terminal, attached.stream_id, attached.events, None)),
+            Some(attached) => {
+                return Ok((terminal, attached.stream_id, attached.events, None, false))
+            }
             // As `TerminalTab.tsx` does, a restored shell whose PTY ended starts a fresh one.
             None if matches!(kind, Kind::Shell { .. }) => {}
             None => return Err(format!("terminal {terminal} has ended")),
         }
     }
-    let fresh = |(terminal, stream, events)| (terminal, stream, events, None);
+    let fresh = |(terminal, stream, events)| (terminal, stream, events, None, false);
     match kind {
         Kind::Shell { workstream } => client
             .terminal_open_stream(workstream, cols, rows)
@@ -1200,6 +1283,7 @@ async fn open(
                 stream,
                 events,
                 launched.provider_session_id,
+                launched.hooked,
             ))
         }
         // As `ScriptRunView` with no attach id: the server stops a Run already up first.

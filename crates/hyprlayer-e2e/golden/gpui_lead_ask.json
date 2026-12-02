@@ -157,6 +157,28 @@
       ]
     },
     {
+      "step": "Esc in the Lead's composer interrupts a running turn, and with none running minimizes the dock",
+      "guards": [
+        {
+          "guard": "with a turn running, Esc interrupts it and the dock stays open",
+          "ok": true,
+          "evidence": {
+            "busy": true,
+            "stopped": true,
+            "interrupts": 1,
+            "phase": "open"
+          }
+        },
+        {
+          "guard": "with none running, Esc minimizes the dock",
+          "ok": true,
+          "evidence": {
+            "phase": "closed"
+          }
+        }
+      ]
+    },
+    {
       "step": "on the Lead's own tab the aside is the Lead's: the third segment reads Lead",
       "guards": [
         {
@@ -168,6 +190,54 @@
               "$WS"
             ],
             "offLead": "Changes"
+          }
+        }
+      ]
+    },
+    {
+      "step": "an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect",
+      "guards": [
+        {
+          "guard": "the spawned PTY agent's tab opens behind the shown one",
+          "ok": true,
+          "evidence": {
+            "terminal": true,
+            "hasSessionId": false,
+            "adopted": true,
+            "focusKept": true
+          }
+        },
+        {
+          "guard": "closed here, it detaches and the sessions button lists it as a running agent",
+          "ok": true,
+          "evidence": {
+            "primed": true,
+            "closed": true,
+            "listed": true
+          }
+        },
+        {
+          "guard": "a reconnect adopts the one spawned while the link was down, and not the one closed here",
+          "ok": true,
+          "evidence": {
+            "lost": true,
+            "adopted": true,
+            "closedStaysClosed": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar",
+      "guards": [
+        {
+          "guard": "the expanded dock shows the ended Lead's transcript, not a spinner, and typing stayed in the ask bar",
+          "ok": true,
+          "evidence": {
+            "ended": true,
+            "ask": "E2E_AFTER",
+            "restored": true,
+            "rows": 7
           }
         }
       ]

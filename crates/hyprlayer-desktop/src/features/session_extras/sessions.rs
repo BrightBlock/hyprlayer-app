@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui::{Anchor, Focusable as _};
+use gpui_component::input::MoveDown;
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::{Harness, SessionState, Stage};
@@ -21,7 +22,7 @@ use hyprlayer_ui::button::{button as ui_button, Variant};
 use hyprlayer_ui::dialog::{sized, Size as DialogSize};
 use hyprlayer_ui::icon::{icon, Key, Size};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
-use hyprlayer_ui::popover::popover;
+use hyprlayer_ui::popover::{self, popover};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -190,6 +191,9 @@ pub struct AgentSessions {
     sessions: Option<Sessions>,
     ptys: Option<Ptys>,
     filter: Option<Entity<InputState>>,
+    /// The row the keys are on; `None` while the filter has them.
+    cursor: Option<String>,
+    rows_focus: FocusHandle,
     _filter: Option<Subscription>,
     _follow: Vec<Subscription>,
 }
@@ -217,6 +221,8 @@ impl AgentSessions {
             sessions: None,
             ptys: None,
             filter: None,
+            cursor: None,
+            rows_focus: cx.focus_handle(),
             _filter: None,
             _follow: follow,
         }
@@ -272,9 +278,14 @@ impl AgentSessions {
         // `follow` and `close` shut it without a window, so the filter clears on the next open too.
         let opening = open && !self.open;
         self.open = open;
+        self.cursor = None;
         self.view = view;
         if !open || opening {
             self.clear_filter(window, cx);
+        }
+        // `usePtyAgents`: an unhooked agent publishes no change, so each open re-reads.
+        if let (true, Some(ptys)) = (opening, &self.ptys) {
+            ptys.update(cx, |q, cx| q.invalidate(cx));
         }
         if let (true, Some(filter)) = (open, &self.filter) {
             filter.read(cx).focus_handle(cx).focus(window, cx);
@@ -570,13 +581,59 @@ impl AgentSessions {
         cx.notify();
     }
 
+    fn visible(&self, cx: &App) -> Vec<Current> {
+        let q = self.query(cx);
+        (self.current(cx).into_iter())
+            .filter(|r| q.is_empty() || r.matches(&q))
+            .collect()
+    }
+
+    /// `onSearchKey`: Down from the filter takes the first row.
+    fn enter_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let first = (self.view == View::Current)
+            .then(|| self.visible(cx).first().map(Current::key))
+            .flatten();
+        let Some(first) = first else {
+            return false;
+        };
+        self.cursor = Some(first);
+        self.rows_focus.focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// `onRowKey`: arrows walk without wrapping, Up from the first gives the filter back.
+    fn row_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let rows = self.visible(cx);
+        let at = (self.cursor.as_ref()).and_then(|c| rows.iter().position(|r| r.key() == *c));
+        let Some(at) = at else {
+            return false;
+        };
+        match key {
+            "enter" => self.open_current(&rows[at], cx),
+            "up" if at == 0 => {
+                self.cursor = None;
+                if let Some(filter) = &self.filter {
+                    filter.read(cx).focus_handle(cx).focus(window, cx);
+                }
+            }
+            _ => match popover::roving_step(at, rows.len(), key) {
+                Some(to) => self.cursor = Some(rows[to].key()),
+                None => return false,
+            },
+        }
+        cx.notify();
+        true
+    }
+
     fn filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if let Some(filter) = &self.filter {
             return filter.clone();
         }
         let filter = cx.new(|cx| InputState::new(window, cx));
-        self._filter = Some(cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+        self._filter = Some(cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.cursor = None;
                 cx.notify();
             }
         }));
@@ -840,23 +897,20 @@ fn confirm_delete(
 impl AgentSessions {
     fn render_current(&self, me: &WeakEntity<Self>, window: &mut Window, cx: &App) -> AnyElement {
         let t = tokens(cx);
-        let rows = self.current(cx);
-        let q = self.query(cx);
-        if rows.is_empty() {
+        if self.current(cx).is_empty() {
             return empty("No agent sessions.", t).into_any_element();
         }
-        let visible: Vec<Current> = rows
-            .into_iter()
-            .filter(|r| q.is_empty() || r.matches(&q))
-            .collect();
+        let visible = self.visible(cx);
         if visible.is_empty() {
-            return no_matches(&q, me, t).into_any_element();
+            return no_matches(&self.query(cx), me, t).into_any_element();
         }
         let items = visible.into_iter().map(|row| {
             let key = row.key();
             let me_open = me.clone();
             let id = format!("sessions:{key}");
-            let el = row_shell(id.clone(), t).cursor_pointer();
+            let focused = self.cursor.as_ref() == Some(&key);
+            let el =
+                (row_shell(id.clone(), t).cursor_pointer()).when(focused, |el| el.bg(t.panel_2));
             let el = match &row {
                 Current::Session {
                     session,
@@ -918,8 +972,20 @@ impl AgentSessions {
             )
             .into_any_element()
         });
+        let keys = me.clone();
         div()
             .id("sessions-list")
+            .track_focus(&self.rows_focus)
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                let m = e.keystroke.modifiers;
+                if m.control || m.platform || m.alt {
+                    return;
+                }
+                let key = e.keystroke.key.as_str();
+                if (keys.update(cx, |s, cx| s.row_key(key, window, cx))).unwrap_or(false) {
+                    cx.stop_propagation();
+                }
+            })
             .max_h(window.viewport_size().height - zpx(CHROME).to_pixels(window.rem_size()))
             .overflow_y_scroll()
             .children(items.collect::<Vec<_>>())
@@ -1026,35 +1092,44 @@ impl AgentSessions {
                         .child(segmented(self.view, current, archived, &me, t)),
                 )
                 .child(
-                    div().px(zpx(12.)).pb(zpx(10.)).child(tracked(
-                        "sessions-filter",
-                        div()
-                            .relative()
-                            .h(zpx(28.))
-                            .flex()
-                            .items_center()
-                            .gap(zpx(6.))
-                            .pl(zpx(8.))
-                            .pr(zpx(8.))
-                            .rounded(zpx(3.))
-                            .border_1()
-                            .border_color(t.edge)
-                            .bg(t.surface)
-                            .typed(Type::Ui)
-                            .child(
-                                div()
-                                    .text_color(t.ink_dim)
-                                    .child(icon(Key::Search, Size::Sm)),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&filter)
-                                        .appearance(false)
-                                        .typed(Type::Ui)
-                                        .px(zpx(0.)),
+                    div()
+                        .px(zpx(12.))
+                        .pb(zpx(10.))
+                        // Ahead of the input's own MoveDown, which a single line has no use for.
+                        .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                            if !this.enter_rows(window, cx) {
+                                cx.propagate();
+                            }
+                        }))
+                        .child(tracked(
+                            "sessions-filter",
+                            div()
+                                .relative()
+                                .h(zpx(28.))
+                                .flex()
+                                .items_center()
+                                .gap(zpx(6.))
+                                .pl(zpx(8.))
+                                .pr(zpx(8.))
+                                .rounded(zpx(3.))
+                                .border_1()
+                                .border_color(t.edge)
+                                .bg(t.surface)
+                                .typed(Type::Ui)
+                                .child(
+                                    div()
+                                        .text_color(t.ink_dim)
+                                        .child(icon(Key::Search, Size::Sm)),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&filter)
+                                            .appearance(false)
+                                            .typed(Type::Ui)
+                                            .px(zpx(0.)),
+                                    ),
                                 ),
-                            ),
-                    )),
+                        )),
                 )
                 .child(list),
         )
@@ -1123,7 +1198,7 @@ pub fn dump(cx: &App) -> Value {
         return Value::Null;
     };
     let s = entity.read(cx);
-    json!({
+    let mut dump = json!({
         "open": s.open,
         "view": format!("{:?}", s.view).to_lowercase(),
         "workstream": s.workstream,
@@ -1140,5 +1215,10 @@ pub fn dump(cx: &App) -> Value {
             "key": r.key,
             "status": r.status.label(),
         })).collect::<Vec<_>>(),
-    })
+    });
+    // Only rows holding the keys say so, so every other dump reads as before.
+    if let (Some(cursor), Some(fields)) = (&s.cursor, dump.as_object_mut()) {
+        fields.insert("cursor".into(), cursor.clone().into());
+    }
+    dump
 }

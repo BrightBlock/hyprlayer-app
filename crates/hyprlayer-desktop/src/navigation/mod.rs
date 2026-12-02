@@ -56,6 +56,7 @@ use crate::features::session::tasks;
 use crate::features::session_extras;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::features::system::System;
+use crate::features::terminal::{AgentState, Detected, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{fetch, Query};
@@ -167,6 +168,7 @@ pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub(crate) struct TabScroll {
     pub(crate) handle: gpui::ScrollHandle,
     pub(crate) shown: Option<u32>,
+    pub(crate) glide: Option<crate::tabs::view::Glide>,
 }
 pub type PtyAgents = Entity<Query<String, Vec<PtyAgent>>>;
 
@@ -279,6 +281,8 @@ pub struct Navigation {
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
     /// What each open agent tab's pill last painted, so only a change re-renders the shell.
     tab_pills: HashMap<(String, u32), Pill>,
+    /// Repaints the tab strips while one glides.
+    pub(crate) tab_glides: Option<Task<()>>,
     /// The status bar's session controls.
     pub controls: crate::features::statusbar::ControlsState,
     pub toast: Option<toast::Shown>,
@@ -461,10 +465,15 @@ impl Navigation {
                 Notice::Connected => {
                     this.lost_at = None;
                     this._tick = None;
+                    this.reconcile_spawned(cx);
                     cx.notify();
                 }
-                Notice::Runtime(event) => this.follow_lead_note(event, cx),
-                Notice::Lost | Notice::EventsMissed => {}
+                Notice::Runtime(event) => {
+                    this.follow_lead_note(event, cx);
+                    this.follow_spawn(event, cx);
+                }
+                Notice::EventsMissed => this.reconcile_spawned(cx),
+                Notice::Lost => {}
             }),
             cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
@@ -560,6 +569,7 @@ impl Navigation {
             status_open: false,
             tab_scroll: HashMap::new(),
             tab_pills: HashMap::new(),
+            tab_glides: None,
             avatars: HashMap::new(),
             controls: Default::default(),
             toast: None,
@@ -832,7 +842,11 @@ impl Navigation {
         tab: &crate::tabs::tree::Tab,
         cx: &App,
     ) -> Option<PtyAgent> {
-        let terminal = seed::running(&tab.spec)?;
+        self.pty_agent(workstream, seed::running(&tab.spec)?, cx)
+    }
+
+    /// A PTY agent of the shown workstream, as last listed.
+    pub(crate) fn pty_agent(&self, workstream: &str, terminal: &str, cx: &App) -> Option<PtyAgent> {
         let (_, agents, _) = self
             .pty_agents
             .as_ref()
@@ -888,7 +902,13 @@ impl Navigation {
 
     fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
         if let Some(running) = seed::running(&tab.spec) {
-            self.tabs(workstream).dismissed.push(running.to_string());
+            let dismissed = &mut self.tabs(workstream).dismissed;
+            if !dismissed.iter().any(|id| id == running) {
+                dismissed.push(running.to_string());
+            }
+            // `AGENT_TABS_SEEN_CAP`.
+            let over = dismissed.len().saturating_sub(200);
+            dismissed.drain(..over);
         }
         let archived = self
             .state
@@ -1067,6 +1087,7 @@ impl Navigation {
                         if let Some(picks) = update.picks {
                             tab.spec.picks = picks;
                         }
+                        tab.spec.mode = update.mode.or(tab.spec.mode);
                         if let Some(dismissed) = update.nudge_dismissed {
                             tab.spec.handoff_nudge_dismissed = dismissed;
                         }
@@ -1155,8 +1176,19 @@ impl Navigation {
             })
             .detach();
         }
+        if let Ok(terminal) = view.clone().downcast::<TerminalView>() {
+            cx.subscribe(&terminal, |_, _, _: &Detected, cx| cx.notify())
+                .detach();
+        }
         self.views.insert(key, view.clone());
         view
+    }
+
+    /// An unhooked agent tab's state, as its open view reads it from the output.
+    pub(crate) fn tab_detected(&self, workstream: &str, tab: u32, cx: &App) -> Option<AgentState> {
+        (self.views.get(&(workstream.to_string(), tab)))
+            .and_then(|v| v.clone().downcast::<TerminalView>().ok())
+            .and_then(|v| v.read(cx).detected())
     }
 
     // Async calls
@@ -1499,10 +1531,23 @@ impl Navigation {
                     })
                 })
                 .collect();
+            // Pixels, so kept apart from `panes`, which guards record.
+            let strips: Vec<Value> = (t.layout.leaves().into_iter())
+                .map(|pane| {
+                    let h = self.tab_scroll.get(&(ws.to_string(), pane)).map(|s| &s.handle);
+                    json!({
+                        "pane": pane,
+                        "x": h.map(|h| f32::from(h.offset().x)),
+                        "max": h.map(|h| f32::from(h.max_offset().x)),
+                        "width": h.map(|h| f32::from(h.bounds().size.width)),
+                    })
+                })
+                .collect();
             json!({
                 "workstream": ws,
                 "focused": t.focused,
                 "panes": panes,
+                "strips": strips,
                 "archived": t.archived.iter().map(|a| a.id).collect::<Vec<_>>(),
             })
         });

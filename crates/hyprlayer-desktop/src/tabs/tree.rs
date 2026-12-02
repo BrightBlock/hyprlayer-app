@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use hyprlayer_models::{Harness, PermissionMode, SessionOrigin};
+use hyprlayer_models::{Harness, PermissionMode, SessionOrigin, Stage};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -37,6 +37,9 @@ pub struct TabSpec {
     /// The status bar's picks, kept as `ShellTab` keeps them so a relaunch starts on them.
     #[serde(default, skip_serializing_if = "Picks::is_empty")]
     pub picks: Picks,
+    /// `ShellTab.mode`: the mode an unstarted agent tab picked, which its composer opens in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Stage>,
     /// `handoffNudgeDismissed`: the context nudge stays away until the tab's next session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handoff_nudge_dismissed: bool,

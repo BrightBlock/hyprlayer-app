@@ -73,6 +73,7 @@ pub struct TabUpdate {
     /// Its session's origin, once its row lists one.
     pub origin: Option<hyprlayer_models::SessionOrigin>,
     pub picks: Option<crate::tabs::tree::Picks>,
+    pub mode: Option<hyprlayer_models::Stage>,
     pub nudge_dismissed: Option<bool>,
 }
 

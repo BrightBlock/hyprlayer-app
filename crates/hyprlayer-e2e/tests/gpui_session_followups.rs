@@ -738,6 +738,48 @@ fn gpui_session_followups() {
         json!({ "segments": left["shell"]["aside"]["segments"], "view": view }),
     );
 
+    j.step("a plan the first turn presents opens a hidden aside on it");
+    // `seenWithoutPlan`: a session this desktop started had no plan before its first turn, even
+    // when the plan is already in the first log this client reads.
+    let view = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "First plan"));
+    let ws = text(&view, "/item/id");
+    open(&mut shell, &ws);
+    shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    let hid = shell.chord("view.toggleChangesSidebar").1;
+    let (hidden, _) = shell.wait(SETTLE, |d| d["shell"]["aside"]["hidden"] == true);
+    let presents = [
+        tool(
+            "toolu-first",
+            "ExitPlanMode",
+            json!({ "plan": "# First plan\n\n## Phase 1: Start\n\n- [ ] Begin\n" }),
+            None,
+        ),
+        result("toolu-first", "approved", None),
+    ]
+    .join("\n");
+    goal_stub::control(&sandbox, "script", &presents);
+    shell.type_text("E2E_FIRST_PLAN");
+    shell.key("enter");
+    let (offered, first) = shell.wait(START, |d| {
+        idle(d, 1) && d["shell"]["aside"]["segments"] == json!(["plan", "changes"])
+    });
+    goal_stub::clear(&sandbox, "script");
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["aside"]["view"] == "plan" && d["shell"]["aside"]["hidden"] == false
+    });
+    j.guard(
+        "the aside comes back on the plan the session's first turn presented",
+        hid && hidden && offered && opened,
+        json!({
+            "offered": offered,
+            "view": d["shell"]["aside"]["view"],
+            "hidden": d["shell"]["aside"]["hidden"],
+            "segments": first["shell"]["aside"]["segments"],
+        }),
+    );
+
     shell.quit();
     j.finish();
 }

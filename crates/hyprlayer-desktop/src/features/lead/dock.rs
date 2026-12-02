@@ -349,7 +349,8 @@ impl Navigation {
         let view = match self.built_view(&ws, tab.id) {
             Some(view) => view,
             None => {
-                if !listed {
+                // An unlisted Lead's tab reads its log once the list is in, if it has ended.
+                if !listed && self.sessions.read(cx).current(cx).is_none() {
                     return;
                 }
                 let focused = window.focused(cx);
@@ -398,7 +399,7 @@ impl Navigation {
         }
     }
 
-    fn lead_model(&self, cx: &App) -> Option<Entity<SessionModel>> {
+    pub(super) fn lead_model(&self, cx: &App) -> Option<Entity<SessionModel>> {
         let chat = self.lead.chat.as_ref()?;
         SessionTab::of(&chat.view)?.read(cx).model().cloned()
     }
@@ -915,7 +916,9 @@ impl Navigation {
     ) -> AnyElement {
         let t = tokens(cx);
         let width = self.state.lead.width_in(self.split_row(window, cx));
-        let chat = match self.lead.chat.as_ref() {
+        // A tab still waiting on its row keeps the spinner, not the tab's placeholder.
+        let opened = self.lead_model(cx).is_some();
+        let chat = match self.lead.chat.as_ref().filter(|_| opened) {
             Some(chat) => chat.view.clone().into_any_element(),
             None => div()
                 .flex_1()

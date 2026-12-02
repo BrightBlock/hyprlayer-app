@@ -499,16 +499,21 @@ impl RenderOnce for WorkPulse {
     }
 }
 
+/// `animate-work-pulse`'s `box-shadow: 0 0 2px 0 currentColor`: a 6-unit dot whose glow fades
+/// out to the edge of its 10-unit box.
+const GLOW_DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><radialGradient id="g" cx="5" cy="5" r="5" gradientUnits="userSpaceOnUse"><stop offset="0.6" stop-opacity="0.6"/><stop offset="1" stop-opacity="0"/></radialGradient></defs><circle cx="5" cy="5" r="5" fill="url(#g)"/><circle cx="5" cy="5" r="3"/></svg>"#;
+
 /// `AgentStateDot`: a filled dot, pulsing while the agent works; an `svg`, as only it animates.
+/// The working dot's glow is in its svg, so it pulses with it and takes no layout.
 pub fn dot(size: Rems, color: Hsla, working: bool) -> impl IntoElement {
-    let dot = svg()
-        .data(CIRCLE_FILLED)
-        .flex_shrink_0()
-        .size(size)
-        .text_color(color);
+    let dot = svg().flex_shrink_0().text_color(color);
     match working {
-        true => dot.with_timed_transformation(pulse()),
-        false => dot,
+        true => dot
+            .data(GLOW_DOT)
+            .size(Rems(size.0 * 5. / 3.))
+            .m(Rems(-size.0 / 3.))
+            .with_timed_transformation(pulse()),
+        false => dot.data(CIRCLE_FILLED).size(size),
     }
 }
 

@@ -89,6 +89,32 @@
           }
         },
         {
+          "guard": "a relaunch reopens the unstarted tab in the mode it picked",
+          "ok": true,
+          "evidence": {
+            "badge": "research"
+          }
+        },
+        {
+          "guard": "the mode menu's keys start on the checked mode, Enter picks, and Escape leaves typing in the composer",
+          "ok": true,
+          "evidence": {
+            "walk": [
+              "composer:mode:research",
+              "composer:mode:plan",
+              "composer:mode:implement",
+              "composer:mode:validate",
+              "composer:mode:validate",
+              "composer:mode:validate",
+              "composer:mode:general",
+              "composer:mode:general"
+            ],
+            "typed": "E2E_KEYS",
+            "planned": true,
+            "restored": true
+          }
+        },
+        {
           "guard": "the goal tab carries the draft and a new research session as its target",
           "ok": true,
           "evidence": {
@@ -175,6 +201,41 @@
               "default",
               "bypassPermissions"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "an unhooked agent's dot reads its output: a prompt blocks it, output works it, quiet after work is done",
+      "guards": [
+        {
+          "guard": "quiet after its launch's output reads done",
+          "ok": true,
+          "evidence": {
+            "tone": "ok"
+          }
+        },
+        {
+          "guard": "a permission prompt reads blocked",
+          "ok": true,
+          "evidence": {
+            "tone": "warn"
+          }
+        },
+        {
+          "guard": "streaming output reads working, pulsing",
+          "ok": true,
+          "evidence": {
+            "closed": true,
+            "tone": "working",
+            "pulse": true
+          }
+        },
+        {
+          "guard": "quiet after the work reads done",
+          "ok": true,
+          "evidence": {
+            "tone": "ok"
           }
         }
       ]

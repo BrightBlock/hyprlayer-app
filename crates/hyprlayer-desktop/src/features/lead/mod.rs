@@ -324,6 +324,9 @@ impl Navigation {
             "dock": self.lead.phase.name(),
             "reply": self.lead_reply(cx),
             "chat": self.chat_dump(cx),
+            "busy": self.lead_model(cx).and_then(|m| {
+                m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
+            }),
             "question": self.question_dump(cx),
             "note": note.map(|n| json!({ "title": n.title, "body": n.body })),
             "width": self.state.lead.width,

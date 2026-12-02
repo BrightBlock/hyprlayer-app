@@ -8,10 +8,10 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{PtyAgent, Session, SessionOrigin, Stage};
+use hyprlayer_models::{PtyAgent, Session, SessionOrigin, SessionState, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{json, Value};
@@ -234,6 +234,8 @@ pub struct SessionTab {
     /// A tab with no session yet: its composer, whose first send starts one and which the
     /// session's view then keeps.
     pending: Option<Entity<Composer>>,
+    /// The log read for a session the live list no longer holds.
+    restoring: Option<Task<()>>,
     /// The handoff this tab last asked to attach, so a re-render doesn't ask again.
     attached: Option<String>,
     _composer: Vec<Subscription>,
@@ -250,10 +252,10 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let sessions = cx.observe_in(&shared.sessions, window, |this, _, window, cx| {
-            this.build(window, cx)
+            this.build(this.shown(cx), window, cx)
         });
         let workstreams = cx.observe_in(&shared.workstreams, window, |this, _, window, cx| {
-            this.build(window, cx)
+            this.build(this.shown(cx), window, cx)
         });
         let mut this = Self {
             shared,
@@ -264,12 +266,13 @@ impl SessionTab {
             model: None,
             view: None,
             pending: None,
+            restoring: None,
             attached: None,
             _composer: Vec::new(),
             _sessions: sessions,
             _model: vec![workstreams],
         };
-        this.build(window, cx);
+        this.build(true, window, cx);
         this
     }
 
@@ -299,6 +302,16 @@ impl SessionTab {
         self.place.spec.picks = picks.clone();
         let update = TabUpdate {
             picks: Some(picks),
+            ..Default::default()
+        };
+        kinds::update(&self.place, update, cx);
+    }
+
+    /// Kept on the tab's spec, so a relaunch opens its composer in it.
+    fn set_mode(&mut self, mode: Stage, cx: &mut App) {
+        self.place.spec.mode = Some(mode);
+        let update = TabUpdate {
+            mode: Some(mode),
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
@@ -338,6 +351,7 @@ impl SessionTab {
                 window,
                 |this, composer, event, window, cx| match event {
                     ComposerEvent::Started(row) => this.started(row, window, cx),
+                    ComposerEvent::Mode(stage) => this.set_mode(*stage, cx),
                     ComposerEvent::Goal(start) => {
                         let spec = GoalRequest::Start(start.clone()).tab();
                         kinds::request(&this.place, Change::Open(spec), cx);
@@ -535,17 +549,10 @@ impl SessionTab {
         let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
         let s = &self.shared;
         let (connection, io, drafts) = (s.connection.clone(), s.io.clone(), s.drafts.clone());
+        let stage = self.place.spec.mode.unwrap_or(Stage::General);
         let composer = cx.new(|cx| {
             Composer::new(
-                None,
-                Stage::General,
-                &draft,
-                workstream,
-                connection,
-                io,
-                drafts,
-                window,
-                cx,
+                None, stage, &draft, workstream, connection, io, drafts, window, cx,
             )
         });
         self.follow(&composer, window, cx);
@@ -594,13 +601,19 @@ impl SessionTab {
         kinds::update(&self.place, update, cx);
         self.attached = None;
         kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
+        // `seenWithoutPlan`: it had none before its first turn, though its first read may hold one.
+        if let Some(nav) = self.shared.navigation.upgrade() {
+            let id = row.session.id.clone();
+            nav.update(cx, |n, _| n.plan_seen_without.insert(id));
+        }
         self.shared.sessions.update(cx, |q, cx| q.invalidate(cx));
-        self.open(row.clone(), window, cx);
+        self.open(row.clone(), true, window, cx);
     }
 
     /// Opens the model once the row is listed; a model whose open failed is replaced, so the
-    /// list's next read retries it.
-    fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// list's next read retries it. `focus` is false for a tab out of sight, which a late open
+    /// must not take focus from.
+    fn build(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let failed = self
             .model
             .as_ref()
@@ -611,21 +624,74 @@ impl SessionTab {
         let Some(id) = self.place.spec.key.clone() else {
             return self.pend(window, cx);
         };
-        let Some(row) = self
-            .shared
-            .sessions
-            .read(cx)
-            .current(cx)
-            .and_then(|rows| rows.iter().find(|a| a.session.id == id))
-            .cloned()
+        let Some(rows) = self.shared.sessions.read(cx).current(cx) else {
+            return;
+        };
+        match rows.iter().find(|a| a.session.id == id).cloned() {
+            Some(row) => self.open(row, focus, window, cx),
+            None => self.restore(id, window, cx),
+        }
+    }
+
+    fn shown(&self, cx: &App) -> bool {
+        (self.shared.navigation.upgrade())
+            .is_some_and(|n| n.read(cx).shows(&self.place.workstream, self.place.tab))
+    }
+
+    /// `restoreSessionIfNeeded`: a session the server no longer runs opens from its log. Not a
+    /// starting row: it can miss the live list, and a model opened unlisted stays so. A restart
+    /// or a lost harness leaves a dead row idle.
+    fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = (self.restoring.is_none())
+            .then(|| self.shared.connection.read(cx).client())
+            .flatten()
         else {
             return;
         };
-        self.open(row, window, cx);
+        let ws = self.place.workstream.clone();
+        let reply = self
+            .shared
+            .io
+            .spawn(async move { client.list_sessions(ws).await });
+        self.restoring = Some(cx.spawn_in(window, async move |this, cx| {
+            let ended = (reply
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+                .into_iter())
+            .find(|s| s.id == id && (is_terminal(s.state) || s.state == SessionState::Idle));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.restoring = None;
+                let workstream = (this.shared.workstreams.read(cx).current(cx))
+                    .and_then(|list| list.iter().find(|w| w.item.id == this.place.workstream))
+                    .map(|w| w.item.clone());
+                let unopened = (this.model.as_ref())
+                    .is_none_or(|m| m.read(cx).entry().is_none() && m.read(cx).error().is_some());
+                if let (true, Some(session), Some(workstream)) = (unopened, ended, workstream) {
+                    let focus = this.shown(cx);
+                    this.open(
+                        ActiveSession {
+                            session,
+                            workstream,
+                        },
+                        focus,
+                        window,
+                        cx,
+                    );
+                }
+            });
+        }));
     }
 
     /// `unsentFromLastLoad`: the model starts from the sends saved for its session.
-    fn open(&mut self, row: ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(
+        &mut self,
+        row: ActiveSession,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.origin = Some(row.session.origin);
         // Kept on the tab, so closing it later never has to guess (`markAgentTabSeen`).
         if self.place.spec.origin != self.origin {
@@ -707,9 +773,11 @@ impl SessionTab {
             }),
         ];
         // Built while the shell renders, so the focus waits for the frame.
-        window.defer(cx, move |window, cx| {
-            composer.update(cx, |c, cx| c.focus(window, cx))
-        });
+        if focus {
+            window.defer(cx, move |window, cx| {
+                composer.update(cx, |c, cx| c.focus(window, cx))
+            });
+        }
         self.model = Some(model);
         self.view = Some(view);
         cx.notify();
