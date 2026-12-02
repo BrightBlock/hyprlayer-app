@@ -21,6 +21,24 @@ fn tabs(dump: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// Plan chips sit in the unstarted composer, so a chip click first shows the agent tab.
+fn show_agent(shell: &mut Shell) {
+    let dump = shell.dump();
+    let tab = dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| {
+            let tabs = p["tabs"].as_array().into_iter().flatten();
+            tabs.filter(|t| t["kind"] == "session" && t["key"].is_null())
+                .map(move |t| format!("tab:{}:{}", p["id"], t["id"]))
+        })
+        .next();
+    if let Some(tab) = tab {
+        shell.click(&tab);
+    }
+}
+
 fn view<'a>(dump: &'a Value, kind: &str) -> &'a Value {
     tabs(dump)
         .into_iter()
@@ -138,6 +156,7 @@ fn gpui_plan_library() {
     shell.wait(SETTLE, |d| painted(d, &ws_row));
     shell.click(&ws_row);
     let outside_chip = format!("plan-chip:{outside_path}");
+    show_agent(&mut shell);
     shell.wait(SETTLE, |d| painted(d, &outside_chip));
     shell.click(&outside_chip);
     let (file, d) = shell.wait(SETTLE, |d| {
