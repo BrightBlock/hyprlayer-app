@@ -41,6 +41,7 @@ fn main() {
             "--session-id" | "--resume" => launch.sid = value(),
             "--max-budget-usd" => launch.budget = value(),
             "--system-prompt" => launch.system = value(),
+            "--agents" => launch.agents = value(),
             "--output-format" => launch.oneshot = value() == "json",
             _ => {}
         }
@@ -58,6 +59,7 @@ struct Launch {
     budget: String,
     system: String,
     oneshot: bool,
+    agents: String,
 }
 
 fn oneshot(base: &Path, system: &str, stdin: &mut impl BufRead) -> ! {
@@ -129,6 +131,12 @@ impl Session {
         let line = format!("{}\n", argv.replace('\n', " "));
         append(&base.join("argv.log"), line.as_bytes());
         append(&dir.join("argv.log"), line.as_bytes());
+        if let Ok(agents) = fs::read_to_string(&launch.agents) {
+            append(
+                &dir.join("agents.log"),
+                format!("{}\n", agents.replace('\n', " ")).as_bytes(),
+            );
+        }
         let display = std::env::var_os("DISPLAY").unwrap_or_default();
         let display = format!("DISPLAY={}\n", display.to_string_lossy());
         append(&dir.join("env.log"), display.as_bytes());
