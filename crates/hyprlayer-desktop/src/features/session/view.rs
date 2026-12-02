@@ -122,6 +122,7 @@ impl SessionView {
                         .transcript
                         .update(cx, |t, cx| t.scroll_to_tool(tool, cx)),
                     ComposerEvent::Started(_)
+                    | ComposerEvent::DismissNudge
                     | ComposerEvent::Goal(_)
                     | ComposerEvent::Clear
                     | ComposerEvent::Library

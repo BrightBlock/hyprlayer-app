@@ -45,6 +45,7 @@ use super::activity::{self, Activity, Clock};
 use super::background::{Task, TaskStatus};
 use super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
 use super::drafts::{self, Drafts};
+use super::handoff;
 use super::history::{self, Nav, Recall, Shown};
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
@@ -225,6 +226,8 @@ pub enum ComposerEvent {
     JumpTo(String),
     /// A turn ended here, at this time: the tab asks for its recap if it ended out of view.
     TurnEnded(f64),
+    /// `onDismissHandoffNudge`: the tab keeps the nudge away until its next session.
+    DismissNudge,
 }
 
 /// One `AttachedDoc` as its chip shows it.
@@ -355,6 +358,8 @@ pub struct Composer {
     /// The remote rev a dismissed "new turns" strip covered.
     dismissed: Option<u64>,
     docs: Option<DocSource>,
+    /// The tab's `handoffNudgeDismissed`.
+    nudge_dismissed: bool,
     /// The prompt walk, the text it put in, and the stack bar under the pointer.
     walk: Nav,
     recalled: Option<String>,
@@ -422,6 +427,7 @@ impl Composer {
             error: None,
             dismissed: None,
             docs: None,
+            nudge_dismissed: false,
             walk: Nav::default(),
             recalled: None,
             hovered: None,
@@ -1532,6 +1538,32 @@ impl Composer {
             })
     }
 
+    pub fn set_nudge_dismissed(&mut self, dismissed: bool, cx: &mut Context<Self>) {
+        self.nudge_dismissed = dismissed;
+        cx.notify();
+    }
+
+    fn handoff(&self, cx: &App) -> Option<handoff::Banner> {
+        self.session.as_ref()?;
+        handoff::suggest(self.entry(cx)?, self.nudge_dismissed)
+    }
+
+    fn handoff_view(&self, banner: handoff::Banner, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let model = self.session.clone();
+        let create = Box::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            if let Some(model) = &model {
+                model.update(cx, |m, cx| {
+                    m.send_message(handoff::COMMAND.into(), Vec::new(), None, false, cx)
+                });
+            }
+        });
+        let dismiss = cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+            this.set_nudge_dismissed(true, cx);
+            cx.emit(ComposerEvent::DismissNudge);
+        });
+        handoff::view(banner, create, Box::new(dismiss), tokens(cx)).into_any_element()
+    }
+
     pub fn dump(&self, cx: &App) -> Value {
         let menu = self.menu(cx);
         let entry = self.entry(cx);
@@ -1553,6 +1585,7 @@ impl Composer {
             })),
             "notice": notice.as_ref().map(Notice::kind),
             "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
+            "handoff": self.handoff(cx).map(|b| b.dump()),
             "error": self.error,
             "history": { "prompts": self.prompts(cx).len(), "active": self.walk.index },
             "activity": self.activity(cx),
@@ -1782,6 +1815,7 @@ impl Render for Composer {
             .as_ref()
             .filter(|_| behind)
             .map(|n| self.notice_view(n, cx));
+        let banner = self.handoff(cx).map(|b| self.handoff_view(b, cx));
         let dropdown = menu.map(|(trigger, rows)| {
             let active = self.menu.active;
             let title = match trigger.kind {
@@ -2072,6 +2106,7 @@ impl Render for Composer {
                 .when_some(self.error.clone(), |el, e| {
                     el.child(div().mb(zpx(8.)).typed(Type::Ui).text_color(t.bad).child(e))
                 })
+                .when_some(banner, |el, b| el.child(b))
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
                 .children(crate::features::session_extras::above_composer(

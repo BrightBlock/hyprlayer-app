@@ -317,13 +317,14 @@ impl SessionTab {
             self.shared.navigation.clone(),
             self.place.workstream.clone(),
         );
-        let tab = self.place.tab;
-        composer.update(cx, |c, _| {
+        let (tab, dismissed) = (self.place.tab, self.place.spec.handoff_nudge_dismissed);
+        composer.update(cx, |c, cx| {
             c.set_docs(Rc::new(move |cx: &App| {
                 (nav.upgrade())
                     .map(|n| n.read(cx).tab_doc_chips(&ws, tab, cx))
                     .unwrap_or_default()
-            }))
+            }));
+            c.set_nudge_dismissed(dismissed, cx);
         });
         // Its mode badges the tab's pill, which the shell paints, so the shell hears of a change.
         self._composer = vec![
@@ -351,6 +352,7 @@ impl SessionTab {
                         kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
                     }
                     ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
+                    ComposerEvent::DismissNudge => this.dismiss_nudge(cx),
                     ComposerEvent::Sent | ComposerEvent::JumpTo(_) => {}
                 },
             ),
@@ -515,11 +517,23 @@ impl SessionTab {
         cx.notify();
     }
 
+    fn dismiss_nudge(&mut self, cx: &mut Context<Self>) {
+        self.place.spec.handoff_nudge_dismissed = true;
+        let update = TabUpdate {
+            nudge_dismissed: Some(true),
+            ..Default::default()
+        };
+        kinds::update(&self.place, update, cx);
+    }
+
     /// The tab holds the session it started, and opens it once the row is listed.
+    /// `onSessionStarted`: a new session may be nudged again.
     fn started(&mut self, row: &ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
         self.place.spec.key = Some(row.session.id.clone());
+        self.place.spec.handoff_nudge_dismissed = false;
         let update = TabUpdate {
             key: Some(row.session.id.clone()),
+            nudge_dismissed: Some(false),
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);

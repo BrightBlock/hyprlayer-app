@@ -25,6 +25,9 @@ pub struct TabSpec {
     /// The status bar's picks, kept as `ShellTab` keeps them so a relaunch starts on them.
     #[serde(default, skip_serializing_if = "Picks::is_empty")]
     pub picks: Picks,
+    /// `handoffNudgeDismissed`: the context nudge stays away until the tab's next session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff_nudge_dismissed: bool,
 }
 
 /// Tauri's shell fields: what a tab picked, over its session's row and Settings.

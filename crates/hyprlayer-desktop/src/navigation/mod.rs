@@ -965,6 +965,9 @@ impl Navigation {
                         if let Some(picks) = update.picks {
                             tab.spec.picks = picks;
                         }
+                        if let Some(dismissed) = update.nudge_dismissed {
+                            tab.spec.handoff_nudge_dismissed = dismissed;
+                        }
                     }
                     None
                 }
