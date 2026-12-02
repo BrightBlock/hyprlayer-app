@@ -11,7 +11,7 @@ use gpui::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{SessionOrigin, Stage};
+use hyprlayer_models::{SessionOrigin, SessionState, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{json, Value};
@@ -641,8 +641,9 @@ impl SessionTab {
             .is_some_and(|n| n.read(cx).shows(&self.place.workstream, self.place.tab))
     }
 
-    /// `restoreSessionIfNeeded`: a session the server no longer runs opens from its log. Only an
-    /// ended row: a starting one can miss the live list, and a model opened unlisted stays so.
+    /// `restoreSessionIfNeeded`: a session the server no longer runs opens from its log. Not a
+    /// starting row: it can miss the live list, and a model opened unlisted stays so. A restart
+    /// or a lost harness leaves a dead row idle.
     fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = (self.restoring.is_none())
             .then(|| self.shared.connection.read(cx).client())
@@ -662,7 +663,7 @@ impl SessionTab {
                 .and_then(Result::ok)
                 .unwrap_or_default()
                 .into_iter())
-            .find(|s| s.id == id && is_terminal(s.state));
+            .find(|s| s.id == id && (is_terminal(s.state) || s.state == SessionState::Idle));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.restoring = None;
                 let workstream = (this.shared.workstreams.read(cx).current(cx))

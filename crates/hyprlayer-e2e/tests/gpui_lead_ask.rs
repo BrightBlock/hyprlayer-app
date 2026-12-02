@@ -426,6 +426,12 @@ fn gpui_lead_ask() {
         ));
         parsed(&reply)
     };
+    // Read before the spawn: an unhooked agent publishes no change, so only an open re-reads.
+    let primed = shell.click("status-sessions")
+        && shell
+            .wait(SETTLE, |d| d["extras"]["sessions"]["open"] == true)
+            .0;
+    shell.key("escape");
     let before = shell.dump()["shell"]["tabs"]["panes"][0]["active"].clone();
     let first = spawn(&mut mcp, "E2E_PTY_ONE");
     let terminal = text(&first, "/terminalId");
@@ -465,8 +471,8 @@ fn gpui_lead_ask() {
     shell.key("escape");
     j.guard(
         "closed here, it detaches and the sessions button lists it as a running agent",
-        shown && closed && gone && opened && listed,
-        json!({ "closed": closed && gone, "listed": listed }),
+        primed && shown && closed && gone && opened && listed,
+        json!({ "primed": primed, "closed": closed && gone, "listed": listed }),
     );
     shell.link().cut(true);
     let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");

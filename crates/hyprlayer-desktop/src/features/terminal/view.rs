@@ -35,6 +35,7 @@ use crate::connection::{Connection, Notice};
 use crate::effects::{self, Effect};
 use crate::io::Io;
 use crate::keymap::COMMANDS;
+use crate::navigation::Services;
 use crate::tabs::kinds::{self, TabPlace, TabUpdate};
 
 /// The browsers' transient-activation window `terminalEngine.ts` gates a program's copy by.
@@ -103,7 +104,7 @@ impl Kind {
         }
     }
 
-    /// The engine whose blocked prompts its output is read for; an attached PTY's is not known here.
+    /// The engine whose blocked prompts its output is read for; an attached PTY's is its listing's.
     fn engine(&self) -> &str {
         match self {
             Self::Agent { engine, .. } => engine,
@@ -604,18 +605,30 @@ impl TerminalView {
             return;
         };
         tail.push(bytes);
-        if tail.settle(self.kind.engine(), false) {
+        let engine = self.detect_engine(cx);
+        if (self.tail.as_mut()).is_some_and(|t| t.settle(&engine, false)) {
             cx.emit(Detected);
         }
         self.quiet = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(detect::QUIET).await;
             let _ = this.update(cx, |this, cx| {
-                let engine = this.kind.engine().to_string();
                 if (this.tail.as_mut()).is_some_and(|t| t.settle(&engine, true)) {
                     cx.emit(Detected);
                 }
             });
         }));
+    }
+
+    /// `rt.engine.id`: an attached PTY's engine is its listing's.
+    fn detect_engine(&self, cx: &App) -> String {
+        match &self.kind {
+            Kind::Attach { terminal } => (self.place.as_ref())
+                .zip(cx.try_global::<Services>().and_then(|s| s.nav.upgrade()))
+                .and_then(|(place, nav)| nav.read(cx).pty_agent(&place.workstream, terminal, cx))
+                .map(|a| a.engine_id)
+                .unwrap_or_default(),
+            kind => kind.engine().to_string(),
+        }
     }
 
     /// An unhooked agent's state as its output reads; `None` while hooks report it.

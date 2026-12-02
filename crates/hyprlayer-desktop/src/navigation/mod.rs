@@ -832,7 +832,11 @@ impl Navigation {
         tab: &crate::tabs::tree::Tab,
         cx: &App,
     ) -> Option<PtyAgent> {
-        let terminal = seed::running(&tab.spec)?;
+        self.pty_agent(workstream, seed::running(&tab.spec)?, cx)
+    }
+
+    /// A PTY agent of the shown workstream, as last listed.
+    pub(crate) fn pty_agent(&self, workstream: &str, terminal: &str, cx: &App) -> Option<PtyAgent> {
         let (_, agents, _) = self
             .pty_agents
             .as_ref()
@@ -888,7 +892,13 @@ impl Navigation {
 
     fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
         if let Some(running) = seed::running(&tab.spec) {
-            self.tabs(workstream).dismissed.push(running.to_string());
+            let dismissed = &mut self.tabs(workstream).dismissed;
+            if !dismissed.iter().any(|id| id == running) {
+                dismissed.push(running.to_string());
+            }
+            // `AGENT_TABS_SEEN_CAP`.
+            let over = dismissed.len().saturating_sub(200);
+            dismissed.drain(..over);
         }
         let archived = self
             .state
