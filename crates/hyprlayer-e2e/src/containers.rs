@@ -462,10 +462,14 @@ fn linux_server(build: Build, platform: Platform) -> PathBuf {
     let src = format!("{}:/src:ro", workspace.display());
     let cargo = format!("hyprlayer-e2e-cargo{suffix}:/usr/local/cargo/registry");
     // cargo trusts mtimes, so a target shared across worktrees reuses another branch's build.
-    let target = format!(
-        "hyprlayer-e2e-target{suffix}-{}:/target",
-        volume_key(workspace)
-    );
+    let volume = format!("hyprlayer-e2e-target{suffix}-{}", volume_key(workspace));
+    // Best effort: a failed sweep leaves old volumes, never fails the build.
+    let _ = Command::new("bash")
+        .arg(workspace.join("scripts/sweep-target-volumes.sh"))
+        .arg(&volume)
+        .status();
+    let target =
+        format!("type=volume,src={volume},dst=/target,volume-label=hyprlayer.per-checkout=1");
     let out_volume = format!("{}:/out", out.display());
     // Copied then renamed, so a concurrent `docker cp` never reads half a binary.
     let script = format!(
@@ -480,7 +484,7 @@ fn linux_server(build: Build, platform: Platform) -> PathBuf {
         &src,
         "--volume",
         &cargo,
-        "--volume",
+        "--mount",
         &target,
         "--volume",
         &out_volume,
