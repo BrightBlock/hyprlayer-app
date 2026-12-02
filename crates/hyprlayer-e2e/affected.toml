@@ -160,6 +160,8 @@
 "scripts/vendor-lucide.mjs" = []
 "scripts/e2e.sh" = []
 "scripts/zig.sh" = []
+"scripts/remote-host.sh" = []
+"scripts/remote-host-prune.py" = []
 "scripts/vendor-zig-pkg.sh" = []
 "scripts/gate-tests.sh" = []
 "scripts/build-server-sidecar.mjs" = []

@@ -35,7 +35,9 @@ container tier (`scripts/e2e.sh containers`), the verify skill's `container.sh` 
 Docker. `eval "$(scripts/remote-host.sh env)"` points `docker` at it (x86_64) for the shell; `container.sh` and
 `verify.sh` do it themselves. `release-local.sh`'s Windows and Linux legs (`scripts/builders/run.sh`), its Linux
 `--smoke`, and `stage-server-binary.sh`'s Linux build use the Mac's local Docker Desktop (arm64, cross-compiling).
-A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first.
+A `-v` bind mount names a path on that host, so `scripts/remote-host.sh sync` copies the tree there first: git's
+tracked and unignored files plus `dist/`, pruning the rest except the host's own `target/`, `src-tauri/binaries/` and
+`node_modules/`.
 `scripts/remote-host.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
 `scripts/smoke.sh codex|opencode [test filter]` runs core's real-CLI driver smokes there (`SMOKE_HOST=local` runs them
 here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
