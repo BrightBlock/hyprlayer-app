@@ -993,6 +993,8 @@ fn gpui_session() {
         desktop_id: desktop_id.clone(),
         worktrees: BTreeMap::new(),
     };
+    // The user is at the desk; an inactive window would recap every turn through the stub.
+    let _ = (run.window).update(&mut run.cx, |_, window, _| window.activate_window());
 
     j.step("the desktop attaches");
     let (connected, dump) = run.wait(SETTLE, |d| d["connection"]["state"] == "connected");
