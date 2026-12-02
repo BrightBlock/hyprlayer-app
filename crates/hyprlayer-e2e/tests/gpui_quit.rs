@@ -285,6 +285,9 @@ fn gpui_quit() {
     shell.key("enter");
     shell.wait(Duration::from_millis(500), |_| false);
     let enter_inert = open(&shell.dump());
+    // `useFocusTrap` sends Tab from no tabbable (`at === -1`) to the first one, the box.
+    let tab_to_first =
+        shell.key("tab") && shell.key("space") && shell.wait(PAINT, |d| open(d) && !ticked(d)).0;
     shell.key("escape");
     let (gone, d) = shell.wait(PAINT, closed);
     j.guard(
@@ -296,6 +299,11 @@ fn gpui_quit() {
         "after Dismiss nothing holds focus, so Enter quits nothing",
         enter_inert && quits(&d) == 6,
         json!({ "stillOpen": enter_inert, "quits": quits(&d) }),
+    );
+    j.guard(
+        "then Tab re-enters at the first control, the box",
+        tab_to_first,
+        json!({ "tabToBox": tab_to_first }),
     );
 
     shell.quit();
