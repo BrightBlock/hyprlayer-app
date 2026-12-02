@@ -179,7 +179,7 @@ impl Render for Checks {
                 div()
                     .typed(Type::Label)
                     .text_color(t.ink_dim)
-                    .child("CI Checks"),
+                    .child("CI CHECKS"),
             )
             .child(
                 div()
