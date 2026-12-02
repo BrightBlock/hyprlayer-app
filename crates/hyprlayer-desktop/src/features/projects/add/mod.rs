@@ -578,6 +578,14 @@ pub struct Reads {
 }
 
 impl Reads {
+    /// Recent-repos reads started, and whether none is in flight: a check counting gh's calls.
+    pub fn recents_reads(&self, cx: &App) -> (u64, bool) {
+        self.recents.as_ref().map_or((0, true), |q| {
+            let q = q.read(cx);
+            (q.fetches(), q.settled())
+        })
+    }
+
     fn new(connection: &Entity<Connection>, io: &Io, cx: &mut App) -> Self {
         Self {
             owners: query(

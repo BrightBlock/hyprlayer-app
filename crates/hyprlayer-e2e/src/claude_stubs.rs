@@ -5,7 +5,8 @@
 /// appended to `<sandbox>/harness.log` — reached from `$0` because the server's
 /// environment is the profile's, with nothing this scenario can add to it — so
 /// a scenario can assert what the provider actually received rather than what
-/// the client believes it sent.
+/// the client believes it sent. Like claude, it inits on reading its first turn, so the
+/// init never races the app's echo of that turn.
 pub const SESSION_LIFECYCLE: &str = r#"#!/bin/sh
 sid=""
 while [ $# -gt 0 ]; do
@@ -15,7 +16,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 log="$(dirname "$0")/../harness.log"
-printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
 turn=0
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
@@ -23,6 +23,7 @@ while IFS= read -r line; do
     *control_response*) continue ;;
   esac
   turn=$((turn + 1))
+  [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
   case "$line" in
     *ASK_QUESTION*)
       printf '{"type":"control_request","request_id":"q-%s","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Ship it?","header":"Ship","multiSelect":false,"options":[{"label":"Yes","description":"ship now"},{"label":"No","description":"hold"}]}]}}}\n' "$turn"
