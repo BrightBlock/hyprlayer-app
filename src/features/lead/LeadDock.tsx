@@ -73,6 +73,8 @@ export function LeadDock({
   const note = useLeadNote(workstreamId);
   const send = useMessageLead();
   const [draft, setDraft] = useState("");
+  // Set by a send from the dock; the first message lands before the Lead has a session.
+  const [expandOnSession, setExpandOnSession] = useState(false);
   const [phase, setPhase] = useState<DockPhase>(expanded ? "open" : "closed");
   const [primed, setPrimed] = useState(true);
   const [heights, setHeights] = useState({ docked: 0, full: 0 });
@@ -167,6 +169,12 @@ export function LeadDock({
     return () => window.removeEventListener("keydown", onKey);
   }, [phase]);
 
+  useEffect(() => {
+    if (!expandOnSession || !sessionId) return;
+    setExpandOnSession(false);
+    goRef.current("expand");
+  }, [expandOnSession, sessionId]);
+
   const offer = useLeadDraftOffer(projectPath);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -186,6 +194,7 @@ export function LeadDock({
         onSuccess: () => {
           setDraft("");
           if (workstreamId) clearLeadNote(workstreamId);
+          setExpandOnSession(true);
         },
       },
     );
