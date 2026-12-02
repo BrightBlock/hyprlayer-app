@@ -72,6 +72,23 @@
           }
         }
       ]
+    },
+    {
+      "step": "the sessions popover's filters are full ink-dim, as AgentSessionsPopover's and ArchivedSessionsList's are",
+      "guards": [
+        {
+          "guard": "ink-dim at full in both views",
+          "ok": true,
+          "evidence": {
+            "current": {
+              "alpha": 1.0
+            },
+            "archived": {
+              "alpha": 1.0
+            }
+          }
+        }
+      ]
     }
   ]
 }

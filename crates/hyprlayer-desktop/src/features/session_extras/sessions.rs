@@ -1125,6 +1125,7 @@ impl AgentSessions {
                                     div().flex_1().min_w_0().child(
                                         Input::new(&filter)
                                             .appearance(false)
+                                            .placeholder_alpha(1.0)
                                             .typed(Type::Ui)
                                             .px(zpx(0.)),
                                     ),
