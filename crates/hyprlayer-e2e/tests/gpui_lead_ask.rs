@@ -403,11 +403,12 @@ fn gpui_lead_ask() {
 
     j.step("an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect");
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
-    // Opening the workstream re-reads the settings, as a change in Settings does.
     io.handle().block_on(async {
         set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
         update_settings(&mut j, &client, |s| s.multiplexer.enabled = true).await;
     });
+    // The server announces no settings change, so the shell re-reads as its own Settings save does.
+    shell.nav(|n, _, cx| n.settings.update(cx, |q, cx| q.invalidate(cx)));
     // A Lead's agents run in other workstreams; this one is shown, so its tabs are this desktop's.
     let driven_row = format!("workstreams:{ws}");
     let shown_ws = shell.wait(SETTLE, |d| painted(d, &driven_row)).0
