@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -57,6 +58,7 @@ use crate::features::files::diff::{At, DiffKey};
 use crate::features::files::{basename, renamed_label, rpc, short_sha, FILE};
 use crate::features::library::DOC;
 use crate::features::plan;
+use crate::features::session::live;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tools::doc_title;
 use crate::features::session::transcript::harness_label;
@@ -155,6 +157,10 @@ struct Calls {
 }
 
 type Slot<T> = fn(&mut Calls) -> &mut Call<T>;
+
+/// How long a PR hand-off waits for the Ship tab's session to load.
+const SEND_TICK: Duration = Duration::from_millis(200);
+const SEND_TICKS: u32 = 75;
 
 type Read<K, T> = Entity<Query<K, T>>;
 
@@ -1187,33 +1193,57 @@ impl ChangesPanel {
         );
     }
 
-    /// `addressPrFeedback`: the live Ship session's tab takes it, else a new Revise session's.
+    /// `addressPrFeedback`: the Ship tab's live session takes it, else a new Revise session.
+    /// Tauri's one Ship tab holds the newest Ship or Revise session; here each has its own.
     fn address(&mut self, feedback: ship::Feedback, number: u32, cx: &mut Context<Self>) {
+        let ws = self.workstream.clone();
+        let nav = self.services.nav.clone();
+        let text = feedback.instruction(number);
+        let live = self
+            .active(cx)
+            .filter(|s| matches!(s.stage, Stage::Ship | Stage::Revise) && s.archived_at.is_none())
+            .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
+            .filter(|s| !is_terminal(s.state))
+            .map(|s| s.id.clone());
+        if let Some(session) = live {
+            let _ = nav.update(cx, |n, cx| n.select_agent_tab(&ws, &session, "Ship", cx));
+            cx.spawn(async move |_, cx| {
+                for _ in 0..SEND_TICKS {
+                    let sent = cx.update(|cx| {
+                        let model =
+                            live::get(&session, cx).filter(|m| m.read(cx).entry().is_some())?;
+                        model.update(cx, |m, cx| {
+                            m.send_message(text.clone(), vec![], None, false, cx)
+                        });
+                        Some(())
+                    });
+                    if sent.is_some() {
+                        return;
+                    }
+                    cx.background_executor().timer(SEND_TICK).await;
+                }
+                cx.update(|cx| {
+                    let _ = nav.update(cx, |n, cx| n.fail(&UiError::disconnected(), cx));
+                });
+            })
+            .detach();
+            return;
+        }
         let Some(client) = self.services.connection.read(cx).client() else {
             self.toast(&UiError::disconnected(), cx);
             return;
         };
-        let ws = self.workstream.clone();
-        let nav = self.services.nav.clone();
-        let live = ship::newest(self.active(cx), Stage::Ship)
-            .filter(|s| !is_terminal(s.state))
-            .map(|s| s.id.clone());
-        if let Some(session) = &live {
-            let _ = nav.update(cx, |n, cx| n.select_agent_tab(&ws, session, "Ship", cx));
-        }
         let sessions = self.sessions.clone();
-        let sent = self.services.io.spawn(ship::address(
-            client,
-            ws.clone(),
-            live,
-            feedback.instruction(number),
-        ));
+        let started = self
+            .services
+            .io
+            .spawn(ship::revise(client, ws.clone(), text));
         cx.spawn(async move |_, cx| {
-            let sent = sent
+            let started = started
                 .await
                 .unwrap_or_else(|_| Err(WireError::disconnected()));
             cx.update(|cx| {
-                let _ = nav.update(cx, |n, cx| match sent {
+                let _ = nav.update(cx, |n, cx| match started {
                     Ok(session) => n.select_agent_tab(&ws, &session, "Ship", cx),
                     Err(e) => n.fail(&e.into(), cx),
                 });

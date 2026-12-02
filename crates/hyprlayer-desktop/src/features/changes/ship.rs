@@ -178,20 +178,12 @@ impl Feedback {
     }
 }
 
-/// `addressPrFeedback`: the live Ship session takes the instruction, else a Revise session
-/// starts on it. Returns the session that has it.
-pub async fn address(
+/// `addressPrFeedback`'s fallback: a Revise session started on the instruction.
+pub async fn revise(
     client: Arc<RpcClient>,
     workstream: String,
-    live: Option<String>,
     text: String,
 ) -> Result<String, WireError> {
-    if let Some(session) = live {
-        client
-            .send_user_message(session.clone(), text, vec![], None, None, None)
-            .await?;
-        return Ok(session);
-    }
     let settings = client.get_bootstrap().await?.settings;
     let (session, _, _, events) = client
         .start_stage_session_stream(

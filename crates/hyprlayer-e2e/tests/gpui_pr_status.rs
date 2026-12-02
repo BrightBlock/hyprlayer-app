@@ -92,6 +92,23 @@ fn sessions(io: &Io, client: &RpcClient, ws: &str, stage: Stage) -> Vec<String> 
         .collect()
 }
 
+/// The key of the session tab any pane shows.
+fn shown_tab(dump: &Value) -> Option<String> {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()?
+        .iter()
+        .flat_map(|p| {
+            let active = p["active"].clone();
+            p["tabs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(move |t| t["id"] == active && t["kind"] == "session")
+                .filter_map(|t| t["key"].as_str().map(str::to_string))
+        })
+        .next()
+}
+
 fn merges(gh: &Path) -> Vec<String> {
     std::fs::read_to_string(gh.join("calls.log"))
         .unwrap_or_default()
@@ -197,6 +214,31 @@ fn gpui_pr_status() {
         "one Revise session, fed the failing checks",
         started && revise.len() == 1,
         json!({ "revise": revise.len() }),
+    );
+
+    j.step("a second Fix CI goes to the live Revise session, as Tauri's Ship tab holds it");
+    let first = revise.first().cloned().unwrap_or_default();
+    let fed = |n: usize| {
+        user_lines(&sandbox, &first)
+            .iter()
+            .filter(|l| l.contains(FIX_CI))
+            .count()
+            >= n
+    };
+    let (idle, _) = shell.wait(SETTLE, |_| {
+        io.handle()
+            .block_on(client.list_sessions(ws.clone()))
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.id == first && !s.working)
+    });
+    shell.click("changes-pr-fix-ci");
+    let (again, d) = shell.wait(SETTLE, |_| fed(2));
+    let revise = sessions(&io, &client, &ws, Stage::Revise);
+    j.guard(
+        "one Revise session still, fed twice, and its tab is shown",
+        idle && again && revise.len() == 1 && shown_tab(&d) == Some(first.clone()),
+        json!({ "revise": revise.len(), "fedTwice": again, "shown": shown_tab(&d).is_some() }),
     );
 
     j.step("Address comments hands the review feedback to the live Ship session");
