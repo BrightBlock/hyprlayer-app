@@ -47,13 +47,10 @@ pub static HOLD_STOP_CHECKS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Error codes the next sends fail with, in order, before they reach the server.
-#[cfg(feature = "test-support")]
 pub static FAIL_SENDS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
 /// A `stale_transcript` refusal names the send's own revision, so there is nothing to pull.
-#[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
 fn refused(base_rev: Option<u64>) -> Option<WireError> {
-    #[cfg(feature = "test-support")]
     if let Some(code) = FAIL_SENDS
         .lock()
         .ok()
