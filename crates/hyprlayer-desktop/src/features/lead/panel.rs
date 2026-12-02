@@ -5,6 +5,8 @@ use gpui::{
     div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _,
 };
+use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::Stage;
 use hyprlayer_models::workstream::PrState;
 use hyprlayer_models::LeadView;
 use hyprlayer_server::rpc::WorkstreamView;
@@ -20,12 +22,26 @@ use crate::navigation::Navigation;
 
 const STEPS: [&str; 4] = ["plan", "build", "validate", "merged"];
 
-/// `reachedStep`: how far along plan → build → validate → merged the board puts it.
-fn reached_step(view: &WorkstreamView) -> usize {
+/// `reachedStep`: a working session names the step; an open PR alone is still build.
+fn reached_step(view: &WorkstreamView, sessions: &[ActiveSession]) -> usize {
+    let working: Vec<Stage> = sessions
+        .iter()
+        .filter(|a| a.session.workstream_id == view.item.id && a.session.working)
+        .map(|a| a.session.stage)
+        .collect();
     match column_of(view, false) {
         Column::Merged => STEPS.len(),
-        Column::Review => 2,
-        Column::Implementing => 1,
+        _ if working.contains(&Stage::Validate) => 2,
+        _ if !working.is_empty() => 1,
+        Column::Review
+            if matches!(
+                view.item.stage,
+                Stage::Validate | Stage::Commit | Stage::Ship | Stage::Revise
+            ) =>
+        {
+            2
+        }
+        Column::Review | Column::Implementing => 1,
         _ => 0,
     }
 }
@@ -105,8 +121,8 @@ fn stat_list(rows: Vec<(&'static str, String)>, t: Tokens) -> impl IntoElement {
 }
 
 /// `DrivingRow`: the title, its PR, and the four-step progress strip.
-fn driving_row(view: &WorkstreamView, t: Tokens) -> AnyElement {
-    let reached = reached_step(view);
+fn driving_row(view: &WorkstreamView, sessions: &[ActiveSession], t: Tokens) -> AnyElement {
+    let reached = reached_step(view, sessions);
     let id = format!("lead-running:{}", view.item.id);
     tracked(
         id,
@@ -302,11 +318,12 @@ impl Navigation {
         ];
         let host = self.host_stats(cx);
         let queue = self.queue_list(project, cx);
+        let sessions = self.sessions.read(cx).last().cloned().unwrap_or_default();
         let running = if driving.is_empty() {
             empty("No workstreams running", t).into_any_element()
         } else {
             div()
-                .children(driving.iter().map(|w| driving_row(w, t)))
+                .children(driving.iter().map(|w| driving_row(w, &sessions, t)))
                 .into_any_element()
         };
         let host_section = host.map(|stats| {

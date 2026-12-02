@@ -284,6 +284,22 @@
       ]
     },
     {
+      "step": "Open agent on a sender that has ended opens its tab from its workstream's sessions, not a not-found toast",
+      "guards": [
+        {
+          "guard": "the ended sender's tab opens in its workstream",
+          "ok": true,
+          "evidence": {
+            "ended": true,
+            "arrived": true,
+            "linked": true,
+            "route": "$WS",
+            "active": "$GONE_SESSION"
+          }
+        }
+      ]
+    },
+    {
       "step": "a turn that ends with the window in the background gets a recap line; one that ends in view doesn't",
       "guards": [
         {

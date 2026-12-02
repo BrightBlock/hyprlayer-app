@@ -1,0 +1,45 @@
+{
+  "scenario": "pty_folder_trust",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "briefed": true,
+            "firstLine": "trust"
+          },
+          "guard": "hyprlayer answers yes to the prompt naming its own worktree, wrapped across rows, then pastes the brief",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity in a worktree hyprlayer made: trusted, then briefed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "briefed": true,
+            "state": "awaiting_permission",
+            "untouched": true
+          },
+          "guard": "nothing is typed at codex's prompt, the agent shows as awaiting, and the brief arrives once the person trusts",
+          "ok": true
+        }
+      ],
+      "step": "codex in a worktree hyprlayer made waits on the person: a yes would trust the repository root"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "briefed": true,
+            "untouched": true
+          },
+          "guard": "nothing is typed at the prompt, which defaults to yes; once the person trusts the folder the brief arrives",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity in a folder hyprlayer didn't make waits on the person"
+    }
+  ]
+}
