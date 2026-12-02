@@ -120,6 +120,14 @@ pub struct SessionLifecycle {
     pub state: SessionState,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionWorking {
+    pub session_id: String,
+    pub workstream_id: String,
+    pub working: bool,
+}
+
 /// Revs and seqs are `f64` here: specta exports no `u64`/`i64`.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]

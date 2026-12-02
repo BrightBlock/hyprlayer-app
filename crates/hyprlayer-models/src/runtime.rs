@@ -82,6 +82,12 @@ pub enum RuntimeEvent {
         workstream_id: String,
         rev: u64,
     },
+    /// A turn opened or closed; unlike `SessionRevised`, every announced client hears it.
+    SessionWorking {
+        session_id: String,
+        workstream_id: String,
+        working: bool,
+    },
     SessionViewers {
         session_id: String,
         viewers: Vec<ClientRef>,
