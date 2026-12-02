@@ -314,6 +314,57 @@
       ]
     },
     {
+      "step": "an edit made while the next doc reads asks before the doc is dropped",
+      "guards": [
+        {
+          "guard": "the next doc's landing asks, and the edited doc stays open",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "shown": "$DETAIL",
+            "dirty": true
+          }
+        },
+        {
+          "guard": "Cancel keeps the edited doc selected, still unsaved",
+          "ok": true,
+          "evidence": {
+            "selected": "$DETAIL",
+            "dirty": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "changing the project with unsaved changes asks first",
+      "guards": [
+        {
+          "guard": "the prompt holds the project and the doc",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "scope": null
+          }
+        },
+        {
+          "guard": "Cancel keeps the project and the unsaved edit",
+          "ok": true,
+          "evidence": {
+            "scope": null,
+            "dirty": true
+          }
+        },
+        {
+          "guard": "Discard changes the project, closes the doc and leaves the file alone",
+          "ok": true,
+          "evidence": {
+            "scope": "demo",
+            "selected": null
+          }
+        }
+      ]
+    },
+    {
       "step": "the open doc is remembered with the last search",
       "guards": [
         {
