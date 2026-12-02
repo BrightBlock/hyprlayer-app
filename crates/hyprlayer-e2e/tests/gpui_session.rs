@@ -319,6 +319,18 @@ impl Run {
         pressed
     }
 
+    /// Whether a tracked element painted inside the window, so the person can see it. A row
+    /// scrolled out of the transcript is clipped, so the tracker holds no bounds for it at all.
+    fn on_screen(&mut self, id: &str) -> bool {
+        self.draw();
+        let bounds = self.cx.read(|cx| Tracker::find(cx, id));
+        let height = self
+            .window
+            .update(&mut self.cx, |_, window, _| window.bounds().size.height)
+            .expect("the window is open");
+        bounds.is_some_and(|b| b.origin.y >= px(0.) && b.origin.y < height)
+    }
+
     fn click(&mut self, id: &str) -> bool {
         let bounds = self.cx.read(|cx| Tracker::find(cx, id));
         bounds.is_some_and(|b| {
@@ -1424,6 +1436,69 @@ fn gpui_session() {
         json!({ "logged": logged, "users": user_texts(&exited.live) }),
     );
     compare(&mut j, "plan.exit", &exited);
+
+    j.step("an inline plan takes the aside's Plan segment, with no affordance that names a file");
+    run.act(|m, cx| m.send_message("PRESENT_PLAN now".into(), vec![], None, false, cx));
+    run.settle(&s3, at_rest);
+    // `usePlanKey` takes the inline key too, so the aside offers a Plan segment for it.
+    let (inlined, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
+    let panel = dump["shell"]["aside"]["plan"].clone();
+    j.guard(
+        "the aside opens on the plan the session presented and reads its phases, and the panel \
+         offers neither a file action nor a write",
+        inlined
+            && dump["shell"]["aside"]["segments"] == json!(["plan", "changes"])
+            && panel["title"] == "Hello plan"
+            && panel["file"].is_null()
+            && panel["phases"].as_array().map(Vec::len) == Some(2)
+            && panel["goalAction"].is_null()
+            && panel["phaseActions"] == json!([])
+            && panel["approve"].is_null(),
+        json!({
+            "segments": dump["shell"]["aside"]["segments"],
+            "title": panel["title"],
+            "file": panel["file"],
+            "phases": panel["phases"].as_array().map(Vec::len),
+            "approve": panel["approve"],
+        }),
+    );
+
+    j.step("the panel's Show in chat scrolls the transcript to the plan's card");
+    // The turn's long reply left the card above the viewport, and the transcript follows the tail.
+    let d = run.dump();
+    let following = d["session"]["following"] == json!(true);
+    let card = d["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["kind"] == "plan")
+        .and_then(|r| r["id"].as_str())
+        .map(|id| format!("row:{id}"))
+        .unwrap_or_default();
+    let before = run.on_screen(&card);
+    let shown = run.press("plan-show-in-chat");
+    // The jump sets the offset from the column's measured children, which lands a frame later.
+    let after = (0..6).any(|_| run.on_screen(&card));
+    let let_go = run.dump()["session"]["following"] == json!(false);
+    j.guard(
+        "the plan's row was off screen while the transcript followed the tail, and the press \
+         brings it into view and lets go",
+        following && !before && shown && after && let_go,
+        json!({
+            "following": following,
+            "onScreenBefore": before,
+            "onScreenAfter": after,
+            "letGo": let_go,
+        }),
+    );
+
+    // Back to Changes, so the next session's own plan is what opens the aside on Plan.
+    let reset = run.press("aside-view:changes");
+    j.guard(
+        "picking Changes leaves the inline plan's panel",
+        reset && run.dump()["shell"]["aside"]["view"] == "changes",
+        json!({ "view": run.dump()["shell"]["aside"]["view"] }),
+    );
 
     j.step("an image pasted into the composer is saved and goes out with the next message");
     let pasted = run.paste_image();

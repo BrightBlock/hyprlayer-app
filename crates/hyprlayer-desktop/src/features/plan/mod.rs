@@ -6,8 +6,9 @@ pub mod tracker;
 mod view;
 pub(crate) mod widgets;
 
-use gpui::{AnyView, App, AppContext as _};
+use gpui::{AnyView, App, AppContext as _, Entity};
 
+use crate::features::session::transcript::Transcript;
 use crate::services::Services;
 use crate::tabs::kinds::{self, TabPlace};
 use crate::tabs::tree::TabSpec;
@@ -19,12 +20,14 @@ pub fn register(services: Services, cx: &mut App) {
 }
 
 /// The workstream aside's Plan panel: the `plan` tab's own view over `path`. It sits in no pane,
-/// so the tab id it writes back to names none, as ids count up from one.
+/// so the tab id it writes back to names none, as ids count up from one. `inline` is the
+/// transcript that holds the plan's text, for the inline key, which has no doc to read.
 pub fn aside(
     services: Services,
     workstream: &str,
     project: &str,
     path: &str,
+    inline: Option<Entity<Transcript>>,
     cx: &mut App,
 ) -> AnyView {
     let place = TabPlace {
@@ -33,7 +36,8 @@ pub fn aside(
         tab: u32::MAX,
         spec: tab(path),
     };
-    cx.new(|cx| view::PlanView::new(services, place, cx)).into()
+    cx.new(|cx| view::PlanView::new(services, place, inline, cx))
+        .into()
 }
 
 pub fn tab(path: &str) -> TabSpec {

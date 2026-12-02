@@ -214,8 +214,8 @@ pub struct Navigation {
     pub plan_auto_opened: HashSet<String>,
     /// `seenWithoutPlan`: sessions read whole with no plan, so the next one is a creation.
     pub plan_seen_without: HashSet<String>,
-    /// The aside's Plan panel, kept while it stays the focused session's plan: (workstream, path).
-    pub plan_aside: Option<(String, String, AnyView)>,
+    /// The aside's Plan panel, kept while it stays the focused session's plan.
+    pub plan_aside: Option<(crate::features::changes::PlanAsideKey, AnyView)>,
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
     pub reviewing: Option<String>,
     pub review: Option<Entity<crate::features::review::ReviewTab>>,

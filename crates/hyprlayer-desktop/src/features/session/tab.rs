@@ -28,7 +28,7 @@ use super::kept::Kept;
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
 use super::tasks;
-use super::transcript::TranscriptEvent;
+use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
@@ -281,6 +281,11 @@ impl SessionTab {
 
     pub fn session_id(&self) -> Option<&str> {
         self.place.spec.key.as_deref()
+    }
+
+    /// The started session's transcript; the plan aside jumps to a row through it.
+    pub fn transcript(&self, cx: &App) -> Option<Entity<Transcript>> {
+        (self.view.as_ref()).map(|v| v.read(cx).transcript.clone())
     }
 
     /// The session's composer, or an unstarted tab's.
