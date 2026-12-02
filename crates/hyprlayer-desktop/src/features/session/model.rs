@@ -616,18 +616,15 @@ impl SessionModel {
             } if *session_id == self.id && self.synced(cx) => {
                 self.step(cx, |e, ctx| store::lifecycle(e, *state, ctx))
             }
-            RuntimeEvent::ThoughtsIndexUpdated { update, ids } => {
-                let changed = match update {
-                    ThoughtsIndexUpdateKind::Updated => self
-                        .credited()
-                        .is_some_and(|ws| written::record(ids, &ws, cx)),
-                    ThoughtsIndexUpdateKind::Removed => written::forget(ids, cx),
-                    ThoughtsIndexUpdateKind::Rescanned => false,
-                };
-                if changed {
-                    cx.notify();
+            RuntimeEvent::ThoughtsIndexUpdated { update, ids } => match update {
+                ThoughtsIndexUpdateKind::Updated => {
+                    if let Some(ws) = self.credited() {
+                        written::record(ids, &ws, cx);
+                    }
                 }
-            }
+                ThoughtsIndexUpdateKind::Removed => written::forget(ids, cx),
+                ThoughtsIndexUpdateKind::Rescanned => {}
+            },
             _ => {}
         }
     }

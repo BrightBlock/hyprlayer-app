@@ -11,8 +11,6 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::written::WrittenDocs;
-
 /// `ToolNaming`: the session's harness, its MCP servers and its worktree.
 #[derive(Clone, Copy, Default)]
 pub struct Naming<'a> {
@@ -507,6 +505,40 @@ pub fn file_path(name: &str, input: &str) -> Option<String> {
         field(&obj, "notebook_path"),
     ]);
     (!path.is_empty()).then_some(path)
+}
+
+const MAX_ENTRIES: usize = 200;
+
+/// `WrittenDocs`: file name to indexed path, oldest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WrittenDocs(Vec<(String, String)>);
+
+impl WrittenDocs {
+    pub const EMPTY: WrittenDocs = WrittenDocs(Vec::new());
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        (self.0.iter())
+            .find(|(n, _)| n == name)
+            .map(|(_, path)| path.as_str())
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(n, _)| n.as_str())
+    }
+
+    pub(super) fn record(&mut self, id: &str) {
+        let name = base_name(id).to_string();
+        self.0.retain(|(n, _)| *n != name);
+        self.0.push((name, id.to_string()));
+        let over = self.0.len().saturating_sub(MAX_ENTRIES);
+        self.0.drain(..over);
+    }
+
+    pub(super) fn forget(&mut self, id: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|(_, path)| path != id);
+        self.0.len() != before
+    }
 }
 
 /// `docKindForPath`: which doc a markdown path is, by its directory.

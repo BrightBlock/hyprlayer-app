@@ -683,6 +683,8 @@ impl SessionTab {
                 this.attach_handoff(cx);
                 cx.notify()
             }),
+            // The index can prove a shell write after the model last changed.
+            cx.observe_global::<super::written::Written>(|this, cx| this.attach_handoff(cx)),
             cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
                 let Some(nav) = this.shared.navigation.upgrade() else {
                     return;

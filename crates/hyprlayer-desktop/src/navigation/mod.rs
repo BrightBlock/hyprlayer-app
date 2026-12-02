@@ -460,6 +460,7 @@ impl Navigation {
                 Notice::Runtime(event) => this.follow_lead_note(event, cx),
                 Notice::Lost | Notice::EventsMissed => {}
             }),
+            cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
                 this.state.tasks_collapsed = tasks::collapsed(cx);
                 this.save();
