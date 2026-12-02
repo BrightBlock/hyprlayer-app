@@ -128,6 +128,23 @@
       ]
     },
     {
+      "step": "the status bar's permission pill relaunches the focused terminal agent in bypass",
+      "guards": [
+        {
+          "guard": "Bypass closes the agent's PTY and launches claude again with the bypass flag",
+          "ok": true,
+          "evidence": {
+            "relaunched": true,
+            "permission": "bypassPermissions",
+            "choices": [
+              "default",
+              "bypassPermissions"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "a workstream with a running PTY agent attaches it, and does not launch another",
       "guards": [
         {

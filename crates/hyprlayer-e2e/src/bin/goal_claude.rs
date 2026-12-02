@@ -10,6 +10,7 @@ use std::time::Duration;
 
 const TRIP: &str = r#","terminal_reason":"budget_exhausted","errors":["Reached maximum budget"]"#;
 const SPIN: Duration = Duration::from_millis(100);
+const REMOTE_URL: &str = "https://claude.ai/code/session_e2e_lead";
 
 fn main() {
     #[cfg(unix)]
@@ -222,6 +223,10 @@ impl Session {
             self.sid
         ));
         while let Some(line) = self.read(stdin) {
+            if line.contains(r#""subtype":"remote_control""#) {
+                remote_control(&line);
+                continue;
+            }
             // An empty list keeps the app's fallback models; silence would hold the probe for 20 s.
             if line.contains(r#""subtype":"list_models""#) {
                 emit(
@@ -545,6 +550,23 @@ fn read_trimmed(path: &Path) -> Option<String> {
 
 fn read_number(path: &Path) -> i64 {
     read_trimmed(path).map_or(0, |n| n.trim().parse().unwrap_or(0))
+}
+
+/// Remote Control's reply between turns: `REMOTE_URL` while it is on.
+fn remote_control(line: &str) {
+    let id = line
+        .split(r#""request_id":""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default();
+    let response = if line.contains(r#""enabled":true"#) {
+        format!(r#"{{"session_url":"{REMOTE_URL}"}}"#)
+    } else {
+        "{}".to_string()
+    };
+    emit(&format!(
+        r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{id}","response":{response}}}}}"#
+    ));
 }
 
 fn emit(line: &str) {

@@ -28,7 +28,7 @@ impl Navigation {
         // `go` leaves the overlays alone when the route is already the Workshop.
         self.overlay = None;
         self.status_open = false;
-        self.sessions_open = false;
+        crate::features::session_extras::sessions::close(cx);
         self.go(Route::Workshop, cx);
         cx.notify();
     }
@@ -146,7 +146,7 @@ impl Navigation {
             }
         });
         self.status_open = false;
-        self.sessions_open = false;
+        crate::features::session_extras::sessions::close(cx);
         self.overlay = Some(Overlay::Prompts(palette, events));
         cx.notify();
     }

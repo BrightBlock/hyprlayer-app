@@ -15,6 +15,8 @@ pub enum Topic {
     Binaries,
     /// A script's runtime and kept output.
     Scripts,
+    /// A workstream's session rows (`list_sessions`).
+    Sessions,
     PtyAgents,
     Account,
 }
@@ -30,7 +32,8 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
             observed_pr_changed: true,
             ..
         } => &[Topic::Workstreams],
-        E::SessionLifecycle { .. } => &[Topic::ActiveSessions],
+        E::SessionLifecycle { .. } => &[Topic::ActiveSessions, Topic::Sessions],
+        E::PtyAgentChanged { .. } => &[Topic::PtyAgents],
         E::LeadQueueChanged { .. } => &[Topic::LeadQueue],
         // A read toggle leaves the bytes alone.
         E::ThoughtsIndexUpdated { .. }
@@ -40,7 +43,6 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         } => &[Topic::Docs],
         // Tauri patches the sessions' goal briefs in place; this re-reads them.
         E::GoalChanged { .. } => &[Topic::Goals, Topic::ActiveSessions],
-        E::PtyAgentChanged { .. } => &[Topic::PtyAgents],
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
         E::AccountChanged => &[Topic::Account],
         _ => &[],

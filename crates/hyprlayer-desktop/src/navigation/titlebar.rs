@@ -13,6 +13,7 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use crate::features::lead::phase::DockPhase;
 use crate::keymap::ToggleProjectSidebar;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::SESSION;
@@ -233,7 +234,10 @@ impl Navigation {
                     )
             });
         let lead_toggle = match &self.route {
-            Route::Project { path, item: None } if self.lead_for(path, cx).is_some() => {
+            // `LeadDockSplit` registers the toggle, so it shows only while the dock is expanded.
+            Route::Project { path, item: None }
+                if self.lead_for(path, cx).is_some() && self.lead.phase != DockPhase::Closed =>
+            {
                 Some(tracked(
                     "titlebar-panel",
                     control("titlebar-panel", t)
