@@ -1444,7 +1444,9 @@ fn gpui_session() {
     compare(&mut j, "plan.exit", &exited);
 
     j.step("an inline plan takes the aside's Plan segment, with no affordance that names a file");
-    run.act(|m, cx| m.send_message("PRESENT_PLAN now".into(), vec![], None, false, cx));
+    run.act(|m, cx| {
+        m.send_message("PRESENT_PLAN now".into(), vec![], None, false, cx);
+    });
     run.settle(&s3, at_rest);
     // `usePlanKey` takes the inline key too, so the aside offers a Plan segment for it.
     let (inlined, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
