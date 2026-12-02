@@ -21,8 +21,10 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
+use crate::features::library::DOC;
 use crate::keymap;
 use crate::navigation::{Navigation, Route};
+use crate::tabs::tree::TabSpec;
 
 const PER_GROUP: usize = 8;
 const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -106,7 +108,10 @@ enum Pick {
         session: String,
         stage: String,
     },
-    Doc,
+    Doc {
+        id: String,
+        title: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -316,10 +321,11 @@ impl SearchPalette {
         }
         for (i, doc) in self.docs.iter().enumerate() {
             let kind = doc.fm.doc_type.clone();
+            let title = doc.fm.title.clone().unwrap_or_else(|| doc.rel_path.clone());
             hits.push(Hit {
                 group: Group::Documents,
                 key: format!("search:doc:{}", doc.id),
-                title: doc.fm.title.clone().unwrap_or_else(|| doc.rel_path.clone()),
+                title: title.clone(),
                 subtitle: [doc.project.clone(), kind.clone()]
                     .into_iter()
                     .flatten()
@@ -327,7 +333,10 @@ impl SearchPalette {
                     .join(" · "),
                 tag: kind,
                 score: 1000.0 - i as f64,
-                pick: Pick::Doc,
+                pick: Pick::Doc {
+                    id: doc.id.clone(),
+                    title,
+                },
             });
         }
         let mut out = Vec::new();
@@ -386,7 +395,15 @@ impl SearchPalette {
                     nav.go(Route::workstream(&project, &workstream), cx);
                     nav.select_agent_tab(&workstream, &session, &stage, cx);
                 }
-                Pick::Doc => nav.go(Route::Library, cx),
+                // `openDocPreviewTab` in the shown workstream; anywhere else the Library opens it.
+                Pick::Doc { id, title } => match nav.route.item().map(str::to_string) {
+                    Some(ws) => {
+                        nav.tabs(&ws).open(TabSpec::keyed(DOC, id, title));
+                        nav.save();
+                        cx.notify();
+                    }
+                    None => nav.show_doc(id, None, window, cx),
+                },
             }
         });
     }

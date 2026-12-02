@@ -1,0 +1,76 @@
+{
+  "scenario": "gpui_plan_library",
+  "steps": [
+    {
+      "step": "a thoughts plan's tab offers Open in Library",
+      "guards": [
+        {
+          "guard": "the indexed plan's header carries the Open in Library action",
+          "ok": true,
+          "evidence": {
+            "indexed": true,
+            "action": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Open in Library lands on the doc with the project to go back to",
+      "guards": [
+        {
+          "guard": "the Library opens unscoped with the plan selected and loaded",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "library"
+            },
+            "selected": "$PLAN_ID",
+            "scope": null
+          }
+        },
+        {
+          "guard": "the crumb goes back to the project and names the plan",
+          "ok": true,
+          "evidence": {
+            "breadcrumb": {
+              "back": {
+                "path": "$SANDBOX/home/code/demo",
+                "label": "demo"
+              },
+              "segments": [
+                "Library",
+                "All thoughts",
+                "Counter plan"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a plan outside thoughts opens as a doc tab",
+      "guards": [
+        {
+          "guard": "its header says Open file, since the doc is not indexed",
+          "ok": true,
+          "evidence": {
+            "indexed": false
+          }
+        },
+        {
+          "guard": "Open file opens the doc tab on that path and stays on the workstream",
+          "ok": true,
+          "evidence": {
+            "page": "workstream",
+            "kinds": [
+              "session",
+              "plan",
+              "plan",
+              "doc"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

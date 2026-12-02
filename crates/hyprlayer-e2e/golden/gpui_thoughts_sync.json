@@ -1,0 +1,150 @@
+{
+  "scenario": "gpui_thoughts_sync",
+  "steps": [
+    {
+      "step": "arriving on the Library syncs the thoughts repo",
+      "guards": [
+        {
+          "guard": "the arrival's sync commits the new note and pushes it to the remote",
+          "ok": true,
+          "evidence": {
+            "sync": {
+              "hidden": false,
+              "syncing": false,
+              "label": "thoughts synced",
+              "pending": false,
+              "noRemote": false
+            },
+            "pushed": true
+          }
+        },
+        {
+          "guard": "the button then reads synced, with nothing pending",
+          "ok": true,
+          "evidence": {
+            "sync": {
+              "hidden": false,
+              "syncing": false,
+              "label": "thoughts synced",
+              "pending": false,
+              "noRemote": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "within the cooldown a return visit leaves new work pending",
+      "guards": [
+        {
+          "guard": "the new note shows as one unsynced change, and no second sync ran",
+          "ok": true,
+          "evidence": {
+            "sync": {
+              "hidden": false,
+              "syncing": false,
+              "label": "1 unsynced",
+              "pending": true,
+              "noRemote": false
+            },
+            "title": "1 local change to push. Click to sync"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a sync held at the remote shows as syncing, then lands",
+      "guards": [
+        {
+          "guard": "while the push is held the button spins and says so",
+          "ok": true,
+          "evidence": {
+            "sync": {
+              "hidden": false,
+              "syncing": true,
+              "label": "syncing thoughts",
+              "pending": false,
+              "noRemote": false
+            }
+          }
+        },
+        {
+          "guard": "the released push lands: the flash says synced in the ok tone",
+          "ok": true,
+          "evidence": {
+            "sync": {
+              "hidden": false,
+              "syncing": false,
+              "label": "thoughts synced",
+              "pending": false,
+              "noRemote": false
+            },
+            "tone": "ok",
+            "pushed": true
+          }
+        },
+        {
+          "guard": "the flash fades back to the dim tone",
+          "ok": true,
+          "evidence": {
+            "sync": {
+              "hidden": false,
+              "syncing": false,
+              "label": "thoughts synced",
+              "pending": false,
+              "noRemote": false
+            },
+            "tone": "dim"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a locked index shows the failure",
+      "guards": [
+        {
+          "guard": "the button turns red, says sync failed, and keeps the CLI's reason",
+          "ok": true,
+          "evidence": {
+            "sync": {
+              "hidden": false,
+              "syncing": false,
+              "label": "sync failed",
+              "pending": false,
+              "noRemote": false
+            },
+            "tone": "bad",
+            "reason": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the status bar's form follows the shown project",
+      "guards": [
+        {
+          "guard": "on a git project the bar's form shows, labelled, with the repo's status",
+          "ok": true,
+          "evidence": {
+            "hidden": false,
+            "hasRemote": true
+          }
+        },
+        {
+          "guard": "on a folder project it hides, so the bar gets no thoughts item",
+          "ok": true,
+          "evidence": {
+            "status": {
+              "hidden": true,
+              "syncing": false,
+              "label": "thoughts",
+              "pending": false,
+              "noRemote": false
+            },
+            "page": "board"
+          }
+        }
+      ]
+    }
+  ]
+}
