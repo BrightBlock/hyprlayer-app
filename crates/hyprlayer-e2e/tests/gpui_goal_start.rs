@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use hyprlayer_core::models::goal::{GoalSource, GoalStatus};
+use hyprlayer_core::models::goal::{GoalSource, GoalStatus, GoalStep};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, painted, Shell};
@@ -455,6 +455,73 @@ fn gpui_goal_start() {
             "goals": goals.len(),
             "status": goal.map(|g| g.status.as_str()),
             "tabs": session_tabs(&d).iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
+        }),
+    );
+
+    j.step(
+        "the status bar's goal chip shows the running goal, and its popover pauses and stops it",
+    );
+    let sheet_goal = goal.map(|g| g.id.clone()).unwrap_or_default();
+    let sheet_session = goal.map(|g| g.session_id.clone()).unwrap_or_default();
+    let focused = tab_ids(&shell.dump(), |t| t["key"] == sheet_session.as_str())
+        .first()
+        .is_some_and(|tab| shell.click(tab));
+    let (chipped, d) = shell.wait(SETTLE, |d| painted(d, "status:goal"));
+    let chip = d["shell"]["controls"]["goal"]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let parts: Vec<&str> = chip.split(" · ").collect();
+    let chip_shape = parts.len() == 4
+        && parts[0].ends_with("/10")
+        && parts[2].starts_with('$')
+        && parts[3].contains(':');
+    let opened = shell.click("status:goal")
+        && shell
+            .wait(SETTLE, |d| {
+                [
+                    "status:goal:popover",
+                    "status:goal:pause",
+                    "status:goal:stop",
+                    "status:goal:edit",
+                ]
+                .iter()
+                .all(|id| painted(d, id))
+            })
+            .0;
+    let read = |io: &Io| {
+        io.handle()
+            .block_on(client.get_goal(sheet_goal.clone()))
+            .ok()
+            .map(|d| d.goal)
+    };
+    // A held turn defers the pause to its end, so the goal reads pausing until then.
+    let paused = shell.click("status:goal:pause")
+        && poll(SETTLE, || {
+            read(&io)
+                .filter(|g| g.status == GoalStatus::Paused || g.step == Some(GoalStep::Pausing))
+        })
+        .is_some();
+    let stop_shown = shell.wait(SETTLE, |d| painted(d, "status:goal:stop")).0
+        || (shell.click("status:goal") && shell.wait(SETTLE, |d| painted(d, "status:goal:stop")).0);
+    let stopped = stop_shown
+        && shell.click("status:goal:stop")
+        && poll(START, || {
+            read(&io).filter(|g| g.status == GoalStatus::Stopped)
+        })
+        .is_some();
+    let (ended, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["controls"]["goal"]["status"] == "stopped"
+    });
+    j.guard(
+        "the chip reads iteration/limit · phase · spend · time, Pause and Stop reach the server, and the chip follows",
+        focused && chipped && chip_shape && opened && paused && stopped && ended,
+        json!({
+            "chipParts": parts.len(),
+            "opened": opened,
+            "paused": paused,
+            "stopped": stopped,
+            "status": d["shell"]["controls"]["goal"]["status"],
         }),
     );
 

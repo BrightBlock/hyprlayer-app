@@ -1,6 +1,7 @@
 //! The status bar's session controls in the GPUI client (`SessionControlsCluster.tsx`): a focused
 //! chat tab's permission pill, effort and model pickers act on its session through real clicks,
-//! a model pick mid-turn asks before it restarts, an unstarted tab's picks start its session, and
+//! a model pick mid-turn asks before it restarts, the menus take the keyboard, the model menu caps
+//! at 60% of the window, an unstarted tab's picks start its session and survive a relaunch, and
 //! "Harnesses" opens their settings. Against `goal_stub`'s claude, which inits as `claude-e2e`
 //! whatever it runs, so a model pick is read from the launch's argv. Needs `--features gpui`.
 #![cfg(unix)] // windows: goal_claude's hold is a Unix stub's
@@ -8,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::Session;
+use hyprlayer_core::process::binaries::{BinaryKind, BinaryState};
 use hyprlayer_core::{Harness, PermissionMode, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{page, painted, Shell};
@@ -81,6 +83,19 @@ fn session_keys(dump: &Value) -> Vec<Option<String>> {
         .filter(|t| t["kind"] == "session")
         .map(|t| t["key"].as_str().map(str::to_string))
         .collect()
+}
+
+/// The shown workstream's unstarted session tab, as its `tab:<pane>:<id>` tracker id.
+fn unstarted_tab(dump: &Value) -> Option<String> {
+    dump["shell"]["tabs"]["panes"]
+        .as_array()?
+        .iter()
+        .find_map(|p| {
+            let tabs = p["tabs"].as_array()?;
+            tabs.iter()
+                .find(|t| t["kind"] == "session" && t["key"].is_null())
+                .map(|t| format!("tab:{}:{}", p["id"], t["id"]))
+        })
 }
 
 fn controls(dump: &Value) -> &Value {
@@ -164,6 +179,20 @@ fn gpui_session_controls() {
         "the cluster paints for the session's tab, on the claude catalog",
         shown && attached && painted_all && controls(&d)["harness"] == "claude",
         json!({ "attached": attached, "painted": painted_all, "harness": controls(&d)["harness"] }),
+    );
+
+    j.step("with codex not installed, the cluster never asks for its models");
+    let codex_missing = io
+        .handle()
+        .block_on(client.get_bootstrap())
+        .ok()
+        .and_then(|b| b.binaries.into_iter().find(|b| b.kind == BinaryKind::Codex))
+        .is_some_and(|b| !matches!(b.state, BinaryState::Ok));
+    let probes = controls(&shell.dump())["probes"].clone();
+    j.guard(
+        "the bootstrap reports codex missing, and only claude's catalog was read",
+        codex_missing && probes == json!(["claude"]),
+        json!({ "codexMissing": codex_missing, "probes": probes }),
     );
 
     j.step("the context meter shows the turn's fill, and its popover the numbers");
@@ -318,6 +347,106 @@ fn gpui_session_controls() {
         json!({ "streaming": d["session"]["streaming"] }),
     );
 
+    j.step("a menu takes the keyboard: focus starts on the checked item, arrows move it, Enter picks, Escape gives the composer back");
+    let opened = shell.click("status:permission")
+        && shell
+            .wait(SETTLE, |d| painted(d, "status:permission:menu"))
+            .0;
+    let walk: Vec<Value> = ["", "down", "end", "home", "up", "down", "down"]
+        .iter()
+        .map(|key| {
+            if !key.is_empty() {
+                shell.key(key);
+            }
+            controls(&shell.dump())["cursor"].clone()
+        })
+        .collect();
+    shell.key("enter");
+    let requested = poll(SETTLE, || {
+        row(&io, &client, &sid)
+            .and_then(|s| s.requested_permission_mode)
+            .filter(|m| *m == PermissionMode::Plan)
+    });
+    let (picked, _) = shell.wait(SETTLE, |d| {
+        controls(d)["permission"]["mode"] == "plan" && !painted(d, "status:permission:menu")
+    });
+    let model_open =
+        shell.click("status:model") && shell.wait(SETTLE, |d| painted(d, "status:model:menu")).0;
+    let on_active = controls(&shell.dump())["cursor"].clone();
+    shell.key("escape");
+    let (dismissed, _) = shell.wait(SETTLE, |d| !painted(d, "status:model:menu"));
+    shell.type_text("E2E_KEYS");
+    let (typed, _) = shell.wait(SETTLE, |d| d["session"]["composer"]["text"] == "E2E_KEYS");
+    shell.clear_field();
+    let expected = json!([
+        "status:permission:acceptEdits",
+        "status:permission:plan",
+        "status:permission:bypassPermissions",
+        "status:permission:default",
+        "status:permission:default",
+        "status:permission:acceptEdits",
+        "status:permission:plan",
+    ]);
+    j.guard(
+        "the cursor walks the permission menu without wrapping, Enter asks for Plan, and Escape leaves typing in the composer",
+        opened
+            && json!(walk) == expected
+            && requested.is_some()
+            && picked
+            && model_open
+            && on_active == "status:model:claude:haiku"
+            && dismissed
+            && typed,
+        json!({
+            "walk": walk,
+            "requested": requested,
+            "modelCursor": on_active,
+            "dismissed": dismissed,
+            "typed": typed,
+        }),
+    );
+
+    j.step("at 620 tall the model menu stops at 60% of the window and scrolls");
+    let size = shell.bounds().size;
+    shell.resize(1180., 620.);
+    let opened =
+        shell.click("status:model") && shell.wait(SETTLE, |d| painted(d, "status:model:menu")).0;
+    // The folded legacy models make the catalog longer still; whatever unfolds folds back after.
+    let more = "status:model:more:claude";
+    let unfolded = painted(&shell.dump(), more) && shell.click(more);
+    let (overflows, _) = shell.wait(SETTLE, |d| !painted(d, "status:model:harnesses"));
+    // The probe fills the panel's padding box; its 1px border sits outside it.
+    let height = shell
+        .bounds_of("status:model:menu")
+        .map(|b| f32::from(b.size.height) + 2.);
+    let cap = 620. * 0.6;
+    let scrolled = shell.bounds_of("status:model:menu").is_some_and(|b| {
+        shell.scroll(b.center(), -40.);
+        shell
+            .wait(SETTLE, |d| painted(d, "status:model:harnesses"))
+            .0
+    });
+    shell.key("escape");
+    let refolded = !unfolded
+        || (shell.click("status:model")
+            && shell.wait(SETTLE, |d| painted(d, more)).0
+            && shell.click(more));
+    shell.key("escape");
+    shell.resize(f32::from(size.width), f32::from(size.height));
+    j.guard(
+        "the catalog overflows, the menu's border box is 372 tall, and the wheel reaches Harnesses",
+        opened
+            && overflows
+            && height.is_some_and(|h| h <= cap + 0.5 && h >= cap - 1.)
+            && scrolled
+            && refolded,
+        json!({
+            "overflows": overflows,
+            "height": height.map(|h| h.round()),
+            "scrolled": scrolled,
+        }),
+    );
+
     j.step("an unstarted tab's picks are what its first send starts on");
     let (_, added) = shell.chord("tab.new");
     let (fresh, _) = shell.wait(SETTLE, |d| {
@@ -353,6 +482,61 @@ fn gpui_session_controls() {
             "added": added,
             "fresh": fresh,
             "picked": picked,
+            "keyed": keyed,
+            "launch": first.as_deref().map(launched_with),
+        }),
+    );
+
+    j.step("an unstarted tab's picks survive a relaunch, and its first send starts on them");
+    let (_, added) = shell.chord("tab.new");
+    let (fresh, _) = shell.wait(SETTLE, |d| {
+        session_keys(d).contains(&None) && painted(d, "status:model")
+    });
+    let picked = pick(&mut shell, "status:model", "status:model:claude:sonnet")
+        && pick(
+            &mut shell,
+            "status:permission",
+            "status:permission:acceptEdits",
+        );
+    let mut shell = shell.relaunch(&io, &sandbox);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let shown = open(&mut shell, &ws);
+    let unstarted = shell.wait(SETTLE, |d| unstarted_tab(d).is_some()).1;
+    let focused = unstarted_tab(&unstarted).is_some_and(|tab| shell.click(&tab));
+    let (restored, d) = shell.wait(SETTLE, |d| {
+        controls(d)["model"]["active"] == "claude:sonnet"
+            && controls(d)["permission"]["mode"] == "acceptEdits"
+    });
+    let kept = json!({ "model": controls(&d)["model"]["active"], "mode": controls(&d)["permission"]["mode"] });
+    let known: Vec<String> = session_keys(&d).into_iter().flatten().collect();
+    shell.type_text("E2E_AFTER");
+    shell.key("enter");
+    let (keyed, d) = shell.wait(START, |d| {
+        session_keys(d).iter().flatten().any(|k| !known.contains(k))
+    });
+    let after = session_keys(&d)
+        .into_iter()
+        .flatten()
+        .find(|k| !known.contains(k))
+        .unwrap_or_default();
+    j.alias(&after, "$AFTER");
+    let first = poll(START, || launches(&sandbox, &after).first().cloned());
+    j.guard(
+        "the relaunched tab shows Sonnet and Accept edits, and its session launches on them",
+        added
+            && fresh
+            && picked
+            && shown
+            && focused
+            && restored
+            && keyed
+            && first.as_deref().is_some_and(|l| {
+                arg(l, "--model") == Some("sonnet")
+                    && arg(l, "--permission-mode") == Some("acceptEdits")
+            }),
+        json!({
+            "restored": kept,
             "keyed": keyed,
             "launch": first.as_deref().map(launched_with),
         }),
