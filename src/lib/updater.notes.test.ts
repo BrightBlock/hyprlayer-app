@@ -28,7 +28,7 @@ const ok = <T,>(data: T) => ({ status: "ok" as const, data });
 beforeEach(() => {
   vi.stubEnv("DEV", false);
   useUpdate.setState({ changelog: null, pendingVersion: null });
-  useToast.setState({ visible: false, message: "", lines: [] });
+  useToast.setState({ visible: false, message: "", link: null });
   m.getVersion.mockResolvedValue("0.9.2");
   m.check.mockResolvedValue({ version: "0.9.3" });
 });
@@ -45,8 +45,8 @@ describe("the update toast", () => {
     expect(await useUpdate.getState().checkNow()).toBe("available");
     showUpdateToast();
     const toast = useToast.getState();
-    expect(toast.message).toContain("Update notices say what changed.");
-    expect(toast.lines).toEqual(["One.", "Two.", "Three."]);
+    expect(toast.message).toBe("v0.9.3: Update notices say what changed.");
+    expect(toast.link?.label).toBe("What’s new");
   });
 
   it("fetches the final changelog URL itself when the server has none", async () => {
@@ -65,7 +65,7 @@ describe("the update toast", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ versions: [NOTES] }))));
     await useUpdate.getState().checkNow();
     showUpdateToast();
-    expect(useToast.getState().lines).toHaveLength(3);
+    expect(useToast.getState().message).toBe("v0.9.3: Update notices say what changed.");
   });
 
   it("names just the version when no changelog has its entry", async () => {
@@ -74,6 +74,6 @@ describe("the update toast", () => {
     await useUpdate.getState().checkNow();
     showUpdateToast();
     expect(useToast.getState().message).toBe("Hyprlayer v0.9.3 is ready to install.");
-    expect(useToast.getState().lines).toEqual([]);
+    expect(useToast.getState().link).toBeNull();
   });
 });

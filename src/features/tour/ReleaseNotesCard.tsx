@@ -1,22 +1,33 @@
 import { useId, type KeyboardEvent } from "react";
 
 import { Icon } from "@/components/Icon";
+import { openSettings } from "@/lib/appNav";
 import { STATUS_BAR_HEIGHT } from "@/lib/layout";
+import { useToast } from "@/lib/toast";
+import { useUpdate } from "@/lib/updater";
 import { dismissReleaseNotes, useReleaseNotesStore } from "./releaseNotes";
 import { activeTour, useTourStore } from "./tourStore";
 
-/** The tour card's corner; it waits while that card or a tour step is up. */
+const SHOWN_NOTES = 3;
+
+/** After an update, once. A pending update, a toast or the tour holds it back. */
 export function ReleaseNotesCard() {
   const entry = useReleaseNotesStore((s) => s.open);
+  const updatePending = useUpdate((s) => s.pendingVersion !== null);
+  const toastUp = useToast((s) => s.visible);
   const tourBusy = useTourStore((s) => s.cardOpen || activeTour(s) !== null);
   const titleId = useId();
-  if (!entry || tourBusy) return null;
+  if (!entry || updatePending || toastUp || tourBusy) return null;
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "Escape") return;
     e.preventDefault();
     e.stopPropagation();
     dismissReleaseNotes();
+  };
+  const seeAll = () => {
+    dismissReleaseNotes();
+    openSettings("general");
   };
 
   return (
@@ -35,7 +46,7 @@ export function ReleaseNotesCard() {
         <span className="flex-1" />
         <button
           type="button"
-          aria-label="Dismiss release notes"
+          aria-label="Dismiss what’s new"
           title="Dismiss (Esc)"
           onClick={dismissReleaseNotes}
           className="flex h-6 w-6 items-center justify-center rounded-control text-ink-dim hover:bg-edge/50 hover:text-ink focus-visible:bg-edge/50 focus-visible:text-ink focus:outline-none"
@@ -52,13 +63,24 @@ export function ReleaseNotesCard() {
         </h2>
       </div>
       {entry.notes.length > 0 && (
-        <ul className="max-h-[40vh] overflow-y-auto pr-3 pb-1 pl-4">
-          {entry.notes.map((note, i) => (
+        <ul className="pr-3 pb-1 pl-4">
+          {entry.notes.slice(0, SHOWN_NOTES).map((note, i) => (
             <li key={i} className="border-t border-edge-2 py-2 text-meta text-ink-2">
               {note}
             </li>
           ))}
         </ul>
+      )}
+      {entry.notes.length > SHOWN_NOTES && (
+        <div className="flex items-center pr-3 pb-3 pl-2">
+          <button
+            type="button"
+            onClick={seeAll}
+            className="h-7 rounded-control px-2 text-ui text-ink-dim hover:bg-edge/50 hover:text-ink focus-visible:bg-edge/50 focus:outline-none"
+          >
+            See all changes
+          </button>
+        </div>
       )}
     </section>
   );

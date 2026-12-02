@@ -3,16 +3,16 @@ import { useEffect, useRef } from "react";
 
 import { useBootstrap } from "@/lib/queries";
 import { log } from "@/lib/log";
-import { launchPlan, pathSteps } from "./selection";
+import { launchesFirstRun, pathSteps } from "./selection";
 import { useCommand } from "@/lib/keybindings/registry";
 import { resumeTheTour, showWhatsNew, takeTheTour } from "./actions";
 import { TourHost } from "./TourHost";
 import { ReleaseNotesCard } from "./ReleaseNotesCard";
 import { decideReleaseNotes } from "./releaseNotes";
 import { WhatsNewCard } from "./WhatsNewCard";
-import { openWhatsNewCard, setAppVersion, startTour, TOUR_STORED_AT_LAUNCH, useTourStore } from "./tourStore";
+import { setAppVersion, startTour, TOUR_STORED_AT_LAUNCH, useTourStore } from "./tourStore";
 
-/** Decides once per launch, after setup, whether first run starts or the what's-new card opens. */
+/** Decides once per launch, after setup, whether first run starts or the release notes card opens. */
 export function useTourLaunch(suspended: boolean): void {
   const bootstrap = useBootstrap().data;
   const version = useTourStore((s) => s.appVersion);
@@ -27,17 +27,9 @@ export function useTourLaunch(suspended: boolean): void {
   useEffect(() => {
     if (decided.current || suspended || !version || !bootstrap || bootstrap.config.state !== "ready") return;
     decided.current = true;
-    const s = useTourStore.getState();
-    const plan = launchPlan({
-      stored: TOUR_STORED_AT_LAUNCH,
-      lastSeen: s.lastSeenVersion,
-      seen: s.seen,
-      hasProjects: bootstrap.projects.length > 0,
-      firstRunStatus: s.firstRun.status,
-    });
-    const underWay = s.whatsNew.status === "active" || s.whatsNew.status === "paused";
-    if (plan?.path === "firstRun") startTour("firstRun", pathSteps("firstRun"));
-    else if (plan?.path === "whatsNew" && !underWay) openWhatsNewCard();
+    if (launchesFirstRun({ stored: TOUR_STORED_AT_LAUNCH, hasProjects: bootstrap.projects.length > 0 })) {
+      startTour("firstRun", pathSteps("firstRun"));
+    }
     decideReleaseNotes();
   }, [suspended, version, bootstrap]);
 }

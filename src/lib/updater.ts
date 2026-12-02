@@ -6,6 +6,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
 
 import { commands, type ReleaseNotes } from "./bindings";
+import { openSettings } from "./appNav";
 import { log } from "./log";
 import { flushPersistedWrites } from "./persistedStorage";
 import { IS_LINUX } from "./platform";
@@ -15,7 +16,6 @@ import { useToast } from "./toast";
 export const CHANGELOG_FALLBACK_URL = "https://www.hyprlayer.dev/updates/changelog.json";
 const CHANGELOG_TIMEOUT_MS = 10_000;
 const CHECK_INTERVAL_MS = 3 * 60 * 60 * 1000;
-const TOAST_NOTES = 3;
 
 type Installing = "downloading" | "installing" | null;
 
@@ -233,7 +233,7 @@ export function showUpdateToast(): void {
         ? { label: "Restart to update", busyLabel: "Updating…", onClick: () => install() }
         : undefined,
       onDismiss: dismissUpdate,
-      lines: entry?.notes.slice(0, TOAST_NOTES) ?? [],
+      link: entry ? { label: "What’s new", onClick: () => openSettings("general") } : undefined,
     },
   );
 }

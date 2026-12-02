@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 
 import type { ReleaseNotes } from "@/lib/bindings";
 import { debouncedJSONStorage, flushPersistedWrites } from "@/lib/persistedStorage";
+import { bundledReleaseNotes } from "@/lib/releaseNotes";
 import { compareVersions } from "./selection";
 import { TOUR_STORE_KEY } from "./tourStore";
 
@@ -30,13 +31,6 @@ function hasKey(key: string): boolean {
 
 /** Read at module load, before any store writes: an earlier launch left one of these. */
 export const STORED_AT_LAUNCH = [TOUR_STORE_KEY, "hyprlayer:updates", STORE_KEY].some(hasKey);
-
-export function bundledReleaseNotes(): ReleaseNotes | null {
-  const raw = typeof __RELEASE_NOTES__ === "undefined" ? null : __RELEASE_NOTES__;
-  return raw
-    ? { version: raw.version, date: raw.date ?? "", summary: raw.summary ?? "", notes: raw.notes ?? [] }
-    : null;
-}
 
 /** The update that first ships this has no seen version, so stored state from an earlier launch means an upgrade. */
 export function notesToShow({

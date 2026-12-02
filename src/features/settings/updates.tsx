@@ -4,6 +4,8 @@ import { CAN_SELF_INSTALL, useUpdate } from "@/lib/updater";
 import { SETTINGS_CARD_DESCRIPTION, SettingsCardTitle } from "@/components/SettingsCard";
 import { Button, Card, cx } from "@/components/ui";
 import { formatRelativeTime } from "@/lib/format";
+import { bundledReleaseNotes } from "@/lib/releaseNotes";
+import type { ReleaseNotes } from "@/lib/bindings";
 
 const LINUX_UPDATE_COMMANDS = [
   ["Arch (AUR)", "paru -Syu hyprlayer-desktop-bin"],
@@ -23,6 +25,7 @@ export function UpdatesCard() {
   const [result, setResult] = useState<"available" | "uptodate" | "error" | null>(null);
 
   const entry = changelog?.find((e) => e.version === pendingVersion) ?? null;
+  const current = bundledReleaseNotes();
   const busy = installing !== null;
 
   const onCheck = async () => {
@@ -67,14 +70,7 @@ export function UpdatesCard() {
               </Button>
             )}
           </div>
-          {entry?.summary && <p className="mt-2 text-body text-ink-dim">{entry.summary}</p>}
-          {entry?.notes && entry.notes.length > 0 && (
-            <ul className="mt-2 list-disc space-y-0.5 pl-5 text-body text-ink-dim">
-              {entry.notes.map((note, i) => (
-                <li key={i}>{note}</li>
-              ))}
-            </ul>
-          )}
+          {entry && <NotesList entry={entry} />}
           {!CAN_SELF_INSTALL && (
             <div className="mt-3 border-t border-edge/60 pt-2">
               <p className="text-body text-ink-dim">Install it with your package manager:</p>
@@ -90,6 +86,28 @@ export function UpdatesCard() {
           )}
         </div>
       )}
+
+      {!pendingVersion && current && (
+        <div className="mx-4 mb-4 border-t border-edge-2 pt-3">
+          <span className="text-body font-medium text-ink">What’s new in v{current.version}</span>
+          <NotesList entry={current} />
+        </div>
+      )}
     </Card>
+  );
+}
+
+function NotesList({ entry }: { entry: ReleaseNotes }) {
+  return (
+    <>
+      {entry.summary && <p className="mt-2 text-body text-ink-dim">{entry.summary}</p>}
+      {entry.notes.length > 0 && (
+        <ul className="mt-2 list-disc space-y-0.5 pl-5 text-body text-ink-dim">
+          {entry.notes.map((note, i) => (
+            <li key={i}>{note}</li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
