@@ -225,13 +225,13 @@ fn gpui_thoughts_sync() {
     shell.wait(SETTLE, |d| painted(d, &project_row));
     shell.click(&project_row);
     shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
-    let mounted = shell.nav(|n, _, cx| n.thoughts_sync_status(false, cx).is_some());
-    let (shown_status, d) = shell.wait(SETTLE, |d| status_sync(d)["hidden"] == json!(false));
-    let mounted = mounted || shell.nav(|n, _, cx| n.thoughts_sync_status(false, cx).is_some());
+    let (shown_status, d) = shell.wait(SETTLE, |d| painted(d, "status-thoughts"));
     j.guard(
-        "on a git project the bar's form shows, labelled, with the repo's status",
-        shown_status && mounted && status_sync(&d)["status"]["hasRemote"] == json!(true),
-        json!({ "hidden": status_sync(&d)["hidden"], "hasRemote": status_sync(&d)["status"]["hasRemote"] }),
+        "on a git project the bar mounts the form itself, labelled, with the repo's status",
+        shown_status
+            && status_sync(&d)["hidden"] == json!(false)
+            && status_sync(&d)["status"]["hasRemote"] == json!(true),
+        json!({ "painted": shown_status, "hidden": status_sync(&d)["hidden"], "hasRemote": status_sync(&d)["status"]["hasRemote"] }),
     );
     let folder_row = format!("projects:{folder_project}");
     if !painted(&shell.dump(), &folder_row) {
@@ -240,12 +240,10 @@ fn gpui_thoughts_sync() {
     shell.wait(SETTLE, |d| painted(d, &folder_row));
     shell.click(&folder_row);
     shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
-    shell.nav(|n, _, cx| n.thoughts_sync_status(false, cx).map(|_| ()));
     let (hidden, d) = shell.wait(SETTLE, |d| status_sync(d)["hidden"] == json!(true));
-    let unmounted = shell.nav(|n, _, cx| n.thoughts_sync_status(false, cx).is_none());
     j.guard(
         "on a folder project it hides, so the bar gets no thoughts item",
-        hidden && unmounted,
+        hidden && !painted(&d, "status-thoughts"),
         json!({ "status": shown(status_sync(&d)), "page": d["shell"]["route"]["page"] }),
     );
 
