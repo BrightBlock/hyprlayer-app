@@ -1,0 +1,186 @@
+{
+  "scenario": "gpui_whats_new",
+  "steps": [
+    {
+      "step": "an upgrade with projects and no tour store gets the card once",
+      "guards": [
+        {
+          "guard": "the card opens on its own, for what shipped since the last release before the tour",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "since": "0.8.24",
+              "replay": false,
+              "label": "NEW SINCE 0.8.24",
+              "title": "Meet the Lead Engineer",
+              "rows": [
+                {
+                  "id": "wn.resume",
+                  "title": "Agents resume after a restart",
+                  "line": "In their own tabs, mid-conversation."
+                },
+                {
+                  "id": "wn.server",
+                  "title": "Server stats in the status bar",
+                  "line": "CPU, memory and agents for the server you’re on."
+                }
+              ],
+              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite."
+            }
+          }
+        },
+        {
+          "guard": "first run does not start for a profile that has projects",
+          "ok": true,
+          "evidence": {
+            "firstRun": "new"
+          }
+        },
+        {
+          "guard": "it lists only the steps this client can run, with the walkthrough on top",
+          "ok": true,
+          "evidence": {
+            "rows": [
+              "whats-new-show:wn.resume",
+              "whats-new-show:wn.server"
+            ]
+          }
+        },
+        {
+          "guard": "the store was written at launch, so a relaunch counts as stored",
+          "ok": true,
+          "evidence": {
+            "storedAtLaunch": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "Later settles this version",
+      "guards": [
+        {
+          "guard": "the card closes and records this version as seen, in memory and on disk",
+          "ok": true,
+          "evidence": {
+            "lastSeenVersion": "$VERSION",
+            "onDisk": "$VERSION"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a relaunch shows no card",
+      "guards": [
+        {
+          "guard": "the stored store keeps the card closed",
+          "ok": true,
+          "evidence": {
+            "cardOpen": false,
+            "storedAtLaunch": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a store set back to the release before brings the card back, once",
+      "guards": [
+        {
+          "guard": "the card opens again for the same steps",
+          "ok": true,
+          "evidence": {
+            "since": "0.8.24",
+            "rows": [
+              {
+                "id": "wn.resume",
+                "title": "Agents resume after a restart",
+                "line": "In their own tabs, mid-conversation."
+              },
+              {
+                "id": "wn.server",
+                "title": "Server stats in the status bar",
+                "line": "CPU, memory and agents for the server you’re on."
+              }
+            ]
+          }
+        },
+        {
+          "guard": "its ✕ settles the version as Later does",
+          "ok": true,
+          "evidence": {
+            "lastSeenVersion": "$VERSION"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Help › What's new replays the newest version once nothing is new",
+      "guards": [
+        {
+          "guard": "the card shows the newest version's steps as a replay",
+          "ok": true,
+          "evidence": {
+            "card": {
+              "since": "0.8.25",
+              "replay": true,
+              "label": "WHAT’S NEW IN 0.8.25",
+              "title": "Meet the Lead Engineer",
+              "rows": [
+                {
+                  "id": "wn.resume",
+                  "title": "Agents resume after a restart",
+                  "line": "In their own tabs, mid-conversation."
+                },
+                {
+                  "id": "wn.server",
+                  "title": "Server stats in the status bar",
+                  "line": "CPU, memory and agents for the server you’re on."
+                }
+              ],
+              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite."
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Show me starts what's new at that step, pointing at its control",
+      "guards": [
+        {
+          "guard": "the step is the server button's, anchored at the status bar's Server",
+          "ok": true,
+          "evidence": {
+            "active": {
+              "step": "wn.server",
+              "index": 1,
+              "total": 2,
+              "target": "status"
+            }
+          }
+        },
+        {
+          "guard": "the highlight outlines the button 2px out, and the card has closed",
+          "ok": true,
+          "evidence": {}
+        },
+        {
+          "guard": "the coach mark sits above it",
+          "ok": true,
+          "evidence": {
+            "side": "top"
+          }
+        },
+        {
+          "guard": "Done on the last step finishes what's new and marks its features seen",
+          "ok": true,
+          "evidence": {
+            "whatsNew": "done",
+            "seen": [
+              "server.button",
+              "agents.resume"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

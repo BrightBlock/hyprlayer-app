@@ -151,6 +151,26 @@ name = "gpui_goal_start"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_onboarding"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_onboarding_resume"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_tour"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_whats_new"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_setup_offline"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_idle"
 required-features = ["gpui"]
 

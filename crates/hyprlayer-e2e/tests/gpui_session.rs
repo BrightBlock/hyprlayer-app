@@ -47,7 +47,7 @@ use hyprlayer_desktop::shell;
 use hyprlayer_e2e::agent_stub::{
     agent_env, env_var, set_level, tool_text, update_settings, McpDriver,
 };
-use hyprlayer_e2e::desktop::panes;
+use hyprlayer_e2e::desktop::{panes, settle};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::proxy::Proxy;
@@ -937,6 +937,7 @@ fn gpui_session() {
         Some(Target::LocalProfile(proxy_dir)),
     )
     .expect("prepare the desktop's profile");
+    let config = settle(config);
     let desktop_id = config.identity.client_id.clone();
     j.alias(&desktop_id, "$DESKTOP");
 
