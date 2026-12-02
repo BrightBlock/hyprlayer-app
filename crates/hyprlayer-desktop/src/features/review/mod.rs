@@ -736,6 +736,8 @@ impl ReviewTab {
             return;
         };
         let (path, oid, binary) = (file.path.clone(), file.content_oid.clone(), file.binary);
+        // Task groups reorder as the plan and transcript load, so the shown file is pinned.
+        self.selected = Some(path.clone());
         if self.pane.as_ref().is_none_or(|p| p.path != path) {
             self.drop_new_thread_composers();
             self.pane = None;
