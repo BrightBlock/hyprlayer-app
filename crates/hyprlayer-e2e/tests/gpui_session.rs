@@ -460,6 +460,11 @@ impl Run {
         };
         let (ws, stage) = (row.workstream.id.clone(), row.session.stage.as_str());
         let route = Route::workstream(&row.workstream.project_path, &ws);
+        // The desktop drops a route to a workstream its own list doesn't hold yet.
+        self.wait(SETTLE, |d| {
+            (d["lists"]["workstreams"].as_array().into_iter().flatten())
+                .any(|w| w["key"] == ws.as_str())
+        });
         let desktop = self.desktop.clone();
         let nav = self.cx.read(|cx| desktop.read(cx).navigation.clone());
         nav.update(&mut self.cx, |n, cx| {
