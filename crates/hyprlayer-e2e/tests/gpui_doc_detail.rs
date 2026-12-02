@@ -252,6 +252,19 @@ fn gpui_doc_detail() {
     j.alias(&linked_id, "$LINKED");
     j.alias(&target, "$TARGET");
     let path = shared.join("plans/detail-doc.md");
+    // An origin on the thoughts repo, so the open doc has a web URL (`file_web_url`). The
+    // `.invalid` host never resolves, so a sync's fetch or push reaches no network.
+    let remote = std::process::Command::new("git")
+        .args([
+            "remote",
+            "add",
+            "origin",
+            "https://github.invalid/acme/thoughts.git",
+        ])
+        .current_dir(&shared)
+        .status()
+        .expect("run git");
+    assert!(remote.success(), "add the thoughts repo's origin");
     let mut shell = Shell::open(&io, &sandbox);
     shell.resize(1400.0, 1400.0);
     shell.wait(SETTLE, |d| painted(d, "rail-library"));
@@ -331,6 +344,22 @@ fn gpui_doc_detail() {
         "a second press brings it back",
         back && painted(&d, "doc-rail"),
         json!({ "rail": detail(&d)["rail"], "painted": painted(&d, "doc-rail") }),
+    );
+
+    j.step("with a remote the bar offers View on GitHub, linking the doc's blob");
+    let (linked, d) = shell.wait(SETTLE, |d| {
+        painted(d, "library-web-url") && detail(d)["webUrl"].is_string()
+    });
+    let url = detail(&d)["webUrl"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.guard(
+        "the open doc's crumb carries View on GitHub at its blob on the branch",
+        linked
+            && url.starts_with("https://github.invalid/acme/thoughts/blob/")
+            && url.ends_with("/plans/detail-doc.md"),
+        json!({ "painted": painted(&d, "library-web-url"), "linked": linked }),
     );
 
     j.step("Edit raw shows the frontmatter block in place of the properties");
