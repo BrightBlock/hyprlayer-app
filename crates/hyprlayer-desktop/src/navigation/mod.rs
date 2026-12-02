@@ -27,6 +27,7 @@ use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use serde_json::{json, Value};
+use tokio::sync::broadcast;
 
 use crate::appearance::{self, Appearance};
 use crate::connection::{Connection, Notice, Status};
@@ -44,6 +45,7 @@ use crate::features::projects::settings::ProjectSettings;
 use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
+use crate::features::session::tab::SessionTab;
 use crate::features::session::tasks;
 use crate::features::session_extras;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
@@ -355,6 +357,25 @@ impl Navigation {
         crate::features::files::register(cx);
         crate::features::library::register(cx);
         crate::features::review::register(cx);
+        let mut clicks = crate::notify::clicks();
+        cx.spawn(async move |this, cx| loop {
+            let workstream_id = match clicks.recv().await {
+                Ok(id) => id,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            let opened = this.update(cx, |this, cx| {
+                this.open_workstream(&workstream_id, cx);
+                cx.activate(true);
+                if let Some(win) = cx.active_window() {
+                    let _ = win.update(cx, |_, window, _| window.activate_window());
+                }
+            });
+            if opened.is_err() {
+                return;
+            }
+        })
+        .detach();
         Self {
             connection,
             hosts,
@@ -891,6 +912,20 @@ impl Navigation {
         cx.notify();
     }
 
+    fn close_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.status_open = false;
+        session_extras::sessions::close(cx);
+        self.controls.close();
+        self.quick_settings
+            .update(cx, |q, cx| q.dismiss(window, cx));
+        self.account.update(cx, |a, cx| a.dismiss(window, cx));
+        self.open_in.update(cx, |o, cx| o.dismiss(window, cx));
+    }
+
+    fn active_session_tab(&self) -> Option<Entity<SessionTab>> {
+        self.active_view().and_then(|v| SessionTab::of(&v))
+    }
+
     fn scopes(&self) -> String {
         let mut scopes = vec![When::Always.context()];
         if let Route::Project { item, .. } = &self.route {
@@ -898,6 +933,9 @@ impl Navigation {
             if item.is_some() {
                 scopes.push(When::Workstream.context());
             }
+        }
+        if self.active_session_tab().is_some() {
+            scopes.push(When::Session.context());
         }
         scopes.join(" ")
     }
@@ -911,8 +949,7 @@ impl Navigation {
         }
         let nav = cx.entity().downgrade();
         let palette = cx.new(|cx| SearchPalette::new(nav, window, cx));
-        self.status_open = false;
-        session_extras::sessions::close(cx);
+        self.close_popovers(window, cx);
         self.overlay = Some(Overlay::Search(palette));
         cx.notify();
     }
@@ -920,6 +957,7 @@ impl Navigation {
     pub fn open_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let nav = cx.entity().downgrade();
         let panel = cx.new(|cx| ArchivePanel::new(nav, window, cx));
+        self.close_popovers(window, cx);
         self.overlay = Some(Overlay::Archive(panel));
         // The list re-reads only when the sweep changed something.
         self.refresh_archive(window, cx);
@@ -1232,6 +1270,9 @@ impl Render for Navigation {
             .on_action(cx.listener(|this, _: &OpenSettingsPage, _, cx| {
                 this.open_settings(Section::General, None, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.quick_settings.update(cx, |q, cx| q.open(window, cx))
+            }))
             .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
@@ -1325,6 +1366,17 @@ impl Render for Navigation {
                     .on_action(cx.listener(|this, _: &WsReview, _, cx| {
                         crate::features::review::open(this, cx)
                     }))
+                    .on_action(cx.listener(|this, _: &SessionStop, _, cx| {
+                        if let Some(tab) = this.active_session_tab() {
+                            tab.update(cx, |t, cx| t.stop_active(cx));
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &SessionClear, window, cx| {
+                        if let Some(tab) = this.active_session_tab() {
+                            tab.update(cx, |t, cx| t.clear_active(window, cx));
+                        }
+                    }))
+                    .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
             })
             .child(self.render_title_bar(window, cx))
             .child(

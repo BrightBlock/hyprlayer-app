@@ -15,9 +15,6 @@ use gpui::{
     Styled as _, Subscription, Task as GpuiTask, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{
-    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
-};
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable as _, Sizable as _};
@@ -33,6 +30,9 @@ use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::button::primary as primary_button;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
+use hyprlayer_ui::input::{
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
+};
 use hyprlayer_ui::popover::{self, popover, trigger as menu_tile};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};

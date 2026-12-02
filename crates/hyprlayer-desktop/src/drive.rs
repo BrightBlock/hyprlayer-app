@@ -253,7 +253,7 @@ fn answer(
             let identifier = identifier.to_string();
             return Answer::Later(Box::pin(async move {
                 let sent = tokio::task::spawn_blocking(move || {
-                    crate::notify::send(&identifier, &title, &body)
+                    crate::notify::send(&identifier, &title, &body, None)
                 })
                 .await;
                 match sent {
