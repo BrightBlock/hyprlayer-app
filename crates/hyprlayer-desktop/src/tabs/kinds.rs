@@ -72,6 +72,8 @@ pub struct TabUpdate {
     pub title: Option<String>,
     /// Its session's origin, once its row lists one.
     pub origin: Option<hyprlayer_models::SessionOrigin>,
+    pub picks: Option<crate::tabs::tree::Picks>,
+    pub nudge_dismissed: Option<bool>,
 }
 
 /// What a kind's view asks of the tabs; applied in order on the shell's next render.
@@ -84,6 +86,10 @@ pub enum Change {
     Close,
     /// `detachDoc`: drop this path from the view's own tab's docs.
     DetachDoc(String),
+    /// Add a doc to the view's own tab, once.
+    AttachDoc(crate::tabs::tree::AttachedDoc),
+    /// Drop the view's own tab's docs of this role.
+    DropDocs(&'static str),
     /// The view's own tab holds no session any more (`resetSession`).
     Unbind,
 }

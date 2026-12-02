@@ -22,6 +22,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::session::transcript::{is_terminal, Attachment, AttachmentKind};
+use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
@@ -45,6 +46,7 @@ use super::activity::{self, Activity, Clock};
 use super::background::{Task, TaskStatus};
 use super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
 use super::drafts::{self, Drafts};
+use super::handoff;
 use super::history::{self, Nav, Recall, Shown};
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
@@ -57,6 +59,7 @@ use crate::connection::Connection;
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 use crate::format;
 use crate::io::Io;
+use crate::tabs::tree::HANDOFF;
 
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
 pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
@@ -225,6 +228,10 @@ pub enum ComposerEvent {
     JumpTo(String),
     /// A turn ended here, at this time: the tab asks for its recap if it ended out of view.
     TurnEnded(f64),
+    /// `onDismissHandoffNudge`: the tab keeps the nudge away until its next session.
+    DismissNudge,
+    /// `handleClearAndResume`: clear with no confirm, then draft `/resume_handoff`.
+    ClearAndResume,
 }
 
 /// One `AttachedDoc` as its chip shows it.
@@ -242,10 +249,10 @@ pub struct DocChip {
 pub type DocSource = Rc<dyn Fn(Stage, &App) -> Vec<DocChip>>;
 
 /// `suggestedDocKind`: the doc kind a mode suggests the last of, or `None` for no suggestion.
-pub fn suggested_doc_kind(stage: Stage) -> Option<&'static str> {
+pub fn suggested_doc_kind(stage: Stage) -> Option<DocType> {
     match stage {
-        Stage::Plan => Some("research"),
-        Stage::Implement | Stage::Validate => Some("plan"),
+        Stage::Plan => Some(DocType::Research),
+        Stage::Implement | Stage::Validate => Some(DocType::Plan),
         _ => None,
     }
 }
@@ -367,6 +374,8 @@ pub struct Composer {
     /// The remote rev a dismissed "new turns" strip covered.
     dismissed: Option<u64>,
     docs: Option<DocSource>,
+    /// The tab's `handoffNudgeDismissed`.
+    nudge_dismissed: bool,
     /// The prompt walk, the text it put in, and the stack bar under the pointer.
     walk: Nav,
     recalled: Option<String>,
@@ -434,6 +443,7 @@ impl Composer {
             error: None,
             dismissed: None,
             docs: None,
+            nudge_dismissed: false,
             walk: Nav::default(),
             recalled: None,
             hovered: None,
@@ -754,7 +764,7 @@ impl Composer {
         }
     }
 
-    fn text(&self, cx: &App) -> String {
+    pub fn text(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
     }
 
@@ -1128,6 +1138,10 @@ impl Composer {
 
     pub fn set_launch(&mut self, launch: LaunchFor) {
         self.launch = Some(launch);
+    }
+
+    pub fn has_launch(&self) -> bool {
+        self.launch.is_some()
     }
 
     /// `handleStart`: the text and attachments stay until the start succeeds.
@@ -1541,6 +1555,56 @@ impl Composer {
             })
     }
 
+    pub fn set_nudge_dismissed(&mut self, dismissed: bool, cx: &mut Context<Self>) {
+        self.nudge_dismissed = dismissed;
+        cx.notify();
+    }
+
+    /// `handoffDoc`: the tab's attached handoff, which a started session reads too.
+    pub fn handoff_doc(&self, cx: &App) -> Option<String> {
+        let docs = self.docs.as_ref()?(self.stage, cx);
+        (docs.into_iter())
+            .find(|d| d.role == HANDOFF && !d.suggested)
+            .map(|d| d.path)
+    }
+
+    fn handoff(&self, cx: &App) -> Option<handoff::Banner> {
+        self.session.as_ref()?;
+        handoff::banner(self.entry(cx)?, self.handoff_doc(cx), self.nudge_dismissed)
+    }
+
+    fn handoff_view(&self, banner: handoff::Banner, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let act: handoff::Handler = match &banner {
+            handoff::Banner::Ready(_) => {
+                Box::new(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
+                    cx.emit(ComposerEvent::ClearAndResume)
+                }))
+            }
+            handoff::Banner::Suggest { .. } => {
+                let model = self.session.clone();
+                Box::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    if let Some(model) = &model {
+                        model.update(cx, |m, cx| {
+                            m.send_message(handoff::COMMAND.into(), Vec::new(), None, false, cx)
+                        });
+                    }
+                })
+            }
+        };
+        let ready = match &banner {
+            handoff::Banner::Ready(path) => Some(path.clone()),
+            handoff::Banner::Suggest { .. } => None,
+        };
+        let dismiss = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| match &ready {
+            Some(path) => cx.emit(ComposerEvent::DetachDoc(path.clone())),
+            None => {
+                this.set_nudge_dismissed(true, cx);
+                cx.emit(ComposerEvent::DismissNudge);
+            }
+        });
+        handoff::view(&banner, act, Box::new(dismiss), tokens(cx)).into_any_element()
+    }
+
     pub fn dump(&self, cx: &App) -> Value {
         let menu = self.menu(cx);
         let entry = self.entry(cx);
@@ -1562,6 +1626,7 @@ impl Composer {
             })),
             "notice": notice.as_ref().map(Notice::kind),
             "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
+            "handoff": self.handoff(cx).map(|b| b.dump()),
             "error": self.error,
             "history": { "prompts": self.prompts(cx).len(), "active": self.walk.index },
             "activity": self.activity(cx),
@@ -1805,6 +1870,7 @@ impl Render for Composer {
             .as_ref()
             .filter(|_| behind)
             .map(|n| self.notice_view(n, cx));
+        let banner = self.handoff(cx).map(|b| self.handoff_view(b, cx));
         let dropdown = menu.map(|(trigger, rows)| {
             let active = self.menu.active;
             let title = match trigger.kind {
@@ -2043,14 +2109,25 @@ impl Render for Composer {
                 .on_click(cx.listener(|this, _, window, cx| this.goal(window, cx)))
                 .child(icon(Key::Goal, Size::Md)),
         );
+        let ready = matches!(self.handoff(cx), Some(handoff::Banner::Ready(_)));
         let clear = started.then(|| {
+            let tip = match ready {
+                true => "Clear context and resume from the handoff doc",
+                false => "Clear context, ending this conversation to start fresh",
+            };
+            let button = match ready {
+                true => tile("composer:clear")
+                    .cursor_pointer()
+                    .text_color(t.warn_ink)
+                    .border_1()
+                    .border_color(t.warn.opacity(0.5))
+                    .hover(move |s| s.bg(t.warn.opacity(0.1))),
+                false => ghost("composer:clear"),
+            };
             tracked(
                 "composer:clear",
-                ghost("composer:clear")
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Clear context, ending this conversation to start fresh")
-                            .build(window, cx)
-                    })
+                button
+                    .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Clear)))
                     .child(icon(Key::Clear, Size::Md)),
             )
@@ -2120,6 +2197,7 @@ impl Render for Composer {
                 .when_some(self.error.clone(), |el, e| {
                     el.child(div().mb(zpx(8.)).typed(Type::Ui).text_color(t.bad).child(e))
                 })
+                .when_some(banner, |el, b| el.child(b))
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
                 .children(crate::features::session_extras::above_composer(

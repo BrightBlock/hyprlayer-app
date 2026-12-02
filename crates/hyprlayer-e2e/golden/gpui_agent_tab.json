@@ -293,6 +293,72 @@
           }
         }
       ]
+    },
+    {
+      "step": "a terminal agent's model and effort go through the status bar's shared cluster, on its model's tiers",
+      "guards": [
+        {
+          "guard": "the bar draws the agent's controls with the chat cluster's ids, and its effort menu lists Haiku's three tiers",
+          "ok": true,
+          "evidence": {
+            "pty": {
+              "engine": "claude-code",
+              "terminal": "$TIERS_TERMINAL",
+              "permission": "default",
+              "choices": [
+                "default",
+                "acceptEdits",
+                "plan",
+                "auto",
+                "dontAsk",
+                "bypassPermissions"
+              ],
+              "bypass": false,
+              "model": "claude-haiku-5-5",
+              "effort": "low",
+              "efforts": [
+                "low",
+                "medium",
+                "high"
+              ],
+              "adopted": false
+            },
+            "shared": true,
+            "own": false,
+            "rows": [
+              "low",
+              "medium",
+              "high"
+            ]
+          }
+        },
+        {
+          "guard": "model, effort, restart and the scripts button sit side by side",
+          "ok": true,
+          "evidence": {
+            "ordered": [
+              true,
+              true,
+              true
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a model pick claude can't confirm relaunches on it, dropping an effort the model doesn't offer",
+      "guards": [
+        {
+          "guard": "the relaunch runs Opus with no --effort, since Opus offers no low",
+          "ok": true,
+          "evidence": {
+            "picked": true,
+            "relaunched": true,
+            "model": true,
+            "effort": false
+          }
+        }
+      ]
     }
   ]
 }

@@ -3,8 +3,9 @@
 //! queued behind a held turn and an unsaved draft survive a quit and relaunch, and the tasks panel
 //! shows the transcript's tracked tasks and folds with `session.togglePlan`; alt+down works with
 //! focus outside the tab, Enter submits an Other… answer, a written handoff doc changes the clear
-//! confirm, and a plan written mid-turn opens the aside until Changes is picked. Against
-//! `goal_stub`'s claude. Needs `--features gpui`.
+//! confirm, and a plan written mid-turn opens the aside until Changes is picked. Past 60% of its
+//! context the composer offers a handoff, whose Clear & resume starts the next session with it
+//! attached. Against `goal_stub`'s claude. Needs `--features gpui`.
 #![cfg(unix)] // windows: not yet ported, as gpui_agent_tab
 
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::plans::PLAN;
+use hyprlayer_e2e::plans::{shared_thoughts, PLAN};
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -46,6 +47,21 @@ fn user_lines(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
         .filter(|line| line["type"] == "user")
         .filter_map(|line| line["message"]["content"].as_str().map(str::to_string))
         .collect()
+}
+
+/// The composer's handoff banner: its mode and the context percent it names.
+fn handoff(d: &Value) -> Value {
+    d["session"]["composer"]["handoff"].clone()
+}
+
+/// The unstarted session tab's composer.
+fn start(d: &Value) -> Option<&Value> {
+    d["shell"]["tabs"]["panes"]
+        .as_array()?
+        .iter()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+        .find(|t| t["view"]["unstarted"] == true)
+        .map(|t| &t["view"]["composer"])
 }
 
 fn users(d: &Value) -> usize {
@@ -489,31 +505,168 @@ fn gpui_session_followups() {
         shell.wait(START, |d| idle(d, before + 1));
     }
 
-    j.step("with a handoff doc written, the clear confirm says it attaches to the next session");
+    j.step("past 60% of its context the composer offers a handoff, and Create handoff sends /create_handoff");
     let before = users(&shell.dump());
-    let handoff =
-        json!({ "file_path": "{cwd}/thoughts/shared/handoffs/x.md", "content": "# Handoff\n" });
+    goal_stub::control(&sandbox, "usage", "130000 200000");
+    shell.click("composer:input");
+    shell.type_text("E2E_FULL");
+    shell.key("enter");
+    let (full, _) = shell.wait(START, |d| idle(d, before + 1));
+    let (offered, d) = shell.wait(SETTLE, |d| {
+        painted(d, "handoff:banner") && handoff(d)["mode"] == "suggest"
+    });
+    let suggested = handoff(&d);
+    let path = "{cwd}/thoughts/shared/handoffs/x.md";
+    let write = json!({ "file_path": path, "content": "# Handoff\n" });
     goal_stub::control(
         &sandbox,
         "script",
         &[
-            tool("toolu-handoff", "Write", handoff, None),
+            tool("toolu-handoff", "Write", write, None),
             result("toolu-handoff", "File created", None),
         ]
         .join("\n"),
     );
-    shell.click("composer:input");
-    shell.type_text("E2E_HANDOFF");
-    shell.key("enter");
-    let (written, _) = shell.wait(START, |d| idle(d, before + 1));
+    let created = shell.click("handoff:action");
+    let (written, _) = shell.wait(START, |d| idle(d, before + 2));
     goal_stub::clear(&sandbox, "script");
+    let sent = user_lines(&sandbox, &session).last().cloned();
+    j.guard(
+        "the banner says 65%, and its button sends /create_handoff as the session's next message",
+        full && offered
+            && suggested["percent"] == 65
+            && created
+            && written
+            && sent.as_deref() == Some("/create_handoff"),
+        json!({ "handoff": suggested, "created": created, "written": written, "sent": sent }),
+    );
+
+    j.step("the written handoff turns the banner to ready, and session.clear's confirm names it");
+    let (ready, _) = shell.wait(SETTLE, |d| handoff(d)["mode"] == "ready");
     let (_, asked) = shell.chord("session.clear");
     let (named, _) = shell.wait(SETTLE, |d| painted(d, "clear-context:handoff"));
+    shell.key("escape");
+    let (kept, _) = shell.wait(SETTLE, |d| {
+        !painted(d, "clear-context:handoff") && d["session"]["id"] == session.as_str()
+    });
     j.guard(
-        "session.clear opens the confirm with the handoff message",
-        written && asked && named,
-        json!({ "written": written, "asked": asked, "named": named }),
+        "ready mode, and the confirm's handoff message, which Escape cancels",
+        ready && asked && named && kept,
+        json!({ "ready": ready, "asked": asked, "named": named, "kept": kept }),
     );
+
+    j.step("Clear & resume clears without a confirm and drafts /resume_handoff beside the handoff's chip");
+    let resumed = shell.click("handoff:action");
+    let (cleared, d) = shell.wait(SETTLE, |d| start(d).is_some());
+    let confirmed = painted(&d, "clear-context:handoff") || painted(&d, "clear-context:message");
+    let composer_after = start(&d).cloned().unwrap_or_default();
+    let chip = composer_after["docs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|d| {
+            d["role"] == "handoff"
+                && d["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("thoughts/shared/handoffs/x.md"))
+        });
+    j.guard(
+        "the tab is unstarted with no dialog, its draft /resume_handoff and its chip the handoff",
+        resumed && cleared && !confirmed && composer_after["text"] == "/resume_handoff" && chip,
+        json!({ "cleared": cleared, "confirmed": confirmed, "text": composer_after["text"], "docs": composer_after["docs"] }),
+    );
+
+    j.step("Enter starts the next session with the handoff attached, which the tab then lets go");
+    // The draft opens the slash menu: the first Enter takes its row, the second sends.
+    shell.key("enter");
+    shell.wait(SETTLE, |d| {
+        start(d).is_some_and(|c| c["text"] == "/resume_handoff " && c["menu"].is_null())
+    });
+    shell.key("enter");
+    let (started, d) = shell.wait(START, |d| {
+        d["session"]["id"].is_string() && d["session"]["id"] != session.as_str()
+    });
+    let next = d["session"]["id"].as_str().unwrap_or_default().to_string();
+    j.alias(&next, "$NEXT_SESSION");
+    let first = poll(START, || user_lines(&sandbox, &next).first().cloned()).unwrap_or_default();
+    j.guard(
+        "the first message is /resume_handoff with the handoff's path among its docs",
+        started
+            && first.starts_with("/resume_handoff")
+            && first.contains("thoughts/shared/handoffs/x.md"),
+        json!({ "started": started, "attached": first.contains("thoughts/shared/handoffs/x.md") }),
+    );
+    let (idled, _) = shell.wait(START, |d| idle(d, 1));
+    let (offered, d) = shell.wait(SETTLE, |d| handoff(d)["mode"] == "suggest");
+    j.guard(
+        "with no handoff on the tab, the full context offers a new one",
+        idled && offered,
+        json!({ "handoff": handoff(&d) }),
+    );
+
+    j.step("dismissing the suggestion keeps it away for the session, and the tab saves that");
+    let dismissed = shell.click("handoff:dismiss");
+    let (gone, _) = shell.wait(SETTLE, |d| !painted(d, "handoff:banner"));
+    let state = sandbox.root.join("desktop/config/native-client-state.json");
+    let saved = poll(SETTLE, || {
+        let raw = std::fs::read_to_string(&state).ok()?;
+        raw.contains("\"handoff_nudge_dismissed\":true")
+            .then_some(())
+    })
+    .is_some();
+    shell.click("composer:input");
+    shell.type_text("E2E_AGAIN");
+    shell.key("enter");
+    let (again, d) = shell.wait(START, |d| idle(d, 2));
+    goal_stub::clear(&sandbox, "usage");
+    j.guard(
+        "the banner goes, the flag is saved, and the next full turn doesn't bring it back",
+        dismissed && gone && saved && again && !painted(&d, "handoff:banner"),
+        json!({ "gone": gone, "saved": saved, "again": again, "banner": painted(&d, "handoff:banner") }),
+    );
+    j.step("a handoff written by a Bash heredoc attaches at the index's path and turns the banner ready");
+    let shared = io
+        .handle()
+        .block_on(shared_thoughts(&mut j, &client, &project));
+    let name = "2026-12-01-bash-handoff.md";
+    let indexed = shared.join("handoffs").join(name);
+    // Linux's watcher misses a file written into a directory it hasn't watched yet.
+    std::fs::create_dir_all(indexed.parent().expect("a handoffs dir"))
+        .expect("make the handoffs dir");
+    // The queued-send step's hold is on every session's third turn, which this is.
+    goal_stub::clear(&sandbox, "hold");
+    let command = format!("cat > thoughts/shared/handoffs/{name} <<'EOF'\n# Handoff\nEOF");
+    goal_stub::control(
+        &sandbox,
+        "script",
+        &[
+            tool(
+                "toolu-bash-handoff",
+                "Bash",
+                json!({ "command": command }),
+                None,
+            ),
+            result("toolu-bash-handoff", "", None),
+        ]
+        .join("\n"),
+    );
+    shell.click("composer:input");
+    shell.type_text("E2E_BASH_HANDOFF");
+    shell.key("enter");
+    let (wrote, _) = shell.wait(START, |d| idle(d, 3));
+    goal_stub::clear(&sandbox, "script");
+    // The stub writes nothing, so the file lands as the index would see the agent's write.
+    std::fs::write(&indexed, "# Handoff\n").expect("write the handoff");
+    let indexed = indexed.to_string_lossy().to_string();
+    let (ready, d) = shell.wait(SETTLE, |d| {
+        handoff(d)["mode"] == "ready" && handoff(d)["path"] == indexed.as_str()
+    });
+    j.guard(
+        "the banner is ready on the shared thoughts path the relative heredoc target names",
+        wrote && ready,
+        json!({ "wrote": wrote, "handoff": handoff(&d) }),
+    );
+
     // The later-plan steps open other workstreams, so the confirm goes first.
     shell.key("escape");
     shell.wait(SETTLE, |d| !painted(d, "clear-context:handoff"));

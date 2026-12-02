@@ -466,6 +466,7 @@ impl Navigation {
                 Notice::Runtime(event) => this.follow_lead_note(event, cx),
                 Notice::Lost | Notice::EventsMissed => {}
             }),
+            cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
                 this.state.tasks_collapsed = tasks::collapsed(cx);
                 this.save();
@@ -1063,6 +1064,12 @@ impl Navigation {
                         if let Some(title) = update.title {
                             tab.spec.title = title;
                         }
+                        if let Some(picks) = update.picks {
+                            tab.spec.picks = picks;
+                        }
+                        if let Some(dismissed) = update.nudge_dismissed {
+                            tab.spec.handoff_nudge_dismissed = dismissed;
+                        }
                     }
                     None
                 }
@@ -1081,6 +1088,18 @@ impl Navigation {
                 Change::DetachDoc(path) => {
                     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
                         tab.spec.detach_doc(&path);
+                    }
+                    None
+                }
+                Change::AttachDoc(doc) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.attach_doc(doc);
+                    }
+                    None
+                }
+                Change::DropDocs(role) => {
+                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
+                        tab.spec.drop_role(role);
                     }
                     None
                 }

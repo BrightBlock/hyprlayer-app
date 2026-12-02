@@ -245,9 +245,14 @@ impl Session {
             }
             // An empty list keeps the app's fallback models; silence would hold the probe for 20 s.
             if line.contains(r#""subtype":"list_models""#) {
-                emit(
-                    r#"{"type":"control_response","response":{"subtype":"success","request_id":"hyprlayer-list-models","response":{"models":[]}}}"#,
-                );
+                // One stdout line per message, so a control written across lines is joined.
+                let models = self.setting("models").replace('\n', "");
+                let models = Some(models.trim())
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or("[]");
+                emit(&format!(
+                    r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"hyprlayer-list-models","response":{{"models":{models}}}}}}}"#
+                ));
                 continue;
             }
             if !line.contains(r#""type":"user""#) {

@@ -225,15 +225,112 @@
       ]
     },
     {
-      "step": "with a handoff doc written, the clear confirm says it attaches to the next session",
+      "step": "past 60% of its context the composer offers a handoff, and Create handoff sends /create_handoff",
       "guards": [
         {
-          "guard": "session.clear opens the confirm with the handoff message",
+          "guard": "the banner says 65%, and its button sends /create_handoff as the session's next message",
           "ok": true,
           "evidence": {
+            "handoff": {
+              "mode": "suggest",
+              "percent": 65,
+              "requested": false
+            },
+            "created": true,
             "written": true,
+            "sent": "/create_handoff"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the written handoff turns the banner to ready, and session.clear's confirm names it",
+      "guards": [
+        {
+          "guard": "ready mode, and the confirm's handoff message, which Escape cancels",
+          "ok": true,
+          "evidence": {
+            "ready": true,
             "asked": true,
-            "named": true
+            "named": true,
+            "kept": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Clear & resume clears without a confirm and drafts /resume_handoff beside the handoff's chip",
+      "guards": [
+        {
+          "guard": "the tab is unstarted with no dialog, its draft /resume_handoff and its chip the handoff",
+          "ok": true,
+          "evidence": {
+            "cleared": true,
+            "confirmed": false,
+            "text": "/resume_handoff",
+            "docs": [
+              {
+                "path": "$SANDBOX/home/hyprlayer/worktrees/demo/follow-ups-$SUFFIX/thoughts/shared/handoffs/x.md",
+                "label": "x",
+                "role": "handoff",
+                "suggested": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Enter starts the next session with the handoff attached, which the tab then lets go",
+      "guards": [
+        {
+          "guard": "the first message is /resume_handoff with the handoff's path among its docs",
+          "ok": true,
+          "evidence": {
+            "started": true,
+            "attached": true
+          }
+        },
+        {
+          "guard": "with no handoff on the tab, the full context offers a new one",
+          "ok": true,
+          "evidence": {
+            "handoff": {
+              "mode": "suggest",
+              "percent": 65,
+              "requested": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "dismissing the suggestion keeps it away for the session, and the tab saves that",
+      "guards": [
+        {
+          "guard": "the banner goes, the flag is saved, and the next full turn doesn't bring it back",
+          "ok": true,
+          "evidence": {
+            "gone": true,
+            "saved": true,
+            "again": true,
+            "banner": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "a handoff written by a Bash heredoc attaches at the index's path and turns the banner ready",
+      "guards": [
+        {
+          "guard": "the banner is ready on the shared thoughts path the relative heredoc target names",
+          "ok": true,
+          "evidence": {
+            "wrote": true,
+            "handoff": {
+              "mode": "ready",
+              "path": "$SHARED/handoffs/2026-12-01-bash-handoff.md"
+            }
           }
         }
       ]

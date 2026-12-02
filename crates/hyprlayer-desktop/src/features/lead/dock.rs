@@ -316,8 +316,7 @@ impl Navigation {
             title: "Lead Engineer".into(),
             adopted: true,
             origin: None,
-            dismissed_docs: Vec::new(),
-            docs: Vec::new(),
+            ..Default::default()
         });
         let tab = tabs.tabs.iter().find(|t| t.id == id).cloned();
         self.save();

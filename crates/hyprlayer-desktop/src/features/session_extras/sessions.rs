@@ -560,8 +560,7 @@ impl AgentSessions {
                     title: title.clone(),
                     adopted: true,
                     origin: None,
-                    dismissed_docs: Vec::new(),
-                    docs: Vec::new(),
+                    ..Default::default()
                 };
                 nav.update(cx, |n, cx| {
                     n.open_tab(&ws, spec, cx);
