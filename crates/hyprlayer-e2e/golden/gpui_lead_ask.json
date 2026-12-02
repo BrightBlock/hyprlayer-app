@@ -155,6 +155,28 @@
           }
         }
       ]
+    },
+    {
+      "step": "Esc in the Lead's composer interrupts a running turn, and with none running minimizes the dock",
+      "guards": [
+        {
+          "guard": "with a turn running, Esc interrupts it and the dock stays open",
+          "ok": true,
+          "evidence": {
+            "busy": true,
+            "stopped": true,
+            "interrupts": 1,
+            "phase": "open"
+          }
+        },
+        {
+          "guard": "with none running, Esc minimizes the dock",
+          "ok": true,
+          "evidence": {
+            "phase": "closed"
+          }
+        }
+      ]
     }
   ]
 }

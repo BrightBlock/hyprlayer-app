@@ -464,7 +464,9 @@ fn gpui_workstreams() {
     );
     // `ScrollableTabs`' `scrollBy({ behavior: "smooth" })`: a glide that ends, not a jump.
     let strip = |d: &Value, key: &str| d["shell"]["tabs"]["strips"][0][key].as_f64();
-    let d = shell.dump();
+    // The left chevron's own glide settles first.
+    let last = std::cell::Cell::new(None);
+    let (_, d) = shell.wait(SETTLE, |d| last.replace(strip(d, "x")) == strip(d, "x"));
     let from = strip(&d, "x").unwrap_or_default();
     let step = strip(&d, "width").unwrap_or_default() * 0.7;
     let to = (from - step).max(-strip(&d, "max").unwrap_or_default());

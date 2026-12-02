@@ -215,6 +215,20 @@
       ]
     },
     {
+      "step": "a skill chip's hover says what a click shows",
+      "guards": [
+        {
+          "guard": "hovering the chip shows its tooltip",
+          "ok": true,
+          "evidence": {
+            "listed": true,
+            "hovered": true,
+            "tooltip": true
+          }
+        }
+      ]
+    },
+    {
       "step": "a message from another agent shows its kind, and Open agent opens that agent's tab",
       "guards": [
         {

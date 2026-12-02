@@ -524,6 +524,15 @@
           }
         },
         {
+          "guard": "the right chevron glides the strip over several frames, ends 70% of its width on, then asks no frames",
+          "ok": true,
+          "evidence": {
+            "glided": true,
+            "landed": true,
+            "redraws": 0
+          }
+        },
+        {
           "guard": "closing them leaves the four tabs the strip started with",
           "ok": true,
           "evidence": {

@@ -1645,6 +1645,18 @@
       ]
     },
     {
+      "step": "another device's running turn reads as that device working",
+      "guards": [
+        {
+          "guard": "the composer's status names the oracle as working while its turn runs",
+          "ok": true,
+          "evidence": {
+            "label": "oracle is working…"
+          }
+        }
+      ]
+    },
+    {
       "step": "shutdown",
       "guards": [
         {
