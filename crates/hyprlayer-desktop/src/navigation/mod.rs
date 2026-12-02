@@ -42,6 +42,7 @@ use crate::features::archive::ArchivePanel;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::lead::phase::{DockEvent, DockPhase};
+use crate::features::library::Library;
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::projects::settings::ProjectSettings;
@@ -242,6 +243,7 @@ pub struct Navigation {
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
     pub settings_view: Option<Entity<SettingsPage>>,
+    pub library: Library,
     pub project_settings_dialog: Option<WeakEntity<ProjectSettings>>,
     pub dashboard: Entity<Dashboard>,
     pub quick_settings: Entity<QuickSettings>,
@@ -523,6 +525,7 @@ impl Navigation {
             appearance,
             omarchy: None,
             settings_view: None,
+            library: Library::default(),
             project_settings_dialog: None,
             dashboard,
             quick_settings,
@@ -699,6 +702,9 @@ impl Navigation {
         if route == self.route {
             return;
         }
+        if route == Route::Library {
+            self.arrive_library(None, cx);
+        }
         let previous = self.set_route(route);
         self.back.push(previous);
         self.set_overlay(None);
@@ -759,6 +765,7 @@ impl Navigation {
 
     /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.
     fn follow_project(&mut self, cx: &mut Context<Self>) {
+        self.remember_project(cx);
         self.lead.stop_host();
         let Some(path) = self.route.project_path().map(str::to_string) else {
             self.lead_queue = None;
@@ -1383,6 +1390,9 @@ impl Navigation {
             self.set_drawer(None);
             return cx.notify();
         }
+        if let Some(page) = &self.library.page {
+            page.update(cx, |p, cx| p.close(cx));
+        }
         if let Some(page) = &self.workshop {
             page.update(cx, |p, cx| p.dismiss(cx));
         }
@@ -1449,6 +1459,7 @@ impl Navigation {
             "board": self.board_dump(cx),
             "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump(cx)),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
+            "library": self.library_dump(cx),
             "projectSettings": self.project_settings_dialog.as_ref().and_then(WeakEntity::upgrade).map(|p| p.read(cx).dump(cx)),
             "quickSettings": self.quick_settings.read(cx).dump(cx),
             "account": self.account.read(cx).dump(cx),
@@ -1481,7 +1492,7 @@ impl Navigation {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match self.route.clone() {
             Route::Home => self.dashboard.clone().into_any_element(),
-            Route::Library => placeholder("Library", cx),
+            Route::Library => self.render_library(window, cx),
             Route::Settings => self.settings_page(cx).into_any_element(),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
             Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),
@@ -1501,16 +1512,6 @@ impl Navigation {
             .current(cx)
             .map(|list| list.iter().filter(|w| w.item.app_owns_worktree()).count())
     }
-}
-
-/// Library is G11a's page.
-fn placeholder(title: &'static str, cx: &App) -> gpui::AnyElement {
-    let t = tokens(cx);
-    div()
-        .size_full()
-        .p_6()
-        .child(div().text_color(t.ink).child(title))
-        .into_any_element()
 }
 
 impl Render for Navigation {
@@ -1602,86 +1603,102 @@ impl Render for Navigation {
             .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, _, cx| {
                 crate::features::files::toggle_preview(this, cx)
             }))
+            .when(self.route == Route::Library, |el| {
+                el.on_action(
+                    cx.listener(|this, _: &DocNew, window, cx| this.on_doc_new(window, cx)),
+                )
+            })
             .when(self.route.project_path().is_some(), |el| {
-                el.on_action(cx.listener(Self::on_new_tab))
-                    .on_action(cx.listener(Self::on_archive_tab))
-                    .on_action(cx.listener(Self::on_close_tab))
-                    .on_action(cx.listener(|this, _: &TabReopen, _, cx| {
-                        this.tab_command(cx, |t| t.reopen().is_some())
-                    }))
-                    .on_action(
-                        cx.listener(|this, _: &TabToggleSplit, _, cx| this.on_split(Dir::Row, cx)),
-                    )
-                    .on_action(
-                        cx.listener(|this, _: &PaneSplitDown, _, cx| this.on_split(Dir::Col, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &PaneClose, _, cx| {
-                        this.tab_command(cx, |t| {
-                            let pane = t.focused;
-                            t.layout.leaves().len() > 1 && t.merge_pane(pane)
-                        })
-                    }))
-                    .on_action(cx.listener(|this, _: &PaneFocusLeft, _, cx| {
-                        this.on_focus_side(Side::Left, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &PaneFocusRight, _, cx| {
-                        this.on_focus_side(Side::Right, cx)
-                    }))
-                    .on_action(
-                        cx.listener(|this, _: &PaneFocusUp, _, cx| {
-                            this.on_focus_side(Side::Up, cx)
-                        }),
-                    )
-                    .on_action(cx.listener(|this, _: &PaneFocusDown, _, cx| {
-                        this.on_focus_side(Side::Down, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &TabNext, _, cx| {
-                        this.tab_command(cx, |t| t.cycle(true))
-                    }))
-                    .on_action(cx.listener(|this, _: &TabPrev, _, cx| {
-                        this.tab_command(cx, |t| t.cycle(false))
-                    }))
-                    .on_action(cx.listener(|this, _: &TabSelect1, _, cx| this.on_select(0, cx)))
-                    .on_action(cx.listener(|this, _: &TabSelect2, _, cx| this.on_select(1, cx)))
-                    .on_action(cx.listener(|this, _: &TabSelect3, _, cx| this.on_select(2, cx)))
-                    .on_action(cx.listener(|this, _: &TabSelect4, _, cx| this.on_select(3, cx)))
-                    .on_action(cx.listener(|this, _: &TabSelect5, _, cx| this.on_select(4, cx)))
-                    .on_action(cx.listener(|this, _: &TabSelect6, _, cx| this.on_select(5, cx)))
-                    .on_action(cx.listener(|this, _: &TabSelect7, _, cx| this.on_select(6, cx)))
-                    .on_action(cx.listener(|this, _: &TabSelect8, _, cx| this.on_select(7, cx)))
-                    .on_action(cx.listener(|this, _: &TabSelectLast, _, cx| {
-                        this.tab_command(cx, |t| t.select_last())
-                    }))
-                    .on_action(cx.listener(Self::on_cycle_stage))
-                    .on_action(cx.listener(Self::on_terminal_open))
-                    .on_action(|_: &ToggleArchivedAgents, window, cx| {
-                        session_extras::sessions::toggle_archived(window, cx)
+                el.on_action(
+                    cx.listener(|this, _: &NavProjectDocs, _, cx| this.open_project_docs(cx)),
+                )
+                .on_action(cx.listener(Self::on_new_tab))
+                .on_action(cx.listener(Self::on_archive_tab))
+                .on_action(cx.listener(Self::on_close_tab))
+                .on_action(cx.listener(|this, _: &TabReopen, _, cx| {
+                    this.tab_command(cx, |t| t.reopen().is_some())
+                }))
+                .on_action(
+                    cx.listener(|this, _: &TabToggleSplit, _, cx| this.on_split(Dir::Row, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &PaneSplitDown, _, cx| this.on_split(Dir::Col, cx)),
+                )
+                .on_action(cx.listener(|this, _: &PaneClose, _, cx| {
+                    this.tab_command(cx, |t| {
+                        let pane = t.focused;
+                        t.layout.leaves().len() > 1 && t.merge_pane(pane)
                     })
-                    .on_action(cx.listener(Self::on_scripts_run))
-                    .on_action(cx.listener(Self::on_dock_full_height))
-                    .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
+                }))
+                .on_action(
+                    cx.listener(|this, _: &PaneFocusLeft, _, cx| {
+                        this.on_focus_side(Side::Left, cx)
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &PaneFocusRight, _, cx| {
+                    this.on_focus_side(Side::Right, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &PaneFocusUp, _, cx| this.on_focus_side(Side::Up, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &PaneFocusDown, _, cx| {
+                        this.on_focus_side(Side::Down, cx)
+                    }),
+                )
+                .on_action(
+                    cx.listener(|this, _: &TabNext, _, cx| this.tab_command(cx, |t| t.cycle(true))),
+                )
+                .on_action(
+                    cx.listener(|this, _: &TabPrev, _, cx| {
+                        this.tab_command(cx, |t| t.cycle(false))
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &TabSelect1, _, cx| this.on_select(0, cx)))
+                .on_action(cx.listener(|this, _: &TabSelect2, _, cx| this.on_select(1, cx)))
+                .on_action(cx.listener(|this, _: &TabSelect3, _, cx| this.on_select(2, cx)))
+                .on_action(cx.listener(|this, _: &TabSelect4, _, cx| this.on_select(3, cx)))
+                .on_action(cx.listener(|this, _: &TabSelect5, _, cx| this.on_select(4, cx)))
+                .on_action(cx.listener(|this, _: &TabSelect6, _, cx| this.on_select(5, cx)))
+                .on_action(cx.listener(|this, _: &TabSelect7, _, cx| this.on_select(6, cx)))
+                .on_action(cx.listener(|this, _: &TabSelect8, _, cx| this.on_select(7, cx)))
+                .on_action(cx.listener(|this, _: &TabSelectLast, _, cx| {
+                    this.tab_command(cx, |t| t.select_last())
+                }))
+                .on_action(cx.listener(Self::on_cycle_stage))
+                .on_action(cx.listener(Self::on_terminal_open))
+                .on_action(|_: &ToggleArchivedAgents, window, cx| {
+                    session_extras::sessions::toggle_archived(window, cx)
+                })
+                .on_action(cx.listener(Self::on_scripts_run))
+                .on_action(cx.listener(Self::on_dock_full_height))
+                .on_action(
+                    cx.listener(|this, _: &TerminalZoomIn, _, cx| {
                         this.on_terminal_zoom(Some(1), cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &TerminalZoomOut, _, cx| {
-                        this.on_terminal_zoom(Some(-1), cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &TerminalZoomReset, _, cx| {
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &TerminalZoomOut, _, cx| {
+                    this.on_terminal_zoom(Some(-1), cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &TerminalZoomReset, _, cx| {
                         this.on_terminal_zoom(None, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &WsReview, _, cx| {
-                        crate::features::review::toggle(this, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &SessionStop, _, cx| {
-                        if let Some(tab) = this.active_session_tab() {
-                            tab.update(cx, |t, cx| t.stop_active(cx));
-                        }
-                    }))
-                    .on_action(cx.listener(|this, _: &SessionClear, window, cx| {
-                        if let Some(tab) = this.active_session_tab() {
-                            tab.update(cx, |t, cx| t.clear_active(window, cx));
-                        }
-                    }))
-                    .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &WsReview, _, cx| {
+                    crate::features::review::toggle(this, cx)
+                }))
+                .on_action(cx.listener(|this, _: &SessionStop, _, cx| {
+                    if let Some(tab) = this.active_session_tab() {
+                        tab.update(cx, |t, cx| t.stop_active(cx));
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &SessionClear, window, cx| {
+                    if let Some(tab) = this.active_session_tab() {
+                        tab.update(cx, |t, cx| t.clear_active(window, cx));
+                    }
+                }))
+                .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
             })
             .child(self.render_title_bar(window, cx))
             .child(

@@ -31,6 +31,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{json, Value};
 
 use super::doc::{self, CheckGroup, PlanDoc, RowKind};
+use super::stem;
 use super::tracker::{
     self, approval, phase_line, phases_line, progress_label, Approval, Mode, PhaseState, Signal,
     TaskState, Tracked, TrackedPhase,
@@ -43,6 +44,7 @@ use crate::features::goals::sheet::Unit;
 use crate::features::goals::{
     harness_label, permission_label, stage_permission, GoalRequest, Launch, StartRequest, Target,
 };
+use crate::features::library::DOC;
 use crate::features::review::lifecycle::LifecycleSteps;
 use crate::features::session::model::SessionModel;
 use crate::features::session::ready;
@@ -556,6 +558,64 @@ impl PlanView {
 
     fn open_tab(&self, spec: TabSpec, cx: &mut App) {
         kinds::request(&self.place, Change::Open(spec), cx);
+    }
+
+    /// `headerAction`: a thoughts doc opens in the Library with its project to go back to, any
+    /// other file in a doc tab.
+    fn open_doc(&self, window: &mut Window, cx: &mut App) {
+        let indexed = self.indexed(cx);
+        let id = (self.source.doc())
+            .and_then(|doc| doc.read(cx).last())
+            .map(|d| d.meta.id.clone());
+        match id.filter(|_| indexed) {
+            Some(id) => {
+                let from = self.services.workstreams.read(cx).last().and_then(|l| {
+                    l.iter()
+                        .find(|w| w.item.id == self.place.workstream)
+                        .map(|w| w.item.project_path.clone())
+                });
+                if let Some(nav) = cx.global::<crate::navigation::Services>().nav.upgrade() {
+                    nav.update(cx, |n, cx| n.show_doc(id, from, window, cx));
+                }
+            }
+            None => {
+                let spec = TabSpec::keyed(DOC, self.path.clone(), stem(&self.path));
+                self.open_tab(spec, cx);
+            }
+        }
+    }
+
+    /// `HEADER_BUTTON`: "Open in Library" for an indexed doc, else "Open file".
+    fn header_action(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let label = if self.indexed(cx) {
+            "Open in Library"
+        } else {
+            "Open file"
+        };
+        tracked_div(
+            "plan-open-doc",
+            div()
+                .id("plan-open-doc")
+                .relative()
+                .flex_none()
+                .h(zpx(26.0))
+                .px(zpx(8.0))
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .rounded(zpx(3.0))
+                .border_1()
+                .border_color(t.edge)
+                .cursor_pointer()
+                .typed(Type::UiSm)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.ink_2)
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                .on_click(cx.listener(|this, _, window, cx| this.open_doc(window, cx)))
+                .child(label)
+                .child(icon(Key::External, Size::Xs)),
+        )
     }
 
     /// `openPlanStageTab`: the implement tab carries the plan it was approved from.
@@ -2021,8 +2081,12 @@ impl Render for PlanView {
                     .child("Plan"),
             )
             .child(div().flex_1())
-            .children(show_in_chat)
-            .children(goal_action);
+            .children(goal_action)
+            // `headerAction`: an inline plan's is "Show in chat", any other's opens the doc.
+            .map(|el| match show_in_chat {
+                Some(show) => el.child(show),
+                None => el.child(self.header_action(cx)),
+            });
         let error = self.error.as_ref().map(|e| {
             error_note(
                 "plan-error",

@@ -108,6 +108,7 @@ pub struct HostState {
     pub tasks_collapsed: bool,
     pub lead: crate::features::lead::state::Dock,
     pub tabs: BTreeMap<String, WsTabs>,
+    pub library: crate::features::library::model::Memory,
     pub scripts: crate::features::scripts::state::Dock,
 }
 

@@ -83,9 +83,12 @@ impl Navigation {
         self.viewport.2
     }
 
-    /// `toggleSidebar`: the Workshop's nav on its page, the drawer when compact, else the docked
-    /// sidebar. The title bar and the chord both come here.
+    /// `toggleSidebar`: the Library's or the Workshop's nav on its page, the drawer when compact,
+    /// else the docked sidebar. The title bar and the chord both come here.
     pub fn toggle_project_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.route == Route::Library {
+            return self.toggle_library_nav(cx);
+        }
         if let (Route::Workshop, Some(page)) = (&self.route, &self.workshop) {
             return page.update(cx, |p, cx| p.toggle_nav(cx));
         }

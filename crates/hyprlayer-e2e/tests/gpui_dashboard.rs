@@ -478,18 +478,21 @@ fn gpui_dashboard() {
         .cloned()
         .unwrap_or_default();
     shell.click(&node(&free));
-    let (library, _) = shell.wait(SETTLE, |d| page(d) == "library");
+    let (library, d) = shell.wait(SETTLE, |d| {
+        page(d) == "library" && d["shell"]["library"]["selected"] == json!(free)
+    });
+    let selected = d["shell"]["library"]["selected"].clone();
     shell.chord("nav.back");
     let (back, d) = shell.wait(SETTLE, |d| page(d) == "home" && painted(d, &node(&free)));
     let g = graph(&d).clone();
     j.guard(
-        "the Library shows, and back Home the graph has no drags, pan or zoom",
+        "the Library shows that doc, and back Home the graph has no drags, pan or zoom",
         library
             && back
             && g["opened"] == json!(free)
             && g["dragged"] == json!(0)
             && g["view"] == json!({ "scale": 1.0, "tx": 0.0, "ty": 0.0 }),
-        json!({ "library": library, "opened": g["opened"], "dragged": g["dragged"] }),
+        json!({ "library": library, "selected": selected, "opened": g["opened"], "dragged": g["dragged"] }),
     );
 
     j.step("with the window inactive the idle Home draws no frames but its slow clock's");

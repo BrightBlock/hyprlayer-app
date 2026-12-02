@@ -1,6 +1,7 @@
 //! One text buffer over a server file, for the doc editor and the file viewer (`useDocSave`,
 //! `FileViewerTab`). A save sends the mtime it read; a conflict keeps the buffer and offers
 //! "Reload from disk"; an outside edit is adopted only while clean; a dirty buffer outlives its tab.
+//! A doc's frontmatter edit rides beside the buffer and saves with it.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -9,14 +10,16 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, relative, AnyView, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    div, relative, AnyView, App, AppContext as _, Context, Div, Entity, EventEmitter, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{EditorState, InputEvent};
 use gpui_component::text::TextViewState;
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::index::DocMeta;
 use hyprlayer_core::models::RuntimeEvent;
+use hyprlayer_core::runtime::library::FrontmatterEdit;
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::editor::Look;
 use hyprlayer_ui::icon::{icon, Key, Size};
@@ -47,14 +50,32 @@ pub struct Base {
     pub label: String,
     /// The tab's title, when the file names its own.
     pub title: Option<String>,
+    /// A doc's frontmatter as read, beside its body in `text`.
+    pub head: Option<Arc<Head>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Head {
+    pub meta: DocMeta,
+    /// The block between the fences, as written.
+    pub raw: Option<String>,
+    pub error: Option<String>,
+    /// The keys the file itself holds, so an indexer-derived value never reads as written.
+    pub keys: Vec<String>,
 }
 
 pub trait Source: 'static {
     /// For the grammar and the markdown check.
     fn path(&self) -> &str;
     fn read(&self, client: Arc<RpcClient>) -> Fetched<Base>;
-    /// Writes `text` over `base`, sending the mtime `base` was read at.
-    fn write(&self, client: Arc<RpcClient>, text: String, base: Base) -> Fetched<Base>;
+    /// Writes `text`, and a doc's `frontmatter` edit, over `base` with the mtime it was read at.
+    fn write(
+        &self,
+        client: Arc<RpcClient>,
+        text: String,
+        frontmatter: Option<FrontmatterEdit>,
+        base: Base,
+    ) -> Fetched<Base>;
     fn conflict(&self) -> &'static str;
     fn changed_by(&self, event: &RuntimeEvent, base: &Base) -> bool;
     /// The part the preview renders; `None` for a file that isn't markdown.
@@ -87,6 +108,12 @@ pub fn stash(view: &AnyView, cx: &mut App) {
     }
 }
 
+/// A closed tab left a dirty buffer for the file `id` names.
+pub fn stashed(id: &str, cx: &App) -> bool {
+    cx.try_global::<Stash>()
+        .is_some_and(|s| s.0.contains_key(id))
+}
+
 pub fn dump(view: &AnyView, cx: &App) -> Value {
     view.clone()
         .downcast::<TextEditor>()
@@ -103,6 +130,26 @@ fn lf(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The save's lifecycle; dirtiness is the buffer against its base, so it lives apart.
+#[derive(Clone, Debug)]
+enum Phase {
+    Idle,
+    Saving,
+    /// The flash after a save, until `SAVED_FLASH` passes or the next save.
+    Saved,
+    /// The last save or reload failed; a conflict offers "Reload from disk".
+    Failed(UiError),
+}
+
+pub enum Edited {
+    Opened,
+    Saved,
+    /// Reload or an adopted outside edit took the file, edits gone.
+    Replaced,
+}
+
+impl EventEmitter<Edited> for TextEditor {}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Then {
     Open,
@@ -114,18 +161,18 @@ enum Then {
 pub struct TextEditor {
     source: Rc<dyn Source>,
     services: Services,
-    place: TabPlace,
+    /// `None` when embedded rather than a tab.
+    place: Option<TabPlace>,
     base: Option<Base>,
     editor: Option<Entity<EditorState>>,
     dirty: bool,
-    saving: bool,
+    phase: Phase,
+    /// The frontmatter edit the next save sends; pending makes the buffer dirty.
+    beside: Option<FrontmatterEdit>,
     reading: bool,
     /// A change landed while a read was in flight, so it reads once more.
     again: bool,
-    just_saved: bool,
     flashes: u64,
-    /// The last save's failure.
-    error: Option<UiError>,
     /// The read that should have opened the buffer failed.
     unreadable: Option<UiError>,
     preview: Option<Entity<TextViewState>>,
@@ -137,7 +184,7 @@ impl TextEditor {
     pub fn new(
         source: Rc<dyn Source>,
         services: Services,
-        place: TabPlace,
+        place: Option<TabPlace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -149,12 +196,11 @@ impl TextEditor {
             base: None,
             editor: None,
             dirty: false,
-            saving: false,
+            phase: Phase::Idle,
+            beside: None,
             reading: false,
             again: false,
-            just_saved: false,
             flashes: 0,
-            error: None,
             unreadable: None,
             preview: None,
             _notices: notices,
@@ -164,11 +210,55 @@ impl TextEditor {
         this
     }
 
-    fn text(&self, cx: &App) -> String {
+    pub fn text(&self, cx: &App) -> String {
         self.editor
             .as_ref()
             .map(|e| e.read(cx).value().to_string())
             .unwrap_or_default()
+    }
+
+    pub fn base(&self) -> Option<&Base> {
+        self.base.as_ref()
+    }
+
+    pub fn state(&self) -> Option<&Entity<EditorState>> {
+        self.editor.as_ref()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn saving(&self) -> bool {
+        matches!(self.phase, Phase::Saving)
+    }
+
+    pub fn beside(&self) -> Option<&FrontmatterEdit> {
+        self.beside.as_ref()
+    }
+
+    /// The last failure: a save's or reload's, else the open's.
+    pub fn error(&self) -> Option<&UiError> {
+        match &self.phase {
+            Phase::Failed(e) => Some(e),
+            _ => self.unreadable.as_ref(),
+        }
+    }
+
+    pub fn conflict(&self) -> bool {
+        self.error()
+            .is_some_and(|e| e.code == self.source.conflict())
+    }
+
+    pub fn set_beside(&mut self, edit: Option<FrontmatterEdit>, cx: &mut Context<Self>) {
+        if self.beside != edit {
+            self.beside = edit;
+            self.edited(cx);
+        }
+    }
+
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read(Then::Reload, window, cx);
     }
 
     fn read_only(&self) -> bool {
@@ -199,7 +289,7 @@ impl TextEditor {
         }
         if self.base.is_none() {
             self.read(Then::Open, window, cx);
-        } else if !self.dirty && !self.saving {
+        } else if !self.dirty && !self.saving() {
             self.read(Then::Adopt, window, cx);
         }
     }
@@ -222,12 +312,12 @@ impl TextEditor {
                     (Ok(base), Then::Reload) => this.replace(base, window, cx),
                     (Ok(base), Then::Adopt) => {
                         let moved = this.base.as_ref().is_some_and(|b| b.mtime != base.mtime);
-                        if moved && !this.dirty && !this.saving {
+                        if moved && !this.dirty && !this.saving() {
                             this.replace(base, window, cx);
                         }
                     }
                     (Err(e), Then::Open) => this.unreadable = Some(e),
-                    (Err(e), Then::Reload) => this.error = Some(e),
+                    (Err(e), Then::Reload) => this.phase = Phase::Failed(e),
                     (Err(_), Then::Adopt) => {}
                 }
                 if std::mem::take(&mut this.again) && this.base.is_some() {
@@ -260,9 +350,9 @@ impl TextEditor {
                 this.edited(cx);
             }
         }));
-        if let Some(title) = base.title.clone() {
+        if let Some((place, title)) = self.place.as_ref().zip(base.title.clone()) {
             kinds::update(
-                &self.place,
+                place,
                 TabUpdate {
                     title: Some(title),
                     ..Default::default()
@@ -274,6 +364,7 @@ impl TextEditor {
         self.editor = Some(editor);
         self.base = Some(base);
         self.edited(cx);
+        cx.emit(Edited::Opened);
     }
 
     /// Reload and adopt: the buffer becomes the file, edits and undo history gone.
@@ -283,13 +374,19 @@ impl TextEditor {
             editor.update(cx, |e, cx| e.set_value(text, window, cx));
         }
         self.base = Some(base);
-        self.error = None;
+        self.phase = Phase::Idle;
+        self.beside = None;
         self.edited(cx);
+        cx.emit(Edited::Replaced);
+    }
+
+    fn text_dirty(&self, text: &str) -> bool {
+        self.base.as_ref().is_some_and(|b| lf(text) != lf(&b.text))
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        self.dirty = self.base.as_ref().is_some_and(|b| lf(&text) != lf(&b.text));
+        self.dirty = self.base.is_some() && (self.text_dirty(&text) || self.beside.is_some());
         if let Some((preview, shown)) = self.preview.clone().zip(self.source.preview(&text)) {
             let shown = shown.to_string();
             preview.update(cx, |p, cx| p.set_text(&shown, cx));
@@ -324,16 +421,16 @@ impl TextEditor {
         cx.notify();
     }
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(base) = self.base.clone() else {
             return;
         };
-        if !self.dirty || self.saving || self.read_only() {
+        if !self.dirty || self.saving() || self.read_only() {
             return;
         }
         // `worktree_write_file` skips its conflict check for a zero mtime.
         if base.mtime <= 0.0 {
-            self.error = Some(UiError {
+            self.phase = Phase::Failed(UiError {
                 code: "unknown_mtime".into(),
                 message: "This file's modification time is unknown, so saving could overwrite \
                           an edit made elsewhere."
@@ -343,23 +440,33 @@ impl TextEditor {
             cx.notify();
             return;
         }
-        self.saving = true;
+        self.phase = Phase::Saving;
         cx.notify();
-        let (source, text) = (self.source.clone(), self.text(cx));
+        let edited = self.text(cx);
+        // An untouched body goes back byte for byte, CRLFs and all.
+        let text = if self.text_dirty(&edited) {
+            edited
+        } else {
+            base.text.clone()
+        };
+        let (source, sent) = (self.source.clone(), self.beside.clone());
+        let frontmatter = sent.clone();
         rpc(
             self,
             &self.services.clone(),
-            move |client| source.write(client, text, base),
-            |this, result, _, cx| {
-                this.saving = false;
+            move |client| source.write(client, text, frontmatter, base),
+            move |this, result, _, cx| {
                 match result {
                     Ok(base) => {
                         this.base = Some(base);
-                        this.error = None;
+                        if this.beside == sent {
+                            this.beside = None;
+                        }
                         this.flash(cx);
                         this.edited(cx);
+                        cx.emit(Edited::Saved);
                     }
-                    Err(e) => this.error = Some(e),
+                    Err(e) => this.phase = Phase::Failed(e),
                 }
                 cx.notify();
             },
@@ -370,13 +477,13 @@ impl TextEditor {
 
     fn flash(&mut self, cx: &mut Context<Self>) {
         self.flashes += 1;
-        self.just_saved = true;
+        self.phase = Phase::Saved;
         let flash = self.flashes;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVED_FLASH).await;
             let _ = this.update(cx, |this, cx| {
-                if this.flashes == flash {
-                    this.just_saved = false;
+                if this.flashes == flash && matches!(this.phase, Phase::Saved) {
+                    this.phase = Phase::Idle;
                     cx.notify();
                 }
             });
@@ -385,17 +492,13 @@ impl TextEditor {
     }
 
     /// `SaveStatus`.
-    fn status(&self) -> Option<&'static str> {
-        if self.read_only() {
-            Some("Read-only")
-        } else if self.saving {
-            Some("Saving…")
-        } else if self.dirty {
-            Some("Unsaved")
-        } else if self.just_saved {
-            Some("Saved")
-        } else {
-            None
+    pub fn status(&self) -> Option<&'static str> {
+        match self.phase {
+            _ if self.read_only() => Some("Read-only"),
+            Phase::Saving => Some("Saving…"),
+            _ if self.dirty => Some("Unsaved"),
+            Phase::Saved => Some("Saved"),
+            _ => None,
         }
     }
 
@@ -405,10 +508,10 @@ impl TextEditor {
             "loaded": self.base.is_some(),
             "text": self.editor.as_ref().map(|_| self.text(cx)),
             "dirty": self.dirty,
-            "saving": self.saving,
+            "saving": self.saving(),
             "status": self.status(),
             "readOnly": self.read_only(),
-            "error": self.error.as_ref().or(self.unreadable.as_ref()).map(|e| json!({
+            "error": self.error().map(|e| json!({
                 "code": e.code,
                 "message": e.message,
                 "remedy": e.remedy,
@@ -421,7 +524,7 @@ impl TextEditor {
 impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let clean = !self.dirty || self.saving || self.read_only();
+        let clean = !self.dirty || self.saving() || self.read_only();
         let label = self
             .base
             .as_ref()
@@ -445,30 +548,10 @@ impl Render for TextEditor {
                     .text_color(t.ink_dim)
                     .child(label),
             )
-            .children(self.status().map(|s| {
-                // `SaveStatus`: its own wording and marks, not the dump's.
-                let (text, color) = match s {
-                    "Read-only" => ("read-only", t.ink_dim),
-                    "Unsaved" => (s, t.warn_ink),
-                    "Saved" => (s, t.ok),
-                    _ => (s, t.ink_dim),
-                };
-                tracked(
-                    "editor-status",
-                    div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(4.0))
-                        .typed(Type::UiSm)
-                        .text_color(color)
-                        .when(s == "Unsaved", |d| {
-                            d.child(div().size(zpx(6.0)).rounded_full().bg(t.warn))
-                        })
-                        .when(s == "Saved", |d| d.child(icon(Key::Check, Size::Xs)))
-                        .child(text),
-                )
-            }))
+            .children(
+                self.status()
+                    .map(|s| tracked("editor-status", save_status(s, cx))),
+            )
             .when(self.markdown(), |el| {
                 let label = if self.preview.is_some() {
                     "Edit raw"
@@ -493,9 +576,8 @@ impl Render for TextEditor {
                     ))
                 },
             );
-        let conflict = self.source.conflict();
-        let note = self.error.as_ref().or(self.unreadable.as_ref()).map(|e| {
-            let offers_reload = e.code == conflict;
+        let conflict = self.conflict();
+        let note = self.error().map(|e| {
             div()
                 .flex_none()
                 .p(zpx(12.0))
@@ -516,7 +598,7 @@ impl Render for TextEditor {
                         .clone()
                         .map(|r| div().typed(Type::Body).text_color(t.ink_dim).child(r)),
                 )
-                .when(offers_reload, |el| {
+                .when(conflict, |el| {
                     el.child(div().flex().child(tracked(
                         "editor-reload",
                         button("editor-reload", "Reload from disk", Variant::Subtle, cx).on_click(
@@ -579,4 +661,27 @@ impl Render for TextEditor {
             .children(note)
             .child(body)
     }
+}
+
+/// `SaveStatus`: its own wording and marks, not the dump's.
+pub fn save_status(status: &'static str, cx: &App) -> Div {
+    let t = tokens(cx);
+    let (text, color) = match status {
+        "Read-only" => ("read-only", t.ink_dim),
+        "Unsaved" => (status, t.warn_ink),
+        "Saved" => (status, t.ok),
+        _ => (status, t.ink_dim),
+    };
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .gap(zpx(4.0))
+        .typed(Type::UiSm)
+        .text_color(color)
+        .when(status == "Unsaved", |d| {
+            d.child(div().size(zpx(6.0)).rounded_full().bg(t.warn))
+        })
+        .when(status == "Saved", |d| d.child(icon(Key::Check, Size::Xs)))
+        .child(text)
 }

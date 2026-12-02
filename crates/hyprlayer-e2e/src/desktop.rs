@@ -434,6 +434,32 @@ impl Shell {
         clicked
     }
 
+    /// Clicks `first`, then `field`, and types `text` there before any task runs, so the input
+    /// lands ahead of whatever `first` started (a read in flight, say).
+    pub fn click_then_type(&mut self, first: &str, field: &str, text: &str) -> bool {
+        self.cx.run_until_parked();
+        let found = self
+            .cx
+            .read(|cx| Tracker::find(cx, first).zip(Tracker::find(cx, field)));
+        let Some((first, field)) = found else {
+            return false;
+        };
+        let typed = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                drive::click(window, first.center(), cx);
+                drive::click(window, field.center(), cx);
+                // The focused input registers its handler when it paints.
+                window.draw(cx).clear(cx);
+                text.chars()
+                    .map(|c| parse(&c.to_string()).with_simulated_ime())
+                    .all(|k| window.dispatch_keystroke(k, cx))
+            })
+            .unwrap_or(false);
+        self.cx.run_until_parked();
+        typed
+    }
+
     /// Typed into whatever has focus, as an IME commit would arrive.
     pub fn type_text(&mut self, text: &str) {
         let mut vcx = VisualTestContext::from_window(self.window.into(), &self.cx);
