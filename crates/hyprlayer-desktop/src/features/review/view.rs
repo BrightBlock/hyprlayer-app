@@ -1,6 +1,7 @@
 //! The review tab's layout: `ReviewHeader`, `FileTree` and `DiffPane`.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -22,10 +23,11 @@ use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::model::{self, basename, dirname, Chip};
+use super::model::{self, basename, dirname, Chip, Group, GroupBy, GroupKind};
 use super::slots::{act, badge, item, tag, Tone};
 use super::{coverage, ReviewTab, Showing};
 use crate::features::changes::{self, ship};
+use crate::features::settings::ui::{segmented, Pick};
 use crate::state::DiffMode;
 
 /// `CHANGE_GLYPH`.
@@ -377,32 +379,74 @@ impl ReviewTab {
                     .map(|f| file_row(f, "review-changed", ctx, cx)),
             )
         });
-        let folder_rows = model::folder_groups(&review.files.files)
+        let (groups, toggle) = self.layout(cx);
+        let group_rows = groups
             .into_iter()
-            .flat_map(|group| {
-                let files: Vec<&ReviewFile> = group.files.into_iter().filter(matches).collect();
-                let title = group.title.filter(|_| !files.is_empty()).map(|title| {
-                    div()
-                        .px(zpx(8.))
-                        .pt(zpx(10.))
-                        .pb(zpx(4.))
-                        .typed(Type::Meta)
-                        .text_color(t.ink_4)
-                        .truncate()
-                        .child(title)
-                        .into_any_element()
+            .filter_map(|group| {
+                let files: Vec<&ReviewFile> = group.files.iter().copied().filter(matches).collect();
+                // A filter drops the groups it empties; unfiltered, an empty task says so.
+                if !needle.is_empty() && files.is_empty() {
+                    return None;
+                }
+                let empty = (group.kind == GroupKind::Task && files.is_empty()).then(|| {
+                    tracked(
+                        format!("review-group-empty:{}", group.key),
+                        div()
+                            .pl(zpx(32.))
+                            .pr(zpx(12.))
+                            .pb(zpx(4.))
+                            .typed(Type::Ui)
+                            .text_color(t.ink_4)
+                            .child("No code changes for this task."),
+                    )
+                    .into_any_element()
                 });
-                title.into_iter().chain(
-                    files
-                        .into_iter()
-                        .map(move |f| file_row(f, "review-file", ctx, cx)),
+                Some(
+                    group_header(group, &t).into_iter().chain(empty).chain(
+                        files
+                            .into_iter()
+                            .map(move |f| file_row(f, "review-file", ctx, cx)),
+                    ),
                 )
-            });
+            })
+            .flatten();
         let sections: Vec<AnyElement> = changed_rows
             .into_iter()
             .flatten()
-            .chain(folder_rows)
+            .chain(group_rows)
             .collect();
+        let toggle = toggle.map(|by| {
+            let value = match by {
+                GroupBy::Task => "task",
+                GroupBy::Folder => "folder",
+            };
+            let weak = weak.clone();
+            let pick: Pick = Rc::new(move |v, _, cx| {
+                let by = match v {
+                    "task" => GroupBy::Task,
+                    _ => GroupBy::Folder,
+                };
+                let _ = weak.update(cx, |tab, cx| tab.choose_group_by(by, cx));
+            });
+            div()
+                .mt(zpx(8.))
+                .flex()
+                .items_center()
+                .gap(zpx(8.))
+                .child(
+                    div()
+                        .typed(Type::Ui)
+                        .text_color(t.ink_dim)
+                        .child("Group by"),
+                )
+                .child(segmented(
+                    "review-group-by",
+                    &[("task", "Plan task"), ("folder", "Folder")],
+                    value,
+                    pick,
+                    cx,
+                ))
+        });
         let none_match = sections.is_empty();
         div()
             .w(zpx(288.))
@@ -440,7 +484,8 @@ impl ReviewTab {
                                     .appearance(false)
                                     .typed(Type::Body),
                             ),
-                    )),
+                    ))
+                    .children(toggle),
             )
             .child(
                 div()
@@ -728,6 +773,48 @@ struct RowCtx<'a> {
     open: &'a HashMap<String, usize>,
     selected: Option<&'a str>,
     weak: &'a WeakEntity<ReviewTab>,
+}
+
+/// `GroupHeader`: a folder's `dir/`, or a task's title over its phase line and count.
+fn group_header(group: Group, t: &Tokens) -> Option<AnyElement> {
+    match group.kind {
+        GroupKind::Folder => group.title.map(|title| {
+            div()
+                .px(zpx(8.))
+                .pt(zpx(10.))
+                .pb(zpx(4.))
+                .typed(Type::Meta)
+                .text_color(t.ink_4)
+                .truncate()
+                .child(title)
+                .into_any_element()
+        }),
+        GroupKind::Task => Some(
+            tracked(
+                format!("review-group:{}", group.key),
+                div()
+                    .px(zpx(8.))
+                    .pt(zpx(10.))
+                    .pb(zpx(6.))
+                    .child(
+                        div()
+                            .typed(Type::Ui)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.ink_2)
+                            .truncate()
+                            .children(group.title),
+                    )
+                    .children(group.detail.map(|detail| {
+                        div()
+                            .typed(Type::Meta)
+                            .text_color(t.ink_4)
+                            .truncate()
+                            .child(detail)
+                    })),
+            )
+            .into_any_element(),
+        ),
+    }
 }
 
 fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyElement {

@@ -90,7 +90,7 @@
 # Every window builds the hosts layer; its own scenarios drive it.
 "crates/hyprlayer-desktop/src/features/hosts/*" = ["@window", "gpui_hosts", "remote_gpui_hosts"]
 "crates/hyprlayer-desktop/src/features/system/*" = ["gpui_quit", "gpui_system"]
-"crates/hyprlayer-desktop/src/features/settings/ui.rs" = ["gpui_add_project", "gpui_workstream_dialogs"]
+"crates/hyprlayer-desktop/src/features/settings/ui.rs" = ["gpui_add_project", "gpui_workstream_dialogs", "gpui_ready_validate"]
 "crates/hyprlayer-desktop/src/features/dashboard/*" = ["gpui_dashboard", "gpui_discover"]
 # hyprlayer-ui
 "crates/hyprlayer-ui/Cargo.toml" = ["@gpui"]

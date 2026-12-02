@@ -19,10 +19,11 @@ pub struct TaskRef {
     pub subject: String,
 }
 
-/// `tracked` isn't kept: it only gates the file tree's by-task grouping, which isn't ported.
 #[derive(Default)]
 pub struct Attribution {
     by_file: HashMap<String, Vec<TaskRef>>,
+    /// The session tracked tasks at all; the file tree offers by-task grouping only then.
+    pub tracked: bool,
 }
 
 const TRACKING: [&str; 4] = ["TaskCreate", "TaskUpdate", "TaskList", "TodoWrite"];
@@ -194,6 +195,7 @@ pub fn attribute_files(
     let mut active: HashSet<String> = HashSet::new();
     let mut clock = 0;
     let mut by_file: HashMap<String, Vec<TaskRef>> = HashMap::new();
+    let mut tracked = false;
 
     for item in items {
         let ItemKind::Tool {
@@ -214,6 +216,7 @@ pub fn attribute_files(
         }
         let paths = match parsed {
             Some(Parsed::Track) => {
+                tracked = true;
                 // TodoWrite replaces the list and reuses positional ids, so nothing it writes is stale.
                 if name == "TodoWrite" {
                     stale.clear();
@@ -270,7 +273,7 @@ pub fn attribute_files(
             }
         }
     }
-    Attribution { by_file }
+    Attribution { by_file, tracked }
 }
 
 /// `tasksForFile`: a rename keeps the tasks of its old path.

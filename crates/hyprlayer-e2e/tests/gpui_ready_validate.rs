@@ -1,7 +1,8 @@
 //! The ready card's validation variants (`ReadyForReviewCard.tsx`) and the review's Plan tab
 //! (`PlanCoverage`) through the GPUI shell, against `goal_stub`'s claude: validate, validating in
 //! a new agent, issues, Fix all, Accept, Skip and the subagent run, the validate tab's mapping,
-//! the plan's coverage, and Ship's busy state. Needs `--features gpui`.
+//! the plan's coverage, Files grouped by plan task, and Ship's busy state. Needs
+//! `--features gpui`.
 #![cfg(unix)] // windows: the stub's checks are POSIX shell
 
 use std::sync::atomic::Ordering::Relaxed;
@@ -229,6 +230,28 @@ fn implement(
 
 fn review(dump: &Value) -> &Value {
     &dump["shell"]["review"]
+}
+
+const FOLDER_ORDER: [&str; 3] = ["a.txt", "counter.txt", "z.txt"];
+const TASK_ORDER: [&str; 3] = ["counter.txt", "a.txt", "z.txt"];
+
+fn paths(files: &Value) -> Vec<String> {
+    files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["path"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Phase rows drop out once their tasks stand alone; `a.txt` and `z.txt` were never edited.
+fn task_groups() -> Value {
+    json!([
+        { "key": "task:P1.1", "title": "Render with the theme", "detail": "Phase 1 · Theme · 1 file", "files": ["counter.txt"] },
+        { "key": "task:P1.2", "title": "Cache the theme", "detail": "Phase 1 · Theme", "files": [] },
+        { "key": "task:P2.1", "title": "Document the theme", "detail": "Phase 2 · Docs", "files": [] },
+        { "key": "other", "title": "Other changes", "detail": null, "files": ["a.txt", "z.txt"] },
+    ])
 }
 
 #[test]
@@ -469,10 +492,11 @@ fn gpui_ready_validate() {
 
     j.step("the review's Plan tab maps the plan's tasks to the files they changed");
     std::fs::write(worktree.join("a.txt"), "a\n").expect("write a second file");
+    std::fs::write(worktree.join("z.txt"), "z\n").expect("write a third file");
     let reviewed = shell.click("ready-review");
     let (loaded, _) = shell.wait(SETTLE, |d| {
         review(d)["loaded"] == true
-            && review(d)["files"].as_array().map(Vec::len) == Some(2)
+            && review(d)["files"].as_array().map(Vec::len) == Some(3)
             && painted(d, "review-tab:plan")
     });
     let counter = io
@@ -530,6 +554,104 @@ fn gpui_ready_validate() {
         "a chip opens its file in Files",
         chipped && selected,
         json!({ "tab": review(&d)["tab"], "selected": review(&d)["selected"] }),
+    );
+
+    j.step("with tracked tasks, Files offers Group by, on Folder");
+    let (offered, d) = shell.wait(SETTLE, |d| {
+        painted(d, "review-group-by:task") && painted(d, "review-group-by:folder")
+    });
+    j.guard(
+        "the toggle shows on Folder, and the tree walks root files by path",
+        offered && review(&d)["groupBy"] == "folder" && paths(&review(&d)["files"]) == FOLDER_ORDER,
+        json!({ "groupBy": review(&d)["groupBy"], "groups": review(&d)["groups"] }),
+    );
+
+    j.step("Plan task groups the files under the plan's tasks");
+    let grouped = shell.click("review-group-by:task");
+    let (by_task, d) = shell.wait(SETTLE, |d| review(d)["groupBy"] == "task");
+    j.guard(
+        "a group per task with its phase line and count, empty tasks say so, the rest is Other changes",
+        grouped
+            && by_task
+            && review(&d)["groups"] == task_groups()
+            && paths(&review(&d)["files"]) == TASK_ORDER
+            && painted(&d, "review-group:task:P1.1")
+            && painted(&d, "review-group-empty:task:P1.2")
+            && painted(&d, "review-group:other"),
+        json!({ "groups": review(&d)["groups"] }),
+    );
+    let next_from_a = |shell: &mut Shell| {
+        let picked = shell.click("review-file:a.txt")
+            && shell.wait(SETTLE, |d| review(d)["selected"] == "a.txt").0;
+        let stepped = picked && shell.click("review-next-file");
+        let (_, d) = shell.wait(SETTLE, |d| review(d)["selected"] != "a.txt");
+        (stepped, review(&d)["selected"].clone())
+    };
+    let (stepped, next) = next_from_a(&mut shell);
+    j.guard(
+        "next file walks by task: Other changes' a.txt goes on to z.txt",
+        stepped && next == "z.txt",
+        json!({ "next": next }),
+    );
+
+    j.step("Folder puts the folder tree and its walk back");
+    let folded = shell.click("review-group-by:folder");
+    let (by_folder, d) = shell.wait(SETTLE, |d| review(d)["groupBy"] == "folder");
+    let groups = review(&d)["groups"].clone();
+    let (stepped, next) = next_from_a(&mut shell);
+    j.guard(
+        "one root group in path order, and a.txt's next is counter.txt",
+        folded
+            && by_folder
+            && groups
+                == json!([{ "key": "", "title": null, "detail": null, "files": FOLDER_ORDER }])
+            && stepped
+            && next == "counter.txt",
+        json!({ "groups": groups, "next": next }),
+    );
+
+    j.step("the choice is the workstream's: another starts on Folder, this one keeps Plan task");
+    let chose = shell.click("review-group-by:task")
+        && shell.wait(SETTLE, |d| review(d)["groupBy"] == "task").0;
+    let other = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Other me"));
+    let other = text(&other, "/item/id");
+    j.alias(&other, "$WS_2");
+    let other_row = format!("workstreams:{other}");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &other_row));
+    let left = listed
+        && shell.click(&other_row)
+        && shell
+            .wait(SETTLE, |d| {
+                d["shell"]["route"]["workstream"] == json!(other)
+            })
+            .0
+        && shell.chord("ws.review").1;
+    let (elsewhere, d) = shell.wait(SETTLE, |d| {
+        review(d)["workstream"] == json!(other) && review(d)["loaded"] == true
+    });
+    let other_by = review(&d)["groupBy"].clone();
+    let untracked = !painted(&d, "review-group-by:task");
+    let returned = shell.click(&row)
+        && shell
+            .wait(SETTLE, |d| d["shell"]["route"]["workstream"] == json!(ws))
+            .0
+        && shell.chord("ws.review").1;
+    let (kept, d) = shell.wait(SETTLE, |d| {
+        review(d)["workstream"] == json!(ws) && review(d)["groups"] == task_groups()
+    });
+    j.guard(
+        "the new workstream's review is on Folder with no toggle; back here, Plan task's groups return",
+        chose
+            && left
+            && elsewhere
+            && other_by == "folder"
+            && untracked
+            && returned
+            && kept
+            && review(&d)["groupBy"] == "task",
+        json!({ "other": other_by, "groupBy": review(&d)["groupBy"] }),
     );
 
     j.step("the card's Ship shows busy while a ship starts");
