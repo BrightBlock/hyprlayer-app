@@ -83,6 +83,14 @@ fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'stati
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
+/// A popover trigger's wrapper that lets a `min-w-0 shrink` button truncate, as in CSS.
+pub(super) fn shrinking() -> gpui::StyleRefinement {
+    gpui::StyleRefinement::default()
+        .flex()
+        .min_w_0()
+        .flex_shrink_1()
+}
+
 /// `BAR_BUTTON`: 24px, 6px apart and padded, `hover` behind it, half opacity when disabled.
 fn bar_button(id: &'static str, enabled: bool, hover: gpui::Hsla) -> Stateful<Div> {
     div()
@@ -534,6 +542,7 @@ impl Navigation {
         let (groups, active) = (groups.to_vec(), model.active.clone());
         let expanded = self.controls.expanded.clone();
         self.menu(Menu::Model, "status:model", trigger, cx)
+            .trigger_style(shrinking())
             .min_w(zpx(176.))
             .max_w(zpx(352.))
             .content(move |_, window, cx| {

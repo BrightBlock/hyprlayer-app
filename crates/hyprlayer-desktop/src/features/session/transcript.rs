@@ -1006,7 +1006,8 @@ impl Transcript {
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
                             .on_click(self.toggler(key.clone(), cx))
-                            .child(if open { "HIDE PROMPT" } else { "SHOW PROMPT" }),
+                            // A button resets `text-transform`, so the label's capitals stop here.
+                            .child(if open { "Hide prompt" } else { "Show prompt" }),
                     ),
             )
             .when_some(prompt, |el, p| el.child(p))
@@ -1952,7 +1953,8 @@ fn gap(prev: Option<&Row>, row: &Row) -> f32 {
     };
     match prev {
         None => 0.,
-        Some(_) if matches!(row.body, Body::User(_)) => 20.,
+        // A goal iteration's divider stands in for its user turn.
+        Some(_) if matches!(row.body, Body::User(_) | Body::GoalIteration { .. }) => 20.,
         Some(_) if matches!(row.body, Body::Assistant { .. }) => 16.,
         Some(p) if quiet(row) => {
             if quiet(p) {

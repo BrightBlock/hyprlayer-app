@@ -106,7 +106,7 @@ impl Render for GoalChip {
                 .rounded(zpx(3.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.panel_2))
-                .typed(Type::Ui)
+                .typed(Type::Meta)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink)
                 .child(icon(Key::Goal, Size::Xs).text_color(t.ink_dim))
@@ -125,6 +125,7 @@ impl Render for GoalChip {
             .w(zpx(288.))
             .p(zpx(12.))
             .rounded(zpx(5.))
+            .trigger_style(super::cluster::shrinking())
             .trigger(popover::trigger(trigger))
             .content(move |_, _, _| {
                 tracked("goal-chip:popover", div().relative().child(body.clone()))
