@@ -293,7 +293,9 @@ pub fn aside(
         return None;
     }
     let t = tokens(cx);
-    let panel = panel(nav, workstream, cx)?;
+    // A right-hand scripts dock sits between the panel and CI Checks.
+    let docked = nav.scripts.read(cx).right_dock(workstream);
+    let panel = panel(nav, workstream, !docked, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
     let handle = div()
         .id("changes-resize")
@@ -323,10 +325,18 @@ pub fn aside(
     )
 }
 
+/// `PrChecksPanel`, last in the aside's column; under a right dock it draws the aside's left edge.
+pub fn checks(nav: &Navigation, docked: bool, cx: &mut App) -> Option<Entity<checks::Checks>> {
+    let checks = (nav.changes.as_ref()).map(|c| c.read(cx).checks.clone())?;
+    checks.update(cx, |c, _| c.docked = docked);
+    Some(checks)
+}
+
 /// The switcher row over the panel it picks: what the aside shows, and the narrow Diff drawer.
 pub fn panel(
     nav: &mut Navigation,
     workstream: &str,
+    with_checks: bool,
     cx: &mut Context<Navigation>,
 ) -> Option<gpui::Div> {
     let switcher = switcher(nav, cx);
@@ -334,7 +344,7 @@ pub fn panel(
         AsideView::Plan => plan_panel(nav, workstream, cx)?,
         _ => column(nav, cx)?.into_any_element(),
     };
-    let checks = (nav.changes.as_ref()).map(|c| c.read(cx).checks.clone());
+    let checks = with_checks.then(|| checks(nav, false, cx)).flatten();
     Some(
         div()
             .size_full()

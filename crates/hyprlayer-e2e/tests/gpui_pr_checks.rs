@@ -279,6 +279,43 @@ fn gpui_pr_checks() {
         json!({ "checks": checks(&d2) }),
     );
 
+    j.step("with the scripts dock on the right, CI Checks sits under the dock");
+    publish(
+        &mut j,
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        pr("OPEN", "CLEAN", "", passing.clone()),
+    );
+    let (listed, _) = shell.wait(SETTLE, |d| names(d).len() == 1);
+    shell.chord("terminal.open");
+    shell.wait(SETTLE, |d| painted(d, "scripts-dock:position"));
+    shell.click("scripts-dock:position");
+    let (docked, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["scripts"]["position"] == "right" && painted(d, "scripts-aside")
+    });
+    let (dock, header, aside) = (
+        shell.bounds_of("scripts-dock"),
+        shell.bounds_of("changes-checks"),
+        shell.bounds_of("scripts-aside"),
+    );
+    let order = dock.zip(header).zip(aside).map(|((dock, header), aside)| {
+        json!({
+            "belowDock": header.top() >= dock.bottom(),
+            "inAside": header.left() >= aside.left() && header.bottom() <= aside.bottom(),
+        })
+    });
+    j.guard(
+        "the dock, then CI Checks, at the aside's foot",
+        listed
+            && docked
+            && order == Some(json!({ "belowDock": true, "inAside": true }))
+            && painted(&d, "changes-checks"),
+        json!({ "order": order }),
+    );
+
     j.step("a merged PR hides the panel");
     publish(
         &mut j,

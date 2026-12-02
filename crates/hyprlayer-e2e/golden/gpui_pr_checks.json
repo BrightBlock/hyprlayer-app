@@ -192,6 +192,21 @@
       ]
     },
     {
+      "step": "with the scripts dock on the right, CI Checks sits under the dock",
+      "guards": [
+        {
+          "guard": "the dock, then CI Checks, at the aside's foot",
+          "ok": true,
+          "evidence": {
+            "order": {
+              "belowDock": true,
+              "inAside": true
+            }
+          }
+        }
+      ]
+    },
+    {
       "step": "a merged PR hides the panel",
       "guards": [
         {

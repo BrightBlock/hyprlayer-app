@@ -26,6 +26,7 @@ const ROW: &str = "checks-row";
 pub struct Checks {
     panel: WeakEntity<ChangesPanel>,
     collapsed: bool,
+    pub docked: bool,
 }
 
 /// What the panel shows for one open PR.
@@ -108,6 +109,7 @@ impl Checks {
         Checks {
             panel,
             collapsed: false,
+            docked: false,
         }
     }
 
@@ -210,6 +212,7 @@ impl Render for Checks {
             .flex_none()
             .max_h(relative(0.45))
             .border_t_1()
+            .when(self.docked, |el| el.border_l_1().bg(t.panel))
             .border_color(t.edge)
             .child(tracked("changes-checks", header))
             .children(list)
