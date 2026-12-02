@@ -12,10 +12,10 @@ use gpui::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, WeakEntity, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -221,7 +221,7 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let id = self.id.clone();
@@ -234,7 +234,10 @@ impl Render for Picker {
                 .gap(zpx(8.0))
                 .child(tracked(
                     format!("{id}:custom"),
-                    div().relative().flex_1().child(ui::input(&input, cx)),
+                    div()
+                        .relative()
+                        .flex_1()
+                        .child(ui::input(&input, window, cx)),
                 ))
                 .child(ui::button(
                     format!("{id}:custom:add"),

@@ -9,12 +9,12 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, WeakEntity, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::WindowExt as _;
 use hyprlayer_core::opencode::catalog::CatalogProvider;
 use hyprlayer_core::opencode::config::OpencodeSignInMethod;
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -267,7 +267,12 @@ impl ProviderPicker {
             })
     }
 
-    fn render_key_entry(&self, p: &CatalogProvider, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_key_entry(
+        &self,
+        p: &CatalogProvider,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let t = tokens(cx);
         let this = cx.weak_entity();
         let count = p.models.len();
@@ -351,7 +356,7 @@ impl ProviderPicker {
             .child(ui::copy(format!("API key{env}"), cx))
             .child(tracked(
                 format!("{ID}:key"),
-                div().relative().child(ui::input(&self.key, cx)),
+                div().relative().child(ui::input(&self.key, window, cx)),
             ))
             .child(ui::copy(
                 "Saved to OpenCode's auth.json (0600), and handed to Hyprlayer's OpenCode server.",
@@ -382,9 +387,9 @@ impl ProviderPicker {
 }
 
 impl Render for ProviderPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.picked.clone() {
-            Some(p) => self.render_key_entry(&p, cx),
+            Some(p) => self.render_key_entry(&p, window, cx),
             None => self.render_list(cx),
         }
     }

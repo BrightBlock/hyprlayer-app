@@ -18,6 +18,8 @@ dunce = "1"
 sha2 = "0.10"
 tempfile = "3"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
+# The gh stub reads HEAD in-process.
+git2 = { version = "0.19", default-features = false }
 # The Cloud stub's URLs and its browser.
 reqwest = { version = "0.12", default-features = false }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"], optional = true }
@@ -69,6 +71,10 @@ name = "gpui_workstreams"
 required-features = ["gpui"]
 
 [[test]]
+name = "gpui_workstream_dialogs"
+required-features = ["gpui"]
+
+[[test]]
 name = "gpui_archive"
 required-features = ["gpui"]
 
@@ -77,7 +83,15 @@ name = "gpui_library"
 required-features = ["gpui"]
 
 [[test]]
-name = "gpui_doc_detail"
+name = "gpui_attach_pr"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_validate_flow"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_goal_handoff"
 required-features = ["gpui"]
 
 [[test]]
@@ -106,6 +120,18 @@ required-features = ["gpui"]
 
 [[test]]
 name = "gpui_project_surfaces"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_add_project"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_project_remove"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_project_settings"
 required-features = ["gpui"]
 
 [[test]]
@@ -162,4 +188,20 @@ required-features = ["gpui"]
 
 [[test]]
 name = "remote_gpui_hosts"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_session_controls"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_dashboard"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_discover"
+required-features = ["gpui"]
+
+[[test]]
+name = "gpui_doc_detail"
 required-features = ["gpui"]

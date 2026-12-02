@@ -4179,6 +4179,7 @@ dependencies = [
  "hyprlayer-proto",
  "hyprlayer-server",
  "hyprlayer-ui",
+ "image",
  "log",
  "notify-rust",
  "objc2 0.6.4",
@@ -4191,6 +4192,7 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
+ "url",
  "uuid",
  "windows-registry 0.6.1",
 ]
@@ -4202,6 +4204,7 @@ dependencies = [
  "base64 0.22.1",
  "dunce",
  "ghostty-vt",
+ "git2",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-apple",
@@ -4241,7 +4244,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlayer-server"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",

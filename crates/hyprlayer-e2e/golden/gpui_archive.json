@@ -28,7 +28,8 @@
             "rows": [
               "$WS",
               "$WS"
-            ]
+            ],
+            "metaCounted": true
           }
         },
         {
@@ -73,7 +74,8 @@
           "guard": "the archive is gone from the list",
           "ok": true,
           "evidence": {
-            "rows": []
+            "rows": [],
+            "metaHidden": true
           }
         }
       ]

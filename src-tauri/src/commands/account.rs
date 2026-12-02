@@ -61,6 +61,13 @@ async fn browser_leg(
         client,
         dev_port,
         |url| {
+            // verify.sh sets this, as the GPUI client's effects seam reads it: never open the user's browser.
+            if cfg!(debug_assertions)
+                && std::env::var("HYPRLAYER_EFFECTS").is_ok_and(|v| v == "record")
+            {
+                log::info!("account sign-in browser request recorded, not opened");
+                return Ok(());
+            }
             app.opener()
                 .open_url(url, None::<&str>)
                 .map_err(|e| e.to_string())

@@ -59,7 +59,7 @@ fn save(path: &Path, id: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// `Jons-MacBook-Pro.local` → `jons-macbook-pro`.
+/// `Example-Laptop.local` → `example-laptop`.
 fn device_name() -> String {
     let host = gethostname::gethostname().to_string_lossy().to_lowercase();
     let host = host.trim();

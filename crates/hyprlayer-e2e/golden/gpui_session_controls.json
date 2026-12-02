@@ -1,0 +1,144 @@
+{
+  "scenario": "gpui_session_controls",
+  "steps": [
+    {
+      "step": "a focused chat tab shows its permission pill, model and effort in the status bar",
+      "guards": [
+        {
+          "guard": "the cluster paints for the session's tab, on the claude catalog",
+          "ok": true,
+          "evidence": {
+            "attached": true,
+            "painted": true,
+            "harness": "claude"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the context meter shows the turn's fill, and its popover the numbers",
+      "guards": [
+        {
+          "guard": "the meter paints the reported tokens and window, and its popover opens and closes",
+          "ok": true,
+          "evidence": {
+            "context": {
+              "tokens": 180000,
+              "window": 200000
+            },
+            "opened": true,
+            "closed": true,
+            "sidebarWhilePopoverFocused": true,
+            "tabWhilePopoverFocused": true,
+            "planWhilePopoverFocused": true,
+            "searchWhilePopoverFocused": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the permission pill's menu switches claude's mode in place",
+      "guards": [
+        {
+          "guard": "the row asks for Accept edits, the pill shows it, and claude was not relaunched",
+          "ok": true,
+          "evidence": {
+            "picked": true,
+            "requested": "acceptEdits",
+            "shows": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "the effort picker writes the session's effort",
+      "guards": [
+        {
+          "guard": "the row's effort is low and the picker shows it",
+          "ok": true,
+          "evidence": {
+            "picked": true,
+            "effort": "low",
+            "shows": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a model pick on an idle live session relaunches claude on it, keeping effort and mode",
+      "guards": [
+        {
+          "guard": "one relaunch, with the picked model, the effort and the mode, and the tab follows it",
+          "ok": true,
+          "evidence": {
+            "picked": true,
+            "launch": {
+              "model": "sonnet",
+              "effort": "low",
+              "mode": "acceptEdits"
+            },
+            "label": "Sonnet 5"
+          }
+        }
+      ]
+    },
+    {
+      "step": "a model pick mid-turn asks first, then relaunches and leaves the tab idle",
+      "guards": [
+        {
+          "guard": "the confirm comes before any relaunch, and the relaunch runs the picked model",
+          "ok": true,
+          "evidence": {
+            "working": true,
+            "asked": true,
+            "launch": {
+              "model": "haiku",
+              "effort": "low",
+              "mode": "acceptEdits"
+            }
+          }
+        },
+        {
+          "guard": "the tab settles idle on the new harness",
+          "ok": true,
+          "evidence": {
+            "streaming": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "an unstarted tab's picks are what its first send starts on",
+      "guards": [
+        {
+          "guard": "the new session launches on Haiku in plan mode",
+          "ok": true,
+          "evidence": {
+            "added": true,
+            "fresh": true,
+            "picked": true,
+            "keyed": true,
+            "launch": {
+              "model": "haiku",
+              "effort": "high",
+              "mode": "plan"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "Harnesses in the model menu opens Settings on Harnesses",
+      "guards": [
+        {
+          "guard": "Settings shows the Harnesses section",
+          "ok": true,
+          "evidence": {
+            "page": "settings",
+            "section": "harnesses"
+          }
+        }
+      ]
+    }
+  ]
+}

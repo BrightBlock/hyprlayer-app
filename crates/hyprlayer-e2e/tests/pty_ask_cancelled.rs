@@ -52,6 +52,8 @@ async fn pty_ask_cancelled() {
     j.alias(&term, "$PTY");
     let log = launch_log(&sandbox, &term);
     let stdin = log.join("stdin.log");
+    let hooks = log.join("hooks.log");
+    let hook_count = |name: &str| lines(&hooks).iter().filter(|line| *line == name).count();
     let idle = reaches(&c, &ws, &term, "idle").await;
     j.guard(
         "it starts idle",
@@ -82,11 +84,11 @@ async fn pty_ask_cancelled() {
 
         let stopped = mcp.call("stop_agent", json!({ "terminal_id": term })).await;
         let idled = reaches(&c, &ws, &term, "idle").await;
-        let hooks = lines(&log.join("hooks.log"));
+        let last_hook = lines(&hooks).pop();
         j.guard(
             "with no hook after the Esc, the agent's input box on screen settles it idle",
             !tool_failed(&stopped) && idled,
-            json!({ "stopped": tool_text(&stopped), "state": pty_state(&c, &ws, &term).await, "lastHook": hooks.last() }),
+            json!({ "stopped": tool_text(&stopped), "state": pty_state(&c, &ws, &term).await, "lastHook": last_hook }),
         );
 
         let text = format!("E2E_AFTER_{}", line.to_uppercase());
@@ -123,17 +125,20 @@ async fn pty_ask_cancelled() {
     );
 
     j.step("two asks with one key need two answers");
+    let asks = hook_count("PermissionRequest exit=0");
     type_line(&c, &term, "ask").await;
     type_line(&c, &term, "ask").await;
-    let opened = reaches(&c, &ws, &term, "awaiting_permission").await;
+    let opened = eventually(IO, || hook_count("PermissionRequest exit=0") == asks + 2).await
+        && reaches(&c, &ws, &term, "awaiting_permission").await;
+    let answers = hook_count("PostToolUse exit=0");
     type_line(&c, &term, "ran").await;
-    tokio::time::sleep(PAST_SETTLE).await;
+    let answered = eventually(IO, || hook_count("PostToolUse exit=0") == answers + 1).await;
     let after_one = pty_state(&c, &ws, &term).await;
     type_line(&c, &term, "ran").await;
     let after_both = reaches(&c, &ws, &term, "working").await;
     j.guard(
         "the first answer leaves it asking, the second reads working",
-        opened && after_one.as_deref() == Some("awaiting_permission") && after_both,
+        opened && answered && after_one.as_deref() == Some("awaiting_permission") && after_both,
         json!({ "afterOne": after_one, "afterBoth": pty_state(&c, &ws, &term).await }),
     );
 
