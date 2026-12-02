@@ -186,13 +186,18 @@ fn show_plan_tab(shell: &mut Shell, tab: u32, plan: &str) -> String {
     chip
 }
 
+/// Opens `plan`'s own tab, as the aside's Plan panel shows it; a chip opens the Library.
+fn open_plan_tab(shell: &mut Shell, ws: &str, tab: u32, plan: &str) {
+    show_plan_tab(shell, tab, plan);
+    shell.open_plan_tab(ws, plan);
+}
+
 /// Opens a workstream from the sidebar, then its plan from the chip of the tab carrying it.
 fn open_plan(shell: &mut Shell, ws: &str, tab: u32, plan: &str) -> (bool, Value) {
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
-    let chip = show_plan_tab(shell, tab, plan);
-    shell.click(&chip);
+    open_plan_tab(shell, ws, tab, plan);
     shell.wait(SETTLE, |d| {
         let v = view(d, "plan");
         v["mode"] == "draft" && v["approve"] == json!({ "shown": true, "blocked": null })
@@ -416,8 +421,7 @@ fn gpui_goal_start() {
     j.step("the goal sheet's submit starts a goal and closes its tab");
     let row = format!("workstreams:{ws_a}");
     shell.click(&row);
-    let chip = show_plan_tab(&mut shell, tab_a, &plan_a);
-    shell.click(&chip);
+    open_plan_tab(&mut shell, &ws_a, tab_a, &plan_a);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["goalAction"] == "Run plan until met"
     });
@@ -468,8 +472,7 @@ fn gpui_goal_start() {
         .unwrap_or_default();
     let row = format!("workstreams:{ws_b}");
     shell.click(&row);
-    let chip = show_plan_tab(&mut shell, tab_b, &plan_b);
-    shell.click(&chip);
+    open_plan_tab(&mut shell, &ws_b, tab_b, &plan_b);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["goalAction"]
             .as_str()

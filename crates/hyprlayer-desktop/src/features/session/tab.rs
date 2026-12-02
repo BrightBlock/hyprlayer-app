@@ -32,7 +32,6 @@ use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::features::goals::GoalRequest;
-use crate::features::plan;
 use crate::features::settings::{HarnessTab, Section};
 use crate::features::statusbar::controls::Picks;
 use crate::features::system::notifications;
@@ -327,9 +326,7 @@ impl SessionTab {
                         window,
                         cx,
                     ),
-                    ComposerEvent::OpenDoc(path) => {
-                        kinds::request(&this.place, Change::Open(plan::tab(path)), cx)
-                    }
+                    ComposerEvent::OpenDoc(path) => this.open_doc(path, window, cx),
                     ComposerEvent::DetachDoc(path) => {
                         kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
                     }
@@ -337,6 +334,17 @@ impl SessionTab {
                 },
             ),
         ];
+    }
+
+    /// `openDoc`: a chip opens the Library at its doc, with the shown project to go back to.
+    /// A plan's approval is the aside's Plan panel, not this doc.
+    fn open_doc(&self, path: &str, window: &mut Window, cx: &mut App) {
+        let Some(nav) = self.shared.navigation.upgrade() else {
+            return;
+        };
+        let from = nav.read(cx).route.project_path().map(str::to_string);
+        let path = path.to_string();
+        nav.update(cx, |n, cx| n.show_doc(path, from, window, cx));
     }
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.

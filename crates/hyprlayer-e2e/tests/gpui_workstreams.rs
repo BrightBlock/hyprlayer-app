@@ -262,7 +262,7 @@ fn gpui_workstreams() {
     // `toggleSidebar` on Library is the library drawer's, never the projects panel's.
     shell.chord("view.toggleProjectSidebar");
     let (not_on_library, _) = shell.wait(SETTLE, |d| {
-        drawer(d).is_none() && !painted(d, "drawer:project") && !painted(d, "drawer-scrim")
+        drawer(d).as_deref() == Some("library") && !painted(d, "drawer:project")
     });
     shell.click("rail-projects");
     let (railed, _) = shell.wait(SETTLE, |d| {
@@ -273,7 +273,7 @@ fn gpui_workstreams() {
     shell.chord("nav.back");
     let (dropped, _) = shell.wait(SETTLE, |d| page(d) == "library" && drawer(d).is_none());
     j.guard(
-        "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library keeps none, the rail opens it, and going back drops it",
+        "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library swaps it for its own, the rail opens it, and going back drops it",
         two
             && over_strip
             && through
@@ -294,7 +294,7 @@ fn gpui_workstreams() {
             "escaped": escaped,
             "onHome": home,
             "onLibrary": library,
-            "notOnLibrary": not_on_library,
+            "libraryDrawerNotProjects": not_on_library,
             "fromRail": railed,
             "wentBack": dropped,
         }),

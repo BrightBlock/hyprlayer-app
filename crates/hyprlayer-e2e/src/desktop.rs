@@ -402,6 +402,30 @@ impl Shell {
             .unwrap_or_default()
     }
 
+    /// Opens `path`'s plan tab, as the aside's Plan switcher does; a chip opens the Library.
+    /// One tab per path, as `Change::Open` gives: a second would hide behind the first.
+    pub fn open_plan_tab(&mut self, workstream: &str, path: &str) -> u32 {
+        let dump = self.dump();
+        let open = (dump["shell"]["tabs"]["panes"]
+            .as_array()
+            .into_iter()
+            .flatten())
+        .flat_map(|pane| pane["tabs"].as_array().into_iter().flatten())
+        .find(|tab| tab["kind"] == "plan" && tab["key"].as_str() == Some(path))
+        .and_then(|tab| tab["id"].as_u64());
+        if let Some(id) = open {
+            let id = id as u32;
+            self.show_tab(id);
+            return id;
+        }
+        let (ws, spec) = (
+            workstream.to_string(),
+            hyprlayer_desktop::features::plan::tab(path),
+        );
+        self.nav(move |n, _, cx| n.open_tab(&ws, spec, cx))
+            .unwrap_or_default()
+    }
+
     /// Shows the tab `id` holds in the first pane, by its pill.
     pub fn show_tab(&mut self, id: u32) -> bool {
         self.click(&format!("tab:1:{id}"))

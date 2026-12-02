@@ -178,13 +178,25 @@ fn user_lines(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
 }
 
 fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) -> String {
+    start_with(io, j, client, ws, Stage::General, input, Vec::new())
+}
+
+fn start_with(
+    io: &Io,
+    j: &mut Journey,
+    client: &RpcClient,
+    ws: &str,
+    stage: Stage,
+    input: &str,
+    docs: Vec<String>,
+) -> String {
     let (session, _, stream, events) = io
         .handle()
         .block_on(client.start_stage_session_stream(
             ws.to_string(),
-            Stage::General,
+            stage,
             input.into(),
-            Vec::new(),
+            docs,
             StreamStartOpts {
                 harness: Some(Harness::Claude),
                 ..StreamStartOpts::default()
@@ -825,6 +837,50 @@ fn gpui_agent_tab() {
             && listed == [research_doc.clone(), picked.display().to_string()]
             && order_before == ["research?"],
         json!({ "sent": listed.len(), "docsBeforeStart": order_before, "chip": painted(&d, &chip) }),
+    );
+
+    j.step("a plan session follows the plan it writes, not the one it was handed");
+    let plans = sandbox.root.join("thoughts/shared/plans");
+    std::fs::create_dir_all(&plans).expect("create the plans dir");
+    let handed = plans.join("handed.md").display().to_string();
+    let written = plans.join("written.md").display().to_string();
+    std::fs::write(&handed, "# Handed plan\n").expect("write the handed plan");
+    std::fs::write(&written, "# Written plan\n").expect("write the written plan");
+    j.alias(&handed, "$HANDED_PLAN");
+    j.alias(&written, "$WRITTEN_PLAN");
+    let planning = created(&mut j, "Plan chat", "$WS_PLANNING");
+    goal_stub::control(&sandbox, "script", &wrote(&written));
+    let planner = start_with(
+        &io,
+        &mut j,
+        &client,
+        &planning,
+        Stage::Plan,
+        "E2E_PLAN",
+        vec![handed.clone()],
+    );
+    j.alias(&planner, "$PLANNER_SESSION");
+    let shown = open(&mut shell, &planning);
+    if !select_tab(&mut shell, |t| t["key"] == planner.as_str()) {
+        let (ws, keyed) = (planning.clone(), planner.clone());
+        shell.nav(move |n, _, cx| n.open_tab(&ws, TabSpec::keyed("session", keyed, "Planner"), cx));
+    }
+    // The switcher offers Plan once the session names one; picking it is the user's own choice,
+    // which auto-open never overrides.
+    let (switcher, _) = shell.wait(START, |d| painted(d, "aside-view:plan"));
+    shell.click("aside-view:plan");
+    // Waits for the approval too: its reason moves with the turn, so only its presence is evidence.
+    let (followed, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["aside"]["plan"]["approve"]["shown"] == json!(true)
+    });
+    j.guard(
+        "its aside holds the plan it wrote, not the plan its prompt handed it",
+        shown && switcher && followed && d["shell"]["aside"]["plan"]["file"] == json!("written.md"),
+        json!({
+            "plan": d["shell"]["aside"]["plan"]["file"],
+            "view": d["shell"]["aside"]["view"],
+            "approve": d["shell"]["aside"]["plan"]["approve"]["shown"],
+        }),
     );
 
     j.step("a closed adopted tab stays closed after a relaunch");

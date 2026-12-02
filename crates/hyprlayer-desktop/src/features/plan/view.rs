@@ -420,7 +420,7 @@ impl PlanView {
             return None;
         };
         (model.upgrade()?.read(cx).entry())
-            .and_then(|e| ready::session_plan(&e.view.items))
+            .and_then(|e| ready::session_plan(&e.view.items, e.stage))
             .filter(|plan| plan.key == rows::INLINE_PLAN_KEY)
     }
 
