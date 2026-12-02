@@ -2112,6 +2112,33 @@ fn gpui_session() {
         json!({ "archived": rows, "reopened": reopened }),
     );
 
+    j.step("another device's running turn reads as that device working");
+    restage(&claude, claude_stubs::MID_TURN);
+    let s10 = run.start(&mut j, &ws, Stage::General, "E2E_HERE_FIRST", None);
+    j.alias(&s10, "$SESSION_10");
+    let (opened, _) = run.open(&s10);
+    let (rested, _) = run.wait(SETTLE, |d| {
+        d["session"]["id"] == s10.as_str()
+            && d["session"]["composer"]["activity"]["label"] != "Connecting to Claude…"
+            && d["session"]["streaming"] == false
+    });
+    let oracle = run.oracle.clone();
+    let send = |text: &str| {
+        io.handle()
+            .block_on(oracle.send_user_message(s10.clone(), text.into(), vec![], None, None, None))
+            .is_ok()
+    };
+    // The stub's tool holds the oracle's turn open until its next line.
+    let held = send("E2E_STEER from the oracle");
+    let label = |d: &Value| d["session"]["composer"]["activity"]["label"].clone();
+    let (working, dump) = run.wait(SETTLE, |d| label(d) == "oracle is working…");
+    let released = send("E2E_RELEASE");
+    j.guard(
+        "the composer's status names the oracle as working while its turn runs",
+        opened && rested && held && working && released,
+        json!({ "label": label(&dump) }),
+    );
+
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
     let stopped = io.handle().block_on(server.shutdown(&client));

@@ -297,6 +297,58 @@ fn gpui_lead_ask() {
         json!({ "phase": phase(&d) }),
     );
 
+    j.step("Esc in the Lead's composer interrupts a running turn, and with none running minimizes the dock");
+    let expanded = shell.click("lead-dock-expand");
+    let (open, _) = shell.wait(SETTLE, |d| {
+        phase(d) == "open" && painted(d, "composer:input")
+    });
+    goal_stub::control_for(&sandbox, &session, "slow", "");
+    let asked = io
+        .handle()
+        .block_on(client.send_user_message(
+            session.clone(),
+            "E2E_SLOW".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (busy, _) = shell.wait(SETTLE, |d| lead(d)["busy"] == json!(true));
+    goal_stub::clear(&sandbox, &format!("{session}/slow"));
+    let focused = shell.click("composer:input");
+    shell.key("escape");
+    let (stopped, d) = shell.wait(SETTLE, |d| lead(d)["busy"] == json!(false));
+    let stdin = sandbox
+        .root
+        .join("goal-control")
+        .join(&session)
+        .join("stdin.log");
+    let interrupts = std::fs::read_to_string(stdin)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains(r#""subtype":"interrupt""#))
+        .count();
+    j.guard(
+        "with a turn running, Esc interrupts it and the dock stays open",
+        expanded
+            && open
+            && asked
+            && busy
+            && focused
+            && stopped
+            && interrupts == 1
+            && phase(&d) == "open",
+        json!({ "busy": busy, "stopped": stopped, "interrupts": interrupts, "phase": phase(&d) }),
+    );
+    shell.key("escape");
+    let (closed, d) = shell.wait(SETTLE, |d| phase(d) == "closed");
+    j.guard(
+        "with none running, Esc minimizes the dock",
+        closed && painted(&d, "lead-dock-header"),
+        json!({ "phase": phase(&d) }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

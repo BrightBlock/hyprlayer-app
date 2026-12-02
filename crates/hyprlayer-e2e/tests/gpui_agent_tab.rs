@@ -10,11 +10,11 @@ use hyprlayer_core::models::PtyLaunchSession;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
-use hyprlayer_e2e::agent_stub::set_level;
+use hyprlayer_e2e::agent_stub::{install, set_engine, set_level, update_settings, PTY_CLAUDE};
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
+use hyprlayer_e2e::{json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -60,6 +60,34 @@ fn under(dump: &Value, prefix: &str) -> Vec<String> {
         .filter(|p| p.starts_with(prefix))
         .map(str::to_string)
         .collect()
+}
+
+/// The first pane's shown tab, from the dump.
+fn shown_tab(dump: &Value) -> Option<&Value> {
+    let pane = &dump["shell"]["tabs"]["panes"][0];
+    pane["tabs"]
+        .as_array()?
+        .iter()
+        .find(|t| t["id"] == pane["active"])
+}
+
+/// The shown tab's dot, as its tone and whether it pulses.
+fn shown_dot(dump: &Value) -> (Option<String>, bool) {
+    let dot = shown_tab(dump).map(|t| &t["dot"]);
+    (
+        dot.and_then(|d| d["tone"].as_str()).map(str::to_string),
+        dot.is_some_and(|d| d["pulse"] == true),
+    )
+}
+
+/// Whether the shown terminal's screen has a row containing `text`.
+fn screen_has(dump: &Value, text: &str) -> bool {
+    shown_tab(dump)
+        .and_then(|t| t["view"]["screen"].as_array())
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r.as_str().is_some_and(|r| r.contains(text)))
+        })
 }
 
 /// The shown workstream's tabs as (kind, key).
@@ -310,6 +338,20 @@ fn gpui_agent_tab() {
         picked && badged,
         json!({ "badge": mode_badge(&d) }),
     );
+    // `ShellTab.mode`: the tab keeps its pick across a relaunch. Its state reaches disk on the io thread.
+    std::thread::sleep(Duration::from_secs(1));
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let reopened = open(&mut shell, &research);
+    let (kept, d) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:mode") && mode_badge(d).as_deref() == Some("research")
+    });
+    j.guard(
+        "a relaunch reopens the unstarted tab in the mode it picked",
+        reopened && kept,
+        json!({ "badge": mode_badge(&d) }),
+    );
     shell.type_text("Map the auth flow");
     let goal = shell.click("composer:goal");
     let (sheet, d) = shell.wait(SETTLE, |d| tabs(d).iter().any(|(kind, _)| kind == "goal"));
@@ -504,6 +546,78 @@ fn gpui_agent_tab() {
         shown && pill && menu && picked && relaunched && bypassed,
         json!({ "relaunched": relaunched, "permission": d["extras"]["pty"]["permission"], "choices": d["extras"]["pty"]["choices"] }),
     );
+
+    j.step("an unhooked agent's dot reads its output: a prompt blocks it, output works it, quiet after work is done");
+    // `detectState`: launched with agent control off, nothing reports this agent's state.
+    let builtin = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings")
+        .multiplexer
+        .engines
+        .into_iter()
+        .find(|e| e.id == "claude-code")
+        .map(|e| (e.command, e.args))
+        .unwrap_or_default();
+    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    io.handle().block_on(async {
+        set_level(&mut j, &client, AgentControlLevel::Off).await;
+        set_engine(&mut j, &client, "claude-code", &pty_claude, &[]).await;
+    });
+    let unhooked = created(&mut j, "Unhooked CLI", "$WS_UNHOOKED");
+    let shown = open(&mut shell, &unhooked);
+    let (up, d) = shell.wait(START, |d| screen_has(d, "Try \"work\""));
+    let pty = shown_tab(&d)
+        .and_then(|t| t["view"]["terminalId"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let write = |text: &str| {
+        io.handle()
+            .block_on(client.terminal_write(pty.clone(), keystrokes(text)))
+            .is_ok()
+    };
+    let (launched, l) = shell.wait(SETTLE, |d| shown_dot(d).0.as_deref() == Some("ok"));
+    let asked = write("ask\n");
+    let (blocked, b) = shell.wait(SETTLE, |d| shown_dot(d).0.as_deref() == Some("warn"));
+    // A lone Esc closes the prompt once no arrow's bytes follow it.
+    let closed = write("\x1b") && shell.wait(SETTLE, |d| screen_has(d, "Try \"work\"")).0;
+    let streamed = write("stream\n");
+    let (working, w) = shell.wait(SETTLE, |d| shown_dot(d) == (Some("working".into()), true));
+    let (done, o) = shell.wait(SETTLE, |d| shown_dot(d).0.as_deref() == Some("ok"));
+    j.guard(
+        "quiet after its launch's output reads done",
+        shown && up && launched,
+        json!({ "tone": shown_dot(&l).0 }),
+    );
+    j.guard(
+        "a permission prompt reads blocked",
+        asked && blocked,
+        json!({ "tone": shown_dot(&b).0 }),
+    );
+    j.guard(
+        "streaming output reads working, pulsing",
+        closed && streamed && working,
+        json!({ "closed": closed, "tone": shown_dot(&w).0, "pulse": shown_dot(&w).1 }),
+    );
+    j.guard(
+        "quiet after the work reads done",
+        done,
+        json!({ "tone": shown_dot(&o).0 }),
+    );
+    io.handle().block_on(async {
+        update_settings(&mut j, &client, |s| {
+            if let Some(e) = s
+                .multiplexer
+                .engines
+                .iter_mut()
+                .find(|e| e.id == "claude-code")
+            {
+                (e.command, e.args) = builtin;
+            }
+        })
+        .await;
+        set_level(&mut j, &client, AgentControlLevel::Read).await;
+    });
 
     j.step("a workstream with a running PTY agent attaches it, and does not launch another");
     let running = created(&mut j, "Running CLI", "$WS_PTY");

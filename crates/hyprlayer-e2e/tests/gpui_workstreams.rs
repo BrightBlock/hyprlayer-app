@@ -462,6 +462,31 @@ fn gpui_workstreams() {
             && d["shell"]["tabs"]["panes"][0]["active"] == active,
         json!({ "active": active, "chevrons": [painted(&d, left), painted(&d, "tab-scroll-right:1")] }),
     );
+    // `ScrollableTabs`' `scrollBy({ behavior: "smooth" })`: a glide that ends, not a jump.
+    let strip = |d: &Value, key: &str| d["shell"]["tabs"]["strips"][0][key].as_f64();
+    let d = shell.dump();
+    let from = strip(&d, "x").unwrap_or_default();
+    let step = strip(&d, "width").unwrap_or_default() * 0.7;
+    let to = (from - step).max(-strip(&d, "max").unwrap_or_default());
+    let clicked = shell.click("tab-scroll-right:1");
+    let trail: Vec<f64> = (0..40)
+        .map(|_| {
+            shell.next_frames(1);
+            let (_, d) = shell.wait(Duration::from_millis(20), |_| false);
+            strip(&d, "x").unwrap_or_default()
+        })
+        .collect();
+    let between = trail
+        .iter()
+        .filter(|x| **x < from - 0.5 && **x > to + 0.5)
+        .count();
+    let landed = trail.last().is_some_and(|x| (x - to).abs() < 0.5);
+    let asked = shell.next_frames(20);
+    j.guard(
+        "the right chevron glides the strip over several frames, ends 70% of its width on, then asks no frames",
+        clicked && between >= 2 && landed && asked == 0,
+        json!({ "glided": between >= 2, "landed": landed, "redraws": asked }),
+    );
     // Back to the four tabs the round-trip guard below expects.
     let shed = (0..8).all(|_| shell.chord("tab.close").1);
     let (shrunk, d) = shell.wait(SETTLE, |d| tab_counts(d) == [4]);

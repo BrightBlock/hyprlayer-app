@@ -398,7 +398,7 @@ impl Navigation {
         }
     }
 
-    fn lead_model(&self, cx: &App) -> Option<Entity<SessionModel>> {
+    pub(super) fn lead_model(&self, cx: &App) -> Option<Entity<SessionModel>> {
         let chat = self.lead.chat.as_ref()?;
         SessionTab::of(&chat.view)?.read(cx).model().cloned()
     }

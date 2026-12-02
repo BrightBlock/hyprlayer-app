@@ -1329,10 +1329,23 @@ impl Navigation {
                     })
                 })
                 .collect();
+            // Pixels, so kept apart from `panes`, which guards record.
+            let strips: Vec<Value> = (t.layout.leaves().into_iter())
+                .map(|pane| {
+                    let h = self.tab_scroll.get(&(ws.to_string(), pane)).map(|s| &s.handle);
+                    json!({
+                        "pane": pane,
+                        "x": h.map(|h| f32::from(h.offset().x)),
+                        "max": h.map(|h| f32::from(h.max_offset().x)),
+                        "width": h.map(|h| f32::from(h.bounds().size.width)),
+                    })
+                })
+                .collect();
             json!({
                 "workstream": ws,
                 "focused": t.focused,
                 "panes": panes,
+                "strips": strips,
                 "archived": t.archived.iter().map(|a| a.id).collect::<Vec<_>>(),
             })
         });

@@ -24,6 +24,14 @@ const PLAN_TURN: &str = concat!(
     "\n",
     r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-plan","content":"ok","is_error":false}]},"session_id":"{sid}"}"#,
 );
+/// A Skill tool call, its launch result, and the instructions claude injects after it.
+const SKILL_TURN: &str = concat!(
+    r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t-skill","name":"Skill","input":{"skill":"review"}}]},"session_id":"{sid}"}"#,
+    "\n",
+    r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-skill","content":"Launching skill: review","is_error":false}]},"session_id":"{sid}"}"#,
+    "\n",
+    r#"{"type":"user","isSynthetic":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /skills/review\n\n# Review\n\nRead the diff first."}]},"session_id":"{sid}"}"#,
+);
 
 fn start(io: &Io, j: &mut Journey, client: &RpcClient, ws: &str, input: &str) -> String {
     let (session, _, stream, events) = io
@@ -502,6 +510,36 @@ fn gpui_transcript() {
             "opened": { "preview": o["session"]["preview"]["toolUseId"], "active": row_of(&o, &plan)["active"] },
             "closed": { "preview": c["session"]["preview"], "active": row_of(&c, &plan)["active"] },
         }),
+    );
+
+    j.step("a skill chip's hover says what a click shows");
+    goal_stub::control_for(&sandbox, &showcase, "script", SKILL_TURN);
+    let asked = io
+        .handle()
+        .block_on(client.send_user_message(
+            showcase.clone(),
+            "E2E_SKILL".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (listed, d) = shell.wait(SETTLE, |d| rows(d).iter().any(|r| r["kind"] == "skill"));
+    goal_stub::control_for(&sandbox, &showcase, "script", "");
+    let skill = rows(&d)
+        .into_iter()
+        .find(|r| r["kind"] == "skill")
+        .and_then(|r| r["id"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let chip = format!("row:{skill}:skill");
+    let hovered = shell.wait(SETTLE, |d| painted(d, &chip)).0 && shell.hover(&chip);
+    let tip = format!("{chip}:tip");
+    let (tipped, _) = shell.wait(Duration::from_secs(5), |d| painted(d, &tip));
+    j.guard(
+        "hovering the chip shows its tooltip",
+        asked && listed && hovered && tipped,
+        json!({ "listed": listed, "hovered": hovered, "tooltip": tipped }),
     );
 
     j.step("a message from another agent shows its kind, and Open agent opens that agent's tab");

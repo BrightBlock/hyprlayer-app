@@ -1271,6 +1271,7 @@ impl Transcript {
         let open = self.open.contains(id);
         let chip = div()
             .id(SharedString::from(format!("{id}#toggle")))
+            .relative()
             .max_w_full()
             .flex()
             .items_center()
@@ -1302,7 +1303,7 @@ impl Transcript {
             .flex_col()
             .items_start()
             .typed(Type::Ui)
-            .child(chip)
+            .child(tracked(format!("row:{id}:skill"), chip))
             .when_some(expanded, |el, body| el.child(body))
             .into_any_element()
     }
