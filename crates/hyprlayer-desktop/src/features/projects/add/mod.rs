@@ -674,7 +674,7 @@ impl AddProject {
         cx: &mut Context<Self>,
     ) -> Self {
         let (connection, io) = (nav.connection.clone(), nav.io.clone());
-        let bootstrap = nav.settings_store.read(cx).bootstrap.clone();
+        let bootstrap = nav.services.settings.read(cx).bootstrap.clone();
         let Reads {
             owners,
             username,

@@ -55,7 +55,7 @@ impl Route {
     /// `projectDrawerRoutable` and `diffDrawerRoutable`: a route that leaves keeps no drawer.
     pub fn shows_drawer(&self, drawer: Drawer) -> bool {
         match drawer {
-            Drawer::Project => !matches!(self, Self::Library | Self::Settings),
+            Drawer::Project => !matches!(self, Self::Library | Self::Settings | Self::Workshop),
             Drawer::Diff => self.project_path().is_some(),
         }
     }
@@ -101,7 +101,10 @@ impl Navigation {
     pub fn sidebar_width(&self) -> Option<f32> {
         let shown = !self.compact()
             && !self.state.sidebar_collapsed
-            && !matches!(self.route, Route::Library | Route::Settings);
+            && !matches!(
+                self.route,
+                Route::Library | Route::Settings | Route::Workshop
+            );
         shown.then(|| match self.narrow() {
             true => SIDEBAR_NARROW,
             false => SIDEBAR,

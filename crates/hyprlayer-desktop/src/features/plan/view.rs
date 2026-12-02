@@ -10,7 +10,6 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::docs::frontmatter::{FmPatch, FmValue};
@@ -24,6 +23,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track;

@@ -11,8 +11,8 @@ use gpui::{
     Pixels, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{tracked, Tracker};

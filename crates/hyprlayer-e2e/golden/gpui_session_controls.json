@@ -27,7 +27,11 @@
               "window": 200000
             },
             "opened": true,
-            "closed": true
+            "closed": true,
+            "sidebarWhilePopoverFocused": true,
+            "tabWhilePopoverFocused": true,
+            "planWhilePopoverFocused": true,
+            "searchWhilePopoverFocused": true
           }
         }
       ]

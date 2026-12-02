@@ -1,0 +1,356 @@
+{
+  "scenario": "gpui_workshop",
+  "steps": [
+    {
+      "step": "the Workshop opens on Your agents, Global, and each rail count matches the server",
+      "guards": [
+        {
+          "guard": "the route names the section and the scope, and the rail paints every section",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            },
+            "view": {
+              "kind": "agents",
+              "tab": "yours",
+              "project": null,
+              "selected": null,
+              "folder": null,
+              "search": "",
+              "editor": null,
+              "menu": null
+            },
+            "scopeShown": true
+          }
+        },
+        {
+          "guard": "each count is what the server lists for Global, and the prompts are the two built in plus one",
+          "ok": true,
+          "evidence": {
+            "agents": true,
+            "system": true,
+            "skills": true,
+            "prompts": 3
+          }
+        },
+        {
+          "guard": "every icon the libraries draw loads from the app's asset source",
+          "ok": true,
+          "evidence": {
+            "layers": true,
+            "plugin": true,
+            "skill": true,
+            "prompt": true,
+            "import": true,
+            "export": true,
+            "pullRequest": true,
+            "permissions": true,
+            "external": true,
+            "braces": true,
+            "commit": true,
+            "download": true,
+            "ship": true,
+            "tool": true,
+            "chevronDown": true,
+            "workshop": true,
+            "trash": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "each section shows its own library, and switching never grows the back stack",
+      "guards": [
+        {
+          "guard": "System, Skills, Prompts and Your agents each show their view; Prompts hides the scope",
+          "ok": true,
+          "evidence": [
+            {
+              "section": "system",
+              "view": {
+                "kind": "agents",
+                "tab": "system",
+                "project": null,
+                "selected": null,
+                "folder": null,
+                "search": "",
+                "editor": null,
+                "menu": null
+              },
+              "scope": true
+            },
+            {
+              "section": "skills",
+              "view": {
+                "kind": "skills",
+                "project": null,
+                "filter": "all",
+                "browsing": false,
+                "selected": null,
+                "tab": "instructions",
+                "updates": null,
+                "updating": false,
+                "restoring": false,
+                "error": null,
+                "detail": null,
+                "add": null,
+                "review": null,
+                "restore": null,
+                "browse": null
+              },
+              "scope": true
+            },
+            {
+              "section": "prompts",
+              "view": {
+                "kind": "prompts",
+                "loaded": true,
+                "filter": "all",
+                "query": "",
+                "rows": [
+                  "builtin:commit",
+                  "builtin:ship",
+                  "custom:e2e-prompt"
+                ],
+                "selected": "builtin:commit",
+                "scope": null,
+                "editor": {
+                  "name": "Commit",
+                  "body": "/commit\n\nAfter the commit lands, use the AskUserQuestion tool to ask whether to also push the branch and its new commits to the remote, and push only if the user confirms. Never open a pull request from here. That's Ship.",
+                  "chord": "mod+shift+enter",
+                  "pinned": null,
+                  "modified": false,
+                  "overrides": null,
+                  "menu": null,
+                  "recording": null
+                },
+                "preview": {
+                  "target": [
+                    "demo",
+                    "hyprlayer/workshop-$SUFFIX"
+                  ],
+                  "text": "/commit\n\nAfter the commit lands, use the AskUserQuestion tool to ask whether to also push the branch and its new commits to the remote, and push only if the user confirms. Never open a pull request from here. That's Ship.",
+                  "status": "0 files changed · 0 commits ahead of main",
+                  "loading": false
+                },
+                "pending": false,
+                "saving": 0,
+                "error": null,
+                "importing": false,
+                "exporting": false,
+                "share": {
+                  "export": null,
+                  "import": null
+                }
+              },
+              "scope": false
+            },
+            {
+              "section": "agents",
+              "view": {
+                "kind": "agents",
+                "tab": "yours",
+                "project": null,
+                "selected": null,
+                "folder": null,
+                "search": "",
+                "editor": null,
+                "menu": null
+              },
+              "scope": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "step": "a project scope reads that project's lists, and Global reads the global ones again",
+      "guards": [
+        {
+          "guard": "the picker lists Global and the project, closes on Escape, and the project's counts are its own",
+          "ok": true,
+          "evidence": {
+            "yours": 1,
+            "system": true,
+            "skills": true,
+            "prompts": 3,
+            "view": "agents"
+          }
+        },
+        {
+          "guard": "Global shows the global counts again",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a library's request opens an agent in its section, and leaving the section drops it",
+      "guards": [
+        {
+          "guard": "OpenAgent from Skills selects the agent under Your agents, and coming back there starts fresh",
+          "ok": true,
+          "evidence": {
+            "view": {
+              "kind": "agents",
+              "tab": "yours",
+              "project": null,
+              "selected": null,
+              "folder": null,
+              "search": "",
+              "editor": null,
+              "menu": null
+            },
+            "back": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "prompts.palette toggles the palette, and Manage prompts opens the Prompts section",
+      "guards": [
+        {
+          "guard": "the chord opens and closes it, and Escape closes it",
+          "ok": true,
+          "evidence": {
+            "opened": true,
+            "closed": true,
+            "escaped": true
+          }
+        },
+        {
+          "guard": "on the Workshop, Manage prompts closes the palette and shows Prompts in place",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "prompts",
+              "project": null
+            },
+            "back": true
+          }
+        },
+        {
+          "guard": "from a workstream the palette carries it and its focused tab, and Back returns there",
+          "ok": true,
+          "evidence": {
+            "tab": {
+              "kind": "session",
+              "key": null
+            },
+            "route": "workstream"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Settings' Workshop link and the agent bundle's Manage open the Workshop on Your agents",
+      "guards": [
+        {
+          "guard": "quick settings' Workshop row opens Your agents",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            }
+          }
+        },
+        {
+          "guard": "the nav's Workshop link leaves Settings for Your agents, one Back away",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            },
+            "grew": 1
+          }
+        },
+        {
+          "guard": "the bundle card's Manage opens the Workshop on Your agents, not the section last shown",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workshop",
+              "section": "agents",
+              "project": null
+            },
+            "grew": 1
+          }
+        }
+      ]
+    },
+    {
+      "step": "the sidebar chord folds the Workshop's nav away and back",
+      "guards": [
+        {
+          "guard": "the nav hides and returns, and the project sidebar's own setting is untouched",
+          "ok": true,
+          "evidence": {
+            "navCollapsed": false
+          }
+        },
+        {
+          "guard": "the title bar's toggle folds the nav as the chord does",
+          "ok": true,
+          "evidence": {
+            "navCollapsed": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "another client's agent shows on a section switch, and its removal when the page opens again",
+      "guards": [
+        {
+          "guard": "the rail counts the new agent after a switch, and not after it is deleted and the page reopens",
+          "ok": true,
+          "evidence": {
+            "shownOnSwitch": true,
+            "goneOnReopen": true,
+            "agents": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "with the server gone, the page keeps the counts it read and says the link is lost",
+      "guards": [
+        {
+          "guard": "the Workshop stays, its counts unchanged, under the lost-link notice",
+          "ok": true,
+          "evidence": {
+            "page": "workshop",
+            "kept": true,
+            "notice": true
+          }
+        },
+        {
+          "guard": "a scope not read on this link shows no list counts rather than another scope's",
+          "ok": true,
+          "evidence": {
+            "counts": {
+              "agents": null,
+              "system": null,
+              "skills": null,
+              "prompts": 3
+            },
+            "view": "agents"
+          }
+        }
+      ]
+    }
+  ]
+}

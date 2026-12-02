@@ -17,13 +17,13 @@ use gpui::{
     Transformation, WeakEntity, Window,
 };
 use gpui_component::dialog::DialogEntrance;
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{FocusableExt as _, WindowExt as _};
 use hyprlayer_core::repos::GithubRepo;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ProjectView};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::rows::Tier;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
