@@ -498,3 +498,42 @@ pub fn dot(size: Rems, color: Hsla, working: bool) -> impl IntoElement {
         false => dot,
     }
 }
+
+const STREAM_CURSOR: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 14"><rect width="6" height="14" rx="2"/></svg>"#;
+
+/// `StreamCursor`: a 6x14 block on `animate-pulse` (full, half, full every 2s).
+pub fn stream_cursor(color: Hsla) -> Svg {
+    svg()
+        .data(STREAM_CURSOR)
+        .flex_shrink_0()
+        .w(zpx(6.))
+        .h(zpx(14.))
+        .text_color(color)
+        .with_timed_transformation(
+            TimedTransformation::new(Duration::from_secs(2))
+                .from(Transformation::default())
+                .to(Transformation::default().with_alpha(0.5))
+                .alternate()
+                .with_easing(Easing::EaseInOut),
+        )
+}
+
+const SHIMMER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10" preserveAspectRatio="none"><defs><linearGradient id="g"><stop offset="0" stop-opacity="0"/><stop offset="0.5"/><stop offset="1" stop-opacity="0"/></linearGradient></defs><rect width="100" height="10" fill="url(#g)"/></svg>"#;
+
+/// `.animate-shimmer::after`: a highlight sweeping `width` (its bar's, in window pixels) left to
+/// right every 1.4s. The bar's `overflow_hidden` clips it.
+pub fn shimmer(width: gpui::Pixels, color: Hsla) -> Svg {
+    let at = |x| Transformation::translate(gpui::point(x, gpui::px(0.)));
+    svg()
+        .data(SHIMMER)
+        .absolute()
+        .inset_0()
+        .size_full()
+        .text_color(color)
+        .with_timed_transformation(
+            TimedTransformation::new(Duration::from_millis(1400))
+                .from(at(-width))
+                .to(at(width)),
+        )
+}

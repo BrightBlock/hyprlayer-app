@@ -223,6 +223,8 @@ pub enum ComposerEvent {
     DetachDoc(String),
     /// A background task's row: the transcript shows its tool, by tool use id.
     JumpTo(String),
+    /// A turn ended here, at this time: the tab asks for its recap if it ended out of view.
+    TurnEnded(f64),
 }
 
 /// One `AttachedDoc` as its chip shows it.
@@ -661,14 +663,39 @@ impl Composer {
         if self.history(cx).is_none() {
             self.hovered = None;
         }
-        self.clock = self
+        let next = self
             .entry(cx)
             .map_or_else(Clock::default, |e| self.clock.next(e, format::now_ms()));
+        let ended = self
+            .entry(cx)
+            .and_then(|e| self.clock.recap_wanted(&next, e));
+        self.clock = next;
+        if let Some(at) = ended {
+            cx.emit(ComposerEvent::TurnEnded(at));
+        }
         if self.open == Popup::Background && self.background(cx).is_empty() {
             self.open = Popup::None;
         }
         self.retick(cx);
         cx.notify();
+    }
+
+    /// `recapIfAway`'s call: a recap of the turn that ended at `ended_at`, kept only while that turn
+    /// is still the last. Errors (an older server, recaps off) just leave none.
+    pub fn recap(&mut self, ended_at: f64, cx: &mut Context<Self>) {
+        let Some(id) = self.session.as_ref().map(|m| m.read(cx).id().to_string()) else {
+            return;
+        };
+        self.rpc(
+            cx,
+            move |c| Box::pin(async move { c.recap_session(id).await }),
+            move |this, result, cx| {
+                let text = result.ok().flatten().filter(|t| !t.trim().is_empty());
+                if text.is_some_and(|text| this.clock.set_recap(text, ended_at)) {
+                    cx.notify();
+                }
+            },
+        );
     }
 
     fn activity(&self, cx: &App) -> Option<Activity> {

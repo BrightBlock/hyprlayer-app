@@ -334,10 +334,29 @@ impl SessionTab {
                     ComposerEvent::DetachDoc(path) => {
                         kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
                     }
+                    ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
                     ComposerEvent::Sent | ComposerEvent::JumpTo(_) => {}
                 },
             ),
         ];
+    }
+
+    /// `recapIfAway`: only a turn that ended out of view, and not one of a running goal's.
+    fn turn_ended(
+        &self,
+        composer: &Entity<Composer>,
+        ended_at: f64,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        let (ws, tab) = (&self.place.workstream, self.place.tab);
+        let shown = window.is_window_active()
+            && (self.shared.navigation.upgrade()).is_some_and(|nav| nav.read(cx).shows(ws, tab));
+        let looping = (self.view.as_ref())
+            .is_some_and(|view| view.read(cx).transcript.read(cx).goal_running(cx));
+        if !shown && !looping {
+            composer.update(cx, |c, cx| c.recap(ended_at, cx));
+        }
     }
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.

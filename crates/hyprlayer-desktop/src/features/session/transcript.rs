@@ -2,12 +2,14 @@
 //! one scrolled container, so a selection spans every mounted row (`markdown/tests.rs`). It follows
 //! the tail while the user hasn't scrolled up, and "Show earlier" grows the window by a page.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, relative, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity,
+    div, img, relative, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity,
     EventEmitter, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
     ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Subscription, Task, Window,
@@ -22,7 +24,7 @@ use hyprlayer_core::Harness;
 use hyprlayer_models::{GoalCheckOutcome, GoalCheckResult, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::button::{button, sm, web_button, web_button_state, Look, Scale, Variant};
-use hyprlayer_ui::icon::{icon, spinner, Key, Size};
+use hyprlayer_ui::icon::{icon, shimmer, spinner, stream_cursor, Key, Size};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -83,6 +85,8 @@ pub struct Transcript {
     divider: Option<(usize, String)>,
     /// Another device's turns are held: a placeholder shows where they will land.
     held: bool,
+    /// A pull is reading them: the placeholder shimmers.
+    syncing: bool,
     stuck: bool,
     /// Last frame's scroll offset: a move up from any source (wheel, scrollbar, keys) lets go.
     last_offset: f32,
@@ -90,6 +94,8 @@ pub struct Transcript {
     away: Option<(u64, Option<i64>)>,
     local_rev: u64,
     divider_seq: Option<i64>,
+    /// The divider has been in view: leaving through the top now reads it past.
+    divider_seen: Rc<Cell<bool>>,
     open: HashSet<String>,
     /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
     sent_at: HashMap<String, f64>,
@@ -157,11 +163,13 @@ impl Transcript {
             can_withdraw: true,
             divider: None,
             held: false,
+            syncing: false,
             stuck: true,
             last_offset: 0.,
             away: None,
             local_rev: 0,
             divider_seq: None,
+            divider_seen: Rc::default(),
             open: HashSet::new(),
             sent_at: HashMap::new(),
             anchor: None,
@@ -207,6 +215,10 @@ impl Transcript {
                 && s.working_device.is_none()
                 && (s.remote_rev > s.local_rev || !s.pending_turns.is_empty())
         });
+        self.syncing = entry
+            .sync
+            .as_ref()
+            .is_some_and(|s| s.phase == SyncPhase::Syncing);
         self.sent_at = entry
             .view
             .items
@@ -220,7 +232,11 @@ impl Transcript {
             })
             .collect();
         self.local_rev = entry.sync.as_ref().map_or(0, |s| s.local_rev);
-        self.divider_seq = entry.divider.as_ref().map(|d| d.seq);
+        let divider_seq = entry.divider.as_ref().map(|d| d.seq);
+        if divider_seq != self.divider_seq {
+            self.divider_seen.set(false);
+        }
+        self.divider_seq = divider_seq;
         self.queued = entry.queued.clone();
         self.can_withdraw = entry.harness != Some(Harness::Codex);
         let mounted = rows::mounted_ids(&built.rows);
@@ -558,9 +574,14 @@ impl Transcript {
             "following": self.stuck,
             "painted": self.painted == self.built_at,
             "divider": self.divider.as_ref().map(|(_, device)| device),
-            "held": self.held.then(|| json!({ "shimmer": false })),
-            "markdown": markdown::dump(),
+            "held": self.held.then(|| json!({ "shimmer": self.syncing })),
+            "markdown": markdown::dump(cx),
         })
+    }
+
+    /// The session's goal is looping: its turns end by design, out of view or not.
+    pub fn goal_running(&self, cx: &App) -> bool {
+        self.goal.as_ref().is_some_and(|g| g.read(cx).running(cx))
     }
 
     fn show_earlier(&mut self, cx: &mut Context<Self>) {
@@ -603,10 +624,13 @@ impl Transcript {
 
     fn md(&mut self, key: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
         let state = self.store.sync(key, text, cx);
+        // A column, so the view's pull-up shortens the row instead of collapsing through it.
         div()
             .w_full()
             .min_w_0()
-            .child(markdown::view(&state, cx))
+            .flex()
+            .flex_col()
+            .child(markdown::view(&state, cx).mt(-markdown::lead(text)))
             .into_any_element()
     }
 
@@ -1170,14 +1194,26 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        if text.is_empty() && streaming {
-            return div()
+        if !streaming {
+            return self.md(id, text, cx);
+        }
+        let body = match text.is_empty() {
+            true => div()
                 .typed(Type::BodyLg)
                 .text_color(t.ink_dim)
                 .child("…")
-                .into_any_element();
-        }
-        self.md(id, text, cx)
+                .into_any_element(),
+            false => self.md(id, text, cx),
+        };
+        div()
+            .child(body)
+            .child(
+                div()
+                    .ml(zpx(2.))
+                    .pt(zpx(2.))
+                    .child(stream_cursor(t.ink_dim)),
+            )
+            .into_any_element()
     }
 
     fn thinking(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -2491,23 +2527,55 @@ pub fn attachments(list: &[Attachment], cx: &App) -> impl IntoElement {
         }))
 }
 
-fn held_placeholder(t: Tokens) -> impl IntoElement {
-    let bar = |w: gpui::DefiniteLength, h: f32| {
-        div()
-            .h(zpx(h))
-            .w(w)
-            .rounded(zpx(3.))
-            .bg(t.edge.opacity(0.6))
+/// `SyncSkeletonTail`: two rows, each an avatar beside its bars. While `column` (the bars' width
+/// from last frame's layout) is set they shimmer, else they sit still at 75%.
+fn held_placeholder(t: Tokens, column: Option<Pixels>, rem: Pixels) -> impl IntoElement {
+    let fill = t.edge.opacity(0.7);
+    // `w` is a share of the column, or else a fixed width.
+    let piece = move |w: Result<f32, f32>, h: f32| {
+        let base = div().flex_shrink_0().h(zpx(h)).rounded(zpx(3.)).bg(fill);
+        let base = match w {
+            Ok(share) => base.w(relative(share)),
+            Err(fixed) => base.w(zpx(fixed)),
+        };
+        match column {
+            Some(column) => {
+                let sweep = w.map_or_else(|fixed| zpx(fixed).to_pixels(rem), |s| column * s);
+                base.relative()
+                    .overflow_hidden()
+                    .child(shimmer(sweep, t.ink.opacity(0.1)))
+            }
+            None => base.opacity(0.75),
+        }
     };
+    let row = move |i: usize, bars: Div| {
+        let avatar = piece(Err(22.), 22.).relative().rounded(zpx(6.));
+        div()
+            .flex()
+            .gap(zpx(10.))
+            .child(tracked(format!("transcript:held:avatar:{i}"), avatar))
+            .child(bars)
+    };
+    let bars = || div().min_w_0().flex_1().flex().flex_col().gap(zpx(6.));
     tracked("transcript:held", div().relative())
         .mt(zpx(20.))
         .flex()
         .flex_col()
-        .gap(zpx(6.))
-        .child(bar(zpx(128.).into(), 12.))
-        .child(bar(relative(0.6), 10.))
-        .child(bar(relative(1.), 36.))
-        .child(bar(relative(0.9), 10.))
+        .gap(zpx(16.))
+        .child(row(
+            0,
+            bars()
+                .pt(zpx(4.))
+                .child(piece(Err(128.), 12.))
+                .child(piece(Ok(0.6), 10.)),
+        ))
+        .child(row(
+            1,
+            bars()
+                .child(piece(Ok(1.), 36.))
+                .child(piece(Ok(0.92), 10.))
+                .child(piece(Ok(0.5), 10.)),
+        ))
 }
 
 impl Render for Transcript {
@@ -2519,6 +2587,7 @@ impl Render for Transcript {
         let mut strips = self.strips(cx).into_iter().peekable();
         let jump = self.jump.take();
         let mut jump_at = None;
+        let mut divider_child = None;
         let rows = std::mem::take(&mut self.built.rows);
         let mut children: Vec<AnyElement> = Vec::with_capacity(rows.len() + 4);
         if older {
@@ -2572,6 +2641,7 @@ impl Render for Transcript {
             }
             if let Some((at, device)) = divider.as_ref().filter(|(at, _)| *at == i) {
                 let _ = at;
+                divider_child = Some(children.len());
                 children.push(
                     tracked("transcript:divider", div().relative())
                         .mt(zpx(if i > 0 { 20. } else { 0. }))
@@ -2622,7 +2692,11 @@ impl Render for Transcript {
         self.built.rows = rows;
         self.painted = self.built_at;
         if self.held {
-            children.push(held_placeholder(t).into_any_element());
+            // The bars' column: the 90% content column less the avatar and its gap.
+            let pane = self.scroll.bounds().size.width - zpx(40.).to_pixels(window.rem_size());
+            let column = (pane * 0.9 - zpx(32.).to_pixels(window.rem_size())).max(gpui::px(0.));
+            let shimmer = (self.syncing && column > gpui::px(0.)).then_some(column);
+            children.push(held_placeholder(t, shimmer, window.rem_size()).into_any_element());
         }
         let queued = std::mem::take(&mut self.queued);
         for (i, message) in queued.iter().enumerate() {
@@ -2645,18 +2719,23 @@ impl Render for Transcript {
             // WebKit's 8px scrollbar takes its width from the content while it shows.
             .when(overflows, |el| el.pr(zpx(28.)))
             .text_color(t.ink)
-            .child(
-                div()
-                    .mx_auto()
-                    .w(relative(0.9))
-                    .children(children)
-                    .when_some(jump_at, |el, at| {
-                        let scroll = self.scroll.clone();
-                        el.on_children_prepainted(move |bounds, window, _| {
-                            center(&scroll, bounds.get(at), window)
-                        })
-                    }),
-            );
+            .child(div().mx_auto().w(relative(0.9)).children(children).when(
+                jump_at.is_some() || divider_child.is_some(),
+                |el| {
+                    let (scroll, seen) = (self.scroll.clone(), self.divider_seen.clone());
+                    let model = self.model.clone();
+                    el.on_children_prepainted(move |bounds, window, cx| {
+                        if let Some(at) = jump_at {
+                            center(&scroll, bounds.get(at), window);
+                        }
+                        let divider = divider_child.and_then(|at| bounds.get(at));
+                        if read_past(divider, scroll.bounds(), &seen) {
+                            let model = model.clone();
+                            cx.defer(move |cx| model.update(cx, |m, cx| m.clear_divider(cx)));
+                        }
+                    })
+                },
+            ));
         let rem = window.rem_size();
         let len = move |v: f32| zpx(v).to_pixels(rem);
         // Tracked outside the scroller: its probe inside would add the padding to the content.
@@ -2678,6 +2757,23 @@ impl Render for Transcript {
             )
             .when(fresh > 0, |el| el.child(latest_pill(fresh, cx)))
     }
+}
+
+/// `SyncDivider`'s observer: the divider was in `view`, then left it through the top. A pin to the
+/// bottom can carry it off before it ever showed; that isn't reading past it.
+fn read_past(divider: Option<&Bounds<Pixels>>, view: Bounds<Pixels>, seen: &Cell<bool>) -> bool {
+    let Some(divider) = divider else {
+        return false;
+    };
+    if divider.bottom() > view.top() && divider.top() < view.bottom() {
+        seen.set(true);
+        return false;
+    }
+    let passed = seen.get() && divider.bottom() < view.top();
+    if passed {
+        seen.set(false);
+    }
+    passed
 }
 
 /// `scrollIntoView({ block: "center" })`, or the top when the row is taller than the pane.

@@ -215,6 +215,11 @@ impl GoalCard {
         self.goal(cx).filter(|g| g.status == GoalStatus::Met)
     }
 
+    pub fn running(&self, cx: &App) -> bool {
+        self.goal(cx)
+            .is_some_and(|g| g.status == GoalStatus::Running)
+    }
+
     /// Once a validate step exists, the validate card carries the rest of the flow.
     fn handing_off(&self, cx: &App) -> bool {
         self.met(cx).is_some() && self.review.steps.read(cx).step(&self.session).is_none()

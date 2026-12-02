@@ -126,7 +126,8 @@ impl SessionView {
                     | ComposerEvent::Clear
                     | ComposerEvent::Library
                     | ComposerEvent::OpenDoc(_)
-                    | ComposerEvent::DetachDoc(_) => {}
+                    | ComposerEvent::DetachDoc(_)
+                    | ComposerEvent::TurnEnded(_) => {}
                 },
             ),
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -242,7 +243,9 @@ impl Render for SessionView {
                 Shown::Failed(e) => div().text_color(t.bad).child(e.clone()).into_any_element(),
                 Shown::Text(text) => {
                     let state = self.store.sync("preview", text, cx);
-                    markdown::view(&state, cx).into_any_element()
+                    markdown::view(&state, cx)
+                        .mt(-markdown::lead(text))
+                        .into_any_element()
                 }
             };
             tracked(
@@ -288,6 +291,8 @@ impl Render for SessionView {
                     .child(
                         div()
                             .id("preview:body")
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()

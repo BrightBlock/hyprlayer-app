@@ -4,7 +4,10 @@
 use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, App, IntoElement, ParentElement as _, Styled as _};
+use gpui::{
+    div, App, FontStyle, FontWeight, HighlightStyle, Hsla, IntoElement, ParentElement as _,
+    Styled as _, StyledText,
+};
 use hyprlayer_client::session::transcript::{
     has_pending_permission, is_terminal, ItemKind, TranscriptItem,
 };
@@ -160,6 +163,8 @@ pub struct Clock {
     wait_since: Option<f64>,
     /// `backgroundTasksFromItems`, each with its first sighting.
     pub tasks: Vec<(Task, f64)>,
+    /// `TurnRecap`: a model-written recap and the end of the turn it covers.
+    recap: Option<(String, f64)>,
 }
 
 impl Clock {
@@ -185,6 +190,7 @@ impl Clock {
                 last: None,
                 wait_since: self.wait_since,
                 tasks,
+                recap: None,
             };
         }
         // A respawn or exit drops its background tasks.
@@ -222,7 +228,26 @@ impl Clock {
             last,
             wait_since,
             tasks,
+            recap: self.recap.clone(),
         }
+    }
+
+    /// `recapWanted`: when `next` closed a turn here that left nothing running, its end.
+    pub fn recap_wanted(&self, next: &Clock, entry: &SessionEntry) -> Option<f64> {
+        let last = next
+            .last
+            .filter(|last| next.last != self.last && last.waiting.is_none())?;
+        (entry.turn_author != TurnAuthor::Other && !is_terminal(entry.view.state))
+            .then_some(last.ended_at)
+    }
+
+    /// Keeps `text` only while the turn that ended at `ended_at` is still the last one.
+    pub fn set_recap(&mut self, text: String, ended_at: f64) -> bool {
+        let current = self.last.is_some_and(|last| last.ended_at == ended_at);
+        if current {
+            self.recap = Some((text, ended_at));
+        }
+        current
     }
 }
 
@@ -322,7 +347,13 @@ pub fn status(entry: Option<&SessionEntry>, clock: &Clock, ctx: Ctx) -> Option<A
     };
     let verb = DONE_VERBS[(last.ended_at as u64 % DONE_VERBS.len() as u64) as usize];
     let done = format!("done {}{running}", format::clock_time(last.ended_at));
-    Some(quiet(format!("{verb} for {}", format::elapsed(last.ms)), None).detail(Some(done)))
+    let recap = (clock.recap.as_ref())
+        .filter(|(_, at)| *at == last.ended_at)
+        .map(|(text, _)| text.clone());
+    Some(Activity {
+        recap,
+        ..quiet(format!("{verb} for {}", format::elapsed(last.ms)), None).detail(Some(done))
+    })
 }
 
 /// `streamActivity`: only the current turn, after the last user message, exit or relaunch.
@@ -525,6 +556,40 @@ pub fn bar(activity: &Activity, now: f64, cx: &App) -> impl IntoElement {
                                 .child(format!("· {}", format::running_elapsed(now - since))),
                         )
                     }),
-            ),
+            )
+            .when_some(activity.recap.as_ref(), |el, recap| {
+                el.child(tracked(
+                    "activity:recap",
+                    div()
+                        .relative()
+                        .mt(zpx(4.))
+                        .pl(zpx(20.))
+                        .child(recap_line(recap, t.ink)),
+                ))
+            }),
     )
+}
+
+/// `recap:` in medium ink, then the recap in italics.
+fn recap_line(recap: &str, ink: Hsla) -> StyledText {
+    const LEAD: &str = "recap:";
+    let text = format!("{LEAD} {recap}");
+    let len = text.len();
+    StyledText::new(text).with_highlights([
+        (
+            0..LEAD.len(),
+            HighlightStyle {
+                color: Some(ink),
+                font_weight: Some(FontWeight::MEDIUM),
+                ..Default::default()
+            },
+        ),
+        (
+            LEAD.len() + 1..len,
+            HighlightStyle {
+                font_style: Some(FontStyle::Italic),
+                ..Default::default()
+            },
+        ),
+    ])
 }
