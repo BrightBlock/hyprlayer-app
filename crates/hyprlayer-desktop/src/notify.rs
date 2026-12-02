@@ -39,6 +39,23 @@ pub fn clicks() -> tokio::sync::broadcast::Receiver<String> {
     click_tx().subscribe()
 }
 
+/// `ROUTE_WINDOW_MS`: Windows reports no toast click, so focus soon after a post stands in for one.
+#[cfg(windows)]
+const ROUTE_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[cfg(windows)]
+static INTENT: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+/// `onFocusChanged`: on Windows, the window gaining focus opens the last post's workstream.
+pub fn window_focused() {
+    #[cfg(windows)]
+    if let Some((ws, at)) = INTENT.lock().ok().and_then(|mut intent| intent.take()) {
+        if at.elapsed() <= ROUTE_WINDOW {
+            click_workstream(ws);
+        }
+    }
+}
+
 /// Delivers a notification click to open its workstream.
 pub fn click_workstream(workstream_id: impl Into<String>) {
     let id = workstream_id.into();
@@ -213,8 +230,11 @@ mod imp {
         identifier: &str,
         title: &str,
         body: &str,
-        _workstream_id: Option<&str>,
+        workstream_id: Option<&str>,
     ) -> Result<(), Refused> {
+        if let (Some(ws), Ok(mut intent)) = (workstream_id, super::INTENT.lock()) {
+            *intent = Some((ws.to_string(), std::time::Instant::now()));
+        }
         let mut toast = notify_rust::Notification::new();
         toast.summary(title).body(body);
         // Windows drops a toast whose AUMID nothing registered, so until G13's installer
