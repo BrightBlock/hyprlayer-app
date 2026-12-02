@@ -188,7 +188,8 @@ impl Navigation {
     /// `useChord("ws.new")`: the effective chord, or none when unbound.
     fn new_chord(&self, cx: &App) -> Option<String> {
         let overrides = self
-            .settings_store
+            .services
+            .settings
             .read(cx)
             .view()
             .map(|s| s.keybindings.overrides)

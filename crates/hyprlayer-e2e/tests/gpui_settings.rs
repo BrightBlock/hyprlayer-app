@@ -770,7 +770,8 @@ fn settings_store_of(shell: &Shell) -> Entity<Settings> {
             .read(cx)
             .navigation
             .read(cx)
-            .settings_store
+            .services
+            .settings
             .clone()
     })
 }
@@ -778,7 +779,7 @@ fn settings_store_of(shell: &Shell) -> Entity<Settings> {
 fn settings_store(shell: &mut Shell) -> (Entity<Navigation>, Entity<Settings>) {
     shell.cx.read(|cx| {
         let nav = shell.desktop.read(cx).navigation.clone();
-        let store = nav.read(cx).settings_store.clone();
+        let store = nav.read(cx).services.settings.clone();
         (nav, store)
     })
 }

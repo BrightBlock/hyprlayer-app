@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, Window, WindowHandle,
+    AppContext as _, Context, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, Window, WindowHandle,
 };
 use gpui_component::Root;
 use hyprlayer_client::hosts::Target;
@@ -230,6 +230,20 @@ impl Shell {
             .unwrap_or(false);
         self.cx.run_until_parked();
         handled
+    }
+
+    /// `key` as the OS repeats it while the key stays down.
+    pub fn key_held(&mut self, keystroke: &str) {
+        let keystroke = parse(keystroke).with_simulated_ime();
+        let held = PlatformInput::KeyDown(KeyDownEvent {
+            keystroke,
+            is_held: true,
+            prefer_character_input: false,
+        });
+        let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+            window.dispatch_event(held, cx)
+        });
+        self.cx.run_until_parked();
     }
 
     /// A `commands.ts` command's default chord on this platform.

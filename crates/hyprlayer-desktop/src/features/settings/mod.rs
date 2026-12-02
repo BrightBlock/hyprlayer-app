@@ -38,6 +38,7 @@ use serde_json::{json, Value};
 
 use crate::connection::Connection;
 use crate::features::hosts::ServersPage;
+use crate::features::workshop::Section as WorkshopSection;
 use crate::io::Io;
 use crate::navigation::Navigation;
 use store::Settings;
@@ -78,21 +79,6 @@ impl Section {
         }
     }
 
-    /// `SettingsNav`'s order. Workshop is G11c's page, so its link waits for it.
-    pub const NAV: [(Self, &'static str, Key); 11] = [
-        (Self::General, "General", Key::Sliders),
-        (Self::Harnesses, "Harnesses", Key::Agents),
-        (Self::Git, "Git", Key::Branch),
-        (Self::Notifications, "Notifications", Key::Notifications),
-        (Self::Goals, "Goals", Key::Goal),
-        (Self::AgentControl, "Agent control", Key::Agents),
-        (Self::Keyboard, "Keyboard", Key::Keyboard),
-        (Self::Appearance, "Appearance", Key::Appearance),
-        (Self::Servers, "Servers", Key::Server),
-        (Self::Advanced, "Advanced", Key::Plugin),
-        (Self::Binaries, "Binaries", Key::Console),
-    ];
-
     pub fn id(self) -> String {
         serde_json::to_value(self)
             .ok()
@@ -100,6 +86,57 @@ impl Section {
             .unwrap_or_default()
     }
 }
+
+/// A `SettingsNav` row: a section of this page, or the link out to the Workshop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavEntry {
+    Section(Section),
+    Workshop,
+}
+
+/// `SettingsNav`'s order.
+const NAV: [(NavEntry, &str, Key); 12] = [
+    (NavEntry::Section(Section::General), "General", Key::Sliders),
+    (
+        NavEntry::Section(Section::Harnesses),
+        "Harnesses",
+        Key::Agents,
+    ),
+    (NavEntry::Workshop, "Workshop", Key::Workshop),
+    (NavEntry::Section(Section::Git), "Git", Key::Branch),
+    (
+        NavEntry::Section(Section::Notifications),
+        "Notifications",
+        Key::Notifications,
+    ),
+    (NavEntry::Section(Section::Goals), "Goals", Key::Goal),
+    (
+        NavEntry::Section(Section::AgentControl),
+        "Agent control",
+        Key::Agents,
+    ),
+    (
+        NavEntry::Section(Section::Keyboard),
+        "Keyboard",
+        Key::Keyboard,
+    ),
+    (
+        NavEntry::Section(Section::Appearance),
+        "Appearance",
+        Key::Appearance,
+    ),
+    (NavEntry::Section(Section::Servers), "Servers", Key::Server),
+    (
+        NavEntry::Section(Section::Advanced),
+        "Advanced",
+        Key::Plugin,
+    ),
+    (
+        NavEntry::Section(Section::Binaries),
+        "Binaries",
+        Key::Console,
+    ),
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -262,9 +299,12 @@ impl SettingsPage {
             .bg(t.panel)
             .border_r_1()
             .border_color(t.edge)
-            .children(Section::NAV.iter().map(|&(section, label, key)| {
-                let selected = section == self.section;
-                let id: SharedString = format!("settings-nav:{}", section.id()).into();
+            .children(NAV.iter().map(|&(entry, label, key)| {
+                let (name, selected) = match entry {
+                    NavEntry::Section(section) => (section.id(), section == self.section),
+                    NavEntry::Workshop => ("workshop".to_string(), false),
+                };
+                let id: SharedString = format!("settings-nav:{name}").into();
                 tracked(
                     id.clone(),
                     div()
@@ -299,9 +339,23 @@ impl SettingsPage {
                         })
                         .child(icon(key, Size::Md))
                         .child(div().flex_1().truncate().child(label))
-                        .on_click(cx.listener(move |this, _, _, cx| this.show(section, None, cx))),
+                        .when(entry == NavEntry::Workshop, |el| {
+                            el.child(icon(Key::External, Size::Xs).text_color(t.ink_4))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick(entry, cx))),
                 )
             }))
+    }
+
+    fn pick(&mut self, entry: NavEntry, cx: &mut Context<Self>) {
+        match entry {
+            NavEntry::Section(section) => self.show(section, None, cx),
+            NavEntry::Workshop => {
+                let _ = self.ctx.nav.update(cx, |nav, cx| {
+                    nav.open_workshop(WorkshopSection::default(), None, cx)
+                });
+            }
+        }
     }
 }
 

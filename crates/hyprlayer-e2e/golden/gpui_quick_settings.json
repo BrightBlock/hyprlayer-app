@@ -33,7 +33,7 @@
             "links": [
               {
                 "to": "workshop",
-                "enabled": false,
+                "enabled": true,
                 "meta": "<agents> · <skills>"
               },
               {
@@ -234,11 +234,10 @@
       "step": "links whose feature hasn't landed stay put",
       "guards": [
         {
-          "guard": "Workshop, Take the tour and What's new are disabled; clicks neither navigate nor close",
+          "guard": "Take the tour and What's new are disabled; clicks neither navigate nor close",
           "ok": true,
           "evidence": {
             "disabled": [
-              true,
               true,
               true
             ],

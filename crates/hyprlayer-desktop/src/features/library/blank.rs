@@ -102,7 +102,8 @@ impl LibraryPage {
                     .upgrade()
                     .and_then(|n| {
                         n.read(cx)
-                            .settings_store
+                            .services
+                            .settings
                             .read(cx)
                             .view()
                             .map(|s| s.keybindings.overrides.clone())
