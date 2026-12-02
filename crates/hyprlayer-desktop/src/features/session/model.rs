@@ -141,6 +141,10 @@ pub struct SessionModel {
     error: Option<UiError>,
     /// False once this connection's server refused a tail read.
     tail_reads: bool,
+    /// `armResumeAfterSend`: the goal the next composer send resumes.
+    armed: Option<String>,
+    /// The armed goal, carried to the send that goes out for it.
+    resume_on_send: Option<String>,
     tx: UnboundedSender<Msg>,
     _drain: Task<()>,
     _notices: Subscription,
@@ -208,6 +212,8 @@ impl SessionModel {
             kept_last: unsent,
             error: None,
             tail_reads: true,
+            armed: None,
+            resume_on_send: None,
             tx,
             _drain: drain,
             _notices: notices,
@@ -264,6 +270,42 @@ impl SessionModel {
             Some(_) => Delivery::Taken,
             None => Delivery::Resuming,
         }
+    }
+
+    pub fn arm_resume(&mut self, goal: String) {
+        self.armed = Some(goal);
+    }
+
+    /// `handleSend`'s `takeArmedResume`: a sent reply resumes the armed goal once the server has
+    /// it, so the goal's boundary waits for the reply's turn; a queued one resumes at once.
+    pub fn send_armed(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        prompt_name: Option<String>,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> Delivery {
+        // A reply still waiting on its resume keeps the goal it carries.
+        if let Some(goal) = self.armed.take() {
+            self.resume_on_send = Some(goal);
+        }
+        let delivery = self.send_message(text, attachments, prompt_name, steer, cx);
+        match delivery {
+            Delivery::Taken => {
+                if let Some(goal) = self.resume_on_send.take() {
+                    self.fire(cx, |client| async move {
+                        if let Err(e) = client.resume_goal(goal).await {
+                            log::warn!("resuming the goal after a reply failed: {}", e.message);
+                        }
+                    });
+                }
+            }
+            // `takeArmedResume` skips a dropped send, so the goal stays armed.
+            Delivery::Dropped => self.armed = self.resume_on_send.take(),
+            Delivery::Resuming => {}
+        }
+        delivery
     }
 
     /// How a `Delivery::Resuming` send settled: `None` while its resume runs, `Some(false)` once
@@ -808,11 +850,12 @@ impl SessionModel {
             Effect::Send(send) => {
                 let message = send.message.clone();
                 let (cmid, base_rev) = (send.client_message_id.clone(), send.base_rev);
+                let resume = self.resume_on_send.take();
                 self.rpc(
                     cx,
                     move |client| async move {
                         let docs = message.attachments.into_iter().map(|a| a.path).collect();
-                        client
+                        let sent = client
                             .send_user_message(
                                 id,
                                 message.text,
@@ -821,7 +864,13 @@ impl SessionModel {
                                 Some(cmid),
                                 base_rev,
                             )
-                            .await
+                            .await;
+                        if let (Ok(_), Some(goal)) = (&sent, resume) {
+                            if let Err(e) = client.resume_goal(goal).await {
+                                log::warn!("resuming the goal after a reply failed: {}", e.message);
+                            }
+                        }
+                        sent
                     },
                     move |result| Msg::Sent(send, result),
                 );
@@ -930,6 +979,10 @@ impl SessionModel {
             Effect::Watch => self.watch.update(cx, |w, _| w.schedule()),
             Effect::FlashSynced { device } => self.after(SYNCED_FLASH, Msg::Unflash(device)),
             Effect::Returned(messages) => {
+                // A handed-back reply re-arms its goal for the next composer send only.
+                if let Some(goal) = self.resume_on_send.take() {
+                    self.armed = Some(goal);
+                }
                 self.returned.extend(messages);
                 cx.emit(SessionNotice::Returned);
             }

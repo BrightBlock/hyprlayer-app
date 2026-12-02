@@ -17,6 +17,15 @@
               "goal-handoff-ship"
             ]
           }
+        },
+        {
+          "guard": "the ready card steps aside while the met goal offers the next step",
+          "ok": true,
+          "evidence": {
+            "phase": "choosing",
+            "held": true,
+            "ready": false
+          }
         }
       ]
     },
@@ -29,6 +38,14 @@
           "evidence": {
             "validations": 1,
             "handoff": null
+          }
+        },
+        {
+          "guard": "once a validate step exists the goal no longer owns the next step, and the ready card returns",
+          "ok": true,
+          "evidence": {
+            "held": false,
+            "ready": true
           }
         }
       ]

@@ -11,7 +11,7 @@ use gpui::{
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::docs::vocab::DocStatus;
-use hyprlayer_core::models::{ReviewStatus, RuntimeEvent, Workstream};
+use hyprlayer_core::models::{Goal, ReviewStatus, RuntimeEvent, Workstream};
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::Stage;
@@ -29,10 +29,12 @@ use super::rows::{self, Plan};
 use super::store;
 use super::tools;
 use crate::connection::{Connection, Notice};
+use crate::events::Topic;
 use crate::features::goals::GoalRequest;
 use crate::features::review::checklist::plural;
 use crate::features::review::flow::{self, open_session, How, Phase as FlowPhase, ValidateFlow};
 use crate::features::review::goal_actions::{fix_until_met, implement_until_validated};
+use crate::features::review::handoff::goal_owns_next_step;
 use crate::features::review::lifecycle::Act;
 use crate::features::review::steps::ValidateStep;
 use crate::features::review::widgets::{self, Btn};
@@ -102,6 +104,7 @@ impl Card {
 }
 
 type ReviewQuery = Entity<Query<String, ReviewView>>;
+type GoalsQuery = Entity<Query<String, Vec<Goal>>>;
 
 pub struct Ready {
     model: Entity<SessionModel>,
@@ -122,6 +125,8 @@ pub struct Ready {
     flow: Option<(String, Entity<ValidateFlow>, Subscription)>,
     /// `useReview(id, flow.built)`, made once the card may show, since a read creates the review.
     reviewed: Option<(ReviewQuery, Subscription)>,
+    /// `useSessionGoalRow`'s source: the workstream's goals.
+    goals: Option<GoalsQuery>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,6 +142,16 @@ impl Ready {
         let sessions = review
             .as_ref()
             .map(|r| flow::sessions_query(&r.services, &workstream.id, cx));
+        let goals = review.as_ref().map(|r| {
+            r.services.query(
+                workstream.id.clone(),
+                &[Topic::Goals],
+                fetch(|c: Arc<RpcClient>, ws: String| async move {
+                    c.list_goals(Some(ws), false).await
+                }),
+                cx,
+            )
+        });
         let mut subscriptions = vec![
             cx.observe(&model, |this, _, cx| {
                 this.check(cx);
@@ -179,6 +194,7 @@ impl Ready {
                 .iter()
                 .map(|r| cx.observe(&r.steps, |this, _, cx| this.follow(cx))),
         );
+        subscriptions.extend(goals.iter().map(|g| cx.observe(g, |_, _, cx| cx.notify())));
         let place = TabPlace {
             workstream: workstream.id.clone(),
             project: workstream.project_path.clone(),
@@ -200,6 +216,7 @@ impl Ready {
             sessions,
             flow: None,
             reviewed: None,
+            goals,
             _subscriptions: subscriptions,
         };
         this.check(cx);
@@ -303,6 +320,19 @@ impl Ready {
         Some(flow.phase(cx).as_str())
     }
 
+    /// `goalOwnsNextStep`: a met goal on the implement session offers the next step instead.
+    pub fn held(&self, cx: &App) -> bool {
+        let Some((implement, flow, _)) = self.flow.as_ref() else {
+            return false;
+        };
+        let goal = self
+            .goals
+            .as_ref()
+            .and_then(|g| g.read(cx).last())
+            .and_then(|goals| goals.iter().find(|g| g.session_id == *implement));
+        goal_owns_next_step(goal, flow.read(cx).step(cx).as_ref())
+    }
+
     /// `AfterImplement`; an inline plan's card is the turn-ended read's, `None` while a turn runs
     /// unless the plan already passed validation.
     pub fn card(&self, cx: &App) -> Option<Card> {
@@ -320,7 +350,9 @@ impl Ready {
         if review.files.files.is_empty() || review.status == ReviewStatus::Approved {
             return None;
         }
-        // Layer 4b: `goalOwnsNextStep(goal, flow.step)` returns `None` here.
+        if self.held(cx) {
+            return None;
+        }
         let base = Card {
             in_validate_tab: self.validates(cx),
             passed: flow.passed(),
