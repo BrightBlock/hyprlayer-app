@@ -80,7 +80,7 @@
 "crates/hyprlayer-desktop/src/features/agents/*" = ["gpui_agents", "gpui_system_agents", "gpui_workshop"]
 "crates/hyprlayer-desktop/src/features/prompts/*" = ["gpui_prompt_run", "gpui_prompts", "gpui_workshop"]
 "crates/hyprlayer-desktop/src/features/workshop/*" = ["gpui_agents", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop"]
-"crates/hyprlayer-desktop/src/features/changes/*" = ["@workstream_page"]
+"crates/hyprlayer-desktop/src/features/changes/*" = ["@workstream_page", "gpui_lead_ask"]
 "crates/hyprlayer-desktop/src/features/files/*" = ["@editors", "gpui_doc_detail"]
 "crates/hyprlayer-desktop/src/features/library/*" = ["@editors", "gpui_library", "gpui_doc_detail", "gpui_doc_create", "gpui_thoughts_sync", "gpui_plan_library"]
 "crates/hyprlayer-desktop/src/features/review/*" = ["@editors", "gpui_goal_handoff", "gpui_session", "gpui_validate_flow"]

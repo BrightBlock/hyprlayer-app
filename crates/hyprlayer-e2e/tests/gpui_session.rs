@@ -225,6 +225,14 @@ impl Run {
         })
     }
 
+    /// Typed into whatever holds focus, as an IME commit arrives; `type_text` goes to the composer
+    /// whether it has focus or not.
+    fn type_focused(&mut self, text: &str) {
+        let mut vcx = VisualTestContext::from_window(self.window, &self.cx);
+        vcx.simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
     fn type_text(&mut self, text: &str) -> bool {
         let Some(composer) = self.composer() else {
             return false;
@@ -1513,6 +1521,20 @@ fn gpui_session() {
         json!({ "ship": ship, "tabs": panes(&dump).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>() }),
     );
 
+    j.step("closing the review over a started session focuses that session's composer");
+    let left = run.press("review-back");
+    let (at_chat, _) = run.wait(SETTLE, |d| d["shell"]["review"].is_null());
+    run.draw();
+    run.type_focused("Z");
+    let typed = run.dump()["session"]["composer"]["text"].clone();
+    run.key("backspace");
+    let cleared = run.dump()["session"]["composer"]["text"].clone();
+    j.guard(
+        "a character typed after ‹ Chat reaches the started session's composer, not the page",
+        left && at_chat && typed == "Z" && cleared == "",
+        json!({ "typed": typed, "cleared": cleared }),
+    );
+
     // the aside's Plan/Changes switcher
     let shared = io
         .handle()
@@ -1550,30 +1572,37 @@ fn gpui_session() {
     run.worktrees.insert(s_aside.clone(), worktree);
     j.alias(&s_aside, "$SESSION_ASIDE");
 
-    j.step("a session handed a plan file offers the aside's Plan segment, which shows that plan");
+    j.step(
+        "an implementing session's plan opens the aside on it, and a picked segment then sticks",
+    );
     let (opened, _) = run.open(&s_aside);
     run.settle(&s_aside, at_rest);
     run.draw();
-    let before = run.dump()["shell"]["aside"].clone();
-    let picked = run.press("aside-view:plan");
-    let (switched, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
+    // `usePlanAside`'s auto-open: the implement stage's plan takes the aside without a click.
+    let (auto, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
     let aside = dump["shell"]["aside"].clone();
+    // Picking Changes back records the choice, and leaves the later steps the view they expect.
+    let picked = run.press("aside-view:changes");
+    let (switched, chosen) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "changes");
+    run.draw();
+    let stuck = run.dump()["shell"]["aside"]["view"] == "changes";
     j.guard(
-        "the switcher offers Plan beside Changes, starts on Changes, and Plan reads the plan's phases",
+        "the aside opens on the plan, reads its phases, and stays on Changes once that is picked",
         opened
-            && before["segments"] == json!(["plan", "changes"])
-            && before["view"] == "changes"
+            && auto
+            && aside["segments"] == json!(["plan", "changes"])
+            && aside["plan"]["file"] == "aside.md"
+            && aside["plan"]["phases"].as_array().map(Vec::len) == Some(4)
             && picked
             && switched
-            && aside["plan"]["file"] == "aside.md"
-            && aside["plan"]["phases"].as_array().map(Vec::len) == Some(4),
+            && stuck,
         json!({
-            "segments": before["segments"],
-            "started": before["view"],
-            "view": aside["view"],
+            "segments": aside["segments"],
+            "autoOpened": aside["view"],
             "file": aside["plan"]["file"],
             "status": aside["plan"]["status"],
             "progressLabel": aside["plan"]["progressLabel"],
+            "picked": chosen["shell"]["aside"]["view"],
         }),
     );
 

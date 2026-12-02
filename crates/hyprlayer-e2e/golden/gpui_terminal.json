@@ -320,6 +320,25 @@
       ]
     },
     {
+      "step": "Escape in a focused terminal reaches the program and leaves an open drawer alone",
+      "guards": [
+        {
+          "guard": "the program takes the escape and the drawer stays; off the terminal it closes the drawer, and an overlay's Escape reaches no program",
+          "ok": true,
+          "evidence": {
+            "drawerAfterEscape": "diff",
+            "escaped": true,
+            "drawerOffTerminal": null,
+            "leakedAfterOverlay": 0,
+            "refit": [
+              150,
+              56
+            ]
+          }
+        }
+      ]
+    },
+    {
       "step": "Appearance's terminal font size refits every terminal's text",
       "guards": [
         {

@@ -89,18 +89,19 @@
       "step": "the title bar hides and shows the aside, and its edge resizes it within 380 to 700",
       "guards": [
         {
-          "guard": "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380",
+          "guard": "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380; a grab 3px off the edge still moves it exactly 100",
           "ok": true,
           "evidence": {
             "wider": 520.0,
-            "floor": 380.0
+            "floor": 380.0,
+            "offGrab": 480.0
           }
         },
         {
           "guard": "the dragged width is the run's own: the saved state keeps nothing about it",
           "ok": true,
           "evidence": {
-            "width": 380.0,
+            "width": 480.0,
             "savedKeys": [
               "aside_view",
               "board_view",

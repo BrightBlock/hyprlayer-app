@@ -146,22 +146,28 @@ fn gpui_workstreams() {
     shell.click("titlebar-changes");
     let (back, _) = shell.wait(SETTLE, |d| painted(d, "changes-resize"));
     let width = |d: &Value| d["shell"]["aside"]["width"].as_f64().unwrap_or_default();
-    let mut drag_to = |dx: f32| {
+    // `grab` is where in the 8px handle the pointer takes it, from its centre on the aside's edge.
+    let mut drag_to = |grab: f32, dx: f32| {
         let edge = shell
             .bounds_of("changes-resize")
             .expect("the resize handle");
-        let (x, y) = (f32::from(edge.center().x), f32::from(edge.center().y));
+        let (x, y) = (
+            f32::from(edge.center().x) + grab,
+            f32::from(edge.center().y),
+        );
         shell.ask(
             json!({ "op": "drag", "from": { "x": x, "y": y }, "to": { "x": x + dx, "y": y } }),
         );
         shell.dump()
     };
-    let wider = width(&drag_to(-100.0));
-    let floor = width(&drag_to(400.0));
+    let wider = width(&drag_to(0.0, -100.0));
+    let floor = width(&drag_to(0.0, 400.0));
+    // `startEdgeDrag` applies the drag's own delta, so where in the handle it began never counts.
+    let offset = width(&drag_to(-3.0, -100.0));
     j.guard(
-        "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380",
-        shown && hidden && back && wider == 520.0 && floor == 380.0,
-        json!({ "wider": wider, "floor": floor }),
+        "the toggle hides the aside and brings it back; dragging its edge 100 left widens 420 to 520, and far right stops at 380; a grab 3px off the edge still moves it exactly 100",
+        shown && hidden && back && wider == 520.0 && floor == 380.0 && offset == 480.0,
+        json!({ "wider": wider, "floor": floor, "offGrab": offset }),
     );
     // `partialize` leaves `diffWidth` out of the webview's stored keys, so the next launch is 420.
     shell.wait(SETTLE, |_| !saved_host_state(&sandbox).is_empty());

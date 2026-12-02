@@ -821,21 +821,34 @@
       ]
     },
     {
-      "step": "a session handed a plan file offers the aside's Plan segment, which shows that plan",
+      "step": "closing the review over a started session focuses that session's composer",
       "guards": [
         {
-          "guard": "the switcher offers Plan beside Changes, starts on Changes, and Plan reads the plan's phases",
+          "guard": "a character typed after ‹ Chat reaches the started session's composer, not the page",
+          "ok": true,
+          "evidence": {
+            "typed": "Z",
+            "cleared": ""
+          }
+        }
+      ]
+    },
+    {
+      "step": "an implementing session's plan opens the aside on it, and a picked segment then sticks",
+      "guards": [
+        {
+          "guard": "the aside opens on the plan, reads its phases, and stays on Changes once that is picked",
           "ok": true,
           "evidence": {
             "segments": [
               "plan",
               "changes"
             ],
-            "started": "changes",
-            "view": "plan",
+            "autoOpened": "plan",
             "file": "aside.md",
             "status": "active",
-            "progressLabel": "0 of 8 automated · 0 of 3 manual"
+            "progressLabel": "0 of 8 automated · 0 of 3 manual",
+            "picked": "changes"
           }
         }
       ]

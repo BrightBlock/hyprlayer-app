@@ -1027,6 +1027,94 @@ printf '\033[?2004l'; stty sane
         json!({ "zoomed": bigger, "reset": reset, "opened": opened, "focused": focused }),
     );
 
+    // xterm's own keydown handler takes Escape, writes it to the PTY and stops the event, so the
+    // Tauri app's window-level `useEscape` never runs: the drawer stays open and the program hears.
+    j.step("Escape in a focused terminal reaches the program and leaves an open drawer alone");
+    let shell_pty = text(
+        tab(&cx.read(|cx| desktop.read(cx).dump(cx)), 5),
+        "/terminalId",
+    )
+    .to_string();
+    cx.simulate_window_resize(any, size(px(800.0), px(900.0)));
+    let (narrowed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["narrow"] == json!(true)
+    });
+    chord(&mut cx, any, "view.toggleChangesSidebar");
+    let (over_page, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["drawer"] == json!("diff")
+    });
+    // `cat -v` prints what it reads, so the escape shows as `^[`.
+    io.handle()
+        .block_on(client.terminal_write(shell_pty.clone(), keystrokes("echo ESCREADY; cat -v\n")))
+        .expect("start cat");
+    let (ready, _) = wait(&mut cx, &desktop, SETTLE, |d| shows(tab(d, 5), "ESCREADY"));
+    key(&mut cx, any, "escape");
+    key(&mut cx, any, "enter");
+    let (reached, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 5);
+        shows(t, "^[") && agrees(t) && d["shell"]["drawer"] == json!("diff")
+    });
+    // Off the terminal the same Escape closes it, as the webview's own handler does.
+    let shell_focus = cx.read(|cx| desktop.read(cx).navigation.clone());
+    let focus_shell = |cx: &mut TestAppContext| {
+        cx.update_window(any, |_, window, cx| {
+            let focus = shell_focus.read(cx).focus_handle(cx);
+            window.focus(&focus, cx)
+        })
+        .expect("the window");
+    };
+    focus_shell(&mut cx);
+    key(&mut cx, any, "escape");
+    let (closed, d) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["drawer"].is_null()
+    });
+    // An overlay takes focus, as the webview's palettes trap it, so Escape is the overlay's and
+    // the program never hears it: the next line `cat` reads is only what was typed into it. The
+    // action goes to the window, since `search.open`'s own chord is one the program would take.
+    click(&mut cx, any, "terminal-grid");
+    let search = (keymap::command("search.open").expect("a command id").action)();
+    cx.update_window(any, |_, window, cx| window.dispatch_action(search, cx))
+        .expect("the window");
+    let (searching, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        !d["shell"]["overlay"].is_null()
+    });
+    key(&mut cx, any, "escape");
+    let (dismissed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["overlay"].is_null()
+    });
+    click(&mut cx, any, "terminal-grid");
+    for k in ["shift-o", "shift-k", "enter"] {
+        key(&mut cx, any, k);
+    }
+    // A leaked escape would sit in the line ahead of OK, which `cat -v` would print as `^[OK`.
+    let (quiet, after) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 5);
+        agrees(t) && lines(t, "painted").iter().any(|l| l.trim() == "OK")
+    });
+    io.handle()
+        .block_on(client.terminal_write(shell_pty, keystrokes("\u{4}")))
+        .expect("end cat");
+    cx.simulate_window_resize(any, size(px(1400.0), px(900.0)));
+    // Narrowing refits every terminal, so the next step reads its baseline from a settled fit.
+    let (refit, back) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 5);
+        d["shell"]["narrow"] == json!(false) && t["size"] == t["fit"]
+    });
+    j.guard(
+        "the program takes the escape and the drawer stays; off the terminal it closes the drawer, and an overlay's Escape reaches no program",
+        narrowed && over_page && ready && reached && closed && searching && dismissed && quiet && refit,
+        json!({
+            "drawerAfterEscape": "diff",
+            "escaped": shows(tab(&d, 5), "^["),
+            "drawerOffTerminal": d["shell"]["drawer"],
+            "leakedAfterOverlay": lines(tab(&after, 5), "painted")
+                .iter()
+                .filter(|l| l.trim() == "^[OK")
+                .count(),
+            "refit": tab(&back, 5)["size"].clone(),
+        }),
+    );
+
     j.step("Appearance's terminal font size refits every terminal's text");
     let nav = cx.read(|cx| desktop.read(cx).navigation.clone());
     let set_size = |cx: &mut TestAppContext, size: u8| {
