@@ -146,7 +146,7 @@ impl Question {
         let Some(q) = self.pending.questions.get(self.step) else {
             return;
         };
-        if !self.answered(&q.question, cx) {
+        if self.submitted || !self.answered(&q.question, cx) {
             return;
         }
         if self.step + 1 == self.pending.questions.len() {
