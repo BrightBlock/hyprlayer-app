@@ -1694,7 +1694,6 @@ fn parsed(result: &Value) -> Value {
     serde_json::from_str(&tool_text(result)).unwrap_or(Value::Null)
 }
 
-/// A wait tool's outcome, or the refusal text when it failed.
 /// Stands in for a wait's reply when it is the session's latest: Lead turns from child notices
 /// share the stub's counter, so its number isn't fixed.
 const TURN_REPLY: &str = "<the session's latest reply>";
@@ -1721,6 +1720,7 @@ async fn turn_outcome(c: &RpcClient, session_id: &str, result: &Value) -> Value 
     outcome
 }
 
+/// A wait tool's outcome, or the refusal text when it failed.
 fn outcome(result: &Value) -> Value {
     if tool_failed(result) {
         json!({ "error": tool_text(result) })

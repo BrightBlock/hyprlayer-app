@@ -4,8 +4,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use hyprlayer_models::{
-    AgentCaller, ClientRef, PrWakeUntil, PtyAgentState, RuntimeEvent, SessionState, WaitUntil,
-    Wake, WakeCondition,
+    AgentCaller, AgentControlLevel, ClientRef, PrWakeUntil, PtyAgentState, RuntimeEvent,
+    SessionState, WaitUntil, Wake, WakeCondition,
 };
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, oneshot};
@@ -184,8 +184,13 @@ impl AgentControlService<'_> {
             events: self.runtime.events.subscribe(),
             notice: true,
         };
+        let settings = self.runtime.settings.clone();
         tokio::spawn(async move {
             let _cancel = cancel;
+            // Agent control turned off stops agent-driven turns, these included.
+            if settings.get().await.agent_control.level == AgentControlLevel::Off {
+                return;
+            }
             waiter.run(cancelled).await
         });
     }
@@ -1189,7 +1194,7 @@ impl Waiter {
         else {
             return tracing::warn!("a child's notice was dropped: {} is gone", self.caller.id());
         };
-        if let Err(e) = rt.agent_control().revive_session(session_id).await {
+        if let Err(e) = rt.agent_control().revive_spawner(session_id).await {
             return tracing::warn!("a child's notice was dropped: session {session_id}: {e}");
         }
         self.deliver(text).await;

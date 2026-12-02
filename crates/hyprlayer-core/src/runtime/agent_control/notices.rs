@@ -34,13 +34,23 @@ pub(crate) struct ChildNotices {
 pub(crate) struct Awaiting {
     notices: Arc<ChildNotices>,
     key: (String, String),
+    handed_turn_end: bool,
+}
+
+impl Awaiting {
+    /// Only a wait that returned an idle child covers the turn end that follows; a timeout doesn't.
+    pub(crate) fn returned(mut self, idle: bool) {
+        self.handed_turn_end = idle;
+    }
 }
 
 impl Drop for Awaiting {
     fn drop(&mut self) {
         if let Some(entry) = self.notices.lock().get_mut(&self.key) {
             entry.0 = entry.0.saturating_sub(1);
-            entry.1 = Some(Instant::now());
+            if self.handed_turn_end {
+                entry.1 = Some(Instant::now());
+            }
         }
     }
 }
@@ -56,6 +66,7 @@ impl ChildNotices {
         Awaiting {
             notices: self.clone(),
             key,
+            handed_turn_end: false,
         }
     }
 
@@ -274,12 +285,32 @@ pub(crate) fn on_pty_signal(
 }
 
 fn notice(label: &str, kind: &str, id: &str, body: &str) -> String {
+    let label: String = label
+        .chars()
+        .map(|c| match c {
+            '"' => '\'',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
     format!("[from hyprlayer]\n\nYour agent \"{label}\" ({kind} {id}) {body}")
+}
+
+/// The child wrote this text: a line of it can't pass for a hyprlayer or agent header.
+fn defanged(text: &str) -> String {
+    text.lines()
+        .map(|line| match line.trim_start().starts_with("[from ") {
+            true => format!("> {line}"),
+            false => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn turn_end(reply: Option<&str>) -> String {
     match reply.map(str::trim).filter(|r| !r.is_empty()) {
         Some(reply) => {
+            let reply = defanged(reply);
             let cut: String = reply.chars().take(REPLY_CHARS).collect();
             let more = if cut.len() < reply.len() { "…" } else { "" };
             format!("finished its turn. Its report:\n\n{cut}{more}")
@@ -296,7 +327,7 @@ fn session_ask(prompt: &PendingPrompt) -> String {
             input,
         } => format!(
             "asks permission to run {tool}: {}\n\nAnswer with answer_prompt (request_id {request_id}), or relay it to the user.",
-            tool_input(input)
+            defanged(&tool_input(input))
         ),
         PendingPrompt::Question {
             request_id,
@@ -313,7 +344,7 @@ fn session_ask(prompt: &PendingPrompt) -> String {
                             false => format!("{} ({})", o.label, o.description),
                         })
                         .collect();
-                    format!("- {} Options: {}", q.question, options.join(", "))
+                    defanged(&format!("- {} Options: {}", q.question, options.join(", ")))
                 })
                 .collect();
             format!(
@@ -347,8 +378,8 @@ async fn pty_ask(now: &PtySnapshot, tool: Option<String>) -> String {
                 .collect();
             format!(
                 "is asking:\n\n{}\n\nOptions: {}\n\nAnswer with answer_prompt (prompt_id {}), or relay it to the user.",
-                prompt.text,
-                options.join(" · "),
+                defanged(&prompt.text),
+                defanged(&options.join(" · ")),
                 prompt.prompt_id
             )
         }
