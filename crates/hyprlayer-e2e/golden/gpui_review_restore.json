@@ -1,0 +1,115 @@
+{
+  "scenario": "gpui_review_restore",
+  "steps": [
+    {
+      "step": "an implement session presents its plan inline and works on counter.txt, with no tab",
+      "guards": [
+        {
+          "guard": "the workstream opens with no tab on the implement session",
+          "ok": true,
+          "evidence": {
+            "ended": true,
+            "tab": false
+          }
+        }
+      ]
+    },
+    {
+      "step": "the review restores the session: the Plan tab lists the inline plan's tasks",
+      "guards": [
+        {
+          "guard": "Phase 1's tasks, the tracked one holding counter.txt, with the session restored and still no tab",
+          "ok": true,
+          "evidence": {
+            "planTab": "Plan 0/2",
+            "plan": {
+              "phases": [
+                {
+                  "label": "1",
+                  "title": "Phase 1 · Theme",
+                  "files": null,
+                  "tasks": [
+                    {
+                      "title": "Render with the theme",
+                      "files": [
+                        {
+                          "path": "counter.txt",
+                          "viewed": false
+                        }
+                      ]
+                    },
+                    {
+                      "title": "Cache the theme",
+                      "files": []
+                    }
+                  ],
+                  "criteria": []
+                }
+              ]
+            },
+            "restored": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "Files offers Group by, and Plan task groups by the restored session's tasks",
+      "guards": [
+        {
+          "guard": "the toggle shows, and counter.txt sits under its task with a.txt in Other changes",
+          "ok": true,
+          "evidence": {
+            "groups": [
+              {
+                "key": "task:P1.1",
+                "title": "Render with the theme",
+                "detail": "Phase 1 · Theme · 1 file",
+                "files": [
+                  "counter.txt"
+                ]
+              },
+              {
+                "key": "task:P1.2",
+                "title": "Cache the theme",
+                "detail": "Phase 1 · Theme",
+                "files": []
+              },
+              {
+                "key": "other",
+                "title": "Other changes",
+                "detail": null,
+                "files": [
+                  "a.txt"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a new tab in plan mode suggests the doc the restored session wrote",
+      "guards": [
+        {
+          "guard": "the research doc is Suggested, though no tab shows the session that wrote it",
+          "ok": true,
+          "evidence": {
+            "suggested": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "another workstream's review lets the session go",
+      "guards": [
+        {
+          "guard": "the first workstream's implement session is no longer held",
+          "ok": true,
+          "evidence": {
+            "held": false
+          }
+        }
+      ]
+    }
+  ]
+}
