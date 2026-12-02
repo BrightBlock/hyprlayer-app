@@ -390,9 +390,10 @@ impl Navigation {
             }
         };
         if let Some((search, from, doc)) = self.library.arrival.take() {
-            page.update(cx, |p, cx| p.arrive(search, from, doc, memory, window, cx));
-            let sync = page.read(cx).sync.clone();
-            sync.update(cx, |s, cx| s.revisit(cx));
+            page.update(cx, |p, cx| {
+                p.arrive(search, from, doc, memory, window, cx);
+                p.revisit = true;
+            });
         }
         page.into_any_element()
     }

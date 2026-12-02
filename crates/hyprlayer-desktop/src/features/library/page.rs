@@ -134,6 +134,8 @@ pub struct LibraryPage {
     pub memory: Memory,
     /// `LibrarySyncButton`'s, the Library's only auto-syncing one.
     pub sync: Entity<ThoughtsSync>,
+    /// An arrival's auto-sync check, run once the sync follows this visit's project, not the last.
+    pub(super) revisit: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -229,6 +231,7 @@ impl LibraryPage {
             drag: None,
             memory,
             sync: cx.new(|_| ThoughtsSync::new()),
+            revisit: false,
             _subscriptions: subscriptions.into_iter().chain([refocus]).collect(),
         }
     }
@@ -882,7 +885,13 @@ impl LibraryPage {
 impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.sync_path(cx);
-        self.sync.update(cx, |s, cx| s.follow(path, cx));
+        let revisit = std::mem::take(&mut self.revisit);
+        self.sync.update(cx, |s, cx| {
+            s.follow(path, cx);
+            if revisit {
+                s.revisit(cx);
+            }
+        });
         let page = if self.blank(cx) {
             self.render_blank(cx)
         } else {
