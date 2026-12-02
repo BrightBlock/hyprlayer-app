@@ -462,7 +462,7 @@ fn shows_plan(nav: &Navigation) -> bool {
 fn open_plan(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     nav.state.aside_view = AsideView::Plan;
     match nav.narrow() {
-        true => nav.drawer = Some(Drawer::Diff),
+        true => nav.set_drawer(Some(Drawer::Diff)),
         false => nav.state.changes_hidden = false,
     }
     nav.save();

@@ -1115,6 +1115,78 @@ printf '\033[?2004l'; stty sane
         }),
     );
 
+    // `runCommand` runs the handler registered last, and a layer registers one when it opens, so
+    // Escape takes the layer raised most recently and leaves the one under it.
+    j.step("Escape closes the layer opened last, whether that is the drawer or an overlay");
+    let open_search = |cx: &mut TestAppContext| {
+        let search = (keymap::command("search.open").expect("a command id").action)();
+        cx.update_window(any, |_, window, cx| window.dispatch_action(search, cx))
+            .expect("the window");
+    };
+    cx.simulate_window_resize(any, size(px(800.0), px(900.0)));
+    let (narrow_again, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["narrow"] == json!(true)
+    });
+    focus_shell(&mut cx);
+    chord(&mut cx, any, "view.toggleChangesSidebar");
+    let (drawer_under, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["drawer"] == json!("diff")
+    });
+    // The overlay traps focus, so this Escape is the focused field's, which the shell captures.
+    open_search(&mut cx);
+    let (over_drawer, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        !d["shell"]["overlay"].is_null()
+    });
+    key(&mut cx, any, "escape");
+    let (overlay_went, kept) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["overlay"].is_null() && d["shell"]["drawer"] == json!("diff")
+    });
+    key(&mut cx, any, "escape");
+    let (drawer_alone, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["drawer"].is_null()
+    });
+    // The other way round: the chord carries a modifier, so the overlay's field never takes it.
+    open_search(&mut cx);
+    let (overlay_under, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        !d["shell"]["overlay"].is_null()
+    });
+    chord(&mut cx, any, "view.toggleChangesSidebar");
+    let (drawer_over, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["drawer"] == json!("diff")
+    });
+    key(&mut cx, any, "escape");
+    let (drawer_went, stayed) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["drawer"].is_null() && !d["shell"]["overlay"].is_null()
+    });
+    key(&mut cx, any, "escape");
+    let (overlay_last, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["shell"]["overlay"].is_null()
+    });
+    cx.simulate_window_resize(any, size(px(1400.0), px(900.0)));
+    // Narrowing refits every terminal, so the next step reads its baseline from a settled fit.
+    let (rewidened, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 5);
+        d["shell"]["narrow"] == json!(false) && t["size"] == t["fit"]
+    });
+    j.guard(
+        "an overlay raised over the drawer takes Escape and the drawer stays; a drawer raised \
+         over the overlay takes the next one, and the overlay goes with the one after",
+        narrow_again
+            && drawer_under
+            && over_drawer
+            && overlay_went
+            && drawer_alone
+            && overlay_under
+            && drawer_over
+            && drawer_went
+            && overlay_last
+            && rewidened,
+        json!({
+            "drawerUnderTheOverlay": kept["shell"]["drawer"],
+            "overlayUnderTheDrawer": stayed["shell"]["overlay"]["kind"],
+        }),
+    );
+
     j.step("Appearance's terminal font size refits every terminal's text");
     let nav = cx.read(|cx| desktop.read(cx).navigation.clone());
     let set_size = |cx: &mut TestAppContext, size: u8| {

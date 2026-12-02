@@ -128,6 +128,13 @@ impl Route {
     }
 }
 
+/// The shell layers Escape closes one at a time, newest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer {
+    Drawer,
+    Overlay,
+}
+
 pub enum Overlay {
     Search(Entity<SearchPalette>),
     Archive(Entity<ArchivePanel>),
@@ -219,8 +226,10 @@ pub struct Navigation {
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
     pub reviewing: Option<String>,
     pub review: Option<Entity<crate::features::review::ReviewTab>>,
-    /// `narrowDrawer`, open only while the window is narrow.
+    /// `narrowDrawer`, open only while the window is narrow. Written through `set_drawer`.
     pub drawer: Option<Drawer>,
+    /// `layer_seq` when the drawer last opened; only meaningful while it is open.
+    drawer_at: u32,
     /// This frame's width in CSS px, and whether it is narrow and compact.
     viewport: (f32, bool, bool),
     /// The page outlet's scroll: Tauri's `<main overflow-y-auto>`.
@@ -246,7 +255,12 @@ pub struct Navigation {
     shown: Option<(String, u32)>,
     /// One read per GitHub owner, shared by every row that shows it.
     pub(crate) avatars: HashMap<String, RepoAvatar>,
+    /// Written through `set_overlay`.
     pub overlay: Option<Overlay>,
+    /// `layer_seq` when the overlay last opened; only meaningful while it is open.
+    overlay_at: u32,
+    /// Counts up as each shell layer opens, so Escape can take the newest.
+    layer_seq: u32,
     pub status_open: bool,
     /// Each pane's tab scroller.
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
@@ -499,6 +513,7 @@ impl Navigation {
             reviewing: None,
             review: None,
             drawer: None,
+            drawer_at: 0,
             viewport: (f32::MAX, false, false),
             page_scroll: gpui::ScrollHandle::new(),
             route: Route::Home,
@@ -516,6 +531,8 @@ impl Navigation {
             system,
             views: HashMap::new(),
             overlay: None,
+            overlay_at: 0,
+            layer_seq: 0,
             status_open: false,
             tab_scroll: HashMap::new(),
             tab_pills: HashMap::new(),
@@ -684,9 +701,10 @@ impl Navigation {
         }
         let previous = self.set_route(route);
         self.back.push(previous);
-        self.overlay = None;
+        self.set_overlay(None);
         self.reviewing = None;
-        self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
+        let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
+        self.set_drawer(kept);
         self.project_picker = false;
         self.status_open = false;
         self.follow_project(cx);
@@ -706,7 +724,8 @@ impl Navigation {
                 }
             }
             self.set_route(route);
-            self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
+            let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
+            self.set_drawer(kept);
             self.follow_project(cx);
             cx.notify();
         }
@@ -1124,7 +1143,7 @@ impl Navigation {
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = None;
+        self.set_overlay(None);
         self.project_picker = false;
         self.status_open = false;
         session_extras::sessions::close(cx);
@@ -1170,7 +1189,7 @@ impl Navigation {
         let nav = cx.entity().downgrade();
         let palette = cx.new(|cx| SearchPalette::new(nav, window, cx));
         self.close_popovers(window, cx);
-        self.overlay = Some(Overlay::Search(palette));
+        self.set_overlay(Some(Overlay::Search(palette)));
         cx.notify();
     }
 
@@ -1178,7 +1197,7 @@ impl Navigation {
         let nav = cx.entity().downgrade();
         let panel = cx.new(|cx| ArchivePanel::new(nav, window, cx));
         self.close_popovers(window, cx);
-        self.overlay = Some(Overlay::Archive(panel));
+        self.set_overlay(Some(Overlay::Archive(panel)));
         // The list re-reads only when the sweep changed something.
         self.refresh_archive(window, cx);
         cx.notify();
@@ -1325,9 +1344,43 @@ impl Navigation {
         }
     }
 
-    /// `useEscape`: an open drawer closes first, as Tauri's handler takes it before the rest.
+    /// Every write to `drawer`, stamping it when it opens. Switching an open drawer's side does
+    /// not re-stamp, as Tauri's handler does not re-register on a `narrowDrawer` change.
+    pub fn set_drawer(&mut self, drawer: Option<Drawer>) {
+        if self.drawer.is_none() && drawer.is_some() {
+            self.layer_seq += 1;
+            self.drawer_at = self.layer_seq;
+        }
+        self.drawer = drawer;
+    }
+
+    /// Every write to `overlay`, stamping it when it opens.
+    pub fn set_overlay(&mut self, overlay: Option<Overlay>) {
+        if self.overlay.is_none() && overlay.is_some() {
+            self.layer_seq += 1;
+            self.overlay_at = self.layer_seq;
+        }
+        self.overlay = overlay;
+    }
+
+    /// The open layer that opened last, which `useEscape` closes first: Tauri runs the handler
+    /// registered last (`registry.ts:44-49`), and a layer registers one when it opens.
+    fn newest_layer(&self) -> Option<Layer> {
+        [
+            (self.drawer.is_some()).then_some((self.drawer_at, Layer::Drawer)),
+            (self.overlay.is_some()).then_some((self.overlay_at, Layer::Overlay)),
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, layer)| layer)
+    }
+
+    /// `useEscape`: the layer opened last closes first, so an overlay raised over a drawer takes
+    /// Escape and the drawer stays.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drawer.take().is_some() {
+        if self.newest_layer() == Some(Layer::Drawer) {
+            self.set_drawer(None);
             return cx.notify();
         }
         if let Some(page) = &self.workshop {
@@ -1526,10 +1579,12 @@ impl Render for Navigation {
             .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
             // `useKeybindings` takes bare Escape before the focused field does, so a drawer
-            // closes while a composer holds focus; the turn's own Escape only runs after.
+            // closes while a composer holds focus; the turn's own Escape only runs after. A
+            // newer layer keeps it, so the field's Escape runs and `Dismiss` reaches that layer.
             .capture_action(
                 cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
-                    if this.drawer.take().is_some() {
+                    if this.newest_layer() == Some(Layer::Drawer) {
+                        this.set_drawer(None);
                         cx.stop_propagation();
                         cx.notify();
                     }

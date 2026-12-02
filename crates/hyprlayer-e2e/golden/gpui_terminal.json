@@ -339,6 +339,19 @@
       ]
     },
     {
+      "step": "Escape closes the layer opened last, whether that is the drawer or an overlay",
+      "guards": [
+        {
+          "guard": "an overlay raised over the drawer takes Escape and the drawer stays; a drawer raised over the overlay takes the next one, and the overlay goes with the one after",
+          "ok": true,
+          "evidence": {
+            "drawerUnderTheOverlay": "diff",
+            "overlayUnderTheDrawer": "search"
+          }
+        }
+      ]
+    },
+    {
       "step": "Appearance's terminal font size refits every terminal's text",
       "guards": [
         {
