@@ -241,3 +241,7 @@ required-features = ["gpui"]
 [[test]]
 name = "gpui_discover"
 required-features = ["gpui"]
+
+[[test]]
+name = "gpui_library"
+required-features = ["gpui"]

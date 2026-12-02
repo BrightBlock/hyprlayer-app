@@ -9,17 +9,12 @@ use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
-use gpui::{
-    AppContext as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput,
-};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{mac, page, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_ui::diff::{diff, row_json, split_json};
-use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
 
@@ -133,51 +128,6 @@ fn type_at_end(shell: &mut Shell, typed: &str) {
     shell.type_text(typed);
 }
 
-/// The drive bridge only left-clicks; a row's menu opens on a right press.
-fn right_click(shell: &mut Shell, id: &str) -> bool {
-    shell.cx.run_until_parked();
-    let Some(bounds) = shell.cx.read(|cx| Tracker::find(cx, id)) else {
-        return false;
-    };
-    let position = bounds.center();
-    let modifiers = Modifiers::default();
-    let window = shell.window.into();
-    let moved = shell.cx.update_window(window, |_, window, cx| {
-        window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position,
-                pressed_button: None,
-                modifiers,
-            }),
-            cx,
-        );
-    });
-    shell.cx.run_until_parked();
-    let pressed = shell.cx.update_window(window, |_, window, cx| {
-        window.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Right,
-                position,
-                modifiers,
-                click_count: 1,
-                first_mouse: false,
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Right,
-                position,
-                modifiers,
-                click_count: 1,
-            }),
-            cx,
-        );
-    });
-    shell.cx.run_until_parked();
-    moved.is_ok() && pressed.is_ok()
-}
-
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
@@ -264,7 +214,7 @@ fn gpui_worktree() {
     );
 
     j.step("discard asks first: Cancel keeps the edit, Discard restores the file");
-    let menu = right_click(&mut shell, "change:u:src/edit.rs");
+    let menu = shell.right_click("change:u:src/edit.rs");
     let (offered, _) = shell.wait(SETTLE, |d| painted(d, "change-menu:discard"));
     shell.click("change-menu:discard");
     let (asked, _) = shell.wait(SETTLE, |d| painted(d, "discard-confirm"));
@@ -279,7 +229,7 @@ fn gpui_worktree() {
             && listed(&d, "unstaged") == ["modified:src/edit.rs"],
         json!({ "menu": offered, "confirm": asked }),
     );
-    right_click(&mut shell, "change:u:src/edit.rs");
+    shell.right_click("change:u:src/edit.rs");
     shell.wait(SETTLE, |d| painted(d, "change-menu:discard"));
     shell.click("change-menu:discard");
     shell.wait(SETTLE, |d| painted(d, "discard-confirm"));
