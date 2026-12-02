@@ -40,6 +40,7 @@ use crate::features::review::steps::ValidateStep;
 use crate::features::review::widgets::{self, Btn};
 use crate::features::review::Review;
 use crate::io::Io;
+use crate::navigation::{Toast, Tone};
 use crate::query::{fetch, Query};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::tree::TabSpec;
@@ -275,7 +276,11 @@ impl Ready {
 
     /// Tauri toasts a card's failed start; the plan tab keeps its own inline.
     fn toast(&mut self, flow: &Entity<ValidateFlow>, cx: &mut Context<Self>) {
-        let Some(error) = flow.read(cx).error().cloned() else {
+        let Some(toast) = flow
+            .read(cx)
+            .failure()
+            .map(|(title, e)| Toast::new(title, Tone::Bad).body(e.message.clone()))
+        else {
             return;
         };
         flow.update(cx, |f, cx| f.clear_error(cx));
@@ -283,7 +288,7 @@ impl Ready {
             .try_global::<crate::navigation::Services>()
             .map(|s| s.nav.clone())
         {
-            let _ = nav.update(cx, |n, cx| n.fail(&error, cx));
+            let _ = nav.update(cx, |n, cx| n.show_toast(toast, cx));
         }
     }
 

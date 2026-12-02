@@ -1,6 +1,6 @@
 //! The ready card's validation variants (`ReadyForReviewCard.tsx`) and the review's Plan tab
 //! (`PlanCoverage`) through the GPUI shell, against `goal_stub`'s claude: validate, validating in
-//! a new agent, issues, Fix all, Accept, Skip and the subagent run, the validate tab's mapping,
+//! a new agent, issues, Fix all (and its failed send), Accept, Skip and the subagent run, the validate tab's mapping,
 //! the plan's coverage, Files grouped by plan task, and Ship's busy state. Needs
 //! `--features gpui`.
 #![cfg(unix)] // windows: the stub's checks are POSIX shell
@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use hyprlayer_core::runtime::reviews::SetReviewFileViewedRequest;
 use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::features::session::model;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -21,6 +22,9 @@ use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const START: Duration = Duration::from_secs(60);
+/// Past `INLINE_GRACE_MS`, so a step that advanced on a failed send would have settled.
+const GRACE: Duration = Duration::from_secs(7);
+const REFUSED: &str = "The server refused the message.";
 const FIX_ALL: &str = "Resolve these findings from the plan validation.";
 const ISSUES: [&str; 4] = [
     "render() ignores the theme",
@@ -108,6 +112,24 @@ fn strings(value: &Value) -> Vec<String> {
         .flatten()
         .filter_map(|b| b.as_str().map(str::to_string))
         .collect()
+}
+
+fn toast(dump: &Value) -> &Value {
+    &dump["shell"]["toast"]
+}
+
+/// Fails the next send, presses `button`, and reads the toast, then the step once the grace is out.
+fn refused(shell: &mut Shell, session: &str, button: &str, title: &str) -> (bool, Value, Value) {
+    model::FAIL_SENDS
+        .lock()
+        .expect("the send switch")
+        .push("stale_transcript");
+    let pressed = shell.click(button);
+    let (toasted, d) = shell.wait(SETTLE, |d| toast(d)["message"] == title);
+    let shown = toast(&d).clone();
+    let before = phase(&d, session).clone();
+    let (moved, d) = shell.wait(GRACE, |d| *phase(d, session) != before);
+    (pressed && toasted && !moved, shown, d)
 }
 
 fn buttons(dump: &Value, id: &str) -> Vec<String> {
@@ -432,6 +454,29 @@ fn gpui_ready_validate() {
     );
     let closed = close_tab(&mut shell, "goal");
 
+    j.step("a Fix all whose send fails says Fix didn't start, and the step stays on its issues");
+    let before = user_lines(&sandbox, &first).len();
+    let focused =
+        open_session(&mut shell, &first) && shell.wait(SETTLE, |d| painted(d, "ready-fix-all")).0;
+    let (held, shown, d) = refused(&mut shell, &first, "ready-fix-all", "Fix didn't start");
+    j.guard(
+        "the toast names the refusal, no fix goes out, and the card keeps its issues past the grace",
+        focused
+            && held
+            && shown["body"] == REFUSED
+            && shown["bad"] == true
+            && *phase(&d, &first) == "issues"
+            && card(&d, &first)["phase"] == "issues"
+            && buttons(&d, &first).contains(&"ready-fix-all".to_string())
+            && user_lines(&sandbox, &first).len() == before,
+        json!({
+            "toast": { "message": shown["message"], "body": shown["body"] },
+            "phase": phase(&d, &first),
+            "card": card(&d, &first)["phase"],
+            "streaming": session(&d, &first)["streaming"],
+        }),
+    );
+
     j.step("Fix all sends every finding to the implement chat, and the card steps aside while it fixes");
     control_for(&sandbox, &first, "hold", "");
     let before = user_lines(&sandbox, &first).len();
@@ -684,6 +729,30 @@ fn gpui_ready_validate() {
         card(d, &second_implement)["phase"] == "choosing" && painted(d, "ready-validate-inline")
     });
     let before = user_lines(&sandbox, &second_implement).len();
+    let (held, shown, d) = refused(
+        &mut shell,
+        &second_implement,
+        "ready-validate-inline",
+        "Validation didn't start",
+    );
+    j.guard(
+        "a refused send says Validation didn't start, and the card still offers validation past the grace",
+        opened
+            && choosing
+            && held
+            && shown["body"] == REFUSED
+            && *phase(&d, &second_implement) == "choosing"
+            && card(&d, &second_implement)["phase"] == "choosing"
+            && user_lines(&sandbox, &second_implement).len() == before,
+        json!({
+            "toast": { "message": shown["message"], "body": shown["body"] },
+            "phase": phase(&d, &second_implement),
+            "card": card(&d, &second_implement)["phase"],
+            "streaming": session(&d, &second_implement)["streaming"],
+        }),
+    );
+
+    j.step("pressed again, it sends /validate_plan to the implement chat");
     let pressed = shell.click("ready-validate-inline");
     shell.wait(START, |_| {
         user_lines(&sandbox, &second_implement).len() > before
@@ -694,7 +763,7 @@ fn gpui_ready_validate() {
         .unwrap_or_default();
     j.guard(
         "the implement chat's next turn is /validate_plan for this plan",
-        opened && choosing && pressed && asked.contains("/validate_plan") && asked.contains(&plan_path),
+        pressed && asked.contains("/validate_plan") && asked.contains(&plan_path),
         json!({ "validatePlan": asked.contains("/validate_plan"), "namesPlan": asked.contains(&plan_path) }),
     );
 

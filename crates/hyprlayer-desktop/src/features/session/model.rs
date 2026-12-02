@@ -2,6 +2,7 @@
 //! item to the store and runs the effects the store returns on the io thread. `Watch` sends
 //! `watch_sessions` for every open session at once, since the server replaces the set.
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::task::Poll;
@@ -45,6 +46,37 @@ const AUTH_POLL: Duration = Duration::from_secs(5);
 pub static HOLD_STOP_CHECKS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Error codes the next sends fail with, in order, before they reach the server.
+#[cfg(feature = "test-support")]
+pub static FAIL_SENDS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// A `stale_transcript` refusal names the send's own revision, so there is nothing to pull.
+#[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+fn refused(base_rev: Option<u64>) -> Option<WireError> {
+    #[cfg(feature = "test-support")]
+    if let Some(code) = FAIL_SENDS
+        .lock()
+        .ok()
+        .filter(|codes| !codes.is_empty())
+        .map(|mut codes| codes.remove(0))
+    {
+        let rev = base_rev.unwrap_or_default();
+        return Some(WireError {
+            code: code.into(),
+            message: "The server refused the message.".into(),
+            remedy: None,
+            stale_transcript: (code == "stale_transcript").then_some(
+                hyprlayer_proto::StaleTranscript {
+                    rev,
+                    committed_rev: rev,
+                    missing_turns: 0,
+                },
+            ),
+        });
+    }
+    None
+}
+
 /// `SendOutcome`: whether the harness has or will get the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
@@ -54,6 +86,18 @@ pub enum Delivery {
     Resuming,
     /// No session to take it.
     Dropped,
+}
+
+/// `SendOutcome` once the send RPC answered: how a `send_tracked` call settled.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ack {
+    Pending,
+    Sent,
+    /// In the local queue; TS's `"queued"` counts as delivered.
+    Queued,
+    /// Gone without a refusal: its resume failed, or the session closed.
+    Dropped,
+    Failed(UiError),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,8 +188,11 @@ pub struct SessionModel {
     tail_reads: bool,
     /// `armResumeAfterSend`: the goal the next composer send resumes.
     armed: Option<String>,
-    /// The armed goal, carried to the send that goes out for it.
-    resume_on_send: Option<String>,
+    tickets: u64,
+    /// Tickets whose send RPC hasn't answered; an echo can land before the answer does.
+    sending: HashSet<u64>,
+    /// Tracked sends whose caller reports their failure, so the composer and the tab don't.
+    acks: HashMap<u64, Ack>,
     tx: UnboundedSender<Msg>,
     _drain: Task<()>,
     _notices: Subscription,
@@ -213,7 +260,9 @@ impl SessionModel {
             error: None,
             tail_reads: true,
             armed: None,
-            resume_on_send: None,
+            tickets: 0,
+            sending: HashSet::new(),
+            acks: HashMap::new(),
             tx,
             _drain: drain,
             _notices: notices,
@@ -261,10 +310,19 @@ impl SessionModel {
         steer: bool,
         cx: &mut Context<Self>,
     ) -> Delivery {
+        let message = QueuedMessage::new(text, attachments, prompt_name);
+        self.send_queued(message, steer, cx)
+    }
+
+    fn send_queued(
+        &mut self,
+        message: QueuedMessage,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> Delivery {
         if self.entry.is_none() {
             return Delivery::Dropped;
         }
-        let message = QueuedMessage::new(text, attachments, prompt_name);
         self.step(cx, |e, ctx| store::send_message(e, message, steer, ctx));
         match self.resumed() {
             Some(_) => Delivery::Taken,
@@ -272,12 +330,58 @@ impl SessionModel {
         }
     }
 
+    fn ticket(&mut self) -> u64 {
+        self.tickets += 1;
+        self.tickets
+    }
+
+    /// `await sendMessage`: `take_ack` reads how it settled. `None` with no entry to take it.
+    pub fn send_tracked(
+        &mut self,
+        text: String,
+        prompt_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        self.entry.as_ref()?;
+        let ticket = self.ticket();
+        self.acks.insert(ticket, Ack::Pending);
+        let message = QueuedMessage {
+            ticket: Some(ticket),
+            ..QueuedMessage::new(text, Vec::new(), prompt_name)
+        };
+        self.send_queued(message, false, cx);
+        Some(ticket)
+    }
+
+    /// A settled ack is handed over once; an unknown ticket reads as dropped.
+    pub fn take_ack(&mut self, ticket: u64) -> Ack {
+        match self.acks.get(&ticket) {
+            Some(Ack::Pending) => Ack::Pending,
+            _ => self.acks.remove(&ticket).unwrap_or(Ack::Dropped),
+        }
+    }
+
+    fn settle_acks(&mut self) {
+        let Some(entry) = &self.entry else {
+            return;
+        };
+        self.acks
+            .iter_mut()
+            .filter(|(ticket, ack)| **ack == Ack::Pending && !self.sending.contains(ticket))
+            .for_each(|(ticket, ack)| match store::held(entry, *ticket) {
+                Some(store::Held::Pending) => {}
+                Some(store::Held::Queued) => *ack = Ack::Queued,
+                None => *ack = Ack::Dropped,
+            });
+    }
+
     pub fn arm_resume(&mut self, goal: String) {
         self.armed = Some(goal);
     }
 
-    /// `handleSend`'s `takeArmedResume`: a sent reply resumes the armed goal once the server has
-    /// it, so the goal's boundary waits for the reply's turn; a queued one resumes at once.
+    /// `handleSend`'s `takeArmedResume`: the reply carries the armed goal, resumed once its send
+    /// lands (so the goal's boundary waits for the reply's turn), even after a requeue. One
+    /// queued behind the running turn resumes at once.
     pub fn send_armed(
         &mut self,
         text: String,
@@ -286,26 +390,34 @@ impl SessionModel {
         steer: bool,
         cx: &mut Context<Self>,
     ) -> Delivery {
-        // A reply still waiting on its resume keeps the goal it carries.
-        if let Some(goal) = self.armed.take() {
-            self.resume_on_send = Some(goal);
+        let ticket = self.ticket();
+        let message = QueuedMessage {
+            ticket: Some(ticket),
+            resume: self.armed.take(),
+            ..QueuedMessage::new(text, attachments, prompt_name)
+        };
+        // `takeArmedResume` skips a dropped send, so the goal stays armed.
+        if self.entry.is_none() {
+            self.armed = message.resume;
+            return Delivery::Dropped;
         }
-        let delivery = self.send_message(text, attachments, prompt_name, steer, cx);
-        match delivery {
-            Delivery::Taken => {
-                if let Some(goal) = self.resume_on_send.take() {
-                    self.fire(cx, |client| async move {
-                        if let Err(e) = client.resume_goal(goal).await {
-                            log::warn!("resuming the goal after a reply failed: {}", e.message);
-                        }
-                    });
-                }
-            }
-            // `takeArmedResume` skips a dropped send, so the goal stays armed.
-            Delivery::Dropped => self.armed = self.resume_on_send.take(),
-            Delivery::Resuming => {}
+        let delivery = self.send_queued(message, steer, cx);
+        let queued = self
+            .entry
+            .as_mut()
+            .and_then(|e| store::take_queued_resume(e, ticket));
+        if let Some(goal) = queued {
+            self.resume(goal, cx);
         }
         delivery
+    }
+
+    fn resume(&self, goal: String, cx: &Context<Self>) {
+        self.fire(cx, |client| async move {
+            if let Err(e) = client.resume_goal(goal).await {
+                log::warn!("resuming the goal after a reply failed: {}", e.message);
+            }
+        });
     }
 
     /// How a `Delivery::Resuming` send settled: `None` while its resume runs, `Some(false)` once
@@ -513,9 +625,51 @@ impl SessionModel {
             f(entry, &ctx)
         };
         self.run(effects, cx);
+        self.settle_acks();
         self.keep_unsent(cx);
         self.watch_auth(cx);
         cx.notify();
+    }
+
+    fn sent(&mut self, send: Outgoing, result: Result<(), WireError>, cx: &mut Context<Self>) {
+        let ticket = send.message.ticket;
+        if let Some(t) = ticket {
+            self.sending.remove(&t);
+        }
+        let owned = ticket.filter(|t| self.acks.contains_key(t));
+        let error = match result {
+            Ok(()) => {
+                if let Some(entry) = self.entry.as_mut() {
+                    store::landed(entry, &send.client_message_id);
+                }
+                if let Some(goal) = send.message.resume {
+                    self.resume(goal, cx);
+                }
+                if let Some(ack) = owned.and_then(|t| self.acks.get_mut(&t)) {
+                    *ack = Ack::Sent;
+                }
+                return;
+            }
+            Err(error) => error,
+        };
+        let shown = UiError::from(error.clone());
+        // The caller toasts its own refusal, as TS's awaited send throws to it.
+        self.step(cx, |e, ctx| {
+            let effects = store::send_failed(e, send, error, ctx);
+            match owned {
+                Some(_) => effects
+                    .into_iter()
+                    .filter(|effect| !matches!(effect, Effect::Failed(_)))
+                    .collect(),
+                None => effects,
+            }
+        });
+        if let Some(ack) = owned
+            .and_then(|t| self.acks.get_mut(&t))
+            .filter(|ack| **ack == Ack::Dropped)
+        {
+            *ack = Ack::Failed(shown);
+        }
     }
 
     /// `keepUnsent`: the saved copy follows every change to the sends the entry holds.
@@ -733,10 +887,7 @@ impl SessionModel {
             Msg::Frame(..) | Msg::Ended(_) => {}
             Msg::Page(Ok(page)) => self.step(cx, |e, ctx| store::pull_page(e, page, ctx)),
             Msg::Page(Err(error)) => self.step(cx, |e, ctx| store::pull_failed(e, error, ctx)),
-            Msg::Sent(_, Ok(())) => {}
-            Msg::Sent(send, Err(error)) => {
-                self.step(cx, |e, ctx| store::send_failed(e, send, error, ctx))
-            }
+            Msg::Sent(send, result) => self.sent(send, result, cx),
             Msg::Answered(_, Ok(())) => {}
             Msg::Answered(undo, Err(error)) => {
                 self.fail(error);
@@ -850,12 +1001,18 @@ impl SessionModel {
             Effect::Send(send) => {
                 let message = send.message.clone();
                 let (cmid, base_rev) = (send.client_message_id.clone(), send.base_rev);
-                let resume = self.resume_on_send.take();
+                let refused = refused(base_rev);
+                if let Some(t) = send.message.ticket {
+                    self.sending.insert(t);
+                }
                 self.rpc(
                     cx,
                     move |client| async move {
+                        if let Some(error) = refused {
+                            return Err(error);
+                        }
                         let docs = message.attachments.into_iter().map(|a| a.path).collect();
-                        let sent = client
+                        client
                             .send_user_message(
                                 id,
                                 message.text,
@@ -864,13 +1021,7 @@ impl SessionModel {
                                 Some(cmid),
                                 base_rev,
                             )
-                            .await;
-                        if let (Ok(_), Some(goal)) = (&sent, resume) {
-                            if let Err(e) = client.resume_goal(goal).await {
-                                log::warn!("resuming the goal after a reply failed: {}", e.message);
-                            }
-                        }
-                        sent
+                            .await
                     },
                     move |result| Msg::Sent(send, result),
                 );
@@ -980,11 +1131,17 @@ impl SessionModel {
             Effect::FlashSynced { device } => self.after(SYNCED_FLASH, Msg::Unflash(device)),
             Effect::Returned(messages) => {
                 // A handed-back reply re-arms its goal for the next composer send only.
-                if let Some(goal) = self.resume_on_send.take() {
+                if let Some(goal) = messages.iter().find_map(|m| m.resume.clone()) {
                     self.armed = Some(goal);
                 }
-                self.returned.extend(messages);
-                cx.emit(SessionNotice::Returned);
+                let mine: Vec<_> = messages
+                    .into_iter()
+                    .filter(|m| !m.ticket.is_some_and(|t| self.acks.contains_key(&t)))
+                    .collect();
+                if !mine.is_empty() {
+                    self.returned.extend(mine);
+                    cx.emit(SessionNotice::Returned);
+                }
             }
             Effect::Failed(error) => self.fail(error),
             Effect::NeedsYou => cx.emit(SessionNotice::NeedsYou),

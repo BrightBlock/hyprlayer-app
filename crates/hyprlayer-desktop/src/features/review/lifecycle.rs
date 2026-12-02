@@ -693,7 +693,7 @@ impl LifecycleSteps {
         };
         let t = tokens(cx);
         let error = self.flow().and_then(|flow| {
-            let error = flow.read(cx).error()?.clone();
+            let error = flow.read(cx).error()?;
             let flow = flow.clone();
             Some(error_note(
                 "lifecycle-error",
@@ -1003,7 +1003,7 @@ impl LifecycleSteps {
             "buttons": buttons,
             "canShip": model.gate.as_ref().is_some_and(ship::Gate::open),
             "shipBlocked": model.gate.as_ref().and_then(|g| g.blocked.clone()),
-            "error": flow.error().map(|e| e.message.clone()),
+            "error": flow.error().map(|e| e.message),
         })
     }
 }
