@@ -55,7 +55,9 @@ case "$cmd" in
       --tag hyprlayer-builder/windows "$ROOT/scripts/builders/windows" > /dev/null
     args=${*:---workspace --all-targets}
     # tauri-build writes into its crate and wants the sidecar to exist: clippy runs on a copy, with a stub sidecar.
-    docker run --rm --init -v "$src:/src:ro" -v "hyprlayer-builder-windows-target-$KEY:/target" \
+    "$ROOT/scripts/sweep-target-volumes.sh" "hyprlayer-builder-windows-target-$KEY"
+    docker run --rm --init -v "$src:/src:ro" \
+      --mount "type=volume,src=hyprlayer-builder-windows-target-$KEY,dst=/target,volume-label=hyprlayer.per-checkout=1" \
       -v hyprlayer-builder-windows-cargo:/usr/local/cargo/registry --entrypoint bash hyprlayer-builder/windows -c \
       "cp -a /src /work && cd /work && . scripts/zig.sh && hl_zig /work && mkdir -p src-tauri/binaries && touch src-tauri/binaries/hyprlayer-server-x86_64-pc-windows-msvc.exe && export CARGO_TARGET_DIR=/target && eval \"\$(cargo xwin env --target x86_64-pc-windows-msvc)\" \
         && cargo clippy --locked --target x86_64-pc-windows-msvc $args -- -D warnings"

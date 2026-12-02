@@ -33,9 +33,10 @@ const MCP_REPLY: Duration = Duration::from_secs(30);
 /// (`StopFailure` for an expired login, in place of `Stop`), `exit` (`SessionEnd`, then exit),
 /// `write <path>` (writes it, then a `Write`'s `PostToolUse` with the relative path and `cwd`),
 /// `shell <path> <branch> [date]` (a plan naming `branch`, through a redirect, so no hook fires),
-/// `cd <dir>`, and `worktree <name>...` (one `WorktreeCreate` per name, all at once, each cut off
-/// at its configured timeout and logged as `WorktreeCreate <name> exit=<code> path=<last stdout
-/// line>`; for a single name the stub then moves into that path and logs `cwd <dir>`),
+/// `cd <dir>`, `stream` (30 lines, one each 0.1 s, firing no hook), and `worktree <name>...`
+/// (one `WorktreeCreate` per name, all at once, each cut off at its configured timeout and
+/// logged as `WorktreeCreate <name> exit=<code> path=<last stdout line>`; for a single name the
+/// stub then moves into that path and logs `cwd <dir>`),
 /// `worktree-remove` (back to the launch dir, then `WorktreeRemove` for the worktree it left) and
 /// `subagent-stop <id> [dirty]` (`SubagentStop` for `agent-<id>`'s worktree, after writing
 /// `changed.txt` there when `dirty`).
@@ -168,6 +169,7 @@ run_line() {
       dated=""; [ -n "$3" ] && dated="date: $3\n"
       printf -- "---\ntype: plan\nstatus: draft\n${dated}branch: %s\n---\n\n# Written through a shell redirect\n" "$2" > "$1" ;;
     cd\ *) cd "${1#cd }" ;;
+    stream) i=0; while [ "$i" -lt 30 ]; do printf 'line %s\n' "$i"; sleep 0.1; i=$((i+1)); done ;;
     worktree-remove)
       wt="$PWD"
       cd "$home"

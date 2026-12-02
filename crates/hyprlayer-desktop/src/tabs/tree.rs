@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use hyprlayer_models::SessionOrigin;
-use serde::{Deserialize, Serialize};
+use hyprlayer_models::{Harness, PermissionMode, SessionOrigin, Stage};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// `AttachedDoc`: a doc this tab carries, sent with its first message and shown as a chip until
 /// the session starts. A suggestion is derived per render, so only explicit docs are saved.
@@ -12,6 +13,9 @@ pub struct AttachedDoc {
     pub path: String,
     pub role: String,
 }
+
+/// The role of a detected handoff doc, which leaves the tab once the next session starts.
+pub const HANDOFF: &str = "handoff";
 
 /// What a tab holds; a registered `TabKind` turns it into a view (`tabs::kinds`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,9 +34,53 @@ pub struct TabSpec {
     /// `dismissedSuggestions`: suggestions dismissed on this tab, never offered to it again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_docs: Vec<String>,
+    /// The status bar's picks, kept as `ShellTab` keeps them so a relaunch starts on them.
+    #[serde(default, skip_serializing_if = "Picks::is_empty")]
+    pub picks: Picks,
+    /// `ShellTab.mode`: the mode an unstarted agent tab picked, which its composer opens in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Stage>,
+    /// `handoffNudgeDismissed`: the context nudge stays away until the tab's next session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff_nudge_dismissed: bool,
     /// `docs`: the tab's own attached docs. A tab saved before this field carries none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<AttachedDoc>,
+    /// `ptyAgent.action`: the app action an agent tab runs, which keeps one run of it at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Stage>,
+}
+
+/// Tauri's shell fields: what a tab picked, over its session's row and Settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Picks {
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
+    pub harness: Option<Harness>,
+    /// A Claude catalog key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
+    pub permission: Option<PermissionMode>,
+}
+
+/// A value a newer build wrote reads as no pick, so `persist::load` keeps the rest of the file.
+fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
+impl Picks {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl TabSpec {
@@ -63,13 +111,31 @@ impl TabSpec {
     }
 
     /// `detachDoc`: an explicit doc is only dropped; a suggestion has nothing to drop, so its
-    /// path is remembered instead and it stays detached from this tab.
+    /// path is remembered instead and it stays detached from this tab. A handoff is detected
+    /// again from the transcript, so it is remembered too.
     pub fn detach_doc(&mut self, path: &str) {
-        let dropped = self.docs.iter().any(|d| d.path == path);
+        let removed = self
+            .docs
+            .iter()
+            .find(|d| d.path == path)
+            .map(|d| d.role.clone());
         self.docs.retain(|d| d.path != path);
-        if !dropped && !self.dismissed_docs.iter().any(|p| p == path) {
+        let remember = removed.is_none_or(|role| role == HANDOFF);
+        if remember && !self.dismissed_docs.iter().any(|p| p == path) {
             self.dismissed_docs.push(path.to_string());
         }
+    }
+
+    /// `onAttachHandoffDoc`: once per path.
+    pub fn attach_doc(&mut self, doc: AttachedDoc) {
+        if !self.docs.iter().any(|d| d.path == doc.path) {
+            self.docs.push(doc);
+        }
+    }
+
+    /// `onSessionStarted`: the session it started carries these, so the tab lets them go.
+    pub fn drop_role(&mut self, role: &str) {
+        self.docs.retain(|d| d.role != role);
     }
 }
 

@@ -44,9 +44,12 @@ build() {
     src=$("$ROOT/scripts/remote-host.sh" sync | tail -1)
     out=$src.out
   fi
+  local target=hyprlayer-e2e-target$SUFFIX-$KEY
+  "$ROOT/scripts/sweep-target-volumes.sh" "$target"
   # Two builds, so the server's features match the tier's and its cache doesn't churn.
   docker run --rm --platform $PLATFORM -v "$src:/src:ro" -v "$out:/out" \
-    -v hyprlayer-e2e-cargo$SUFFIX:/usr/local/cargo/registry -v "hyprlayer-e2e-target$SUFFIX-$KEY:/target" \
+    -v hyprlayer-e2e-cargo$SUFFIX:/usr/local/cargo/registry \
+    --mount "type=volume,src=$target,dst=/target,volume-label=hyprlayer.per-checkout=1" \
     -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_LTO=off -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
     -w /src hyprlayer-e2e/builder:$TAG bash -c '
       . scripts/zig.sh && hl_zig /src \

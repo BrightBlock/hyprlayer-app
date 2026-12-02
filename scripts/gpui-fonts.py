@@ -10,15 +10,20 @@ Every face is shaped against Tauri's own woff2 and the build fails on any differ
   uv run scripts/gpui-fonts.py [--check]
 """
 
+import copy
 import hashlib
 import io
 import json
+import math
 import sys
 import urllib.request
 from pathlib import Path
 
 import uharfbuzz as hb
 from fontTools import subset
+from fontTools.pens.recordingPen import DecomposingRecordingPen
+from fontTools.pens.transformPen import TransformPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
@@ -69,14 +74,18 @@ STYLE = {400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold"}
 
 # Tauri's main.tsx loads Inter's wght slice (opsz pinned at 14), JetBrains Mono 400/500/600 and
 # Instrument Serif 400 regular and italic. Tracking is per mille of an em, from index.css.
+# Inter and JetBrains Mono load no italic, so WebKit slants the upright: an italic face of a
+# `-normal` stem is that upright, slanted the same (`slant`).
 FACES = [
     # (source, family, weight, italic, tracking, fontsource woff2 stem, wght variation)
     *[("inter", "Hyprlayer Inter", w, False, 0, "@fontsource-variable/inter/files/inter-{s}-wght-normal", w)
       for w in (400, 500, 600, 700)],
+    ("inter", "Hyprlayer Inter", 400, True, 0, "@fontsource-variable/inter/files/inter-{s}-wght-normal", 400),
     ("inter", "Hyprlayer Inter -20", 700, False, -20, "@fontsource-variable/inter/files/inter-{s}-wght-normal", 700),
     ("inter", "Hyprlayer Inter -10", 700, False, -10, "@fontsource-variable/inter/files/inter-{s}-wght-normal", 700),
     *[("jetbrains", "Hyprlayer JetBrains Mono", w, False, 0, f"@fontsource/jetbrains-mono/files/jetbrains-mono-{{s}}-{w}-normal", None)
       for w in (400, 500, 600)],
+    ("jetbrains", "Hyprlayer JetBrains Mono", 400, True, 0, "@fontsource/jetbrains-mono/files/jetbrains-mono-{s}-400-normal", None),
     ("jetbrains", "Hyprlayer JetBrains Mono +70", 600, False, 70, "@fontsource/jetbrains-mono/files/jetbrains-mono-{s}-600-normal", None),
     ("jetbrains", "Hyprlayer JetBrains Mono +20", 600, False, 20, "@fontsource/jetbrains-mono/files/jetbrains-mono-{s}-600-normal", None),
     ("serif", "Hyprlayer Instrument Serif", 400, False, 0, "@fontsource/instrument-serif/files/instrument-serif-{s}-400-normal", None),
@@ -199,6 +208,38 @@ def build_face(src: bytes, wght, keep: set[str], tracking: int) -> TTFont:
     return font
 
 
+# WebKit's synthetic oblique (`SYNTHETIC_OBLIQUE_ANGLE`).
+OBLIQUE_DEGREES = 14
+
+
+def slant(font: TTFont) -> None:
+    """Skews every outline as WebKit's synthetic oblique does; advances, and so shaping, stay."""
+    glyf, hmtx = font["glyf"], font["hmtx"].metrics
+    skew = math.tan(math.radians(OBLIQUE_DEGREES))
+    glyphs, slanted = font.getGlyphSet(), {}
+    for name in font.getGlyphOrder():
+        glyph = glyf[name]
+        if glyph.isComposite() and not any(hasattr(c, "transform") for c in glyph.components):
+            # Its slanted parts land where the skew moves their offsets.
+            glyph = copy.deepcopy(glyph)
+            for c in glyph.components:
+                c.x += round(skew * c.y)
+            slanted[name] = glyph
+            continue
+        outline = DecomposingRecordingPen(glyphs)
+        glyphs[name].draw(outline)
+        pen = TTGlyphPen(None)
+        outline.replay(TransformPen(pen, (1, 0, skew, 1, 0, 0)))
+        slanted[name] = pen.glyph()
+    for name, glyph in slanted.items():
+        glyf[name] = glyph
+        glyph.recalcBounds(glyf)
+        hmtx[name] = (hmtx[name][0], getattr(glyph, "xMin", 0))
+    font["post"].italicAngle = -float(OBLIQUE_DEGREES)
+    font["hhea"].caretSlopeRise = font["head"].unitsPerEm
+    font["hhea"].caretSlopeRun = round(font["head"].unitsPerEm * skew)
+
+
 def shape(blob: bytes, text: str, wght, features: dict) -> tuple[list, int]:
     face = hb.Face(blob)
     font = hb.Font(face)
@@ -260,6 +301,8 @@ def main() -> None:
         if not version.startswith(SOURCES[key][2]):
             sys.exit(f"{key}: upstream version {version!r} is not {SOURCES[key][2]!r}")
         face = build_face(sources[key], weight, tauri_features(stem), tracking)
+        if italic and stem.endswith("-normal"):
+            slant(face)
         set_names(face, family, weight, italic, version)
         face.recalcTimestamp = False
         verify(face, stem, wght, tracking)

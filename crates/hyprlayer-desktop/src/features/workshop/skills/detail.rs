@@ -760,8 +760,10 @@ impl SkillDetail {
             "skill-instructions",
             div()
                 .relative()
+                .flex()
+                .flex_col()
                 .text_color(t.ink)
-                .child(markdown::view(&state, cx)),
+                .child(markdown::view(&state, cx).mt(-markdown::lead(&body))),
         )
         .into_any_element()
     }

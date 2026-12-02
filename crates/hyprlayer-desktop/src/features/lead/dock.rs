@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, radians, svg, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _,
+    div, radians, svg, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _,
     Context, DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
@@ -316,8 +316,7 @@ impl Navigation {
             title: "Lead Engineer".into(),
             adopted: true,
             origin: None,
-            dismissed_docs: Vec::new(),
-            docs: Vec::new(),
+            ..Default::default()
         });
         let tab = tabs.tabs.iter().find(|t| t.id == id).cloned();
         self.save();
@@ -350,7 +349,8 @@ impl Navigation {
         let view = match self.built_view(&ws, tab.id) {
             Some(view) => view,
             None => {
-                if !listed {
+                // An unlisted Lead's tab reads its log once the list is in, if it has ended.
+                if !listed && self.sessions.read(cx).current(cx).is_none() {
                     return;
                 }
                 let focused = window.focused(cx);
@@ -399,7 +399,7 @@ impl Navigation {
         }
     }
 
-    fn lead_model(&self, cx: &App) -> Option<Entity<SessionModel>> {
+    pub(crate) fn lead_model(&self, cx: &App) -> Option<Entity<SessionModel>> {
         let chat = self.lead.chat.as_ref()?;
         SessionTab::of(&chat.view)?.read(cx).model().cloned()
     }
@@ -868,14 +868,14 @@ impl Navigation {
                 .with_animation(
                     id,
                     Animation::new(gentle).with_easing(ease_std),
-                    move |el, d| el.top(px(rise * (1.0 - d))),
+                    move |el, d| el.top(gpui::px(rise * (1.0 - d))),
                 )
                 .into_any_element(),
             DockPhase::Shrinking => panel
                 .with_animation(
                     id,
                     Animation::new(gentle).with_easing(ease_in),
-                    move |el, d| el.top(px(rise * d)),
+                    move |el, d| el.top(gpui::px(rise * d)),
                 )
                 .into_any_element(),
             _ => panel.into_any_element(),
@@ -916,7 +916,9 @@ impl Navigation {
     ) -> AnyElement {
         let t = tokens(cx);
         let width = self.state.lead.width_in(self.split_row(window, cx));
-        let chat = match self.lead.chat.as_ref() {
+        // A tab still waiting on its row keeps the spinner, not the tab's placeholder.
+        let opened = self.lead_model(cx).is_some();
+        let chat = match self.lead.chat.as_ref().filter(|_| opened) {
             Some(chat) => chat.view.clone().into_any_element(),
             None => div()
                 .flex_1()
