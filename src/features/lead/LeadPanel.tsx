@@ -1,27 +1,13 @@
 import type { ReactNode } from "react";
 
 import { cx } from "@/components/ui";
-import type { WorkstreamView } from "@/lib/bindings";
-import { useHostStats, useLeadQueue } from "@/lib/queries";
-import { pipelineColumnOf, prNumberOf } from "@/features/board/pipeline";
+import type { ActiveSessionView, WorkstreamView } from "@/lib/bindings";
+import { useActiveSessions, useHostStats, useLeadQueue } from "@/lib/queries";
+import { prNumberOf } from "@/features/board/pipeline";
 import { HostMeters, hostRows } from "@/components/HostMeters";
 import { useProjectLead } from "./lead";
 import { LeadQueueList } from "./LeadQueue";
-
-const STEPS = ["plan", "build", "validate", "merged"];
-
-function reachedStep(view: WorkstreamView): number {
-  switch (pipelineColumnOf(view, false)) {
-    case "merged":
-      return STEPS.length;
-    case "review":
-      return 2;
-    case "implementing":
-      return 1;
-    default:
-      return 0;
-  }
-}
+import { reachedStep, STEPS } from "./steps";
 
 function hasOpenPr(view: WorkstreamView): boolean {
   const observed = view.item.observedPr;
@@ -39,6 +25,7 @@ export function LeadPanel({
 }) {
   const lead = useProjectLead(projectPath);
   const queue = useLeadQueue(projectPath).data ?? [];
+  const sessions = useActiveSessions().data ?? [];
   if (!lead) return null;
 
   const driven = new Set(lead.view.driving);
@@ -57,7 +44,7 @@ export function LeadPanel({
         ) : (
           <ul>
             {driving.map((view) => (
-              <DrivingRow key={view.item.id} view={view} />
+              <DrivingRow key={view.item.id} view={view} sessions={sessions} />
             ))}
           </ul>
         )}
@@ -130,8 +117,8 @@ function HostSection() {
   );
 }
 
-function DrivingRow({ view }: { view: WorkstreamView }) {
-  const reached = reachedStep(view);
+function DrivingRow({ view, sessions }: { view: WorkstreamView; sessions: readonly ActiveSessionView[] }) {
+  const reached = reachedStep(view, sessions);
   const pr = prNumberOf(view);
   return (
     <li className="flex flex-col gap-2 border-t border-edge-2 px-3 py-3">
