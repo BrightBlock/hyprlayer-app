@@ -183,7 +183,8 @@ impl GoalPopover {
             display::place(&source.workstream, &source.project),
             source.services.clone(),
         );
-        self.pending = control.calls();
+        // A sheet control leaves an in-flight pause, resume or stop pending.
+        self.pending |= control.calls();
         display::run(
             control,
             &goal,
