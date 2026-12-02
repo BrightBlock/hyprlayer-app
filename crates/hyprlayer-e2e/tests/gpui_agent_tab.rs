@@ -11,7 +11,7 @@ use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::tabs::tree::TabSpec;
 use hyprlayer_e2e::agent_stub::{install, set_engine, set_level, update_settings, PTY_CLAUDE};
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{notified, notified_since, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{json, keystrokes, text, Journey, Request, Sandbox, Server, Value};
@@ -723,6 +723,77 @@ fn gpui_agent_tab() {
         "quiet after the work reads done",
         done,
         json!({ "tone": shown_dot(&o).0 }),
+    );
+
+    j.step("an agent tab going blocked notifies only while the window is inactive");
+    // `maybeNotifyBlocked`: the regex's blocked edge, then a hooked agent's.
+    let paused = (
+        "Unhooked CLI needs you".to_string(),
+        "Agent paused in Claude Code . Waiting for your input.".to_string(),
+    );
+    let blocked_once = |shell: &mut Shell, write: &dyn Fn(&str) -> bool| {
+        let asked = write("ask\n");
+        let (blocked, _) = shell.wait(SETTLE, |d| shown_dot(d).0.as_deref() == Some("warn"));
+        asked && blocked
+    };
+    let close_prompt = |shell: &mut Shell, write: &dyn Fn(&str) -> bool| {
+        write("\x1b") && shell.wait(SETTLE, |d| screen_has(d, "Try \"work\"")).0
+    };
+    shell.set_active(true);
+    let from = notified(&shell.dump()).len();
+    let active_block = blocked_once(&mut shell, &write);
+    shell.next_frames(2);
+    let while_active = notified_since(&shell.dump(), from);
+    let reopened = close_prompt(&mut shell, &write);
+    shell.set_active(false);
+    let from = notified(&shell.dump()).len();
+    let inactive_block = blocked_once(&mut shell, &write);
+    let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
+    let while_inactive = notified_since(&d, from);
+    let closed = close_prompt(&mut shell, &write);
+    shell.set_active(true);
+    j.guard(
+        "blocked with the window active posts nothing; inactive it posts the workstream's needs-you once",
+        active_block
+            && reopened
+            && while_active.is_empty()
+            && inactive_block
+            && told
+            && closed
+            && while_inactive == [paused.clone()],
+        json!({ "active": while_active, "inactive": while_inactive }),
+    );
+    // Hooked: agent control on injects the hooks, so the server reports the block.
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Read));
+    let hooked = created(&mut j, "Hooked CLI", "$WS_HOOKED");
+    let shown = open(&mut shell, &hooked);
+    let (up, d) = shell.wait(START, |d| screen_has(d, "Try \"work\""));
+    let hooked_pty = shown_tab(&d)
+        .and_then(|t| t["view"]["terminalId"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let write_hooked = |text: &str| {
+        io.handle()
+            .block_on(client.terminal_write(hooked_pty.clone(), keystrokes(text)))
+            .is_ok()
+    };
+    shell.set_active(false);
+    let from = notified(&shell.dump()).len();
+    let hooked_block = blocked_once(&mut shell, &write_hooked);
+    let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
+    let posted = notified_since(&d, from);
+    let closed = close_prompt(&mut shell, &write_hooked);
+    shell.set_active(true);
+    j.guard(
+        "a hooked agent's report of a block posts its workstream's needs-you once",
+        shown
+            && up
+            && hooked_block
+            && told
+            && closed
+            && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
+        json!({ "posted": posted }),
     );
     io.handle().block_on(async {
         update_settings(&mut j, &client, |s| {

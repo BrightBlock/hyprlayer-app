@@ -446,14 +446,16 @@ fn gpui_worktree() {
     ship_step(&mut j, &io, &mut shell, &client, &ws);
     offline_commit_step(&mut j, &mut shell, &worktree);
 
-    let other = io
-        .handle()
-        .block_on(create_workstream(&mut j, &client, &project, "Other work"));
-    let other = text(&other, "/item/id");
+    let other_view =
+        io.handle()
+            .block_on(create_workstream(&mut j, &client, &project, "Other work"));
+    let other = text(&other_view, "/item/id");
     shell.wait(SETTLE, |d| painted(d, &format!("workstreams:{other}")));
     commit_step(
         &mut j, &io, &mut shell, &client, &sandbox, &ws, &other, &worktree,
     );
+    #[cfg(unix)] // windows: the stub engine is a `#!/bin/sh` script
+    cli_step(&mut j, &io, &mut shell, &client, &sandbox, &other_view);
     folder_step(&mut j, &io, &mut shell, &client, &sandbox);
 
     shell.quit();
@@ -532,6 +534,143 @@ fn commit_step(
         reached,
         json!({}),
     );
+}
+
+/// `launchActionInCli`: with the multiplexer's CLI default, Commit and Ship each open an agent
+/// tab that types the stage's prompt, and a Commit while one is busy focuses it.
+#[cfg(unix)]
+fn cli_step(
+    j: &mut Journey,
+    io: &Io,
+    shell: &mut Shell,
+    client: &RpcClient,
+    sandbox: &Sandbox,
+    view: &Value,
+) {
+    use hyprlayer_core::pipeline::{self, ActionPromptBodies};
+    use hyprlayer_core::{Harness, Stage};
+    use hyprlayer_e2e::agent_stub::{
+        delivered, install, launch_log, lines, set_engine, update_settings, PTY_CLAUDE,
+    };
+    use hyprlayer_e2e::keystrokes;
+
+    j.step("with the CLI default, Commit and Ship open a claude-code tab typing the stage's prompt, and a busy Commit is focused, not doubled");
+    let (ws, base) = (text(view, "/item/id"), text(view, "/item/baseBranch"));
+    let worktree = Path::new(&text(view, "/item/worktreePath")).to_path_buf();
+    let pty_claude = install(sandbox, "pty-claude", PTY_CLAUDE);
+    io.handle().block_on(async {
+        set_engine(j, client, "claude-code", &pty_claude, &[]).await;
+        update_settings(j, client, |s| s.multiplexer.enabled = true).await;
+    });
+    std::fs::write(worktree.join("README.md"), "# demo\n\nIn a CLI.\n").expect("edit the readme");
+    shell.click(&format!("workstreams:{ws}"));
+    let (dirty, _) = shell.wait(SETTLE, |d| {
+        changes(d)["workstream"] == json!(ws) && painted(d, "changes-commit")
+    });
+    let prompt = |stage: Stage| {
+        pipeline::pty_prompt(
+            stage,
+            "",
+            &base,
+            &ActionPromptBodies::default(),
+            Some(Harness::Claude),
+            &ws,
+        )
+    };
+    let agent_tabs = |d: &Value, title: &str| -> Vec<String> {
+        (d["shell"]["tabs"]["panes"].as_array().into_iter().flatten())
+            .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+            .filter(|t| t["kind"] == json!("terminal") && t["title"] == json!(title))
+            .filter_map(|t| t["key"].as_str().map(str::to_string))
+            .collect()
+    };
+    let opened = |shell: &mut Shell, title: &str| {
+        let (shown, d) = shell.wait(SETTLE, |d| {
+            let (kind, shown, view) = active(d);
+            kind == "terminal" && shown == title && view["terminalId"].is_string()
+        });
+        let terminal = text(&active(&d).2, "/terminalId");
+        (shown, terminal, d)
+    };
+    let typed = |terminal: &str, expected: &[String]| {
+        let stdin = launch_log(sandbox, terminal).join("stdin.log");
+        io.handle().block_on(hyprlayer_e2e::eventually(SETTLE, || {
+            lines(&stdin) == expected
+        }))
+    };
+
+    let commit_tabs_before = agent_tabs(&shell.dump(), "Commit").len();
+    let (_, pressed) = shell.chord("ws.commit");
+    let (commit_shown, commit, d) = opened(shell, "Commit");
+    j.alias(&commit, "$CLI_COMMIT");
+    let commit_key = agent_tabs(&d, "Commit");
+    let commit_typed = typed(&commit, &delivered(&prompt(Stage::Commit)));
+    j.guard(
+        "Commit opens one claude-code agent tab titled Commit, which receives the commit prompt",
+        dirty
+            && pressed
+            && commit_shown
+            && commit_tabs_before == 0
+            && commit_key.len() == 1
+            && commit_key[0].starts_with("agent:claude-code")
+            && commit_typed,
+        json!({ "tabs": commit_key.len(), "typed": commit_typed }),
+    );
+
+    // A prompt up keeps it busy past any launch window.
+    let asked = io
+        .handle()
+        .block_on(client.terminal_write(commit.clone(), keystrokes("ask\n")))
+        .is_ok();
+    let first = (d["shell"]["tabs"]["panes"][0]["tabs"].as_array())
+        .and_then(|tabs| tabs.iter().find(|t| t["title"] != json!("Commit")))
+        .and_then(|t| t["id"].as_u64())
+        .unwrap_or_default();
+    let away = shell.show_tab(first as u32) && shell.wait(SETTLE, |d| active(d).1 != "Commit").0;
+    let (_, again) = shell.chord("ws.commit");
+    let (refocused, _, d) = opened(shell, "Commit");
+    let after = agent_tabs(&d, "Commit");
+    j.guard(
+        "a second Commit while the first is busy focuses its tab and opens no other",
+        asked && away && again && refocused && after == commit_key,
+        json!({ "tabs": after.len() }),
+    );
+
+    let (gated, _) = shell.wait(SETTLE, |d| changes(d)["ship"]["ready"] == json!(true));
+    let (_, shipped) = shell.chord("ws.ship");
+    let checked =
+        shell.wait(SETTLE, |d| painted(d, "ship-check-ship")).0 && shell.click("ship-check-ship");
+    let (ship_shown, ship, d) = opened(shell, "Ship");
+    j.alias(&ship, "$CLI_SHIP");
+    let ship_prompt = prompt(Stage::Ship);
+    let ship_typed = typed(&ship, &delivered(&ship_prompt));
+    let ship_tabs = agent_tabs(&d, "Ship");
+    let sessions = io
+        .handle()
+        .block_on(client.list_sessions(ws.clone()))
+        .expect("list_sessions");
+    let native = sessions
+        .iter()
+        .filter(|s| matches!(s.stage, Stage::Commit | Stage::Ship))
+        .count();
+    j.guard(
+        "Ship opens a claude-code agent tab titled Ship with the ship prompt, and neither action started a chat session",
+        gated
+            && shipped
+            && checked
+            && ship_shown
+            && ship_tabs.len() == 1
+            && ship_typed
+            && native == 0,
+        json!({ "tabs": ship_tabs.len(), "typed": ship_typed, "nativeSessions": native }),
+    );
+
+    io.handle().block_on(async {
+        update_settings(j, client, |s| s.multiplexer.enabled = false).await;
+        for terminal in [commit, ship] {
+            let _ = client.terminal_close(terminal).await;
+        }
+    });
 }
 
 /// Each Commit tab's session, in tab order.
