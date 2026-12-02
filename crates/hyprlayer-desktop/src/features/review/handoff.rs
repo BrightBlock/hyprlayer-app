@@ -208,7 +208,7 @@ impl GoalCard {
             });
         }
         if self.gate.is_none() && self.met(cx).is_some() {
-            self.gate = crate::features::changes::observe_ship(&self.place.workstream, cx);
+            self.gate = Some(crate::features::changes::observe_ship(cx));
         }
         cx.notify();
     }

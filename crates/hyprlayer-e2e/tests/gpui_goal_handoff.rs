@@ -359,9 +359,14 @@ fn gpui_goal_handoff() {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    let back = shell.click("review-back");
+    let (chat, _) = shell.wait(SETTLE, |d| d["shell"]["review"].is_null());
+    // The sessions started over RPC may have taken the focus.
+    let refocused = back && chat && open_session(&mut shell, &validated.session_id);
     let (enabled, _) = shell.wait(SETTLE, |d| {
         handoff_list(d, &validated.session_id, "enabled").contains(&"goal-handoff-ship".to_string())
             && d["shell"]["changes"]["ship"]["ready"] == true
+            && painted(d, "goal-handoff-ship")
     });
     shell.click("goal-handoff-ship");
     let (checked, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-ship"));
@@ -371,7 +376,7 @@ fn gpui_goal_handoff() {
     control(&sandbox, "release", "");
     j.guard(
         "as Tauri's gate reads the newest implement session, Ship is enabled on the card and in the Changes panel, and the press opens the check",
-        settled && enabled && checked && closed,
+        settled && refocused && enabled && checked && closed,
         json!({
             "settled": settled,
             "enabled": handoff_list(&d, &validated.session_id, "enabled"),

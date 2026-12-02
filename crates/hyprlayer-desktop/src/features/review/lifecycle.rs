@@ -295,7 +295,7 @@ impl LifecycleSteps {
             self.follow_review(cx);
         }
         if self.ship.is_none() {
-            self.ship = crate::features::changes::observe_ship(&self.place.workstream, cx);
+            self.ship = Some(crate::features::changes::observe_ship(cx));
         }
         cx.notify();
     }

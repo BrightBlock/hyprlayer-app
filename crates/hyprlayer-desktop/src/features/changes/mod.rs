@@ -525,10 +525,16 @@ pub fn ship_for(workstream: &str, cx: &App) -> Option<(Entity<ChangesPanel>, shi
     Some((panel, gate))
 }
 
-/// Re-renders `cx`'s view as `workstream`'s Ship gate moves.
-pub fn observe_ship<V: 'static>(workstream: &str, cx: &mut Context<V>) -> Option<Subscription> {
-    let (panel, _) = ship_for(workstream, cx)?;
-    Some(cx.observe(&panel, |_, _, cx| cx.notify()))
+/// Touched each time a changes panel notifies, so the gate's readers redraw without reading
+/// Navigation, which may be mid-update when they subscribe.
+#[derive(Default)]
+struct GateMoved;
+
+impl Global for GateMoved {}
+
+/// Re-renders `cx`'s view as the Ship gate moves.
+pub fn observe_ship<V: 'static>(cx: &mut Context<V>) -> Subscription {
+    cx.observe_global::<GateMoved>(|_, cx| cx.notify())
 }
 
 /// `ws.commit` from the shell.
@@ -856,6 +862,9 @@ impl ChangesPanel {
             cx.observe(&sessions, |_, q, cx| release_commits(&q, cx)),
             cx.observe_global::<Commits>(|_, cx| cx.notify()),
             cx.observe_global::<ship::Shipping>(|_, cx| cx.notify()),
+            cx.observe_self(|_, cx| {
+                cx.default_global::<GateMoved>();
+            }),
         ];
         let pr = (!folder).then(|| {
             let lookup =
