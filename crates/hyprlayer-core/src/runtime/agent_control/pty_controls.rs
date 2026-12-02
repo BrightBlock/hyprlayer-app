@@ -801,33 +801,82 @@ fn painted(rows: &[String], check: impl Fn(&[String]) -> bool) -> Option<bool> {
     (ready(rows) || covered(rows)).then(|| check(rows))
 }
 
-const TRUST_YES: &str = "Yes, I trust this folder";
+/// The option that trusts the folder: claude's and Antigravity's, then codex's.
+const TRUST_YES: [&str; 2] = ["Yes, I trust this folder", "1. Trust and continue"];
+/// A highlighted option's marker: claude's, Antigravity's, codex's.
+const HIGHLIGHT: [char; 3] = ['❯', '>', '›'];
 
-/// claude's folder-trust prompt naming `folder` on a row of its own.
-pub(super) fn folder_trust(rows: &[String], folder: &str) -> bool {
-    rows.iter().any(|r| r.contains("Accessing workspace:"))
-        && rows.iter().any(|r| r.trim() == folder)
-        && rows.iter().any(|r| r.contains(TRUST_YES))
+/// codex's note that a yes trusts the main checkout: a linked worktree resolves to its repository.
+const REPO_ROOT_NOTE: &str = "Trusting will apply to the repository root";
+
+/// A folder-trust prompt on screen, and the folder it names; codex shortens its path, so names none.
+#[derive(Debug, PartialEq)]
+pub(super) struct TrustPrompt {
+    pub folder: Option<String>,
+    /// A yes would trust the repository root, which hyprlayer didn't make.
+    pub repo_root: bool,
 }
 
-/// Moves claude's trust prompt to "Yes" and confirms it; `false` when it never highlighted "Yes".
-/// "No, exit" is the default, so Enter goes only on a screen that shows "Yes" highlighted. Returns
-/// once the prompt is gone, so the next screen read doesn't count it as a person's prompt.
+impl TrustPrompt {
+    /// Whether answering yes trusts only `folders`, the launch's own worktree as given and resolved.
+    pub fn names(&self, folders: &[String]) -> bool {
+        !self.repo_root
+            && !folders.is_empty()
+            && self.folder.as_ref().is_none_or(|f| folders.contains(f))
+    }
+}
+
+/// claude's or Antigravity's prompt under "Accessing workspace:", its path wrapped at the
+/// terminal's width; codex's under "Folder access".
+pub(super) fn folder_trust(rows: &[String]) -> Option<TrustPrompt> {
+    if !rows
+        .iter()
+        .any(|r| TRUST_YES.iter().any(|yes| r.contains(yes)))
+    {
+        return None;
+    }
+    if rows.iter().any(|r| r.trim() == "Folder access") {
+        // The note wraps at the terminal's width.
+        let text = rows.iter().map(|r| r.trim()).collect::<Vec<_>>().join(" ");
+        return Some(TrustPrompt {
+            folder: None,
+            repo_root: text.contains(REPO_ROOT_NOTE),
+        });
+    }
+    let at = rows
+        .iter()
+        .position(|r| r.contains("Accessing workspace:"))?;
+    let folder: String = rows[at + 1..]
+        .iter()
+        .map(|r| r.trim())
+        .skip_while(|r| r.is_empty())
+        .take_while(|r| !r.is_empty())
+        .collect();
+    Some(TrustPrompt {
+        folder: Some(folder),
+        repo_root: false,
+    })
+}
+
+fn trust_highlighted(rows: &[String]) -> bool {
+    rows.iter().any(|r| {
+        let r = r.trim_start();
+        r.starts_with(HIGHLIGHT) && TRUST_YES.iter().any(|yes| r.contains(yes))
+    })
+}
+
+/// Moves a trust prompt to its yes and confirms it; `false` when yes never highlighted. claude
+/// defaults to "No, exit", so Enter goes only on a screen that shows yes highlighted. Returns once
+/// the prompt is gone, so the next screen read doesn't count it as a person's prompt.
 pub(super) async fn accept_folder_trust(screen: &Screen, pty: &PtySession) -> Result<bool> {
-    let yes = |rows: &[String]| {
-        rows.iter().any(|r| {
-            let r = r.trim_start();
-            r.starts_with('❯') && r.contains(TRUST_YES)
-        })
-    };
-    let shows_yes = || yes(&screen.rows().unwrap_or_default());
+    let shows_yes = || trust_highlighted(&screen.rows().unwrap_or_default());
     for _ in 0..MAX_PRESSES {
         if shows_yes() {
             pty.write_input(ENTER)?;
             let shown = || {
                 screen
                     .rows()
-                    .is_none_or(|rows| rows.iter().any(|r| r.contains(TRUST_YES)))
+                    .is_none_or(|rows| folder_trust(&rows).is_some())
             };
             let deadline = Instant::now() + SCREEN_WAIT;
             while shown() && Instant::now() < deadline {
