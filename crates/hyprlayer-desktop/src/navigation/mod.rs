@@ -459,10 +459,15 @@ impl Navigation {
                 Notice::Connected => {
                     this.lost_at = None;
                     this._tick = None;
+                    this.reconcile_spawned(cx);
                     cx.notify();
                 }
-                Notice::Runtime(event) => this.follow_lead_note(event, cx),
-                Notice::Lost | Notice::EventsMissed => {}
+                Notice::Runtime(event) => {
+                    this.follow_lead_note(event, cx);
+                    this.follow_spawn(event, cx);
+                }
+                Notice::EventsMissed => this.reconcile_spawned(cx),
+                Notice::Lost => {}
             }),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
                 this.state.tasks_collapsed = tasks::collapsed(cx);
