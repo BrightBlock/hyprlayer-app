@@ -154,11 +154,12 @@ fn open(shell: &mut Shell, ws: &str) -> bool {
     shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
 }
 
-/// The probe's live catalog: Haiku offers three tiers and Opus none below medium.
+/// The probe's live catalog, whose default is Opus as claude's is: Haiku offers three tiers and
+/// Opus none below medium.
 const MODELS: &str = r#"[
-{"value":"default","resolvedModel":"claude-sonnet-5-5","displayName":"Default (recommended)","supportedEffortLevels":["low","medium","high","xhigh","max"]},
-{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku","supportedEffortLevels":["low","medium","high"]},
-{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus","supportedEffortLevels":["medium","high","xhigh","max"]}
+{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","supportedEffortLevels":["medium","high","xhigh","max"]},
+{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet","supportedEffortLevels":["low","medium","high","xhigh","max"]},
+{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku","supportedEffortLevels":["low","medium","high"]}
 ]"#;
 
 /// `a` ends at or left of where `b` starts.
@@ -496,15 +497,17 @@ fn gpui_agent_tab() {
     let (pill, d) = shell.wait(START, |d| {
         d["extras"]["pty"]["permission"] == "default"
             && d["extras"]["pty"]["terminal"].is_string()
-            && painted(d, "pty-permission")
+            && painted(d, "status:permission")
     });
     let before = launches().len();
     let terminal = d["extras"]["pty"]["terminal"].clone();
-    let menu = shell.click("pty-permission")
+    let menu = shell.click("status:permission")
         && shell
-            .wait(SETTLE, |d| painted(d, "pty-permission:bypassPermissions"))
+            .wait(SETTLE, |d| {
+                painted(d, "status:permission:bypassPermissions")
+            })
             .0;
-    let picked = shell.click("pty-permission:bypassPermissions");
+    let picked = shell.click("status:permission:bypassPermissions");
     let relaunched = poll(START, || {
         let lines = launches();
         (lines.len() > before
@@ -627,12 +630,17 @@ fn gpui_agent_tab() {
     ));
     goal_stub::control(&sandbox, "models", MODELS);
     let _ = io.handle().block_on(client.redetect_binaries());
+    // Full: the bar drives the agent only when the server may type into it.
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
     let tiers = created(&mut j, "Model tiers", "$WS_TIERS");
     let shown = open(&mut shell, &tiers);
     let (launched, d) = shell.wait(START, |d| d["extras"]["pty"]["terminal"].is_string());
     let terminal = text(&d, "/extras/pty/terminal");
     j.alias(&terminal, "$TIERS_TERMINAL");
-    // The TUI's statusLine reports Haiku 5.5 at low effort.
+    // Typed once its hooks run, so the line reaches the TUI; its statusLine reports Haiku 5.5 at low.
+    let hooks = launch_log(&sandbox, &terminal).join("hooks.log");
+    poll(START, || hooks.exists().then_some(()));
     io.handle()
         .block_on(type_line(&client, &terminal, "status"));
     let (reported, d) = shell.wait(START, |d| {
@@ -666,7 +674,7 @@ fn gpui_agent_tab() {
     j.guard(
         "the bar draws the agent's controls with the chat cluster's ids, and its effort menu lists Haiku's three tiers",
         shown && launched && reported && shared && !own && menu && rows == ["low", "medium", "high"],
-        json!({ "efforts": d["extras"]["pty"]["efforts"], "shared": shared, "own": own, "rows": rows }),
+        json!({ "pty": d["extras"]["pty"], "shared": shared, "own": own, "rows": rows }),
     );
     j.guard(
         "model, effort, restart and the scripts button sit side by side",
@@ -700,6 +708,8 @@ fn gpui_agent_tab() {
         json!({ "picked": picked, "relaunched": relaunched, "model": model, "effort": effort }),
     );
     goal_stub::clear(&sandbox, "models");
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Read));
 
     shell.quit();
     j.finish();

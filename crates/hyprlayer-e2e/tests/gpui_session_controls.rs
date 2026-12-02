@@ -426,10 +426,16 @@ fn gpui_session_controls() {
         "status:effort",
         "scripts-button",
     ];
-    let wide = shell.bounds_of("status:model");
+    let (wide, repo) = (
+        shell.bounds_of("status:model"),
+        shell.bounds_of("status:repo"),
+    );
     shell.resize(1180., f32::from(size.height));
     let narrow = bar.map(|id| shell.bounds_of(id));
-    let cluster = shell.bounds_of("status-controls");
+    let (cluster, narrow_repo) = (
+        shell.bounds_of("status-controls"),
+        shell.bounds_of("status:repo"),
+    );
     shell.resize(f32::from(size.width), f32::from(size.height));
     let edges = |b: Option<gpui::Bounds<gpui::Pixels>>| {
         b.map_or(Value::Null, |b| {
@@ -445,6 +451,7 @@ fn gpui_session_controls() {
         json!({
             "bar": narrow.map(edges),
             "cluster": edges(cluster),
+            "repo": [edges(repo), edges(narrow_repo)],
             "modelWidth": [wide.map(|b| f32::from(b.size.width)), narrow[2].map(|b| f32::from(b.size.width))],
         }),
     );

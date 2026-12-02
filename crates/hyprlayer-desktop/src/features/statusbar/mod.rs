@@ -110,7 +110,7 @@ impl Navigation {
         (!folder && w.git.exists).then(|| {
             // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
             let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
-            div()
+            tracked("status:repo", div())
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -272,7 +272,6 @@ impl Navigation {
                     .items_center()
                     .gap(zpx(4.0))
                     .children(self.render_session_controls(cx))
-                    .children(crate::features::session_extras::pty::controls(self, cx))
                     .children(self.scripts_button(cx)),
             ))
             .child(

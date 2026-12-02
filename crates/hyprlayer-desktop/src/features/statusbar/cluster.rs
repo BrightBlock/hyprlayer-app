@@ -39,6 +39,7 @@ use crate::error::UiError;
 use crate::features::goals::permission_label;
 use crate::features::session::composer::{Composer, LaunchFor};
 use crate::features::session::tab::SessionTab;
+use crate::features::session_extras::pty;
 use crate::features::settings::Section;
 use crate::features::workstreams::footer;
 use crate::navigation::Navigation;
@@ -71,6 +72,8 @@ pub struct ControlsState {
     /// The goal clock the chip follows, and the timer that re-renders it.
     pub(super) tick: Option<(f64, Task<()>)>,
     pub(super) goal_pending: bool,
+    /// The chat tab or terminal agent the open menu belongs to.
+    owner: Option<String>,
 }
 
 impl ControlsState {
@@ -78,6 +81,13 @@ impl ControlsState {
         self.open = None;
         self.cursor = None;
     }
+}
+
+/// Whose controls the cluster shows: a chat tab's, or the focused terminal agent's.
+#[derive(Clone)]
+enum Target {
+    Chat(Entity<SessionTab>),
+    Pty,
 }
 
 /// What a menu row does, picked by a click or by Enter.
@@ -136,6 +146,7 @@ fn rows(menu: Menu, c: &Controls, expanded: &HashSet<&'static str>) -> Vec<Row> 
             });
             permission_items()
                 .into_iter()
+                .filter(|(m, _)| c.choices.as_ref().is_none_or(|ch| ch.contains(m)))
                 .map(|(m, item)| Row::Item {
                     id: format!("status:permission:{}", m.as_str()),
                     item,
@@ -157,16 +168,16 @@ fn rows(menu: Menu, c: &Controls, expanded: &HashSet<&'static str>) -> Vec<Row> 
             })
             .collect(),
         Menu::Model => {
-            let active = &c.model.active;
+            let active = c.model.as_ref().map_or("", |m| m.active.as_str());
             let item = |item: &Item| Row::Item {
                 id: format!("status:model:{}", item.key),
                 item: item.clone(),
                 act: Act::Pick(Pick::Model(item.key.clone())),
-                active: item.key == *active,
+                active: item.key == active,
                 grouped: true,
             };
             let groups = c.groups.iter().enumerate().flat_map(|(i, g)| {
-                let open = expanded.contains(g.key) || g.more.iter().any(|m| m.key == *active);
+                let open = expanded.contains(g.key) || g.more.iter().any(|m| m.key == active);
                 let more = (!g.more.is_empty()).then_some(Row::More {
                     key: g.key,
                     count: g.more.len(),
@@ -382,24 +393,14 @@ fn nav_row(id: String, focused: bool, t: Tokens) -> Stateful<Div> {
 
 type Nav = WeakEntity<Navigation>;
 
-fn on_act(
-    nav: &Nav,
-    tab: &Entity<SessionTab>,
-    act: Act,
-) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) {
+fn on_act(nav: &Nav, tab: &Target, act: Act) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) {
     let (nav, tab) = (nav.clone(), tab.clone());
     move |_, window, cx| {
         let _ = nav.update(cx, |this, cx| this.act(&tab, act.clone(), window, cx));
     }
 }
 
-fn row_element(
-    row: &Row,
-    focused: bool,
-    nav: &Nav,
-    tab: &Entity<SessionTab>,
-    t: Tokens,
-) -> AnyElement {
+fn row_element(row: &Row, focused: bool, nav: &Nav, tab: &Target, t: Tokens) -> AnyElement {
     match row {
         Row::Heading(label, brand) => heading(label, *brand, t).into_any_element(),
         Row::Separator => separator(t).into_any_element(),
@@ -461,7 +462,7 @@ struct Panel {
     focus: FocusHandle,
     scroll: ScrollHandle,
     nav: Nav,
-    tab: Entity<SessionTab>,
+    tab: Target,
 }
 
 impl Panel {
@@ -570,11 +571,52 @@ impl Navigation {
         self.with_facts(tab, stage_of(tab, cx), cx, controls::resolve)
     }
 
+    /// The focused chat tab, else the focused terminal agent.
+    fn target(&self, cx: &App) -> Option<(Target, String)> {
+        match self.focused_session() {
+            Some(tab) => Some((
+                Target::Chat(tab.clone()),
+                format!("chat:{}", tab.entity_id()),
+            )),
+            None => pty::focused(self, cx).map(|f| (Target::Pty, f.key())),
+        }
+    }
+
+    fn claude_catalog(&self, cx: &App) -> Vec<catalog::ModelOption> {
+        let probe = (self.controls.claude.as_ref()).and_then(|q| q.read(cx).last());
+        catalog::claude_models(probe.map(|p| p.models.as_slice()))
+    }
+
+    /// `PtySessionControls`' snapshot, over the catalogs the chat cluster reads.
+    pub fn pty_controls(&self, f: &pty::Focused, cx: &App) -> Controls {
+        let claude = self.claude_catalog(cx);
+        let codex = (self.controls.codex.as_ref())
+            .and_then(|q| q.read(cx).last())
+            .map_or(&[][..], |p| p.models.as_slice());
+        let providers = self.settings.read(cx).last().map(|s| &s.providers);
+        let catalogs = pty::Catalogs {
+            claude: &claude,
+            visible: providers.and_then(|p| p.claude.visible_models.as_deref()),
+            codex,
+            selected_codex: providers.map_or(&[][..], |p| p.codex.selected_models.as_slice()),
+        };
+        pty::controls(f, catalogs)
+    }
+
+    fn controls_for(&self, target: &Target, cx: &App) -> Option<Controls> {
+        match target {
+            Target::Chat(tab) => Some(self.resolve_for(tab, cx).controls),
+            Target::Pty => pty::focused(self, cx).map(|f| self.pty_controls(&f, cx)),
+        }
+    }
+
     pub fn controls_dump(&self, cx: &App) -> Value {
-        let Some(tab) = self.focused_session() else {
+        let Some((target, _)) = self.target(cx) else {
             return Value::Null;
         };
-        let c = self.resolve_for(&tab, cx).controls;
+        let Some(c) = self.controls_for(&target, cx) else {
+            return Value::Null;
+        };
         let mut dump = c.dump();
         dump["open"] = json!(self.controls.open.map(|m| format!("{m:?}").to_lowercase()));
         dump["cursor"] = json!(self.controls.open.and_then(|m| {
@@ -591,6 +633,9 @@ impl Navigation {
             .iter()
             .filter_map(|(name, read)| read.then_some(*name))
             .collect::<Vec<_>>());
+        let Target::Chat(tab) = target else {
+            return dump;
+        };
         let sid = tab.read(cx).session_id();
         let goal = (self.controls.goals.as_ref()).and_then(|(_, q)| {
             let goals = q.read(cx).last()?;
@@ -601,24 +646,49 @@ impl Navigation {
     }
 
     pub fn render_session_controls(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(tab) = self.focused_session() else {
+        let Some((target, owner)) = self.target(cx) else {
             self.controls.tick = None;
+            self.controls.owner = None;
             return None;
         };
-        self.want_catalogs(cx);
+        if self.controls.owner.as_ref() != Some(&owner) {
+            self.controls.close();
+            self.controls.owner = Some(owner);
+        }
         if self.controls.focus.is_none() {
             self.controls.focus = Some(cx.focus_handle());
         }
-        // A relaunched tab's picks are on its spec; its start reads them through the launch.
-        let (unpicked, composer) = (tab.read(cx).picks().is_empty(), tab.read(cx).composer(cx));
-        if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
-            self.wire_launch(&tab, &composer, cx);
-        }
-        let c = self.resolve_for(&tab, cx).controls;
+        let goal = match &target {
+            Target::Chat(tab) => {
+                self.want_catalogs(cx);
+                // A relaunched tab's picks are on its spec; its start reads them through the launch.
+                let (unpicked, composer) =
+                    (tab.read(cx).picks().is_empty(), tab.read(cx).composer(cx));
+                if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
+                    self.wire_launch(tab, &composer, cx);
+                }
+                let t = tab.read(cx);
+                let (ws, sid) = (
+                    t.workstream().to_string(),
+                    t.session_id().map(str::to_string),
+                );
+                self.session_goal(&ws, sid.as_deref(), cx)
+            }
+            Target::Pty => {
+                self.controls.tick = None;
+                let reporting = pty::focused(self, cx).and_then(|f| f.reporting());
+                self.want_pty_catalog(reporting, cx);
+                None
+            }
+        };
+        let c = self.controls_for(&target, cx)?;
         // `useMenuOpen`: a menu whose button is disabled closes for good.
-        if !c.interactive
-            && (self.controls.open).is_some_and(|m| !matches!(m, Menu::Context | Menu::Goal))
-        {
+        let enabled = |m: Menu| match m {
+            Menu::Context | Menu::Goal => true,
+            Menu::Permission => c.interactive || c.choices.is_some(),
+            Menu::Model | Menu::Effort => c.interactive,
+        };
+        if self.controls.open.is_some_and(|m| !enabled(m)) {
             self.controls.close();
         }
         if let Some(menu) = self.controls.open.filter(|_| self.controls.fresh) {
@@ -628,21 +698,14 @@ impl Navigation {
             }
             self.controls.fresh = false;
         }
-        let goal = {
-            let t = tab.read(cx);
-            let (ws, sid) = (
-                t.workstream().to_string(),
-                t.session_id().map(str::to_string),
-            );
-            self.session_goal(&ws, sid.as_deref(), cx)
-        };
         let goal = goal.map(|g| self.goal_chip(g, cx));
         let t = tokens(cx);
         let context = c.context.map(|u| self.context_meter(u, cx));
-        let permission = (c.permission).map(|p| self.permission_pill(p, &c, &tab, cx));
-        let model = self.model_picker(&c, &tab, cx);
+        let permission = (c.permission).map(|p| self.permission_pill(p, &c, &target, cx));
+        let model = (c.model.as_ref()).map(|m| self.model_picker(m, &c, &target, cx));
         let effort =
-            (c.effort.as_ref()).map(|(choice, _)| self.effort_picker(choice, &c, &tab, cx));
+            (c.effort.as_ref()).map(|(choice, _)| self.effort_picker(choice, &c, &target, cx));
+        let restart = c.restart.then(|| self.restart_button(cx));
         Some(
             div()
                 .flex()
@@ -652,17 +715,62 @@ impl Navigation {
                 .when_some(context, |el, meter| el.child(meter).child(divider(t)))
                 .children(permission)
                 // Model and effort read as one setting, so they sit closer than the cluster's gap.
-                .child(
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .items_center()
-                        .child(model)
-                        .children(effort),
-                )
+                .when(model.is_some(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .children(model)
+                            .children(effort),
+                    )
+                })
                 .when_some(goal, |el, chip| el.child(divider(t)).child(chip))
+                .when_some(restart, |el, b| el.child(divider(t)).child(b))
                 .into_any_element(),
         )
+    }
+
+    /// `useClaudeProbe(reports && claude)`, `useCodexProbe(reports && codex)`.
+    fn want_pty_catalog(
+        &mut self,
+        harness: Option<hyprlayer_core::Harness>,
+        cx: &mut Context<Self>,
+    ) {
+        match harness {
+            Some(hyprlayer_core::Harness::Claude) if self.controls.claude.is_none() => {
+                self.controls.claude = Some(catalog::claude_probe(&self.connection, &self.io, cx));
+            }
+            Some(hyprlayer_core::Harness::Codex) if self.controls.codex.is_none() => {
+                self.controls.codex = Some(catalog::codex_probe(&self.connection, &self.io, cx));
+            }
+            _ => {}
+        }
+    }
+
+    /// `RestartButton`: a terminal agent's relaunch, keeping what it reported.
+    fn restart_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        tracked(
+            "status:restart",
+            // `enabled:hover:bg-panel-2` and `hover:text-ink` in one style, since a div takes one hover.
+            bar_button("status:restart", false, t.panel_2)
+                .opacity(1.)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                .w(zpx(26.))
+                .px_0()
+                .justify_center()
+                .text_color(t.ink_dim)
+                .tooltip(tip("Restart".into()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(f) = pty::focused(this, cx) {
+                        pty::restart(&f, cx);
+                    }
+                }))
+                .child(icon(Key::Retry, Size::Sm)),
+        )
+        .into_any_element()
     }
 
     /// The content draws its own `popover::panel`, so the panel's border box is what the menu caps.
@@ -699,7 +807,7 @@ impl Navigation {
         menu: Menu,
         id: &'static str,
         c: &Controls,
-        tab: &Entity<SessionTab>,
+        tab: &Target,
         cx: &Context<Self>,
     ) -> Panel {
         Panel {
@@ -714,38 +822,51 @@ impl Navigation {
         }
     }
 
-    fn act(
-        &mut self,
-        tab: &Entity<SessionTab>,
-        act: Act,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match act {
-            Act::Pick(pick) => self.pick(tab, pick, window, cx),
-            Act::More(key) => {
+    fn act(&mut self, target: &Target, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match (act, target) {
+            (Act::Pick(pick), Target::Chat(tab)) => self.pick(tab, pick, window, cx),
+            (Act::Pick(pick), Target::Pty) => self.pty_pick(pick, window, cx),
+            (Act::More(key), _) => {
                 if !self.controls.expanded.remove(key) {
                     self.controls.expanded.insert(key);
                 }
                 cx.notify();
             }
-            Act::Harnesses => {
+            (Act::Harnesses, Target::Chat(_)) => {
                 self.controls.close();
                 self.open_settings(Section::Harnesses, None, cx);
             }
+            // `openHarnessSettings` is a no-op for a terminal agent; the menu only closes.
+            (Act::Harnesses, Target::Pty) => {
+                self.controls.close();
+                cx.notify();
+            }
         }
+    }
+
+    fn pty_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        self.controls.close();
+        cx.notify();
+        let Some(f) = pty::focused(self, cx) else {
+            return;
+        };
+        f.refocus(window, cx);
+        let catalog = self.claude_catalog(cx);
+        pty::pick(&f, pick, &catalog, cx);
     }
 
     /// `MenuPanel`'s keys: arrows move without wrapping, Home and End jump, Enter and Space pick.
     fn menu_key(
         &mut self,
-        tab: &Entity<SessionTab>,
+        tab: &Target,
         menu: Menu,
         key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let c = self.resolve_for(tab, cx).controls;
+        let Some(c) = self.controls_for(tab, cx) else {
+            return false;
+        };
         let rows = rows(menu, &c, &self.controls.expanded);
         let Some(at) = cursor_at(&rows, self.controls.cursor.as_deref()) else {
             return false;
@@ -856,7 +977,7 @@ impl Navigation {
         &self,
         permission: Permission,
         c: &Controls,
-        tab: &Entity<SessionTab>,
+        tab: &Target,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -865,7 +986,7 @@ impl Navigation {
         } else {
             permission.mode
         };
-        let enabled = c.interactive && !permission.planning;
+        let enabled = (c.interactive || c.choices.is_some()) && !permission.planning;
         let name = format!("Permission mode: {}", permission_label(mode));
         let title = if permission.planning {
             format!("{name}, until the agent finishes planning")
@@ -904,12 +1025,12 @@ impl Navigation {
 
     fn model_picker(
         &self,
+        model: &Choice,
         c: &Controls,
-        tab: &Entity<SessionTab>,
+        tab: &Target,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let model = &c.model;
         let trigger = tracked(
             "status:model",
             bar_button("status:model", c.interactive, t.panel_2)
@@ -935,6 +1056,8 @@ impl Navigation {
         }
         let panel = self.menu_panel(Menu::Model, "status:model", c, tab, cx);
         self.menu(Menu::Model, "status:model", trigger, Some(&panel.focus), cx)
+            // The trigger's container would hold its content width, so the label could never truncate.
+            .trigger_style(gpui::StyleRefinement::default().min_w_0().flex_shrink_1())
             .min_w(zpx(176.))
             .max_w(zpx(352.))
             // `max-h-[60vh]` on the panel's border box, which scrolls whole.
@@ -948,7 +1071,7 @@ impl Navigation {
         &self,
         effort: &Choice,
         c: &Controls,
-        tab: &Entity<SessionTab>,
+        tab: &Target,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
