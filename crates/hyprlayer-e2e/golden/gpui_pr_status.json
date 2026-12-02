@@ -50,6 +50,20 @@
       ]
     },
     {
+      "step": "a second Fix CI goes to the live Revise session, as Tauri's Ship tab holds it",
+      "guards": [
+        {
+          "guard": "one Revise session still, fed twice, and its tab is shown",
+          "ok": true,
+          "evidence": {
+            "revise": 1,
+            "fedTwice": true,
+            "shown": true
+          }
+        }
+      ]
+    },
+    {
       "step": "Address comments hands the review feedback to the live Ship session",
       "guards": [
         {
