@@ -370,14 +370,93 @@ fn lead_tab(nav: &Navigation, cx: &App) -> Option<(String, LeadView)> {
     (SessionTab::of(&view)?.read(cx).session_id() == Some(session)).then_some((project, lead))
 }
 
-/// Tauri's `asideSessionId`: the focused tab's session, whose plan the aside follows.
-/// `usePlanKey`'s file, that is: an inline plan lives in the transcript, and the panel reads a
-/// file, so it leaves the aside with no Plan segment.
-fn plan_path(nav: &Navigation, cx: &App) -> Option<String> {
+/// What `usePlanAside` watches on `asideSessionId`, the focused tab's session: its own plan file,
+/// its stage, whether it runs, and `hydrated` — a whole log read, so a missing plan means none.
+struct PlanSignal {
+    session: String,
+    plan: Option<String>,
+    stage: Stage,
+    live: bool,
+    hydrated: bool,
+}
+
+fn plan_signal(nav: &Navigation, cx: &App) -> Option<PlanSignal> {
     let view = nav.active_view()?;
     let model = SessionTab::of(&view)?.read(cx).model().cloned()?;
-    let plan = ready::session_plan(&model.read(cx).entry()?.view.items)?;
-    (plan.key != rows::INLINE_PLAN_KEY).then_some(plan.key)
+    let model = model.read(cx);
+    let entry = model.entry()?;
+    Some(PlanSignal {
+        session: entry.id.clone(),
+        // `usePlanKey`'s file: an inline plan lives in the transcript, and the panel reads a file,
+        // so it leaves the aside with no Plan segment.
+        plan: (ready::session_plan(&entry.view.items))
+            .map(|plan| plan.key)
+            .filter(|key| key != rows::INLINE_PLAN_KEY),
+        stage: entry.stage,
+        live: entry.live,
+        hydrated: !entry.view.items.is_empty() && !entry.reloading,
+    })
+}
+
+/// Tauri's `asideSessionId`: the focused tab's session, whose plan the aside follows.
+fn plan_path(nav: &Navigation, cx: &App) -> Option<String> {
+    plan_signal(nav, cx)?.plan
+}
+
+/// `usePlanAside`: the aside opens on the focused session's plan, once per session per run.
+/// The implement stage's plan opens whatever the aside shows; a plan the session writes while it
+/// runs opens only over a Plan panel, a hidden aside, or a Changes the person never picked.
+pub fn follow_plan(nav: &mut Navigation, cx: &mut Context<Navigation>) {
+    let Some(signal) = plan_signal(nav, cx) else {
+        return;
+    };
+    if signal.stage == Stage::Implement {
+        if signal.plan.is_some() && nav.plan_auto_opened.insert(signal.session) {
+            open_plan(nav, cx);
+        }
+        return;
+    }
+    if signal.plan.is_none() {
+        // A restoring session is empty until its whole log lands, plan included; not a creation.
+        if signal.hydrated {
+            nav.plan_seen_without.insert(signal.session);
+        }
+        return;
+    }
+    if !signal.live || !nav.plan_seen_without.contains(&signal.session) {
+        return;
+    }
+    if !nav.plan_auto_opened.insert(signal.session) {
+        return;
+    }
+    let hidden = match nav.narrow() {
+        true => nav.drawer != Some(Drawer::Diff),
+        false => nav.state.changes_hidden,
+    };
+    let idle = nav.state.aside_view == AsideView::Changes && !nav.aside_view_chosen;
+    if shows_plan(nav) || hidden || idle {
+        open_plan(nav, cx);
+    }
+}
+
+/// `asideShowsPlan`: the Plan panel is the one on screen.
+fn shows_plan(nav: &Navigation) -> bool {
+    nav.state.aside_view == AsideView::Plan
+        && match nav.narrow() {
+            true => nav.drawer == Some(Drawer::Diff),
+            false => !nav.state.changes_hidden,
+        }
+}
+
+/// `openPlanPreview`'s reveal: the Plan panel, and the aside or drawer that holds it.
+fn open_plan(nav: &mut Navigation, cx: &mut Context<Navigation>) {
+    nav.state.aside_view = AsideView::Plan;
+    match nav.narrow() {
+        true => nav.drawer = Some(Drawer::Diff),
+        false => nav.state.changes_hidden = false,
+    }
+    nav.save();
+    cx.notify();
 }
 
 /// `resolveAsideView`: the picked panel while it has something to show, else Plan, else Changes.
@@ -450,8 +529,10 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
                 .text_color(if on { t.ink } else { t.ink_2 })
                 .when(on, |el| el.bg(t.panel).shadow_sm())
                 .hover(move |s| s.text_color(t.ink))
+                // `setAsideView` records the choice, which auto-open never overrides.
                 .on_click(cx.listener(move |nav, _, _, cx| {
                     nav.state.aside_view = this;
+                    nav.aside_view_chosen = true;
                     nav.save();
                     cx.notify();
                 }))

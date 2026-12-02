@@ -5,7 +5,7 @@
 mod workshop;
 pub use workshop::OpenSettingsPage;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
@@ -208,6 +208,12 @@ pub struct Navigation {
     pub aside_width: AsideWidth,
     /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
     pub aside_resize_from: Option<(f32, f32)>,
+    /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
+    pub aside_view_chosen: bool,
+    /// `autoOpened`: the sessions whose plan has already opened the aside, once each per run.
+    pub plan_auto_opened: HashSet<String>,
+    /// `seenWithoutPlan`: sessions read whole with no plan, so the next one is a creation.
+    pub plan_seen_without: HashSet<String>,
     /// The aside's Plan panel, kept while it stays the focused session's plan: (workstream, path).
     pub plan_aside: Option<(String, String, AnyView)>,
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
@@ -486,6 +492,9 @@ impl Navigation {
             changes: None,
             aside_width: AsideWidth::default(),
             aside_resize_from: None,
+            aside_view_chosen: false,
+            plan_auto_opened: HashSet::new(),
+            plan_seen_without: HashSet::new(),
             plan_aside: None,
             reviewing: None,
             review: None,

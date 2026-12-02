@@ -1550,30 +1550,37 @@ fn gpui_session() {
     run.worktrees.insert(s_aside.clone(), worktree);
     j.alias(&s_aside, "$SESSION_ASIDE");
 
-    j.step("a session handed a plan file offers the aside's Plan segment, which shows that plan");
+    j.step(
+        "an implementing session's plan opens the aside on it, and a picked segment then sticks",
+    );
     let (opened, _) = run.open(&s_aside);
     run.settle(&s_aside, at_rest);
     run.draw();
-    let before = run.dump()["shell"]["aside"].clone();
-    let picked = run.press("aside-view:plan");
-    let (switched, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
+    // `usePlanAside`'s auto-open: the implement stage's plan takes the aside without a click.
+    let (auto, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
     let aside = dump["shell"]["aside"].clone();
+    // Picking Changes back records the choice, and leaves the later steps the view they expect.
+    let picked = run.press("aside-view:changes");
+    let (switched, chosen) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "changes");
+    run.draw();
+    let stuck = run.dump()["shell"]["aside"]["view"] == "changes";
     j.guard(
-        "the switcher offers Plan beside Changes, starts on Changes, and Plan reads the plan's phases",
+        "the aside opens on the plan, reads its phases, and stays on Changes once that is picked",
         opened
-            && before["segments"] == json!(["plan", "changes"])
-            && before["view"] == "changes"
+            && auto
+            && aside["segments"] == json!(["plan", "changes"])
+            && aside["plan"]["file"] == "aside.md"
+            && aside["plan"]["phases"].as_array().map(Vec::len) == Some(4)
             && picked
             && switched
-            && aside["plan"]["file"] == "aside.md"
-            && aside["plan"]["phases"].as_array().map(Vec::len) == Some(4),
+            && stuck,
         json!({
-            "segments": before["segments"],
-            "started": before["view"],
-            "view": aside["view"],
+            "segments": aside["segments"],
+            "autoOpened": aside["view"],
             "file": aside["plan"]["file"],
             "status": aside["plan"]["status"],
             "progressLabel": aside["plan"]["progressLabel"],
+            "picked": chosen["shell"]["aside"]["view"],
         }),
     );
 
