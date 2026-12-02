@@ -267,6 +267,20 @@
       ]
     },
     {
+      "step": "after a chord lands on a page whose tab takes focus, Escape still closes the menu",
+      "guards": [
+        {
+          "guard": "Back runs with the menu open, the menu stays, and Escape closes it",
+          "ok": true,
+          "evidence": {
+            "back": true,
+            "held": true,
+            "closed": true
+          }
+        }
+      ]
+    },
+    {
       "step": "on a local server the apps come from detection",
       "guards": [
         {

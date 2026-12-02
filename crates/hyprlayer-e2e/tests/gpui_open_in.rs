@@ -408,6 +408,23 @@ fn gpui_open_in() {
         json!({ "focused": focused, "effect": last, "composers": typed }),
     );
 
+    j.step("after a chord lands on a page whose tab takes focus, Escape still closes the menu");
+    shell.click(&format!("projects:{project}"));
+    let (board, _) = shell.wait(SETTLE, |d| page(d) == "board" && closed(d));
+    let (shown, _) = open_menu(&mut shell);
+    shell.chord("nav.back");
+    let (back, _) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && oi(d)["dir"] == json!(fresh_dir)
+    });
+    let held = oi(&shell.dump())["open"] == json!(true);
+    shell.key("escape");
+    let (gone, _) = shell.wait(PAINT, closed);
+    j.guard(
+        "Back runs with the menu open, the menu stays, and Escape closes it",
+        board && shown && back && held && gone,
+        json!({ "back": back, "held": held, "closed": gone }),
+    );
+
     // The host's own apps vary, so this checks only what `detect` always lists.
     j.step("on a local server the apps come from detection");
     shell.quit();

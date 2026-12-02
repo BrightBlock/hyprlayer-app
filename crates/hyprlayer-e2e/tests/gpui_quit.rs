@@ -281,12 +281,21 @@ fn gpui_quit() {
             .wait(PAINT, |d| quit(d)["error"].is_null() && open(d))
             .0;
     block_settings_writes(&sandbox.app_config, false);
+    // The Dismiss that had focus unmounts in Tauri, leaving nothing focused for Enter to press.
+    shell.key("enter");
+    shell.wait(Duration::from_millis(500), |_| false);
+    let enter_inert = open(&shell.dump());
     shell.key("escape");
     let (gone, d) = shell.wait(PAINT, closed);
     j.guard(
         "Shift-Tab wraps from the box to Quit, and the error's Dismiss sits between the box and Cancel",
         asked && box_back_to_quit && tab_to_dismiss && gone && quits(&d) == 6,
         json!({ "boxBackToQuit": box_back_to_quit, "tabToDismiss": tab_to_dismiss, "quits": quits(&d) }),
+    );
+    j.guard(
+        "after Dismiss nothing holds focus, so Enter quits nothing",
+        enter_inert && quits(&d) == 6,
+        json!({ "stillOpen": enter_inert, "quits": quits(&d) }),
     );
 
     shell.quit();
