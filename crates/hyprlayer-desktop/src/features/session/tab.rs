@@ -534,7 +534,7 @@ impl SessionTab {
         if window.is_window_active() && nav.read(cx).shows(ws, tab) {
             return;
         }
-        let settings = nav.read(cx).settings_store.read(cx).view();
+        let settings = nav.read(cx).services.settings.read(cx).view();
         let title = format!("{} needs you", row.workstream.title);
         let body = format!(
             "Agent paused in {} . Waiting for your input.",

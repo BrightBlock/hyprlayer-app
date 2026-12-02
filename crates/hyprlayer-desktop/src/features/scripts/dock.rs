@@ -509,7 +509,7 @@ impl DockView {
         let overrides = self
             .nav
             .upgrade()
-            .and_then(|n| n.read(cx).settings_store.read(cx).view())
+            .and_then(|n| n.read(cx).services.settings.read(cx).view())
             .map(|s| s.keybindings.overrides)
             .unwrap_or_default();
         let cmd = keymap::command("scripts.run")?;
