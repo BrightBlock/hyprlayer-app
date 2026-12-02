@@ -1,5 +1,5 @@
-//! The review's pure shapes: `threads.ts`, `folderGroups`, `nextUnviewed`, the header's chip,
-//! the default verdict, and where each note, thread and composer sits.
+//! The review's pure shapes: `threads.ts`, `folderGroups`, `taskGroups`, `nextUnviewed`, the
+//! header's chip, the default verdict, and where each note, thread and composer sits.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -8,6 +8,9 @@ use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewSide, ReviewStatus, ReviewVerdict};
 use hyprlayer_ui::diff::Side;
+
+use super::attribution::{tasks_for_file, Attribution};
+use crate::features::plan::doc::{Phase, RowKind};
 
 pub struct Thread<'a> {
     pub root: &'a ReviewComment,
@@ -104,9 +107,25 @@ fn collate(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GroupBy {
+    Task,
+    #[default]
+    Folder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupKind {
+    Folder,
+    Task,
+}
+
 pub struct Group<'a> {
+    pub key: String,
+    pub kind: GroupKind,
     /// `dir/`, or `None` for the root's files.
     pub title: Option<String>,
+    pub detail: Option<String>,
     pub files: Vec<&'a ReviewFile>,
 }
 
@@ -126,10 +145,119 @@ pub fn folder_groups(files: &[ReviewFile]) -> Vec<Group<'_>> {
         .map(|(dir, mut files)| {
             files.sort_by(|a, b| collate(&a.path, &b.path));
             Group {
+                key: dir.to_string(),
+                kind: GroupKind::Folder,
                 title: (!dir.is_empty()).then(|| format!("{dir}/")),
+                detail: None,
                 files,
             }
         })
+        .collect()
+}
+
+struct TaskGroup<'a> {
+    key: String,
+    title: Option<String>,
+    phase_line: Option<String>,
+    optional: bool,
+    files: Vec<&'a ReviewFile>,
+}
+
+/// Plan order, then unmatched todos, then "Other changes"; a file sits under the first task
+/// that touched it.
+pub fn task_groups<'a>(
+    files: &'a [ReviewFile],
+    attribution: &Attribution,
+    phases: &[Phase],
+) -> Vec<Group<'a>> {
+    let group =
+        |key: String, title: Option<String>, phase_line: Option<String>, optional| TaskGroup {
+            key,
+            title,
+            phase_line,
+            optional,
+            files: Vec::new(),
+        };
+    let mut groups: Vec<TaskGroup> = phases
+        .iter()
+        .flat_map(|p| {
+            let line = format!("Phase {} · {}", p.label, p.name);
+            let tasks: Vec<_> = p.rows.iter().filter(|r| r.kind == RowKind::Task).collect();
+            std::iter::once(group(
+                format!("phase:{}", p.label),
+                None,
+                Some(line.clone()),
+                !tasks.is_empty(),
+            ))
+            .chain(tasks.into_iter().map(move |t| {
+                group(
+                    format!("task:{}", t.key),
+                    Some(t.title.clone()),
+                    Some(line.clone()),
+                    false,
+                )
+            }))
+        })
+        .fold(Vec::new(), |mut out: Vec<TaskGroup>, g| {
+            if !out.iter().any(|o| o.key == g.key) {
+                out.push(g);
+            }
+            out
+        });
+    let mut sorted: Vec<&ReviewFile> = files.iter().collect();
+    sorted.sort_by(|a, b| collate(&a.path, &b.path));
+    let mut other = Vec::new();
+    for f in sorted {
+        let Some(r) = tasks_for_file(attribution, &f.path, f.old_path.as_deref()).first() else {
+            other.push(f);
+            continue;
+        };
+        let key = match (&r.phase, &r.task) {
+            (None, _) => format!("todo:{}", r.subject),
+            (Some(_), Some(task)) => format!("task:{task}"),
+            (Some(phase), None) => format!("phase:{phase}"),
+        };
+        let ix = groups.iter().position(|g| g.key == key).unwrap_or_else(|| {
+            groups.push(group(key, Some(r.subject.clone()), None, false));
+            groups.len() - 1
+        });
+        let g = &mut groups[ix];
+        g.title.get_or_insert_with(|| r.subject.clone());
+        g.files.push(f);
+    }
+    let phase_name = |key: &str| {
+        phases
+            .iter()
+            .find(|p| key == format!("phase:{}", p.label))
+            .map(|p| match p.name.is_empty() {
+                true => format!("Phase {}", p.label),
+                false => p.name.clone(),
+            })
+    };
+    groups
+        .into_iter()
+        .filter(|g| !(g.optional && g.files.is_empty()))
+        .map(|g| {
+            let count = (!g.files.is_empty()).then(|| plural(g.files.len(), "file"));
+            let detail = [g.phase_line, count]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            Group {
+                title: g.title.or_else(|| phase_name(&g.key)),
+                detail: (!detail.is_empty()).then(|| detail.join(" · ")),
+                key: g.key,
+                kind: GroupKind::Task,
+                files: g.files,
+            }
+        })
+        .chain((!other.is_empty()).then(|| Group {
+            key: "other".into(),
+            kind: GroupKind::Task,
+            title: Some("Other changes".into()),
+            detail: None,
+            files: other,
+        }))
         .collect()
 }
 

@@ -60,7 +60,7 @@ use crate::query::{fetch, Query};
 use crate::state::DiffMode;
 use crate::tabs::tree::WsTabs;
 
-use model::{Compose, Item, Placement};
+use model::{Compose, Group, GroupBy, Item, Placement};
 use slots::Slot;
 use submit::Submit;
 
@@ -205,6 +205,12 @@ pub struct Goto {
     pub submit: bool,
 }
 
+/// Each workstream's Group by for the app's run, as `reviewStore` keeps it.
+#[derive(Default)]
+struct GroupChoices(HashMap<String, GroupBy>);
+
+impl Global for GroupChoices {}
+
 /// Each workstream's `Goto` until its review tab takes it.
 #[derive(Default)]
 struct Gotos(HashMap<String, Goto>);
@@ -295,6 +301,11 @@ pub struct ReviewTab {
 pub enum Showing {
     Files,
     Plan,
+}
+
+fn phases(plan: Option<&PlanRead>) -> &[plan_doc::Phase] {
+    plan.and_then(|p| p.doc.as_ref())
+        .map_or(&[], |d| d.phases.as_slice())
 }
 
 /// What the Plan tab reads: the plan, its key, and the transcript that built it.
@@ -596,8 +607,8 @@ impl ReviewTab {
         )
     }
 
-    fn coverage(&self, plan: &PlanRead, cx: &App) -> Option<Vec<coverage::PhaseCard>> {
-        let (doc, review) = (plan.doc.as_ref()?, self.data(cx)?);
+    /// `attributeFiles` over the plan's phases, or none without a plan.
+    fn attribution(&self, plan: Option<&PlanRead>, cx: &App) -> attribution::Attribution {
         let worktree = self
             .services
             .nav
@@ -605,18 +616,63 @@ impl ReviewTab {
             .and_then(|n| n.read(cx).workstream(&self.ws, cx))
             .map(|w| w.item.worktree_path.clone())
             .unwrap_or_default();
-        let attribution = attribution::attribute_files(
+        attribution::attribute_files(
             self.implement_items(cx),
-            &doc.phases,
+            phases(plan),
             &worktree,
-            plan.since.as_deref(),
-        );
+            plan.and_then(|p| p.since.as_deref()),
+        )
+    }
+
+    fn coverage(&self, plan: &PlanRead, cx: &App) -> Option<Vec<coverage::PhaseCard>> {
+        let (doc, review) = (plan.doc.as_ref()?, self.data(cx)?);
         Some(coverage::coverage(
             doc,
             &review.files.files,
-            &attribution,
+            &self.attribution(Some(plan), cx),
             &self.viewed(cx),
         ))
+    }
+
+    fn group_by(&self, cx: &App) -> GroupBy {
+        cx.try_global::<GroupChoices>()
+            .and_then(|c| c.0.get(&self.ws).copied())
+            .unwrap_or_default()
+    }
+
+    /// `setReviewGroupBy`.
+    fn choose_group_by(&mut self, by: GroupBy, cx: &mut Context<Self>) {
+        cx.default_global::<GroupChoices>()
+            .0
+            .insert(self.ws.clone(), by);
+        self.follow(cx);
+    }
+
+    /// The tree's groups and its toggle, from one attribution; a `None` toggle is hidden, as
+    /// untracked work has no tasks to group by.
+    fn layout<'a>(&self, cx: &'a App) -> (Vec<Group<'a>>, Option<GroupBy>) {
+        let Some(files) = self.data(cx).map(|r| r.files.files.as_slice()) else {
+            return (Vec::new(), None);
+        };
+        let plan = self.plan_read(cx);
+        let attribution = self.attribution(plan.as_ref(), cx);
+        let by = self.group_by(cx);
+        let groups = match by == GroupBy::Task && attribution.tracked {
+            true => model::task_groups(files, &attribution, phases(plan.as_ref())),
+            false => model::folder_groups(files),
+        };
+        (groups, attribution.tracked.then_some(by))
+    }
+
+    /// `byTask`'s groups when chosen and tracked, else folders; their files are the walk order.
+    fn groups<'a>(&self, cx: &'a App) -> Vec<Group<'a>> {
+        match self.group_by(cx) {
+            GroupBy::Folder => self
+                .data(cx)
+                .map(|r| model::folder_groups(&r.files.files))
+                .unwrap_or_default(),
+            GroupBy::Task => self.layout(cx).0,
+        }
     }
 
     fn show(&mut self, showing: Showing, cx: &mut Context<Self>) {
@@ -652,14 +708,7 @@ impl ReviewTab {
 
     /// The tree's walk order.
     fn ordered<'a>(&self, cx: &'a App) -> Vec<&'a ReviewFile> {
-        self.data(cx)
-            .map(|r| {
-                model::folder_groups(&r.files.files)
-                    .into_iter()
-                    .flat_map(|g| g.files)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.groups(cx).into_iter().flat_map(|g| g.files).collect()
     }
 
     /// The selected file, falling back to the first.
@@ -687,6 +736,8 @@ impl ReviewTab {
             return;
         };
         let (path, oid, binary) = (file.path.clone(), file.content_oid.clone(), file.binary);
+        // Task groups reorder as the plan and transcript load, so the shown file is pinned.
+        self.selected = Some(path.clone());
         if self.pane.as_ref().is_none_or(|p| p.path != path) {
             self.drop_new_thread_composers();
             self.pane = None;
@@ -1376,6 +1427,13 @@ impl ReviewTab {
             "unsent": model::unsent(review),
             "baseResolved": review.files.base_resolved,
             "files": files,
+            "groupBy": match self.group_by(cx) { GroupBy::Task => "task", GroupBy::Folder => "folder" },
+            "groups": self.groups(cx).iter().map(|g| json!({
+                "key": g.key,
+                "title": g.title,
+                "detail": g.detail,
+                "files": g.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
             "selected": current.map(|(_, f)| f.path.clone()),
             "mode": match self.mode { DiffMode::Unified => "unified", DiffMode::Split => "split" },
             "pane": pane,

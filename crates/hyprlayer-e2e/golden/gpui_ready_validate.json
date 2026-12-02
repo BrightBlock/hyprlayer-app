@@ -322,6 +322,116 @@
       ]
     },
     {
+      "step": "with tracked tasks, Files offers Group by, on Folder",
+      "guards": [
+        {
+          "guard": "the toggle shows on Folder, and the tree walks root files by path",
+          "ok": true,
+          "evidence": {
+            "groupBy": "folder",
+            "groups": [
+              {
+                "key": "",
+                "title": null,
+                "detail": null,
+                "files": [
+                  "a.txt",
+                  "counter.txt",
+                  "z.txt"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "Plan task groups the files under the plan's tasks",
+      "guards": [
+        {
+          "guard": "a group per task with its phase line and count, empty tasks say so, the rest is Other changes",
+          "ok": true,
+          "evidence": {
+            "groups": [
+              {
+                "key": "task:P1.1",
+                "title": "Render with the theme",
+                "detail": "Phase 1 · Theme · 1 file",
+                "files": [
+                  "counter.txt"
+                ]
+              },
+              {
+                "key": "task:P1.2",
+                "title": "Cache the theme",
+                "detail": "Phase 1 · Theme",
+                "files": []
+              },
+              {
+                "key": "task:P2.1",
+                "title": "Document the theme",
+                "detail": "Phase 2 · Docs",
+                "files": []
+              },
+              {
+                "key": "other",
+                "title": "Other changes",
+                "detail": null,
+                "files": [
+                  "a.txt",
+                  "z.txt"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "guard": "next file walks by task: Other changes' a.txt goes on to z.txt",
+          "ok": true,
+          "evidence": {
+            "next": "z.txt"
+          }
+        }
+      ]
+    },
+    {
+      "step": "Folder puts the folder tree and its walk back",
+      "guards": [
+        {
+          "guard": "one root group in path order, and a.txt's next is counter.txt",
+          "ok": true,
+          "evidence": {
+            "groups": [
+              {
+                "key": "",
+                "title": null,
+                "detail": null,
+                "files": [
+                  "a.txt",
+                  "counter.txt",
+                  "z.txt"
+                ]
+              }
+            ],
+            "next": "counter.txt"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the choice is the workstream's: another starts on Folder, this one keeps Plan task",
+      "guards": [
+        {
+          "guard": "the new workstream's review is on Folder with no toggle; back here, Plan task's groups return",
+          "ok": true,
+          "evidence": {
+            "other": "folder",
+            "groupBy": "task"
+          }
+        }
+      ]
+    },
+    {
       "step": "the card's Ship shows busy while a ship starts",
       "guards": [
         {
@@ -365,9 +475,9 @@
               "title": "Theme plan",
               "branch": "hyprlayer/ready-me-$SUFFIX",
               "base": "main",
-              "additions": 2,
+              "additions": 3,
               "deletions": 0,
-              "files": 2,
+              "files": 3,
               "notes": 0,
               "unresolved": 0,
               "passed": false,
