@@ -31,7 +31,7 @@ use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::{ProjectMemory, WorkstreamBases};
 use hyprlayer_core::worktree::PullOutcome;
-use hyprlayer_models::{FileChangeKind, Session, Stage, WorkstreamDoc, WorktreeMode};
+use hyprlayer_models::{FileChangeKind, LeadView, Session, Stage, WorkstreamDoc, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{button, icon_button, Variant};
@@ -57,7 +57,7 @@ use crate::features::session::tab::SessionTab;
 use crate::features::session::tools::doc_title;
 use crate::features::session::transcript::harness_label;
 use crate::features::session::{ready, rows};
-use crate::navigation::{Navigation, Services};
+use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
 use crate::state::{AsideView, AsideWidth};
 use crate::tabs::tree::TabSpec;
@@ -270,6 +270,10 @@ pub fn aside(
         nav.changes = Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, cx)));
     }
     if !shows(nav) {
+        // The Lead panel's host poll stops with the panel, except while the drawer still shows it.
+        if nav.drawer != Some(Drawer::Diff) {
+            nav.lead.stop_host();
+        }
         return None;
     }
     let t = tokens(cx);
@@ -331,14 +335,22 @@ pub fn panel(
     )
 }
 
-/// The aside's column: the changes panel, then the focused tab's session tasks
-/// (`SidebarTasksPanel`), which take the room they need below it.
-pub fn column(nav: &Navigation, cx: &App) -> Option<gpui::Div> {
-    let panel = nav.changes.clone()?;
+/// The aside's column: the changes panel, or the Lead's on its own tab, then the focused tab's
+/// session tasks (`SidebarTasksPanel`), which take the room they need below it.
+pub fn column(nav: &mut Navigation, cx: &mut Context<Navigation>) -> Option<gpui::Div> {
+    let changes = nav.changes.clone()?;
     let session = (nav.active_view())
         .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
         .and_then(|tab| tab.read(cx).model().cloned());
     let tasks = session.and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx));
+    let panel = match lead_tab(nav, cx) {
+        Some((project, lead)) => nav.render_lead_panel(&project, &lead, cx),
+        // `useHostStats` stops with the panel, as the dock's own hidden state stops it.
+        None => {
+            nav.lead.stop_host();
+            changes.into_any_element()
+        }
+    };
     Some(
         div()
             .size_full()
@@ -347,6 +359,15 @@ pub fn column(nav: &Navigation, cx: &App) -> Option<gpui::Div> {
             .child(div().flex_1().min_h_0().child(panel))
             .children(tasks),
     )
+}
+
+/// `leadTab`: the focused tab holds the project's Lead session, so the aside is the Lead's.
+fn lead_tab(nav: &Navigation, cx: &App) -> Option<(String, LeadView)> {
+    let project = nav.route.project_path()?.to_string();
+    let lead = nav.lead_for(&project, cx)?;
+    let session = lead.session_id.as_deref()?;
+    let view = nav.active_view()?;
+    (SessionTab::of(&view)?.read(cx).session_id() == Some(session)).then_some((project, lead))
 }
 
 /// Tauri's `asideSessionId`: the focused tab's session, whose plan the aside follows.
@@ -377,11 +398,20 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         "width": nav.aside_width.get(),
         "view": view.as_str(),
         "segments": segments(nav, cx),
+        "changesLabel": changes_label(nav, cx),
         "plan": (view == AsideView::Plan)
             .then(|| (nav.plan_aside.as_ref()).zip(crate::tabs::kinds::get(plan::KIND, cx)))
             .flatten()
             .map(|((_, _, panel), kind)| kind.dump(panel, cx)),
     })
+}
+
+/// The third segment reads Lead on the Lead's own tab, where it shows the Lead's panel.
+fn changes_label(nav: &Navigation, cx: &App) -> &'static str {
+    match lead_tab(nav, cx) {
+        Some(_) => "Lead",
+        None => "Changes",
+    }
 }
 
 /// The segments the switcher offers, for the drive bridge.
@@ -399,6 +429,7 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
         return None;
     }
     let (t, shown) = (tokens(cx), aside_view(nav, cx));
+    let changes = changes_label(nav, cx);
     let segment = |label: &'static str, this: AsideView, cx: &mut Context<Navigation>| {
         let (id, on) = (format!("aside-view:{}", this.as_str()), shown == this);
         tracked(
@@ -444,7 +475,7 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
                     .bg(t.panel_2)
                     .p(zpx(2.))
                     .child(segment("Plan", AsideView::Plan, cx))
-                    .child(segment("Changes", AsideView::Changes, cx)),
+                    .child(segment(changes, AsideView::Changes, cx)),
             )
             .into_any_element(),
     )
