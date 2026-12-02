@@ -642,6 +642,19 @@ fn server_settings_through_the_ui(
         }),
     );
 
+    j.step("General: Re-run setup opens the wizard");
+    shell.click("settings:general:rerun-setup");
+    let (wizard, d) = shell.wait(SETTLE, |d| d["setup"]["step"] == json!(1));
+    let step = d["setup"]["step"].clone();
+    shell.click("setup-exit");
+    let (back, _) = shell.wait(SETTLE, |d| d["setup"].is_null() && page(d) == "home");
+    j.guard(
+        "it opens at step 1, and Exit lands on Home",
+        wizard && back,
+        json!({ "step": step, "back": back }),
+    );
+    open_settings(shell);
+
     j.step("Git: a switch and a custom branch prefix typed and committed with Enter");
     let shown = open(shell, "git", "settings:git:archive-on-merge");
     shell.click("settings:git:archive-on-merge");

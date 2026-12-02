@@ -1,5 +1,5 @@
-//! General (`GeneralSettings.tsx`): the Hyprlayer card, the default harness, tab titles, recaps
-//! and quitting.
+//! General (`GeneralSettings.tsx`): the Hyprlayer card, the default harness, tab titles, recaps,
+//! quitting and the setup wizard.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -27,6 +27,7 @@ use super::ui::{self, click, pick};
 use super::{Ctx, Tab, DEFAULT_HARNESSES};
 use crate::config::Editors;
 use crate::error::UiError;
+use crate::navigation::NavEvent;
 use crate::query::Query;
 
 const BROWSER: &str = "settings:general:browser";
@@ -122,6 +123,7 @@ impl Render for General {
         let loaded = view.is_some();
         let s = view.unwrap_or_default();
         let settings = &self.ctx.settings;
+        let nav = self.ctx.nav.clone();
 
         let harness = default_harness(&s).to_string();
         let harness_picker = {
@@ -296,7 +298,23 @@ impl Render for General {
                     .child(ui::card_head("Quitting", None, cx))
                     .child(ui::row("Confirm before quitting", Some(quit_copy), quit, cx)),
             )
-        // G11f: the Setup wizard card's "Re-run setup".
+            .child(
+                ui::card(cx)
+                    .child(ui::card_head(
+                        "Setup wizard",
+                        Some("Re-run the guided setup to repair the Claude and Codex agent links or change your thoughts repository."),
+                        cx,
+                    ))
+                    .child(div().flex().child(ui::button(
+                        "settings:general:rerun-setup",
+                        "Re-run setup",
+                        false,
+                        click(move |_, cx| {
+                            let _ = nav.update(cx, |_, cx| cx.emit(NavEvent::OpenSetup));
+                        }),
+                        cx,
+                    ))),
+            )
     }
 }
 
