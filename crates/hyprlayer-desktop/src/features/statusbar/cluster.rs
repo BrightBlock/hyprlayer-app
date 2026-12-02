@@ -60,6 +60,12 @@ pub struct ControlsState {
     opencode: Option<Entity<Query<(), OpencodeCatalog>>>,
 }
 
+impl ControlsState {
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+}
+
 fn divider(t: Tokens) -> Div {
     div().h(zpx(16.)).w(zpx(1.)).flex_none().bg(t.edge)
 }

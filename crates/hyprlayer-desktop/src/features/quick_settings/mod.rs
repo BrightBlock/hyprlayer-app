@@ -12,6 +12,7 @@ use gpui::{
     FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
+use gpui_component::tooltip::Tooltip;
 use gpui_component::FocusTrapElement as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::agents::AgentFile;
@@ -33,7 +34,7 @@ use crate::features::settings::store::Settings;
 use crate::features::settings::ui::{self, pick, Choice, Menus};
 use crate::features::settings::DEFAULT_HARNESSES;
 use crate::io::Io;
-use crate::keymap::{self, Dismiss, NavSettings};
+use crate::keymap::{self, Dismiss, NavSettings, OpenSettings};
 use crate::navigation::{Navigation, Overlay};
 use crate::query::{fetch, Query};
 use crate::state::Toggles;
@@ -196,6 +197,18 @@ impl QuickSettings {
         cx.notify();
     }
 
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            self.toggle(window, cx);
+        }
+    }
+
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.close(window, cx);
+        }
+    }
+
     pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.close(window, cx);
@@ -244,6 +257,10 @@ impl QuickSettings {
 
     /// Escape closes the harness list first, then the popover.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            cx.propagate();
+            return;
+        }
         if self.menus.read(cx).open.is_some() {
             self.menus.update(cx, |m, cx| {
                 m.open = None;
@@ -730,6 +747,12 @@ impl Render for QuickSettings {
                     }
                 })
                 .child(icon(Key::Settings, Size::Md))
+                .tooltip(|window, cx| {
+                    Tooltip::element(|_, _| {
+                        tracked("quick-settings:tooltip", div().relative().child("Settings"))
+                    })
+                    .build(window, cx)
+                })
                 // The title bar would turn a press that moves into a window drag.
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
@@ -750,6 +773,7 @@ impl Render for QuickSettings {
             .relative()
             .key_context("Desktop")
             .on_action(cx.listener(|this, _: &NavSettings, window, cx| this.toggle(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
             .child(gear)
             .children(panel)

@@ -16,9 +16,6 @@ use gpui::{
     Styled as _, Subscription, Task as GpuiTask, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{
-    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
-};
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable as _, Sizable as _};
@@ -31,8 +28,12 @@ use hyprlayer_core::skills::SlashCommand;
 use hyprlayer_models::{GoalSource, Harness, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
+use hyprlayer_ui::button::primary as primary_button;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{icon, spinner, work_pulse, Key, Size};
+use hyprlayer_ui::input::{
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
+};
 use hyprlayer_ui::popover::{self, popover, trigger as menu_tile};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
@@ -913,10 +914,65 @@ impl Composer {
             self.deliver(text, None, steer, window, cx);
             return;
         };
-        let body = complete::effective_body(&prompt, &project).to_string();
         if complete::pending_arg(&prompt, &typed, &project).is_some() {
             return;
         }
+        self.run_prompt(
+            prompt,
+            typed,
+            window,
+            cx,
+            move |this, resolved, window, cx| this.deliver_prompt(resolved, steer, window, cx),
+        );
+    }
+
+    /// `pickPrompt`'s `runCustomPrompt`: a chip whose `/command` isn't its own sends its prompt
+    /// straight to the session, leaving the draft as it was.
+    pub fn run_pinned(
+        &mut self,
+        prompt: CustomPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(arg) = complete::pending_arg(&prompt, "", self.project()) {
+            self.error = Some(format!(
+                "{} takes an argument ({arg}), which this composer can't ask for yet.",
+                prompt.name
+            ));
+            cx.notify();
+            return;
+        }
+        self.run_prompt(
+            prompt,
+            String::new(),
+            window,
+            cx,
+            |this, resolved, window, cx| {
+                if resolved.text.trim().is_empty() {
+                    return;
+                }
+                this.error = None;
+                match this.session.clone() {
+                    Some(model) => model.update(cx, |m, cx| {
+                        m.send_message(resolved.text, Vec::new(), Some(resolved.title), false, cx)
+                    }),
+                    None => this.start(resolved.text, Some(resolved.title), window, cx),
+                }
+            },
+        );
+    }
+
+    /// `resolveCustomPrompt`, reading the workstream's context only when the body names it.
+    fn run_prompt(
+        &mut self,
+        prompt: CustomPrompt,
+        typed: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, complete::Resolved, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let project = self.project().to_string();
+        let body = complete::effective_body(&prompt, &project).to_string();
         if complete::prompt_inputs(&body).len() > 1 {
             self.error = Some(format!(
                 "{} takes more than one argument, which this composer can't ask for yet.",
@@ -927,7 +983,7 @@ impl Composer {
         }
         if !complete::has_vars(&body) {
             let resolved = complete::resolve(&prompt, &typed, &project, None);
-            self.deliver_prompt(resolved, steer, window, cx);
+            done(self, resolved, window, cx);
             return;
         }
         let Some(client) = self.client(cx) else {
@@ -944,7 +1000,7 @@ impl Composer {
             let _ = this.update_in(cx, |this, window, cx| match context {
                 Ok(ctx) => {
                     let resolved = complete::resolve(&prompt, &typed, &project, Some(&ctx));
-                    this.deliver_prompt(resolved, steer, window, cx);
+                    done(this, resolved, window, cx);
                 }
                 Err(e) => {
                     this.error = Some(e.message);
@@ -1412,19 +1468,23 @@ impl Composer {
     fn notice_view(&self, notice: &Notice, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = tokens(cx);
         let model = self.session.clone();
-        let pull = move |label: &str, primary: bool, disabled: bool| {
+        let pull = move |label: &str, primary: bool, disabled: bool, cx: &App| {
             let model = model.clone();
             let b = Button::new("composer:pull")
                 .relative()
                 .label(label.to_string())
                 .small()
-                .disabled(disabled)
                 .on_click(move |_, _, cx| {
                     if let Some(model) = &model {
                         model.update(cx, |m, cx| m.pull_now(cx));
                     }
                 });
-            tracked("composer:pull", if primary { b.primary() } else { b })
+            let b = if primary {
+                primary_button(b, disabled, cx)
+            } else {
+                b.disabled(disabled)
+            };
+            tracked("composer:pull", b)
         };
         let line = || {
             div()
@@ -1469,7 +1529,7 @@ impl Composer {
                             .truncate()
                             .child(format!("{lead}{device}")),
                     )
-                    .child(pull("Load", true, false))
+                    .child(pull("Load", true, false, cx))
                     .child(tracked(
                         "composer:dismiss",
                         div()
@@ -1497,7 +1557,7 @@ impl Composer {
                 line()
                     .child(dot(t.info))
                     .child(format!("Couldn't pull {what} · retrying in {seconds}s"))
-                    .child(pull("now", false, false))
+                    .child(pull("now", false, false, cx))
                     .into_any_element()
             }
             Notice::Syncing { count } => line()
@@ -1555,7 +1615,7 @@ impl Composer {
                             .flex()
                             .items_center()
                             .gap(zpx(8.))
-                            .child(pull(&label, true, *syncing))
+                            .child(pull(&label, true, *syncing, cx))
                             .child(tracked(
                                 "composer:send-anyway",
                                 Button::new("composer:send-anyway")
@@ -1919,6 +1979,14 @@ impl Render for Composer {
                 })
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
+                .children(crate::features::session_extras::above_composer(
+                    &self.prompts,
+                    &self.offered(),
+                    self.project(),
+                    &text,
+                    Self::set_text,
+                    cx,
+                ))
                 .when_some(status, |el, bar| el.child(bar))
                 .child(tracked(
                     "composer:box",

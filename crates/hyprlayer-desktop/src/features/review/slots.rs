@@ -7,14 +7,14 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, WeakEntity, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Escape, Textarea};
-use gpui_component::{Disableable as _, Sizable as _, WindowExt as _};
+use gpui_component::button::Button;
+use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
-use hyprlayer_ui::button::{button, Variant};
+use hyprlayer_ui::button::{button, primary as primary_button, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
+use hyprlayer_ui::input::{Escape, Textarea};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{tokens, Tokens};
 use hyprlayer_ui::track::tracked;
@@ -710,14 +710,18 @@ fn composer(
                     ))
                     .child(tracked(
                         send_id.clone(),
-                        Button::new(SharedString::from(send_id))
-                            .relative()
-                            .small()
-                            .primary()
-                            .label(if editing { "Save" } else { "Add to review" })
-                            .disabled(empty || c.sending)
-                            .loading(c.sending)
-                            .on_click(act(weak, move |tab, _, cx| tab.send_composer(&send, cx))),
+                        primary_button(
+                            Button::new(SharedString::from(send_id))
+                                .relative()
+                                .small()
+                                .label(if editing { "Save" } else { "Add to review" })
+                                .loading(c.sending)
+                                .on_click(act(weak, move |tab, _, cx| {
+                                    tab.send_composer(&send, cx)
+                                })),
+                            empty || c.sending,
+                            cx,
+                        ),
                     )),
             ),
     )

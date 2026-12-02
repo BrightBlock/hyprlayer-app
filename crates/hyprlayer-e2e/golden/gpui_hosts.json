@@ -78,6 +78,14 @@
           }
         },
         {
+          "guard": "Hosts::test stays single-flight while a test is already running",
+          "ok": true,
+          "evidence": {
+            "first": "e2e-down",
+            "afterSecond": "e2e-down"
+          }
+        },
+        {
           "guard": "a host added twice is refused",
           "ok": true,
           "evidence": {}

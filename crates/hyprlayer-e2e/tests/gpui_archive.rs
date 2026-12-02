@@ -78,10 +78,13 @@ fn gpui_archive() {
             && r.contains(&keep)
             && r.contains(&drop_id)
     });
+    let counted = d["shell"]["overlay"]["meta"]
+        .as_str()
+        .is_some_and(|m| m.starts_with("2 · "));
     j.guard(
         "the panel shows both archives",
-        open && painted(&d, &format!("archive:{keep}")),
-        json!({ "rows": rows(&d) }),
+        open && painted(&d, &format!("archive:{keep}")) && counted,
+        json!({ "rows": rows(&d), "metaCounted": counted }),
     );
     j.note("statuses", d["shell"]["overlay"]["rows"].clone());
     shell.click("archive-merged");
@@ -126,8 +129,8 @@ fn gpui_archive() {
     let (deleted, d) = shell.wait(SETTLE, |d| !rows(d).contains(&drop_id));
     j.guard(
         "the archive is gone from the list",
-        deleted,
-        json!({ "rows": rows(&d) }),
+        deleted && d["shell"]["overlay"]["meta"].is_null(),
+        json!({ "rows": rows(&d), "metaHidden": d["shell"]["overlay"]["meta"].is_null() }),
     );
 
     j.step("a taken path asks where to restore");

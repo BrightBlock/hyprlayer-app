@@ -38,6 +38,7 @@ use super::Ctx;
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::workshop::Section as WorkshopSection;
 use crate::query::{fetch, Query};
 
 const VERSION_ID: &str = "settings:general:bundle-version";
@@ -983,8 +984,24 @@ impl HyprlayerCard {
                     Self::act(|this, cx| this.install(None, cx), cx),
                     cx,
                 ))
-            });
-        // G11c: "Manage" opens the workshop.
+            })
+            .child(tracked(
+                "settings:general:bundle-manage",
+                div()
+                    .id("settings:general:bundle-manage")
+                    .flex_none()
+                    .px(zpx(4.0))
+                    .typed(Type::Ui)
+                    .text_color(t.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this.ctx.nav.update(cx, |nav, cx| {
+                            nav.open_workshop(WorkshopSection::default(), None, cx)
+                        });
+                    }))
+                    .child("Manage"),
+            ));
 
         let layout_note = match v.layout {
             Some(Layout::Legacy) => Some(self.legacy_note(status, cx).into_any_element()),

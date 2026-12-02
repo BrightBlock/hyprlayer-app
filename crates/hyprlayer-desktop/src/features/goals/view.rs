@@ -10,7 +10,6 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, GoalTarget, StartGoalRequest};
@@ -20,6 +19,7 @@ use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{GoalCheck, GoalDetail, GoalSource, GoalSpec, Harness, Stage};
 use hyprlayer_ui::button::{button, Variant};
 use hyprlayer_ui::icon::{icon, Key, Size};
+use hyprlayer_ui::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use hyprlayer_ui::rows::{row, Tier};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;

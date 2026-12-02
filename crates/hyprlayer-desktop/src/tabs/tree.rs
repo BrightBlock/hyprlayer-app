@@ -258,6 +258,17 @@ impl WsTabs {
         id
     }
 
+    /// `openSessionTab`'s `background`: added to the focused pane without showing it.
+    pub fn append_background(&mut self, spec: TabSpec) -> u32 {
+        let id = self.next_tab_id();
+        self.tabs.push(Tab {
+            id,
+            pane: self.focused,
+            spec,
+        });
+        id
+    }
+
     /// Focuses the tab whose spec matches, restores a closed one (`openSessionTab`), or appends one.
     pub fn open(&mut self, spec: TabSpec) -> u32 {
         let same = |s: &TabSpec| s.kind == spec.kind && s.key.is_some() && s.key == spec.key;
@@ -334,6 +345,12 @@ impl WsTabs {
             },
         );
         Some(tab)
+    }
+
+    /// `unarchiveShellState`: that archived tab, back in the focused pane.
+    pub fn unarchive(&mut self, id: u32) -> Option<u32> {
+        let at = self.archived.iter().position(|a| a.id == id)?;
+        Some(self.restore(at))
     }
 
     pub fn reopen(&mut self) -> Option<u32> {

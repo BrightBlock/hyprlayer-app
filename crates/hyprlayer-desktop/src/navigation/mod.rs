@@ -2,6 +2,9 @@
 //! stack, the sidebar, the page, the overlays and the status bar. One key context on the root
 //! names every scope the route has, so a chord works wherever focus sits, as `runCommand` does.
 
+mod workshop;
+pub use workshop::OpenSettingsPage;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -10,9 +13,10 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     deferred, div, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Task, WeakEntity, Window,
 };
+use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
@@ -25,6 +29,7 @@ use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use serde_json::{json, Value};
+use tokio::sync::broadcast;
 
 use crate::appearance::{self, Appearance};
 use crate::connection::{Connection, Notice, Status};
@@ -35,14 +40,16 @@ use crate::features::account::AccountButton;
 use crate::features::archive::ArchivePanel;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
+use crate::features::lead::phase::{DockEvent, DockPhase};
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
 use crate::features::projects::settings::ProjectSettings;
 use crate::features::quick_settings::QuickSettings;
+use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tasks;
-use crate::features::settings::store::Settings;
+use crate::features::session_extras;
 use crate::features::settings::{HarnessTab, Section, SettingsPage};
 use crate::features::system::System;
 use crate::io::Io;
@@ -69,6 +76,7 @@ pub enum Route {
     Home,
     Library,
     Settings,
+    Workshop,
     Project {
         path: String,
         /// The workstream shown; `None` shows the board.
@@ -110,6 +118,7 @@ impl Route {
             Self::Home => json!({ "page": "home" }),
             Self::Library => json!({ "page": "library" }),
             Self::Settings => json!({ "page": "settings" }),
+            Self::Workshop => json!({ "page": "workshop" }),
             Self::Project { path, item } => {
                 json!({ "page": if item.is_some() { "workstream" } else { "board" }, "project": path, "workstream": item })
             }
@@ -120,6 +129,10 @@ impl Route {
 pub enum Overlay {
     Search(Entity<SearchPalette>),
     Archive(Entity<ArchivePanel>),
+    Prompts(
+        Entity<crate::features::prompts::PromptPalette>,
+        Subscription,
+    ),
 }
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
@@ -154,6 +167,8 @@ pub struct Navigation {
     pub connection: Entity<Connection>,
     pub hosts: Entity<Hosts>,
     pub io: Io,
+    pub services: crate::services::Services,
+    pub workshop: Option<Entity<crate::features::workshop::WorkshopPage>>,
     pub projects: Entity<Query<(), Vec<ProjectView>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
@@ -164,6 +179,8 @@ pub struct Navigation {
     pub seeds: Seeds,
     pub lead_queue: Option<(String, LeadQueue)>,
     pub lead_ask: Option<(String, Entity<crate::features::lead::LeadAsk>)>,
+    pub lead: crate::features::lead::LeadDock,
+    pub scripts: Entity<Scripts>,
     /// The shown workstream's docs, for its unstarted composer's plan chips.
     pub docs: Option<(String, WorkstreamDocs, Subscription)>,
     /// The shown workstream's PTY agents, for its terminal tabs' dots and glyphs.
@@ -177,8 +194,6 @@ pub struct Navigation {
     /// Tauri's `review` search param: the workstream whose review replaces its panes and aside.
     pub reviewing: Option<String>,
     pub review: Option<Entity<crate::features::review::ReviewTab>>,
-    /// Set when the review opens or closes: the next render focuses the page.
-    pub refocus: bool,
     /// `narrowDrawer`, open only while the window is narrow.
     pub drawer: Option<Drawer>,
     /// This frame's width in CSS px, and whether it is narrow and compact.
@@ -193,8 +208,6 @@ pub struct Navigation {
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
     pub settings_view: Option<Entity<SettingsPage>>,
-    /// Read from launch: the keymap follows `keybindings.overrides` everywhere.
-    pub settings_store: Entity<Settings>,
     pub project_settings_dialog: Option<WeakEntity<ProjectSettings>>,
     pub dashboard: Entity<Dashboard>,
     pub quick_settings: Entity<QuickSettings>,
@@ -208,7 +221,6 @@ pub struct Navigation {
     shown: Option<(String, u32)>,
     pub overlay: Option<Overlay>,
     pub status_open: bool,
-    pub sessions_open: bool,
     /// Each pane's tab scroller.
     pub(crate) tab_scroll: HashMap<(String, u32), TabScroll>,
     /// What each open agent tab's pill last painted, so only a change re-renders the shell.
@@ -230,6 +242,10 @@ pub struct Navigation {
     /// The board title's Switch project menu is open.
     pub project_picker: bool,
     pub(crate) focus: FocusHandle,
+    /// A route change takes focus back: a hidden page's field would swallow the shell's keys.
+    pub(crate) refocus: bool,
+    /// The key going down is the OS repeating a held one; keystroke observers can't see that.
+    pub(crate) key_held: bool,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -257,23 +273,20 @@ fn list<T: Send + 'static>(
 
 impl Navigation {
     pub fn new(
-        connection: Entity<Connection>,
-        io: Io,
+        services: crate::services::Services,
         projects: Entity<Query<(), Vec<ProjectView>>>,
         workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
         store: ClientState,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (connection, io) = (services.connection.clone(), services.io.clone());
         let hosts = crate::features::hosts::new(&connection, &io, cx);
         let mut state = store.get();
         crate::features::review::drop_saved_tabs(&mut state.tabs);
         let appearance = store.appearance();
         cx.set_global(effects::LinkBrowser(store.browser()));
-        let settings_store = {
-            let (connection, io) = (connection.clone(), io.clone());
-            cx.new(|cx| Settings::new(connection, io, cx))
-        };
+        let settings_store = services.settings.clone();
         let quick_settings = {
             let (nav, connection, store, io) = (
                 cx.weak_entity(),
@@ -321,8 +334,20 @@ impl Navigation {
             &io,
             cx,
         );
+        let focus = cx.focus_handle();
+        let scripts = {
+            let (dock, nav, focus) = (state.scripts.clone(), cx.weak_entity(), focus.clone());
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| Scripts::new(dock, nav, focus, connection, io, cx))
+        };
         let dashboard = dashboard::new(&connection, &io, &settings_store, cx);
         let subscriptions = vec![
+            Self::watch_prompt_chords(cx),
+            cx.observe(&scripts, |this, scripts, cx| {
+                this.state.scripts = scripts.read(cx).dock.clone();
+                this.save();
+                cx.notify();
+            }),
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |this, _, cx| this.drop_gone_item(cx)),
@@ -339,17 +364,19 @@ impl Navigation {
                     this.show_toast(Toast::new(message.clone(), tone), cx);
                 }
             }),
-            cx.observe(&settings_store, |_, store, cx| {
+            cx.observe(&services.settings, |_, store, cx| {
                 if let Some(s) = store.read(cx).view() {
                     rebind(&s.keybindings.overrides, cx);
                 }
             }),
-            cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
-                if matches!(notice, Notice::Connected) {
+            cx.subscribe(&connection, |this, _, notice: &Notice, cx| match notice {
+                Notice::Connected => {
                     this.lost_at = None;
                     this._tick = None;
                     cx.notify();
                 }
+                Notice::Runtime(event) => this.follow_lead_note(event, cx),
+                Notice::Lost | Notice::EventsMissed => {}
             }),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
                 this.state.tasks_collapsed = tasks::collapsed(cx);
@@ -367,10 +394,31 @@ impl Navigation {
         crate::features::files::register(cx);
         crate::features::library::register(cx);
         crate::features::review::register(cx);
+        let mut clicks = crate::notify::clicks();
+        cx.spawn(async move |this, cx| loop {
+            let workstream_id = match clicks.recv().await {
+                Ok(id) => id,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            let opened = this.update(cx, |this, cx| {
+                this.open_workstream(&workstream_id, cx);
+                cx.activate(true);
+                if let Some(win) = cx.active_window() {
+                    let _ = win.update(cx, |_, window, _| window.activate_window());
+                }
+            });
+            if opened.is_err() {
+                return;
+            }
+        })
+        .detach();
         Self {
             connection,
             hosts,
             io,
+            services,
+            workshop: None,
             projects,
             workstreams,
             sessions,
@@ -380,6 +428,8 @@ impl Navigation {
             seeds: Seeds::default(),
             lead_queue: None,
             lead_ask: None,
+            lead: Default::default(),
+            scripts,
             docs: None,
             pty_agents: None,
             changes: None,
@@ -387,7 +437,6 @@ impl Navigation {
             plan_aside: None,
             reviewing: None,
             review: None,
-            refocus: false,
             drawer: None,
             viewport: (f32::MAX, false, false),
             page_scroll: gpui::ScrollHandle::new(),
@@ -398,7 +447,6 @@ impl Navigation {
             appearance,
             omarchy: None,
             settings_view: None,
-            settings_store,
             project_settings_dialog: None,
             dashboard,
             quick_settings,
@@ -408,7 +456,6 @@ impl Navigation {
             views: HashMap::new(),
             overlay: None,
             status_open: false,
-            sessions_open: false,
             tab_scroll: HashMap::new(),
             tab_pills: HashMap::new(),
             controls: Default::default(),
@@ -423,8 +470,10 @@ impl Navigation {
             add_reads: None,
             remove_dialog: None,
             project_picker: false,
-            focus: cx.focus_handle(),
+            focus,
             shown: None,
+            refocus: false,
+            key_held: false,
             _tick: None,
             _subscriptions: subscriptions,
         }
@@ -459,7 +508,8 @@ impl Navigation {
             let query = self.workstreams.read(cx);
             if let Some(list) = query.current(cx).filter(|_| query.settled()) {
                 if !list.iter().any(|w| &w.item.id == id) {
-                    self.route = Route::project(&path.clone());
+                    let board = Route::project(path);
+                    self.set_route(board);
                 }
             }
         }
@@ -507,7 +557,7 @@ impl Navigation {
     }
 
     fn settings_page(&mut self, cx: &mut Context<Self>) -> Entity<SettingsPage> {
-        let store = &self.settings_store;
+        let store = &self.services.settings;
         self.settings_view
             .get_or_insert_with(|| {
                 let (nav, store) = (cx.weak_entity(), store.clone());
@@ -558,18 +608,23 @@ impl Navigation {
 
     // Routing
 
+    /// Every route write, so each one sets `refocus`.
+    fn set_route(&mut self, route: Route) -> Route {
+        self.refocus = true;
+        std::mem::replace(&mut self.route, route)
+    }
+
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
         if route == self.route {
             return;
         }
-        let previous = std::mem::replace(&mut self.route, route);
+        let previous = self.set_route(route);
         self.back.push(previous);
         self.overlay = None;
         self.reviewing = None;
         self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
         self.project_picker = false;
         self.status_open = false;
-        self.sessions_open = false;
         self.follow_project(cx);
         cx.notify();
     }
@@ -586,7 +641,7 @@ impl Navigation {
                     route = Route::project(path);
                 }
             }
-            self.route = route;
+            self.set_route(route);
             self.drawer = self.drawer.filter(|d| self.route.shows_drawer(*d));
             self.follow_project(cx);
             cx.notify();
@@ -601,6 +656,7 @@ impl Navigation {
 
     /// The lead queue follows the shown project, as `useLeadQueue(projectPath)` does.
     fn follow_project(&mut self, cx: &mut Context<Self>) {
+        self.lead.stop_host();
         let Some(path) = self.route.project_path().map(str::to_string) else {
             self.lead_queue = None;
             return;
@@ -781,6 +837,11 @@ impl Navigation {
         self.save();
         cx.notify();
         Some(tab)
+    }
+
+    /// A tab's view if one was built, without building it.
+    pub fn built_view(&self, workstream: &str, tab: u32) -> Option<AnyView> {
+        self.views.get(&(workstream.to_string(), tab)).cloned()
     }
 
     /// Open tabs' views in (workstream, tab id) order.
@@ -982,12 +1043,7 @@ impl Navigation {
 
     /// What a feature's own entity reads and calls the server through.
     pub fn services(&self) -> crate::services::Services {
-        crate::services::Services {
-            connection: self.connection.clone(),
-            io: self.io.clone(),
-            workstreams: self.workstreams.clone(),
-            sessions: self.sessions.clone(),
-        }
+        self.services.clone()
     }
 
     pub fn fail(&mut self, error: &UiError, cx: &mut Context<Self>) {
@@ -1003,9 +1059,23 @@ impl Navigation {
         self.overlay = None;
         self.project_picker = false;
         self.status_open = false;
-        self.sessions_open = false;
+        session_extras::sessions::close(cx);
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    fn close_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.status_open = false;
+        session_extras::sessions::close(cx);
+        self.controls.close();
+        self.quick_settings
+            .update(cx, |q, cx| q.dismiss(window, cx));
+        self.account.update(cx, |a, cx| a.dismiss(window, cx));
+        self.open_in.update(cx, |o, cx| o.dismiss(window, cx));
+    }
+
+    fn active_session_tab(&self) -> Option<Entity<SessionTab>> {
+        self.active_view().and_then(|v| SessionTab::of(&v))
     }
 
     fn scopes(&self) -> String {
@@ -1015,6 +1085,9 @@ impl Navigation {
             if item.is_some() {
                 scopes.push(When::Workstream.context());
             }
+        }
+        if self.active_session_tab().is_some() {
+            scopes.push(When::Session.context());
         }
         scopes.join(" ")
     }
@@ -1028,8 +1101,7 @@ impl Navigation {
         }
         let nav = cx.entity().downgrade();
         let palette = cx.new(|cx| SearchPalette::new(nav, window, cx));
-        self.status_open = false;
-        self.sessions_open = false;
+        self.close_popovers(window, cx);
         self.overlay = Some(Overlay::Search(palette));
         cx.notify();
     }
@@ -1037,6 +1109,7 @@ impl Navigation {
     pub fn open_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let nav = cx.entity().downgrade();
         let panel = cx.new(|cx| ArchivePanel::new(nav, window, cx));
+        self.close_popovers(window, cx);
         self.overlay = Some(Overlay::Archive(panel));
         // The list re-reads only when the sweep changed something.
         self.refresh_archive(window, cx);
@@ -1157,6 +1230,10 @@ impl Navigation {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let (Route::Workshop, Some(page)) = (&self.route, &self.workshop) {
+            page.update(cx, |p, cx| p.toggle_nav(cx));
+            return;
+        }
         self.toggle_project_sidebar(cx);
     }
 
@@ -1186,10 +1263,18 @@ impl Navigation {
 
     /// `useEscape`: an open drawer closes first, as Tauri's handler takes it before the rest.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        match self.drawer.take() {
-            Some(_) => cx.notify(),
-            None => self.close_overlay(window, cx),
+        if self.drawer.take().is_some() {
+            return cx.notify();
         }
+        if let Some(page) = &self.workshop {
+            page.update(cx, |p, cx| p.dismiss(cx));
+        }
+        let on_board = matches!(self.route, Route::Project { item: None, .. });
+        let lead_open = matches!(self.lead.phase, DockPhase::Open | DockPhase::Growing);
+        if self.overlay.is_none() && on_board && lead_open {
+            return self.lead_go(DockEvent::Minimize, window, cx);
+        }
+        self.close_overlay(window, cx);
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -1225,7 +1310,7 @@ impl Navigation {
             })
         });
         json!({
-            "route": self.route.dump(),
+            "route": self.route_dump(cx),
             "back": self.back.len(),
             "sidebarCollapsed": self.state.sidebar_collapsed,
             "drawer": self.drawer.map(Drawer::name),
@@ -1241,6 +1326,7 @@ impl Navigation {
             "overlay": match &self.overlay {
                 Some(Overlay::Search(p)) => p.read(cx).dump(cx),
                 Some(Overlay::Archive(p)) => p.read(cx).dump(self, cx),
+                Some(Overlay::Prompts(p, _)) => p.read(cx).dump(cx),
                 None => Value::Null,
             },
             "board": self.board_dump(cx),
@@ -1258,8 +1344,11 @@ impl Navigation {
                 .then(|| self.review.as_ref().map(|r| r.read(cx).dump(cx)))
                 .flatten(),
             "status": self.status_dump(cx),
+            "scripts": self.scripts.read(cx).dump(self.route.item(), cx),
             "controls": self.controls_dump(cx),
             "toast": self.toast.as_ref().map(toast::Shown::dump),
+            "workshop": self.workshop.as_ref().map(|p| p.read(cx).dump(cx)),
+            "prompts": crate::features::prompts::run::dump(cx),
             "createWorkstream": self.create_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
             "renameWorkstream": self.rename_form.as_ref().and_then(WeakEntity::upgrade).map(|f| f.read(cx).dump(cx)),
             "archived": self.archived.read(cx).current(cx).map(|list| {
@@ -1279,6 +1368,7 @@ impl Navigation {
             Route::Settings => self.settings_page(cx).into_any_element(),
             Route::Project { path, item: None } => self.render_board(&path, window, cx),
             Route::Project { item: Some(id), .. } => self.render_workstream(&id, window, cx),
+            Route::Workshop => self.workshop_page(cx).into_any_element(),
         }
     }
 }
@@ -1310,12 +1400,14 @@ impl Render for Navigation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_viewport(window);
         self.apply_tab_changes(cx);
-        // Leaving the tabs' page hides the focused tab, whose focus no chord would reach.
-        if self.route.item().is_none() && self.shown.take().is_some() {
-            let focus = self.focus.clone();
-            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        // Held while a dialog is up: closing it restores the focus it took, maybe the hidden field.
+        let refocus = self.refocus && self.overlay.is_none() && !window.has_active_dialog(cx);
+        if refocus {
+            self.refocus = false;
+            // The shown tab takes focus back as it paints, after the shell's (defers run in order).
+            self.shown = None;
         }
-        if window.focused(cx).is_none() {
+        if refocus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
@@ -1324,18 +1416,21 @@ impl Render for Navigation {
         let overlay = match &self.overlay {
             Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
             Some(Overlay::Archive(p)) => Some(p.clone().into_any_element()),
+            Some(Overlay::Prompts(p, _)) => Some(p.clone().into_any_element()),
             None => None,
         };
         div()
             .id("shell")
             .key_context(self.scopes().as_str())
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| this.key_held = e.is_held))
             .size_full()
             .relative()
             .flex()
             .flex_col()
             .bg(t.surface)
             .on_action(cx.listener(Self::on_search))
+            .on_action(cx.listener(Self::on_prompts))
             .on_action(cx.listener(|this, _: &NavDashboard, _, cx| this.go(Route::Home, cx)))
             .on_action(cx.listener(|this, _: &NavLibrary, _, cx| {
                 let to = if this.route == Route::Library {
@@ -1347,6 +1442,12 @@ impl Render for Navigation {
             }))
             .on_action(cx.listener(|this, _: &NavSettings, window, cx| {
                 this.quick_settings.update(cx, |q, cx| q.toggle(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettingsPage, _, cx| {
+                this.open_settings(Section::General, None, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.quick_settings.update(cx, |q, cx| q.open(window, cx))
             }))
             .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
@@ -1434,7 +1535,11 @@ impl Render for Navigation {
                     }))
                     .on_action(cx.listener(Self::on_cycle_stage))
                     .on_action(cx.listener(Self::on_terminal_open))
+                    .on_action(|_: &ToggleArchivedAgents, window, cx| {
+                        session_extras::sessions::toggle_archived(window, cx)
+                    })
                     .on_action(cx.listener(Self::on_scripts_run))
+                    .on_action(cx.listener(Self::on_dock_full_height))
                     .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
                         this.on_terminal_zoom(Some(1), cx)
                     }))
@@ -1447,6 +1552,17 @@ impl Render for Navigation {
                     .on_action(cx.listener(|this, _: &WsReview, _, cx| {
                         crate::features::review::toggle(this, cx)
                     }))
+                    .on_action(cx.listener(|this, _: &SessionStop, _, cx| {
+                        if let Some(tab) = this.active_session_tab() {
+                            tab.update(cx, |t, cx| t.stop_active(cx));
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &SessionClear, window, cx| {
+                        if let Some(tab) = this.active_session_tab() {
+                            tab.update(cx, |t, cx| t.clear_active(window, cx));
+                        }
+                    }))
+                    .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
             })
             .child(self.render_title_bar(window, cx))
             .child(
