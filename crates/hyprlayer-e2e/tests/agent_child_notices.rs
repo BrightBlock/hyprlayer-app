@@ -117,7 +117,16 @@ async fn agent_child_notices() {
     );
 
     j.step("a turn a wait already returned sends nothing");
+    // Held until the wait is under way, so the wait spans the turn's end.
+    control_for(&sandbox, &child, "hold", "3");
     message(&mut mcp, &child, "E2E_TURN_3").await;
+    let held =
+        eventually_async(|| async { !notices(&c, &child, "E2E_TURN_3").await.is_empty() }).await;
+    let release = sandbox.root.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        std::fs::write(release.join("goal-control").join("release"), "").expect("release the turn");
+    });
     let waited = parsed(
         &mcp.call(
             "wait_agent",
@@ -127,9 +136,9 @@ async fn agent_child_notices() {
     );
     let quiet = !arrives(&c, &lead, &ended, 3, QUIET).await;
     j.guard(
-        "wait_agent returns the child idle, and no turn-end notice repeats it",
-        waited["state"] == json!("idle") && quiet,
-        json!({ "state": waited["state"], "noNotice": quiet }),
+        "wait_agent returns the held turn's end, and no turn-end notice repeats it",
+        held && waited["state"] == json!("idle") && quiet,
+        json!({ "held": held, "state": waited["state"], "noNotice": quiet }),
     );
 
     // The stub's ask turn also starts a Task subagent it never finishes: background work.
@@ -248,7 +257,22 @@ async fn turns_with(c: &RpcClient, lead: &str, needle: &str, count: usize) -> bo
     arrives(c, lead, needle, count, IO).await
 }
 
-/// The lead's user turns containing `needle`, oldest first.
+async fn eventually_async<F, Fut>(check: F) -> bool
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        if check().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// A session's user turns containing `needle`, oldest first.
 async fn notices(c: &RpcClient, lead: &str, needle: &str) -> Vec<String> {
     c.get_session_log(lead.to_string())
         .await

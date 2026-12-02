@@ -1088,10 +1088,6 @@ impl Waiter {
                 if !self.notice && !rt.wakes.take(session_id, id) {
                     return true;
                 }
-                let Ok(Some(session)) = rt.sessions().get(session_id).await else {
-                    return true;
-                };
-                let label = session_label(&session);
                 if self.notice {
                     let ctx = SendContext {
                         base_rev: None,
@@ -1109,6 +1105,10 @@ impl Waiter {
                     }
                     return true;
                 }
+                let Ok(Some(session)) = rt.sessions().get(session_id).await else {
+                    return true;
+                };
+                let label = session_label(&session);
                 if let Err(e) = control
                     .admit_hop(session_id, &session.workstream_id, &label)
                     .await

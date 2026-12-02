@@ -45,10 +45,11 @@
       "guards": [
         {
           "evidence": {
+            "held": true,
             "noNotice": true,
             "state": "idle"
           },
-          "guard": "wait_agent returns the child idle, and no turn-end notice repeats it",
+          "guard": "wait_agent returns the held turn's end, and no turn-end notice repeats it",
           "ok": true
         }
       ],
