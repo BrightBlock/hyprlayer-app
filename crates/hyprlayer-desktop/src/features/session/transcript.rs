@@ -119,6 +119,8 @@ pub struct Transcript {
     _subscriptions: Vec<Subscription>,
 }
 
+const PLAN_ICON: Key = Key::Doc;
+
 #[derive(Clone, Copy, Debug, Default)]
 struct PlanFacts {
     phases: usize,
@@ -333,6 +335,11 @@ impl Transcript {
             });
         })
         .detach();
+    }
+
+    /// `PlanCard`'s title.
+    fn plan_title(&self, plan: &Plan) -> String {
+        plan.title.clone()
     }
 
     /// `PlanCard`'s meta line.
@@ -551,6 +558,8 @@ impl Transcript {
                     }
                     Body::Plan(plan) => {
                         row["meta"] = json!(self.plan_meta(plan));
+                        row["title"] = json!(self.plan_title(plan));
+                        row["icon"] = json!(format!("{PLAN_ICON:?}"));
                         if self.previewing.as_deref() == Some(plan.tool_use_id.as_str()) {
                             row["active"] = json!(true);
                         }
@@ -1554,6 +1563,8 @@ impl Transcript {
         let t = tokens(cx);
         let card_id = format!("plan:{}", plan.tool_use_id);
         let meta = self.plan_meta(plan);
+        let title = self.plan_title(plan);
+        let hint = format!("{card_id}:hint");
         let active = self.previewing.as_deref() == Some(plan.tool_use_id.as_str());
         let clicked = plan.clone();
         tracked(
@@ -1586,7 +1597,7 @@ impl Transcript {
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(TranscriptEvent::Preview(clicked.clone()))
                 }))
-                .child(icon(Key::Doc, Size::Md).text_color(t.ink_dim))
+                .child(icon(PLAN_ICON, Size::Md).text_color(t.ink_dim))
                 .child(
                     div()
                         .flex_1()
@@ -1599,7 +1610,7 @@ impl Transcript {
                                 .typed(Type::Body)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.ink)
-                                .child(plan.title.clone()),
+                                .child(title),
                         )
                         .child(
                             div()
@@ -1611,13 +1622,15 @@ impl Transcript {
                         ),
                 )
                 .when(!active, |el| {
-                    el.child(
+                    el.child(tracked(
+                        hint,
                         div()
+                            .relative()
                             .flex_shrink_0()
                             .typed(Type::Meta)
                             .text_color(t.ink_4)
                             .child("click to preview →"),
-                    )
+                    ))
                 }),
         )
         .into_any_element()
