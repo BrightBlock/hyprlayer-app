@@ -1,9 +1,12 @@
 //! Text inputs whose placeholder paints in `ink-dim/70` (`ui.tsx:170`) while `Theme::muted_foreground`
 //! stays full `ink-dim` for every other muted control.
 
+use std::collections::HashMap;
+
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Element, ElementId, Entity, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, RenderOnce, StyleRefinement, Styled, Window,
+    AnyElement, App, Bounds, ClipboardItem, Element, ElementId, Entity, Global, GlobalElementId,
+    Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, RenderOnce, SharedString,
+    StyleRefinement, Styled, Window,
 };
 use gpui_component::input as base;
 use gpui_component::{Disableable, FocusableExt, Sizable, Size, Theme};
@@ -14,7 +17,20 @@ pub use gpui_component::input::{
     Enter, Escape, IndentInline, InputEvent, InputState, MoveDown, MoveUp, TextareaState,
 };
 
-struct PlaceholderScope(AnyElement);
+/// Each placeholder's ink as last laid out, by its text, for the drive bridge and tests.
+#[derive(Default)]
+struct PlaceholderInks(HashMap<SharedString, Hsla>);
+
+impl Global for PlaceholderInks {}
+
+pub fn placeholder_ink(text: &str, cx: &App) -> Option<Hsla> {
+    cx.try_global::<PlaceholderInks>()?.0.get(text).copied()
+}
+
+struct PlaceholderScope {
+    el: AnyElement,
+    placeholder: SharedString,
+}
 
 impl Element for PlaceholderScope {
     type RequestLayoutState = ();
@@ -36,9 +52,13 @@ impl Element for PlaceholderScope {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let previous = Theme::global(cx).colors.muted_foreground;
-        Theme::global_mut(cx).colors.muted_foreground = tokens(cx).ink_dim.opacity(0.7);
-        let id = self.0.request_layout(window, cx);
+        let ink = tokens(cx).ink_dim.opacity(0.7);
+        Theme::global_mut(cx).colors.muted_foreground = ink;
+        let id = self.el.request_layout(window, cx);
         Theme::global_mut(cx).colors.muted_foreground = previous;
+        cx.default_global::<PlaceholderInks>()
+            .0
+            .insert(self.placeholder.clone(), ink);
         (id, ())
     }
 
@@ -51,7 +71,7 @@ impl Element for PlaceholderScope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let _ = self.0.prepaint(window, cx);
+        let _ = self.el.prepaint(window, cx);
     }
 
     fn paint(
@@ -64,115 +84,147 @@ impl Element for PlaceholderScope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.0.paint(window, cx);
+        self.el.paint(window, cx);
     }
 }
 
 #[derive(IntoElement)]
-pub struct Input(base::Input);
+pub struct Input {
+    inner: base::Input,
+    state: Entity<InputState>,
+}
 
 impl Input {
     pub fn new(state: &Entity<InputState>) -> Self {
-        Self(base::Input::new(state))
+        Self {
+            inner: base::Input::new(state),
+            state: state.clone(),
+        }
+    }
+
+    fn map(self, f: impl FnOnce(base::Input) -> base::Input) -> Self {
+        Self {
+            inner: f(self.inner),
+            ..self
+        }
     }
 
     pub fn appearance(self, appearance: bool) -> Self {
-        Self(self.0.appearance(appearance))
+        self.map(|i| i.appearance(appearance))
     }
 
     pub fn bordered(self, bordered: bool) -> Self {
-        Self(self.0.bordered(bordered))
+        self.map(|i| i.bordered(bordered))
     }
 
     pub fn focus_bordered(self, focus_bordered: bool) -> Self {
-        Self(self.0.focus_bordered(focus_bordered))
+        self.map(|i| i.focus_bordered(focus_bordered))
     }
 
     pub fn prefix(self, prefix: impl IntoElement) -> Self {
-        Self(self.0.prefix(prefix))
+        self.map(|i| i.prefix(prefix))
     }
 
     pub fn suffix(self, suffix: impl IntoElement) -> Self {
-        Self(self.0.suffix(suffix))
+        self.map(|i| i.suffix(suffix))
     }
 
     pub fn disabled(self, disabled: bool) -> Self {
-        Self(self.0.disabled(disabled))
+        self.map(|i| i.disabled(disabled))
     }
 }
 
 impl FocusableExt for Input {
     fn focus_ring(self, enabled: bool) -> Self {
-        Self(self.0.focus_ring(enabled))
+        self.map(|i| i.focus_ring(enabled))
     }
 
     fn is_focus_ring_enabled(&self) -> bool {
-        self.0.is_focus_ring_enabled()
+        self.inner.is_focus_ring_enabled()
     }
 }
 
 impl Sizable for Input {
     fn with_size(self, size: impl Into<Size>) -> Self {
-        Self(self.0.with_size(size))
+        self.map(|i| i.with_size(size))
     }
 }
 
 impl Disableable for Input {
     fn disabled(self, disabled: bool) -> Self {
-        Self(self.0.disabled(disabled))
+        self.map(|i| i.disabled(disabled))
     }
 }
 
 impl Styled for Input {
     fn style(&mut self) -> &mut StyleRefinement {
-        self.0.style()
+        self.inner.style()
     }
 }
 
 impl RenderOnce for Input {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        PlaceholderScope(self.0.into_any_element())
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        PlaceholderScope {
+            placeholder: self.state.read(cx).presentation().placeholder().clone(),
+            el: self.inner.into_any_element(),
+        }
     }
 }
 
 #[derive(IntoElement)]
-pub struct Textarea(base::Textarea);
+pub struct Textarea {
+    inner: base::Textarea,
+    state: Entity<TextareaState>,
+}
 
 impl Textarea {
     pub fn new(state: &Entity<TextareaState>) -> Self {
-        Self(base::Textarea::new(state))
+        Self {
+            inner: base::Textarea::new(state),
+            state: state.clone(),
+        }
+    }
+
+    fn map(self, f: impl FnOnce(base::Textarea) -> base::Textarea) -> Self {
+        Self {
+            inner: f(self.inner),
+            ..self
+        }
     }
 
     pub fn appearance(self, appearance: bool) -> Self {
-        Self(self.0.appearance(appearance))
+        self.map(|i| i.appearance(appearance))
     }
 
     pub fn bordered(self, bordered: bool) -> Self {
-        Self(self.0.bordered(bordered))
+        self.map(|i| i.bordered(bordered))
     }
 
     pub fn on_paste(
         self,
         handler: impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
-        Self(self.0.on_paste(handler))
+        self.map(|i| i.on_paste(handler))
     }
 }
 
 impl Disableable for Textarea {
     fn disabled(self, disabled: bool) -> Self {
-        Self(self.0.disabled(disabled))
+        self.map(|i| i.disabled(disabled))
     }
 }
 
 impl Styled for Textarea {
     fn style(&mut self) -> &mut StyleRefinement {
-        self.0.style()
+        self.inner.style()
     }
 }
 
 impl RenderOnce for Textarea {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        PlaceholderScope(self.0.into_any_element())
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        PlaceholderScope {
+            placeholder: self.state.read(cx).presentation().placeholder().clone(),
+            el: self.inner.into_any_element(),
+        }
     }
 }
