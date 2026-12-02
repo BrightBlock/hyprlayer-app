@@ -308,6 +308,7 @@ impl Navigation {
         let nav = cx.weak_entity();
         let pending = self.controls.goal_pending;
         self.menu(Menu::Goal, "status:goal", trigger, None, cx)
+            .trigger_style(super::cluster::shrinks())
             .content(move |_, _, cx| {
                 let t = tokens(cx);
                 let now = now_ms();

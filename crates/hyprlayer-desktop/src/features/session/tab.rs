@@ -49,6 +49,7 @@ use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
 use crate::tabs::tree::TabSpec;
+use crate::tabs::tree::{AttachedDoc, HANDOFF};
 
 type Sessions = Entity<Query<(), Vec<ActiveSession>>>;
 type Workstreams = Entity<Query<(), Vec<WorkstreamView>>>;
@@ -239,6 +240,8 @@ pub struct SessionTab {
     pending: Option<Entity<Composer>>,
     /// The log read for a session the live list no longer holds.
     restoring: Option<Task<()>>,
+    /// The handoff this tab last asked to attach, so a re-render doesn't ask again.
+    attached: Option<String>,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
     _model: Vec<Subscription>,
@@ -268,6 +271,7 @@ impl SessionTab {
             view: None,
             pending: None,
             restoring: None,
+            attached: None,
             _composer: Vec::new(),
             _sessions: sessions,
             _model: vec![workstreams],
@@ -334,13 +338,14 @@ impl SessionTab {
             self.shared.navigation.clone(),
             self.place.workstream.clone(),
         );
-        let tab = self.place.tab;
-        composer.update(cx, |c, _| {
+        let (tab, dismissed) = (self.place.tab, self.place.spec.handoff_nudge_dismissed);
+        composer.update(cx, |c, cx| {
             c.set_docs(Rc::new(move |stage: Stage, cx: &App| {
                 (nav.upgrade())
                     .map(|n| n.read(cx).tab_docs(&ws, tab, stage))
                     .unwrap_or_default()
-            }))
+            }));
+            c.set_nudge_dismissed(dismissed, cx);
         });
         // Its mode badges the tab's pill, which the shell paints, so the shell hears of a change.
         self._composer = vec![
@@ -367,6 +372,8 @@ impl SessionTab {
                         kinds::request(&this.place, Change::DetachDoc(path.clone()), cx)
                     }
                     ComposerEvent::TurnEnded(at) => this.turn_ended(composer, *at, window, cx),
+                    ComposerEvent::DismissNudge => this.dismiss_nudge(cx),
+                    ComposerEvent::ClearAndResume => this.clear_and_resume(window, cx),
                     ComposerEvent::Sent | ComposerEvent::JumpTo(_) => {}
                 },
             ),
@@ -404,13 +411,14 @@ impl SessionTab {
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let entry = (self.model.as_ref())
+        let live = (self.model.as_ref())
             .and_then(|m| m.read(cx).entry())
-            .filter(|e| e.live && !is_terminal(e.view.state));
-        let Some(entry) = entry else {
+            .is_some_and(|e| e.live && !is_terminal(e.view.state));
+        if !live {
             return self.reset(window, cx);
-        };
-        let (id, message) = match detect_handoff_doc(&entry.view.items, &HashSet::new()) {
+        }
+        let handoff = self.composer(cx).and_then(|c| c.read(cx).handoff_doc(cx));
+        let (id, message) = match handoff {
             Some(_) => (
                 "clear-context:handoff",
                 "Clear this conversation and start fresh? The captured handoff doc will attach to the next session in this tab.",
@@ -448,6 +456,45 @@ impl SessionTab {
                     cx,
                 ))
         });
+    }
+
+    /// `handleClearAndResume`: no confirm, and an empty draft becomes `/resume_handoff`.
+    fn clear_and_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(window, cx);
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| {
+                if c.text(cx).trim().is_empty() {
+                    c.set_draft("/resume_handoff", window, cx);
+                }
+            });
+        }
+    }
+
+    /// `onAttachHandoffDoc`: the newest handoff the session wrote joins the tab's docs, unless
+    /// the tab dismissed it.
+    fn attach_handoff(&mut self, cx: &mut Context<Self>) {
+        let Some(nav) = self.shared.navigation.upgrade() else {
+            return;
+        };
+        let Some(entry) = self.model.as_ref().and_then(|m| m.read(cx).entry()) else {
+            return;
+        };
+        let (ws, tab) = (&self.place.workstream, self.place.tab);
+        let Some(spec) = nav.read(cx).tab_spec(ws, tab) else {
+            return;
+        };
+        let dismissed: HashSet<String> = spec.dismissed_docs.iter().cloned().collect();
+        let path = detect_handoff_doc(&entry.view.items, &dismissed)
+            .filter(|p| !spec.docs.iter().any(|d| &d.path == p))
+            .filter(|p| self.attached.as_ref() != Some(p));
+        if let Some(path) = path {
+            self.attached = Some(path.clone());
+            let doc = AttachedDoc {
+                path,
+                role: HANDOFF.into(),
+            };
+            kinds::request(&self.place, Change::AttachDoc(doc), cx);
+        }
     }
 
     pub fn clear_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -512,18 +559,51 @@ impl SessionTab {
             )
         });
         self.follow(&composer, window, cx);
+        // `requestComposerFocus`: the shell took focus while the workstreams were still listing.
+        let (nav, ws, tab) = (
+            self.shared.navigation.clone(),
+            self.place.workstream.clone(),
+            self.place.tab,
+        );
+        let focus = composer.clone();
+        window.defer(cx, move |window, cx| {
+            // The focused pane's tab only: a split's other unstarted tab must not take it.
+            let focused = nav.upgrade().is_some_and(|n| {
+                (n.read(cx).current_tabs())
+                    .filter(|(shown, _)| *shown == ws)
+                    .and_then(|(_, tabs)| tabs.active_tab())
+                    .is_some_and(|t| t.id == tab)
+            });
+            if focused {
+                focus.update(cx, |c, cx| c.focus(window, cx));
+            }
+        });
         self.pending = Some(composer);
         cx.notify();
     }
 
-    /// The tab holds the session it started, and opens it once the row is listed.
-    fn started(&mut self, row: &ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
-        self.place.spec.key = Some(row.session.id.clone());
+    fn dismiss_nudge(&mut self, cx: &mut Context<Self>) {
+        self.place.spec.handoff_nudge_dismissed = true;
         let update = TabUpdate {
-            key: Some(row.session.id.clone()),
+            nudge_dismissed: Some(true),
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
+    }
+
+    /// The tab holds the session it started, and opens it once the row is listed.
+    /// `onSessionStarted`: a new session may be nudged again.
+    fn started(&mut self, row: &ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
+        self.place.spec.key = Some(row.session.id.clone());
+        self.place.spec.handoff_nudge_dismissed = false;
+        let update = TabUpdate {
+            key: Some(row.session.id.clone()),
+            nudge_dismissed: Some(false),
+            ..Default::default()
+        };
+        kinds::update(&self.place, update, cx);
+        self.attached = None;
+        kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
         // `seenWithoutPlan`: it had none before its first turn, though its first read may hold one.
         if let Some(nav) = self.shared.navigation.upgrade() {
             let id = row.session.id.clone();
@@ -663,7 +743,10 @@ impl SessionTab {
         self.follow(&composer, window, cx);
         let transcript = view.read(cx).transcript.clone();
         self._model = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, _, cx| {
+                this.attach_handoff(cx);
+                cx.notify()
+            }),
             cx.subscribe(&transcript, |this, _, event: &TranscriptEvent, cx| {
                 let Some(nav) = this.shared.navigation.upgrade() else {
                     return;
