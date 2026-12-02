@@ -461,7 +461,10 @@ impl Navigation {
                     this._tick = None;
                     cx.notify();
                 }
-                Notice::Runtime(event) => this.follow_lead_note(event, cx),
+                Notice::Runtime(event) => {
+                    this.follow_lead_note(event, cx);
+                    this.notify_runtime(event, cx);
+                }
                 Notice::Lost | Notice::EventsMissed => {}
             }),
             cx.observe_global::<tasks::Collapsed>(|this, cx| {
@@ -1520,6 +1523,9 @@ impl Navigation {
             "board": self.board_dump(cx),
             "dashboard": (self.route == Route::Home).then(|| self.dashboard.read(cx).dump(cx)),
             "settings": self.settings_view.as_ref().map(|p| p.read(cx).dump(cx)),
+            // Where Commit and Ship run, as the settings this client holds pick it.
+            "actionEngine": (self.services.settings.read(cx).view())
+                .and_then(|s| crate::features::terminal::action_engine(&s, hyprlayer_models::Stage::Commit)),
             "library": self.library_dump(cx),
             "projectSettings": self.project_settings_dialog.as_ref().and_then(WeakEntity::upgrade).map(|p| p.read(cx).dump(cx)),
             "quickSettings": self.quick_settings.read(cx).dump(cx),

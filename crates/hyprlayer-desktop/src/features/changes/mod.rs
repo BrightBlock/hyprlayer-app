@@ -1484,6 +1484,15 @@ impl ChangesPanel {
             Some(ship::Live::Idle(session)) => Some(session),
             None => None,
         };
+        if self.in_cli(Stage::Ship, "Ship", cx) {
+            // Ship's describe follow-up is armed only when a session starts, so an idle one ends.
+            if let Some(session) = idle {
+                self.services.io.handle().spawn(async move {
+                    let _ = client.kill_session(session).await;
+                });
+            }
+            return;
+        }
         ship::set_shipping(&ws, true, cx);
         let sessions = self.sessions.clone();
         let started = self
@@ -1733,6 +1742,9 @@ impl ChangesPanel {
         if self.folder || committing(&ws, cx).is_some() || self.changed(cx) == 0 {
             return;
         }
+        if reuse.is_none() && self.in_cli(Stage::Commit, "Commit", cx) {
+            return;
+        }
         let Some(client) = self.services.connection.read(cx).client() else {
             self.toast(
                 &UiError {
@@ -1778,6 +1790,14 @@ impl ChangesPanel {
             });
         })
         .detach();
+    }
+
+    /// `launchActionInCli`, when Settings send app actions to the default engine.
+    fn in_cli(&self, stage: Stage, title: &str, cx: &mut Context<Self>) -> bool {
+        let ws = self.workstream.clone();
+        (self.services.nav.upgrade()).is_some_and(|nav| {
+            nav.update(cx, |n, cx| n.launch_action_in_cli(&ws, stage, title, cx))
+        })
     }
 
     fn toast(&self, error: &UiError, cx: &mut Context<Self>) {

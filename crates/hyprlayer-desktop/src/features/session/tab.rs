@@ -662,12 +662,11 @@ impl SessionTab {
             return;
         }
         let settings = nav.read(cx).services.settings.read(cx).view();
-        let title = format!("{} needs you", row.workstream.title);
-        let body = format!(
-            "Agent paused in {} . Waiting for your input.",
-            row.session.stage.as_str()
-        );
-        notifications::dispatch(settings.as_ref(), title, body, Some(ws.clone()), cx);
+        let from = notifications::Source {
+            id: ws,
+            title: &row.workstream.title,
+        };
+        notifications::needs_attention(settings.as_ref(), from, row.session.stage.as_str(), cx);
     }
 
     pub fn stop_active(&mut self, cx: &mut Context<Self>) {

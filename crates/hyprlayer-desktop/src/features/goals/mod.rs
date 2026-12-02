@@ -1,6 +1,7 @@
 //! Goals: the sheet that starts, edits and extends one (`GoalSheet.tsx`), opened as a `goal` tab.
 
 pub mod checks;
+pub mod notice;
 pub mod sheet;
 mod view;
 
