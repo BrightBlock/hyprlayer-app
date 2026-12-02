@@ -146,7 +146,7 @@
       "step": "the scrim swallows the click, Escape closes the drawer, it follows the routes that keep it, and the rail opens it off a project page",
       "guards": [
         {
-          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library keeps none, the rail opens it, and going back drops it",
+          "guard": "a click over the scrim never reaches the strip beneath, Escape closes the drawer, Home keeps its panel, Library swaps it for its own, the rail opens it, and going back drops it",
           "ok": true,
           "evidence": {
             "occluded": true,
@@ -154,7 +154,7 @@
             "escaped": true,
             "onHome": true,
             "onLibrary": true,
-            "notOnLibrary": true,
+            "libraryDrawerNotProjects": true,
             "fromRail": true,
             "wentBack": true
           }
