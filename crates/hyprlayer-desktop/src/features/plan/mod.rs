@@ -42,7 +42,7 @@ pub fn tab(path: &str) -> TabSpec {
         kind: KIND.into(),
         key: Some(path.to_string()),
         title: stem(path).to_string(),
-        adopted: false,
+        ..Default::default()
     }
 }
 

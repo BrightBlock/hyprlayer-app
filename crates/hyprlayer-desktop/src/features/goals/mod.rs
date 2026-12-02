@@ -99,7 +99,7 @@ impl GoalRequest {
             kind: KIND.into(),
             key: Some(self.key()),
             title: self.title().into(),
-            adopted: false,
+            ..Default::default()
         }
     }
 }

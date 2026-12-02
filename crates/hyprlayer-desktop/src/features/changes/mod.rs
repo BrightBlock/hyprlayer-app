@@ -62,8 +62,6 @@ use crate::query::{fetch, Fetch, Query};
 use crate::state::{AsideView, AsideWidth};
 use crate::tabs::tree::TabSpec;
 
-/// `NARROW_WIDTH`, in CSS px.
-const NARROW: f32 = 900.;
 /// `list_workstream_commits` stops here.
 const LISTED_COMMITS: usize = 200;
 
@@ -258,7 +256,6 @@ pub struct ChangesPanel {
 pub fn aside(
     nav: &mut Navigation,
     workstream: &str,
-    window: &Window,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
     let view = nav.workstream(workstream, cx)?;
@@ -272,15 +269,11 @@ pub fn aside(
         let (ws, sessions) = (workstream.to_string(), nav.sessions.clone());
         nav.changes = Some(cx.new(|cx| ChangesPanel::new(services, ws, folder, sessions, cx)));
     }
-    if !shows(nav, window) {
+    if !shows(nav) {
         return None;
     }
     let t = tokens(cx);
-    let switcher = switcher(nav, cx);
-    let panel = match aside_view(nav, cx) {
-        AsideView::Plan => plan_panel(nav, workstream, cx)?,
-        _ => nav.changes.clone()?.into_any_element(),
-    };
+    let panel = panel(nav, workstream, cx)?;
     // `startDiffResize`: an 8px strip centred on the aside's outer edge, from inside its 1px border.
     let handle = div()
         .id("changes-resize")
@@ -303,13 +296,49 @@ pub fn aside(
                 .border_l_1()
                 .border_color(t.edge)
                 .bg(t.panel)
-                .flex()
-                .flex_col()
-                .children(switcher)
-                .child(div().flex_1().min_h_0().child(panel))
+                .child(panel)
                 .child(tracked("changes-resize", handle)),
         )
         .into_any_element(),
+    )
+}
+
+/// The switcher row over the panel it picks: what the aside shows, and the narrow Diff drawer.
+pub fn panel(
+    nav: &mut Navigation,
+    workstream: &str,
+    cx: &mut Context<Navigation>,
+) -> Option<gpui::Div> {
+    let switcher = switcher(nav, cx);
+    let picked = match aside_view(nav, cx) {
+        AsideView::Plan => plan_panel(nav, workstream, cx)?,
+        _ => column(nav, cx)?.into_any_element(),
+    };
+    Some(
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(switcher)
+            .child(div().flex_1().min_h_0().child(picked)),
+    )
+}
+
+/// The aside's column: the changes panel, then the focused tab's session tasks
+/// (`SidebarTasksPanel`), which take the room they need below it.
+pub fn column(nav: &Navigation, cx: &App) -> Option<gpui::Div> {
+    let panel = nav.changes.clone()?;
+    let session = (nav.active_view())
+        .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
+        .and_then(|tab| tab.read(cx).model().cloned());
+    let tasks = session.and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx));
+    Some(
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(panel))
+            .children(tasks),
     )
 }
 
@@ -434,9 +463,8 @@ fn plan_panel(
 pub struct Resize;
 
 /// Whether the aside shows: `!diffHidden`, and not `isNarrow`, where Tauri moves it into a drawer.
-pub fn shows(nav: &Navigation, window: &Window) -> bool {
-    !nav.state.changes_hidden
-        && window.viewport_size().width >= zpx(NARROW).to_pixels(window.rem_size())
+pub fn shows(nav: &Navigation) -> bool {
+    !nav.state.changes_hidden && !nav.narrow()
 }
 
 /// The aside's right edge is the window's, so its width is what lies right of the pointer.
@@ -460,8 +488,12 @@ pub fn toggle(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     if nav.route.item().is_none() {
         return;
     }
-    nav.state.changes_hidden = !nav.state.changes_hidden;
-    nav.save();
+    if nav.narrow() {
+        nav.toggle_drawer(crate::navigation::Drawer::Diff);
+    } else {
+        nav.state.changes_hidden = !nav.state.changes_hidden;
+        nav.save();
+    }
     cx.notify();
 }
 

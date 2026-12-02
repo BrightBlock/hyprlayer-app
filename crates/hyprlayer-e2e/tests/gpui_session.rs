@@ -734,6 +734,32 @@ fn painted(dump: &Value, id: &str) -> bool {
 }
 
 /// Idle on a live stream: nothing queued, asked or held.
+/// The focused pane's active tab's dot, as the shell reports it.
+fn active_dot(dump: &Value) -> Value {
+    let tabs = &dump["shell"]["tabs"];
+    let focused = tabs["focused"].as_u64();
+    let pane = (tabs["panes"].as_array().into_iter().flatten())
+        .find(|p| p["id"].as_u64() == focused && focused.is_some());
+    let active = pane.and_then(|p| p["active"].as_u64());
+    (pane
+        .into_iter()
+        .flat_map(|p| p["tabs"].as_array().into_iter().flatten()))
+    .find(|t| t["id"].as_u64() == active && active.is_some())
+    .map_or(Value::Null, |t| t["dot"].clone())
+}
+
+/// The origin the tab holding `session` kept, as `agentTabsSeen` keeps it.
+fn tab_origin(dump: &Value, session: &str) -> Option<String> {
+    (dump["shell"]["tabs"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+    .find(|t| t["key"].as_str() == Some(session))?["origin"]
+        .as_str()
+        .map(str::to_string)
+}
+
 fn at_rest(s: &Value) -> bool {
     s["link"] == "attached"
         && s["streaming"] == false
@@ -1218,7 +1244,13 @@ fn gpui_session() {
     let child = run.spawn_child(&sandbox, &parent);
     j.alias(&child, "$CHILD");
     run.worktrees.insert(child.clone(), worktree);
-    let (opened, _) = run.open(&child);
+    let (opened, spawned) = run.open(&child);
+    let origin = tab_origin(&spawned, &child);
+    j.guard(
+        "the spawned session's tab keeps `agent` as its origin, so closing it needs no listed row",
+        origin.as_deref() == Some("agent"),
+        json!({ "origin": origin }),
+    );
     let (badged, badge_dump) = run.wait(SETTLE, |d| {
         d["extras"]["badges"]["spawnedBy"].is_string() && painted(d, &badge(d, "spawned-by"))
     });
@@ -1557,12 +1589,19 @@ fn gpui_session() {
     run.settle(&s5, at_rest);
     let sent = run.compose("E2E_STEER run the slow tool");
     // The stub's tool holds the turn open until the next line arrives.
-    let (running, _) = run.wait(SETTLE, |d| {
+    let (running, held) = run.wait(SETTLE, |d| {
         d["session"]["streaming"] == true
             && d["session"]["kinds"]
                 .as_array()
                 .is_some_and(|k| k.iter().any(|k| k == "tool"))
     });
+    // `SessionTabDot` carries no `animate-work-pulse`; only `PtyTabDot` pulses.
+    let dot = active_dot(&held);
+    j.guard(
+        "mid-turn the session tab's dot reads working and holds still",
+        dot == json!({ "tone": "working", "pulse": false }),
+        json!({ "dot": dot }),
+    );
     let dump = run.steer("E2E_MIDTURN also mention lemons");
     let chip = &dump["session"]["queued"];
     let id = chip[0]["clientMessageId"]

@@ -315,6 +315,8 @@ impl Navigation {
             key: Some(session.to_string()),
             title: "Lead Engineer".into(),
             adopted: true,
+            origin: None,
+            dismissed_docs: Vec::new(),
         });
         let tab = tabs.tabs.iter().find(|t| t.id == id).cloned();
         self.save();

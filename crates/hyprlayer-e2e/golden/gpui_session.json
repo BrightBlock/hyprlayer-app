@@ -407,6 +407,13 @@
       "step": "an agent-spawned session's closed tab only detaches, and its reopen folds to the same items, hash for hash",
       "guards": [
         {
+          "guard": "the spawned session's tab keeps `agent` as its origin, so closing it needs no listed row",
+          "ok": true,
+          "evidence": {
+            "origin": "agent"
+          }
+        },
+        {
           "guard": "tab.close's chord closes the spawned session's tab, and the server still runs it",
           "ok": true,
           "evidence": {
@@ -836,6 +843,16 @@
     {
       "step": "cmd/ctrl-Enter steers a message into the desktop's running turn",
       "guards": [
+        {
+          "guard": "mid-turn the session tab's dot reads working and holds still",
+          "ok": true,
+          "evidence": {
+            "dot": {
+              "tone": "working",
+              "pulse": false
+            }
+          }
+        },
         {
           "guard": "it goes out at once, a chip with its message id until the harness takes it in",
           "ok": true,
