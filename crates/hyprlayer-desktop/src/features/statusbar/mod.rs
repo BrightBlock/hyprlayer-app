@@ -22,9 +22,10 @@ use crate::navigation::Navigation;
 
 mod cluster;
 pub mod controls;
-mod goal;
+mod goal_chip;
 
 pub use cluster::ControlsState;
+pub use goal_chip::GoalChip;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {

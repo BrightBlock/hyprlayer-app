@@ -9,12 +9,11 @@ use gpui::{App, AppContext as _, Context, Entity, Subscription};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::pipeline::fix_findings_prompt;
-use hyprlayer_core::pr::{PrLookup, PrLookupFailure, PrState, PrStatus};
+use hyprlayer_core::pr::{PrLookup, PrStatus};
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::providers::{CheckOutcome, ValidationCheck, ValidationSummary};
-use hyprlayer_models::{Harness, Session, Stage, WorktreeMode};
+use hyprlayer_models::{Harness, Session, Stage};
 use hyprlayer_proto::WireError;
-use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 
 use super::reads::SessionRead;
@@ -24,7 +23,9 @@ use super::Review;
 use crate::connection::Notice;
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::features::changes::{self, ship};
 use crate::features::plan::{doc, tracker};
+use crate::features::session::model::Ack;
 use crate::features::session::{live, rows, store};
 use crate::query::{fetch, Query};
 use crate::services::Services;
@@ -209,11 +210,12 @@ pub fn newest_implement(sessions: &[Session]) -> Option<&Session> {
         })
 }
 
-/// `useImplementWorking`: a row's `working` only refreshes on lifecycle events, so an open tab's
-/// wins, and so does `read`, a session read's (id, working), since no event marks a turn's end.
+/// `useImplementWorking` for `newest`, the newest implement row: a row's `working` only
+/// refreshes on lifecycle events, so an open tab's wins, and so does `read`, a session read's
+/// (id, working), since no event marks a turn's end.
 pub fn implement_working(
     workstream: &str,
-    sessions: &[Session],
+    newest: Option<&Session>,
     read: Option<(&str, bool)>,
     cx: &App,
 ) -> bool {
@@ -225,7 +227,6 @@ pub fn implement_working(
                 && store::is_working(&e.view)
         })
     });
-    let newest = newest_implement(sessions);
     let newest_open = newest.is_some_and(|n| {
         models
             .iter()
@@ -244,71 +245,6 @@ pub fn known_pr(lookup: Option<&PrLookup>) -> Option<&PrStatus> {
         PrLookup::Found { pr } => Some(pr),
         PrLookup::Failed { last, .. } => last.as_ref(),
         _ => None,
-    }
-}
-
-fn pr_failure_text(cause: &PrLookupFailure) -> String {
-    match cause {
-        PrLookupFailure::GhMissing => "gh is not installed".into(),
-        PrLookupFailure::SignedOut => "gh is not signed in".into(),
-        PrLookupFailure::RateLimited { resumes_at: None } => "GitHub quota low".into(),
-        PrLookupFailure::RateLimited {
-            resumes_at: Some(at),
-        } => chrono::DateTime::from_timestamp_millis(*at as i64).map_or_else(
-            || "GitHub quota low".into(),
-            |d| {
-                let local = d.with_timezone(&chrono::Local);
-                format!("GitHub quota low, refreshing at {}", local.format("%H:%M"))
-            },
-        ),
-        PrLookupFailure::Other => "gh failed".into(),
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShipGate {
-    pub can_ship: bool,
-    pub blocked: Option<String>,
-    pub implement_working: bool,
-}
-
-/// `useWorkstreamGitActions`'s `canShip` and `shipBlocked`.
-pub fn ship_gate(
-    view: Option<&WorkstreamView>,
-    lookup: Option<&PrLookup>,
-    sessions: &[Session],
-    read: Option<(&str, bool)>,
-    cx: &App,
-) -> ShipGate {
-    let Some(view) = view.filter(|v| v.item.worktree_mode != WorktreeMode::Folder) else {
-        return ShipGate {
-            can_ship: false,
-            blocked: None,
-            implement_working: false,
-        };
-    };
-    let working = implement_working(&view.item.id, sessions, read, cx);
-    let label = harness_label(newest_implement(sessions).map(|s| s.harness));
-    let changed = view.git.dirty + view.git.untracked;
-    let live_pr =
-        known_pr(lookup).is_some_and(|p| matches!(p.state, PrState::Open | PrState::Merged));
-    let pr_blocked = match lookup {
-        Some(PrLookup::Failed { cause, .. }) => {
-            Some(format!("PR status unknown: {}", pr_failure_text(cause)))
-        }
-        None | Some(PrLookup::Unknown) => Some("Checking GitHub for this branch's PR".to_string()),
-        Some(_) => None,
-    };
-    let has_work = !live_pr && (changed > 0 || view.git.base.ahead > 0);
-    ShipGate {
-        can_ship: has_work && pr_blocked.is_none() && !working,
-        blocked: has_work
-            .then(|| {
-                pr_blocked
-                    .or_else(|| working.then(|| format!("Ship unlocks when {label} finishes")))
-            })
-            .flatten(),
-        implement_working: working,
     }
 }
 
@@ -444,7 +380,8 @@ pub struct ValidateFlow {
     implement_read: Entity<SessionRead>,
     validate_read: Option<(Entity<SessionRead>, Subscription)>,
     busy: Option<Busy>,
-    error: Option<UiError>,
+    /// The failed start's toast title, and why.
+    error: Option<(&'static str, UiError)>,
     polling: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -547,6 +484,11 @@ impl ValidateFlow {
         self.plan_key(cx).filter(|k| *k != rows::INLINE_PLAN_KEY)
     }
 
+    /// The plan doc as last read.
+    pub fn plan_document<'a>(&self, cx: &'a App) -> Option<&'a Document> {
+        self.doc.as_ref()?.1.read(cx).last()
+    }
+
     pub fn tasks_done(&self) -> bool {
         self.facts.is_some_and(|(_, f)| f.tasks_done)
     }
@@ -624,7 +566,12 @@ impl ValidateFlow {
     pub fn built(&self, cx: &App) -> bool {
         let sessions = self.sessions(cx);
         self.tasks_done()
-            && !implement_working(&self.workstream, sessions, self.implement_digest(cx), cx)
+            && !implement_working(
+                &self.workstream,
+                newest_implement(sessions),
+                self.implement_digest(cx),
+                cx,
+            )
             && !self.implement_busy(cx)
     }
 
@@ -701,8 +648,17 @@ impl ValidateFlow {
         self.implement_row(cx).is_some() && self.busy.is_none()
     }
 
-    pub fn error(&self) -> Option<&UiError> {
-        self.error.as_ref()
+    /// The plan tab's inline note: the title and the reason in one line.
+    pub fn error(&self) -> Option<UiError> {
+        self.error.as_ref().map(|(title, e)| UiError {
+            message: format!("{title}: {}", e.message),
+            ..e.clone()
+        })
+    }
+
+    /// The ready card's toast, as `guarded` shows it.
+    pub fn failure(&self) -> Option<(&'static str, &UiError)> {
+        self.error.as_ref().map(|(title, e)| (*title, e))
     }
 
     pub fn clear_error(&mut self, cx: &mut Context<Self>) {
@@ -714,20 +670,9 @@ impl ValidateFlow {
         self.pr.read(cx).last()
     }
 
-    pub fn ship(&self, cx: &App) -> ShipGate {
-        let view = self
-            .services
-            .workstreams
-            .read(cx)
-            .last()
-            .and_then(|l| l.iter().find(|w| w.item.id == self.workstream));
-        ship_gate(
-            view,
-            self.pr_lookup(cx),
-            self.sessions(cx),
-            self.implement_digest(cx),
-            cx,
-        )
+    /// The Changes panel's gate, which a press checks again.
+    pub fn ship(&self, cx: &App) -> Option<ship::Gate> {
+        changes::ship_for(&self.workstream, cx).map(|(_, gate)| gate)
     }
 
     /// Something the flow waits on that no event announces: a turn ending in a session no tab
@@ -907,14 +852,11 @@ impl ValidateFlow {
         true
     }
 
-    fn end(&mut self, failed: Option<(&str, UiError)>, cx: &mut Context<Self>) {
+    fn end(&mut self, failed: Option<(&'static str, UiError)>, cx: &mut Context<Self>) {
         let implement = self.implement.clone();
         self.review.steps.update(cx, |s, _| s.finish(&implement));
         self.busy = None;
-        self.error = failed.map(|(title, e)| UiError {
-            message: format!("{title}: {}", e.message),
-            ..e
-        });
+        self.error = failed;
         cx.notify();
     }
 
@@ -998,37 +940,55 @@ impl ValidateFlow {
             Busy::Agent | Busy::Inline => "Validation didn't start",
         };
         cx.spawn(async move |this, cx| {
-            for _ in 0..SEND_TICKS {
-                let sent = this.update(cx, |this, cx| this.try_send(busy, &text, prompt, cx));
-                match sent {
-                    Ok(true) | Err(_) => return,
-                    Ok(false) => cx.background_executor().timer(SEND_TICK).await,
+            // Only the wait for the model counts down: a resume and a send always settle.
+            let (mut ticket, mut ticks) = (None, 0);
+            let failed = loop {
+                let ack = this.update(cx, |this, cx| match ticket {
+                    None => this.try_send(&text, prompt, cx).map(|t| {
+                        ticket = Some(t);
+                        Ack::Pending
+                    }),
+                    Some(t) => Some(this.ack(t, cx)),
+                });
+                match ack {
+                    Ok(Some(Ack::Sent | Ack::Queued)) => {
+                        let _ = this.update(cx, |this, cx| this.advance(busy, cx));
+                        return;
+                    }
+                    Ok(Some(Ack::Failed(e))) => break e,
+                    Ok(Some(Ack::Pending)) => {}
+                    Ok(None) if ticks < SEND_TICKS => ticks += 1,
+                    Ok(Some(Ack::Dropped) | None) | Err(_) => {
+                        break UiError {
+                            code: "dropped".into(),
+                            message: DROPPED.into(),
+                            remedy: None,
+                        }
+                    }
                 }
-            }
-            let dropped = UiError {
-                code: "dropped".into(),
-                message: DROPPED.into(),
-                remedy: None,
+                cx.background_executor().timer(SEND_TICK).await;
             };
-            let _ = this.update(cx, |this, cx| this.end(Some((title, dropped)), cx));
+            let _ = this.update(cx, |this, cx| this.end(Some((title, failed)), cx));
         })
         .detach();
     }
 
-    fn try_send(&mut self, busy: Busy, text: &str, prompt: &str, cx: &mut Context<Self>) -> bool {
-        let Some(model) = live::get(&self.implement, cx).filter(|m| m.read(cx).entry().is_some())
-        else {
-            return false;
-        };
+    /// `None` until the implement tab's model has its entry.
+    fn try_send(&mut self, text: &str, prompt: &str, cx: &mut Context<Self>) -> Option<u64> {
+        let model = live::get(&self.implement, cx).filter(|m| m.read(cx).entry().is_some())?;
         model.update(cx, |m, cx| {
-            m.send_message(
-                text.to_string(),
-                Vec::new(),
-                Some(prompt.to_string()),
-                false,
-                cx,
-            )
-        });
+            m.send_tracked(text.to_string(), Some(prompt.to_string()), cx)
+        })
+    }
+
+    /// A closed tab dropped the send.
+    fn ack(&self, ticket: u64, cx: &mut App) -> Ack {
+        live::get(&self.implement, cx).map_or(Ack::Dropped, |model| {
+            model.update(cx, |m, _| m.take_ack(ticket))
+        })
+    }
+
+    fn advance(&mut self, busy: Busy, cx: &mut Context<Self>) {
         let sent_at = now_ms();
         let step = match busy {
             Busy::Fix => ValidateStep::Fixing {
@@ -1043,7 +1003,6 @@ impl ValidateFlow {
         };
         self.set_step(step, cx);
         self.end(None, cx);
-        true
     }
 
     pub fn accept(&mut self, cx: &mut Context<Self>) {

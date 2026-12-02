@@ -472,12 +472,12 @@ fn gpui_goal_start() {
     let focused = tab_ids(&shell.dump(), |t| t["key"] == sheet_session.as_str())
         .first()
         .is_some_and(|tab| shell.click(tab));
-    let (chipped, d) = shell.wait(SETTLE, |d| painted(d, "status:goal"));
+    let (chipped, d) = shell.wait(SETTLE, |d| painted(d, "goal-chip"));
     // At 1400 Tauri's chip truncates its label: it ends before the scripts button, effort before it.
     let size = shell.bounds().size;
     shell.resize(1400., f32::from(size.height));
-    shell.wait(SETTLE, |d| painted(d, "status:goal"));
-    let bar = ["status:effort", "status:goal", "scripts-button"].map(|id| shell.bounds_of(id));
+    shell.wait(SETTLE, |d| painted(d, "goal-chip"));
+    let bar = ["status:effort", "goal-chip", "scripts-button"].map(|id| shell.bounds_of(id));
     shell.resize(f32::from(size.width), f32::from(size.height));
     let fits = bar.windows(2).all(|w| {
         w[0].zip(w[1])
@@ -492,14 +492,14 @@ fn gpui_goal_start() {
         && parts[0].ends_with("/10")
         && parts[2].starts_with('$')
         && parts[3].contains(':');
-    let opened = shell.click("status:goal")
+    let opened = shell.click("goal-chip")
         && shell
             .wait(SETTLE, |d| {
                 [
-                    "status:goal:popover",
-                    "status:goal:pause",
-                    "status:goal:stop",
-                    "status:goal:edit",
+                    "goal-chip:popover",
+                    "goal-chip-pause",
+                    "goal-chip-stop",
+                    "goal-chip-edit",
                 ]
                 .iter()
                 .all(|id| painted(d, id))
@@ -512,22 +512,24 @@ fn gpui_goal_start() {
             .map(|d| d.goal)
     };
     // A held turn defers the pause to its end, so the goal reads pausing until then.
-    let paused = shell.click("status:goal:pause")
+    let paused = shell.click("goal-chip-pause")
         && poll(SETTLE, || {
             read(&io)
                 .filter(|g| g.status == GoalStatus::Paused || g.step == Some(GoalStep::Pausing))
         })
         .is_some();
-    let stop_shown = shell.wait(SETTLE, |d| painted(d, "status:goal:stop")).0
-        || (shell.click("status:goal") && shell.wait(SETTLE, |d| painted(d, "status:goal:stop")).0);
+    let stop_shown = shell.wait(SETTLE, |d| painted(d, "goal-chip-stop")).0
+        || (shell.click("goal-chip") && shell.wait(SETTLE, |d| painted(d, "goal-chip-stop")).0);
     let stopped = stop_shown
-        && shell.click("status:goal:stop")
+        && shell.click("goal-chip-stop")
         && poll(START, || {
             read(&io).filter(|g| g.status == GoalStatus::Stopped)
         })
         .is_some();
-    let (ended, d) = shell.wait(SETTLE, |d| {
-        d["shell"]["controls"]["goal"]["status"] == "stopped"
+    let (ended, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["controls"]["goal"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains(" · stopped · "))
     });
     j.guard(
         "the chip reads iteration/limit · phase · spend · time, Pause and Stop reach the server, and the chip follows",
@@ -537,7 +539,7 @@ fn gpui_goal_start() {
             "opened": opened,
             "paused": paused,
             "stopped": stopped,
-            "status": d["shell"]["controls"]["goal"]["status"],
+            "stoppedChip": ended,
         }),
     );
     j.guard(

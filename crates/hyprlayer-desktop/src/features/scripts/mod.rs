@@ -177,6 +177,11 @@ impl Scripts {
         view
     }
 
+    /// The dock shows on the right of `ws`'s aside.
+    pub fn right_dock(&self, ws: &str) -> bool {
+        self.dock.position == Position::Right && self.dock.ws(ws).open()
+    }
+
     /// The shown workstream's dock while it is open.
     fn mount(
         &mut self,
@@ -353,6 +358,10 @@ impl Navigation {
             Position::Right => (None, dock),
         };
         let t = tokens(cx);
+        let checks = right
+            .is_some()
+            .then(|| crate::features::changes::checks(self, true, cx))
+            .flatten();
         div()
             .flex_1()
             .min_h_0()
@@ -387,7 +396,8 @@ impl Navigation {
                                     .border_color(t.edge)
                                     .bg(t.panel)
                                     .child(dock),
-                            ),
+                            )
+                            .children(checks),
                     )
                     .into_any_element(),
                 }

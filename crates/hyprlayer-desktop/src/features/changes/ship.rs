@@ -12,15 +12,14 @@ use gpui::{
 use gpui_component::dialog::Dialog;
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::pr::{PrLookup, PrLookupFailure, PrState};
 use hyprlayer_core::runtime::reviews::ReviewView;
-use hyprlayer_core::Stage;
+use hyprlayer_core::{Harness, Stage};
 use hyprlayer_models::review::ReviewCommentState as CommentState;
 use hyprlayer_models::{Session, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{button, sm, with_icon, Variant};
+use hyprlayer_ui::button::{bare, button, sm, with_icon, Variant};
 use hyprlayer_ui::dialog::{sized, Size};
 use hyprlayer_ui::icon::{icon, Key, Size as IconSize};
 use hyprlayer_ui::scale::zpx;
@@ -47,12 +46,12 @@ pub struct Gate {
 }
 
 /// `useWorkstreamGitActions`: work to ship, a settled PR lookup with no live PR, and an idle
-/// implement session.
+/// implement session, `working` naming it while it runs.
 pub fn gate(
     view: &WorkstreamView,
     changed: usize,
     pr: Option<&PrLookup>,
-    implement: Option<&Session>,
+    working: Option<Option<Harness>>,
     shipping: bool,
 ) -> Gate {
     let live_pr = pr
@@ -68,14 +67,7 @@ pub fn gate(
         None | Some(PrLookup::Unknown) => Some("Checking GitHub for this branch's PR".into()),
         Some(_) => None,
     };
-    let working = implement
-        .filter(|s| s.working && !is_terminal(s.state))
-        .map(|s| {
-            format!(
-                "Ship unlocks when {} finishes",
-                harness_label(Some(s.harness))
-            )
-        });
+    let working = working.map(|h| format!("Ship unlocks when {} finishes", harness_label(h)));
     let has_work = !live_pr && (changed > 0 || view.git.base.ahead > 0);
     let blocked = has_work.then(|| pr_blocked.or(working)).flatten();
     Gate {
@@ -83,6 +75,13 @@ pub fn gate(
         ready: has_work && blocked.is_none(),
         blocked,
         shipping,
+    }
+}
+
+impl Gate {
+    /// Whether a press opens the check; every Ship button enables on this.
+    pub fn open(&self) -> bool {
+        self.ready && !self.shipping
     }
 }
 
@@ -153,6 +152,51 @@ pub async fn start(
         client.kill_session(session).await?;
     }
     commit::launch(client, workstream, Stage::Ship).await
+}
+
+/// `addressPrFeedback`'s two hand-offs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feedback {
+    Ci,
+    Comments,
+}
+
+impl Feedback {
+    pub fn instruction(self, number: u32) -> String {
+        match self {
+            Self::Ci => format!(
+                "CI checks are failing on PR #{number}. Investigate the failures \
+                 (`gh pr checks`, `gh run view --log-failed`), fix them, then commit and \
+                 push to this branch."
+            ),
+            Self::Comments => format!(
+                "Address the review feedback on PR #{number}. Read it with \
+                 `gh pr view --comments`, make the requested changes, then commit and push \
+                 to this branch."
+            ),
+        }
+    }
+}
+
+/// `addressPrFeedback`'s fallback: a Revise session started on the instruction.
+pub async fn revise(
+    client: Arc<RpcClient>,
+    workstream: String,
+    text: String,
+) -> Result<String, WireError> {
+    let settings = client.get_bootstrap().await?.settings;
+    let (session, _, _, events) = client
+        .start_stage_session_stream(
+            workstream,
+            Stage::Revise,
+            text,
+            vec![],
+            commit::launch_opts(&settings),
+        )
+        .await?;
+    let launched = client.launch_and_converse(session.id.clone()).await;
+    drop(events);
+    launched.map(|_| session.id)
 }
 
 struct Row {
@@ -251,18 +295,28 @@ pub fn ship_button(
     cx: &App,
 ) -> Option<AnyElement> {
     let (panel, gate) = super::ship_for(workstream, cx)?;
-    let off = !gate.ready || gate.shipping;
+    let off = !gate.open();
+    // `Button busy`: a spinner ahead of the icon while a ship starts.
+    let busy = gate.shipping.then(|| {
+        tracked(
+            format!("{id}:spinner"),
+            div().relative().flex().child(hyprlayer_ui::icon::spinner(
+                IconSize::Xs,
+                tokens(cx).ink_dim,
+            )),
+        )
+    });
     Some(
         tracked(
             id,
-            sm(with_icon(id, Key::Ship, "Ship", variant, cx))
-                .children(keymap::shown_chord("ws.ship", cx).map(|chord| {
-                    div()
-                        .typed(Type::Meta)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .opacity(0.7)
-                        .child(chord)
-                }))
+            sm(bare(id, variant, cx))
+                .children(busy)
+                .child(icon(Key::Ship, IconSize::Sm))
+                .child("Ship")
+                .children(
+                    keymap::shown_chord("ws.ship", cx)
+                        .map(|chord| hyprlayer_ui::type_scale::chord_hint(&chord).opacity(0.7)),
+                )
                 .when(off, |b| b.opacity(0.6))
                 .when(!off, |b| {
                     b.on_click(move |_, window, cx| {
@@ -302,9 +356,7 @@ fn check_dialog(
         .map(|r| r.files.base.clone())
         .unwrap_or(view.item.base_branch.clone());
     let harness = p.ship_harness(cx);
-    let working = p
-        .implement(cx)
-        .is_some_and(|s| s.working && !is_terminal(s.state));
+    let working = p.implement_working(cx);
     let shipping = gate.as_ref().is_some_and(|g| g.shipping);
     let body = match (rows, review.and_then(|q| q.error())) {
         (Some(rows), _) => div()

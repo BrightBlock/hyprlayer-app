@@ -4,6 +4,7 @@
 //! reaching G10's Ship check and the review workspace. Needs `--features gpui`.
 #![cfg(unix)] // windows: the goal's checks are POSIX shell
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::goal::{
@@ -19,6 +20,7 @@ use hyprlayer_e2e::goal_stub::{self, clear, control};
 use hyprlayer_e2e::plans::shared_thoughts;
 use hyprlayer_e2e::{json, text, Journey, Request, Sandbox, Server, Value};
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const GOAL_WAIT: Duration = Duration::from_secs(120);
@@ -110,6 +112,41 @@ async fn start(
     j.alias(&goal.id, format!("${alias}_GOAL"));
     j.alias(&goal.session_id, format!("${alias}_SESSION"));
     goal
+}
+
+/// An implement session started over RPC, with no tab, on `input`.
+async fn implement(
+    j: &mut Journey,
+    client: &RpcClient,
+    ws: &str,
+    input: &str,
+    alias: &str,
+) -> String {
+    let (session, _, stream, events) = client
+        .start_stage_session_stream(
+            ws.to_string(),
+            Stage::Implement,
+            input.to_string(),
+            Vec::new(),
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&session.id, format!("${alias}_SESSION"));
+    j.call(
+        client,
+        Request::LaunchAndConverse {
+            session_id: session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    let _ = client.cancel_stream(stream).await;
+    drop(events);
+    session.id
 }
 
 fn wait_met(io: &Io, client: &RpcClient, goal: &str) -> Option<GoalDetail> {
@@ -226,6 +263,9 @@ fn gpui_goal_handoff() {
     let shared = io
         .handle()
         .block_on(shared_thoughts(&mut j, &client, &project));
+    let worktree = std::path::PathBuf::from(text(&created, "/item/worktreePath"));
+    // The ready card needs changes to review.
+    std::fs::write(worktree.join("work.txt"), "work\n").expect("write a change");
     let plan_a = write_plan(&shared, "counter-a.md");
     let plan_b = write_plan(&shared, "counter-b.md");
     control(&sandbox, "validation-report", REPORT_CLEAN);
@@ -273,6 +313,17 @@ fn gpui_goal_handoff() {
         }),
     );
 
+    let (held, d) = shell.wait(SETTLE, |d| {
+        let s = session(d, &plain.session_id);
+        s["readyPhase"] == "choosing" && s["readyHeld"] == true
+    });
+    let s = session(&d, &plain.session_id);
+    j.guard(
+        "the ready card steps aside while the met goal offers the next step",
+        held && s["ready"].is_null(),
+        json!({ "phase": s["readyPhase"], "held": s["readyHeld"], "ready": s["ready"].is_object() }),
+    );
+
     j.step("the goal's iteration divider counts it against the limit, and its checks close it");
     let max = met.as_ref().map_or(0, |m| m.goal.limits.max_iterations);
     let rows = |d: &Value| -> Vec<Value> {
@@ -302,7 +353,7 @@ fn gpui_goal_handoff() {
             && parts.first() == Some(&format!("Iteration 1 of {max}").as_str())
             && parts.len() == 3
             && checks == json!([{ "n": 1, "summary": "All 2 passed", "failed": false }])
-            && painted(&d, "goal-checks:1"),
+            && painted(&d, "goal-check-strip:1"),
         json!({ "first": parts.first(), "parts": parts.len(), "checks": checks }),
     );
 
@@ -342,6 +393,17 @@ fn gpui_goal_handoff() {
         found.len() == 1 && gone,
         json!({ "validations": found.len(), "handoff": card(&d, &plain.session_id)["handoff"] }),
     );
+    let back = open_session(&mut shell, &plain.session_id);
+    let (returned, d) = shell.wait(SETTLE, |d| {
+        let s = session(d, &plain.session_id);
+        s["readyHeld"] == false && s["ready"].is_object()
+    });
+    let s = session(&d, &plain.session_id);
+    j.guard(
+        "once a validate step exists the goal no longer owns the next step, and the ready card returns",
+        back && returned,
+        json!({ "held": s["readyHeld"], "ready": s["ready"].is_object() }),
+    );
 
     j.step("a goal that carried a Validation check offers no Validate plan");
     control(&sandbox, "tick-plan", &format!("{plan_b}\n1\n"));
@@ -380,7 +442,6 @@ fn gpui_goal_handoff() {
     );
 
     j.step("Ship opens G10's Ship check and Review changes opens the review");
-    let worktree = std::path::PathBuf::from(text(&created, "/item/worktreePath"));
     std::fs::write(worktree.join("README.md"), "# demo\n\nShipped.\n").expect("edit the readme");
     let both = ["goal-handoff-review", "goal-handoff-ship"];
     let (enabled, _) = shell.wait(SETTLE, |d| {
@@ -401,6 +462,85 @@ fn gpui_goal_handoff() {
             "enabled": handoff_list(&d, &validated.session_id, "enabled"),
             "shipCheck": checked,
             "review": reviewing,
+        }),
+    );
+
+    j.step("Ship follows one gate: a newer ended implement session outranks an older one still working");
+    control(&sandbox, "hold", "");
+    let older = io
+        .handle()
+        .block_on(implement(&mut j, &client, &ws, "Keep going.", "OLDER"));
+    let newer = io
+        .handle()
+        .block_on(implement(&mut j, &client, &ws, "Stop here.", "NEWER"));
+    let _ = io.handle().block_on(client.kill_session(newer.clone()));
+    let rows = || {
+        io.handle()
+            .block_on(client.list_sessions(ws.clone()))
+            .unwrap_or_default()
+    };
+    let deadline = Instant::now() + SETTLE;
+    let settled = loop {
+        let rows = rows();
+        let older_working = rows.iter().any(|s| s.id == older && s.working);
+        let newer_ended = rows
+            .iter()
+            .any(|s| s.id == newer && s.state == hyprlayer_core::SessionState::Killed);
+        if (older_working && newer_ended) || Instant::now() >= deadline {
+            break older_working && newer_ended;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let back = shell.click("review-back");
+    let (chat, _) = shell.wait(SETTLE, |d| d["shell"]["review"].is_null());
+    // The sessions started over RPC may have taken the focus.
+    let refocused = back && chat && open_session(&mut shell, &validated.session_id);
+    let (enabled, _) = shell.wait(SETTLE, |d| {
+        handoff_list(d, &validated.session_id, "enabled").contains(&"goal-handoff-ship".to_string())
+            && d["shell"]["changes"]["ship"]["ready"] == true
+            && painted(d, "goal-handoff-ship")
+    });
+    shell.click("goal-handoff-ship");
+    let (checked, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-ship"));
+    shell.click("ship-check-cancel");
+    let (closed, d) = shell.wait(SETTLE, |d| !painted(d, "ship-check"));
+    clear(&sandbox, "hold");
+    control(&sandbox, "release", "");
+    j.guard(
+        "as Tauri's gate reads the newest implement session, Ship is enabled on the card and in the Changes panel, and the press opens the check",
+        settled && refocused && enabled && checked && closed,
+        json!({
+            "settled": settled,
+            "enabled": handoff_list(&d, &validated.session_id, "enabled"),
+            "panel": d["shell"]["changes"]["ship"],
+            "shipCheck": checked,
+        }),
+    );
+
+    j.step("the hand-off's Ship shows busy while a ship starts");
+    let (ready, _) = shell.wait(SETTLE, |d| {
+        handoff_list(d, &validated.session_id, "enabled").contains(&"goal-handoff-ship".to_string())
+            && painted(d, "goal-handoff-ship")
+    });
+    let checked =
+        shell.click("goal-handoff-ship") && shell.wait(SETTLE, |d| painted(d, "ship-check-ship")).0;
+    shell.link().stalled.store(true, Relaxed);
+    let shipped = shell.click("ship-check-ship");
+    let (busy, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["changes"]["ship"]["shipping"] == true
+            && painted(d, "goal-handoff-ship:spinner")
+            && handoff_list(d, &validated.session_id, "busy") == ["goal-handoff-ship"]
+    });
+    shell.link().stalled.store(false, Relaxed);
+    let (done, _) = shell.wait(GOAL_WAIT, |d| {
+        d["shell"]["changes"]["ship"]["shipping"] == false
+    });
+    j.guard(
+        "Ship draws its spinner until the Ship session has started",
+        ready && checked && shipped && busy && done,
+        json!({
+            "ship": d["shell"]["changes"]["ship"],
+            "busy": handoff_list(&d, &validated.session_id, "busy"),
         }),
     );
 
@@ -465,8 +605,8 @@ fn gpui_goal_handoff() {
         }),
     );
     // Held at its first turn, so its tab is shown before the check meets it.
-    let left =
-        shell.click("review-back") && shell.wait(SETTLE, |d| d["shell"]["review"].is_null()).0;
+    let left = shell.dump()["shell"]["review"].is_null()
+        || (shell.click("review-back") && shell.wait(SETTLE, |d| d["shell"]["review"].is_null()).0);
     control(&sandbox, "hold", "");
     let shown_goal = io
         .handle()

@@ -1092,7 +1092,9 @@ fn gpui_session() {
     compare(&mut j, "lifecycle.permission", &answered);
 
     j.step("a question is answered from its card");
-    run.act(|m, cx| m.send_message("ASK_QUESTION please".into(), vec![], None, false, cx));
+    run.act(|m, cx| {
+        m.send_message("ASK_QUESTION please".into(), vec![], None, false, cx);
+    });
     let (asked, dump) = run.wait(SETTLE, |d| !d["session"]["pendingQuestion"].is_null());
     let question = &dump["session"]["pendingQuestion"];
     let request = question["requestId"]
@@ -1354,7 +1356,9 @@ fn gpui_session() {
     compare(&mut j, "parallel.asks", &both);
 
     j.step("an MCP server's ask for input is declined");
-    run.act(|m, cx| m.send_message("ELICIT".into(), vec![], None, false, cx));
+    run.act(|m, cx| {
+        m.send_message("ELICIT".into(), vec![], None, false, cx);
+    });
     let elicited = run.settle(&s2, |s| {
         at_rest(s)
             && s["kinds"]
@@ -1392,7 +1396,9 @@ fn gpui_session() {
     compare(&mut j, "plan.first", &planned);
 
     j.step("the agent's ExitPlanMode is allowed through the model");
-    run.act(|m, cx| m.send_message("EXIT_PLAN now".into(), vec![], None, false, cx));
+    run.act(|m, cx| {
+        m.send_message("EXIT_PLAN now".into(), vec![], None, false, cx);
+    });
     let (asked, dump) = run.wait(SETTLE, |d| {
         d["session"]["pendingPermission"]["toolName"] == "ExitPlanMode"
     });
@@ -1440,7 +1446,9 @@ fn gpui_session() {
     compare(&mut j, "plan.exit", &exited);
 
     j.step("an inline plan takes the aside's Plan segment, with no affordance that names a file");
-    run.act(|m, cx| m.send_message("PRESENT_PLAN now".into(), vec![], None, false, cx));
+    run.act(|m, cx| {
+        m.send_message("PRESENT_PLAN now".into(), vec![], None, false, cx);
+    });
     run.settle(&s3, at_rest);
     // `usePlanKey` takes the inline key too, so the aside offers a Plan segment for it.
     let (inlined, dump) = run.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");

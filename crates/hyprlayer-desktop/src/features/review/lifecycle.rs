@@ -25,8 +25,7 @@ use serde_json::{json, Value};
 
 use super::checklist::{self, plural, review_status_label, summarize};
 use super::flow::{
-    self, known_pr, open_session, sessions_query, How, Phase, Report, SessionsQuery, ShipGate,
-    ValidateFlow,
+    self, known_pr, open_session, sessions_query, How, Phase, Report, SessionsQuery, ValidateFlow,
 };
 use super::goal_actions::{fix_until_met, implement_until_validated};
 use super::seams;
@@ -35,6 +34,7 @@ use super::widgets::{self, Btn};
 use super::Review;
 use crate::connection::Notice;
 use crate::events::Topic;
+use crate::features::changes::ship;
 use crate::features::goals::{GoalRequest, StartRequest};
 use crate::features::plan::tracker::{phase_line, Tracked};
 use crate::features::plan::widgets::error_note;
@@ -87,7 +87,8 @@ pub enum Act {
     OpenPr(String),
     Ship,
     Review(Option<String>),
-    Resend(u32, String),
+    /// The round, its message and comment count.
+    Resend(u32, String, usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -172,7 +173,8 @@ struct Model {
     badge: StageBadge,
     /// `None` at the Implement stage, which has no body.
     body: Option<Vec<Block>>,
-    gate: ShipGate,
+    /// The Changes panel's Ship gate; `None` hides nothing but disables Ship.
+    gate: Option<ship::Gate>,
 }
 
 type ReviewQuery = Entity<Query<String, ReviewView>>;
@@ -187,6 +189,10 @@ pub struct LifecycleSteps {
     flow: Option<(String, Entity<ValidateFlow>, Subscription)>,
     /// Read only once the tasks are done, since a read creates the review.
     reviewed: Option<(ReviewQuery, Subscription)>,
+    /// The Changes panel's Ship gate.
+    ship: Option<Subscription>,
+    /// Rereads `reviewed` as a delivery settles.
+    delivered: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -249,6 +255,8 @@ impl LifecycleSteps {
             goals,
             flow: None,
             reviewed: None,
+            ship: None,
+            delivered: None,
             _subscriptions: subscriptions,
         };
         this.remap(cx);
@@ -286,6 +294,9 @@ impl LifecycleSteps {
             });
             self.follow_review(cx);
         }
+        if self.ship.is_none() {
+            self.ship = Some(crate::features::changes::observe_ship(cx));
+        }
         cx.notify();
     }
 
@@ -302,6 +313,14 @@ impl LifecycleSteps {
         );
         let observed = cx.observe(&query, |_, _, cx| cx.notify());
         self.reviewed = Some((query, observed));
+        self.delivered = Some(super::deliver::observe_settled(
+            |this: &mut Self, cx| {
+                if let Some((q, _)) = &this.reviewed {
+                    q.update(cx, |q, cx| q.invalidate(cx));
+                }
+            },
+            cx,
+        ));
     }
 
     fn review_view<'a>(&self, cx: &'a App) -> Option<&'a ReviewView> {
@@ -476,7 +495,10 @@ impl LifecycleSteps {
                         Some((review, s)) => {
                             let implement =
                                 flow::newest_implement(flow.sessions(cx)).map(|s| s.harness);
-                            Block::Review(Box::new(checklist::body(review, s, implement, &seams)))
+                            let delivering = super::deliver::delivering(&self.place.workstream, cx);
+                            Block::Review(Box::new(checklist::body(
+                                review, s, implement, delivering, &seams,
+                            )))
                         }
                         None => Block::Note("No changes to review".into()),
                     }])
@@ -525,10 +547,14 @@ impl LifecycleSteps {
                             action: Some(
                                 Btn::new("lifecycle-ship", "Ship", Act::Ship)
                                     .icon(Key::Ship)
-                                    .enabled(gate.can_ship && seams.ship.is_some()),
+                                    .enabled(
+                                        gate.as_ref().is_some_and(|g| g.ready)
+                                            && seams.ship.is_some(),
+                                    )
+                                    .busy(gate.as_ref().is_some_and(|g| g.shipping)),
                             ),
                         }));
-                        if let Some(blocked) = &gate.blocked {
+                        if let Some(blocked) = gate.as_ref().and_then(|g| g.blocked.as_ref()) {
                             blocks.push(Block::Note(blocked.clone()));
                         }
                     }
@@ -650,10 +676,12 @@ impl LifecycleSteps {
                     open(&place, file.clone(), cx);
                 }
             }
-            Act::Resend(round, message) => {
+            Act::Resend(round, message, comments) => {
                 if let Some(resend) = seams.resend {
-                    resend(&place, *round, message.clone(), cx);
+                    resend(&place, *round, message.clone(), *comments, cx);
                 }
+                // The delivery's busy state shows from the next render on.
+                cx.notify();
             }
         }
     }
@@ -665,7 +693,7 @@ impl LifecycleSteps {
         };
         let t = tokens(cx);
         let error = self.flow().and_then(|flow| {
-            let error = flow.read(cx).error()?.clone();
+            let error = flow.read(cx).error()?;
             let flow = flow.clone();
             Some(error_note(
                 "lifecycle-error",
@@ -973,9 +1001,9 @@ impl LifecycleSteps {
             "validationLine": line,
             "rows": rows,
             "buttons": buttons,
-            "canShip": model.gate.can_ship,
-            "shipBlocked": model.gate.blocked,
-            "error": flow.error().map(|e| e.message.clone()),
+            "canShip": model.gate.as_ref().is_some_and(ship::Gate::open),
+            "shipBlocked": model.gate.as_ref().and_then(|g| g.blocked.clone()),
+            "error": flow.error().map(|e| e.message),
         })
     }
 }
