@@ -1069,8 +1069,12 @@ printf '\033[?2004l'; stty sane
         d["shell"]["drawer"].is_null()
     });
     // An overlay takes focus, as the webview's palettes trap it, so Escape is the overlay's and
-    // the program never hears it: the next line `cat` reads is only what was typed into it.
-    chord(&mut cx, any, "search.open");
+    // the program never hears it: the next line `cat` reads is only what was typed into it. The
+    // action goes to the window, since `search.open`'s own chord is one the program would take.
+    click(&mut cx, any, "terminal-grid");
+    let search = (keymap::command("search.open").expect("a command id").action)();
+    cx.update_window(any, |_, window, cx| window.dispatch_action(search, cx))
+        .expect("the window");
     let (searching, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         !d["shell"]["overlay"].is_null()
     });
