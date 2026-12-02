@@ -25,10 +25,10 @@
           }
         },
         {
-          "guard": "Get set up reaches the onboarding seam",
+          "guard": "Get set up opens setup at its first step",
           "ok": true,
           "evidence": {
-            "toast": "Onboarding isn't available yet."
+            "step": 1
           }
         },
         {

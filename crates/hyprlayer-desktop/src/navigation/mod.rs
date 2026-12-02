@@ -61,7 +61,7 @@ use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
 
 mod drawer;
-mod titlebar;
+pub(crate) mod titlebar;
 pub mod toast;
 
 pub use toast::{Toast, Tone};
@@ -134,6 +134,18 @@ pub enum Overlay {
         Subscription,
     ),
 }
+
+/// What the shell tells the tour and the desktop about.
+pub enum NavEvent {
+    /// A project's sidebar row was clicked.
+    ProjectClicked(String),
+    /// A message reached the project's Lead.
+    LeadMessaged(String),
+    /// "Setup required." was clicked.
+    OpenSetup,
+}
+
+impl gpui::EventEmitter<NavEvent> for Navigation {}
 
 pub type LeadQueue = Entity<Query<String, Vec<LeadQueueItem>>>;
 pub type WorkstreamDocs = Entity<Query<String, Vec<WorkstreamDoc>>>;
@@ -241,6 +253,10 @@ pub struct Navigation {
     pub remove_dialog: Option<WeakEntity<crate::features::projects::remove::RemoveProject>>,
     /// The board title's Switch project menu is open.
     pub project_picker: bool,
+    /// Draws the status bar's Resume while a tour is paused.
+    pub tour: Option<gpui::WeakEntity<crate::features::tour::Tour>>,
+    /// The CLI config isn't ready, so the sidebar offers setup.
+    pub setup_required: bool,
     pub(crate) focus: FocusHandle,
     /// A route change takes focus back: a hidden page's field would swallow the shell's keys.
     pub(crate) refocus: bool,
@@ -470,6 +486,8 @@ impl Navigation {
             add_reads: None,
             remove_dialog: None,
             project_picker: false,
+            tour: None,
+            setup_required: false,
             focus,
             shown: None,
             refocus: false,
