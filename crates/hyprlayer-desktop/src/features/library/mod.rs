@@ -308,6 +308,11 @@ impl Navigation {
         if let Some(page) = dirty {
             return page.update(cx, |p, cx| p.select(Some(id), window, cx));
         }
+        self.land_doc(id, from, cx);
+    }
+
+    /// `show_doc` without a window: an unsaved doc on screen asks once the page renders.
+    pub fn land_doc(&mut self, id: String, from: Option<String>, cx: &mut Context<Self>) {
         self.go(Route::Library, cx);
         self.library.arrival = Some((Search::default(), from, Some(id)));
         cx.notify();

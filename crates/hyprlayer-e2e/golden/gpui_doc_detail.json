@@ -365,6 +365,27 @@
       ]
     },
     {
+      "step": "arriving from elsewhere on another doc with unsaved changes asks first",
+      "guards": [
+        {
+          "guard": "the project's remembered doc asks before it replaces the edited one",
+          "ok": true,
+          "evidence": {
+            "asked": true,
+            "shown": "$DETAIL",
+            "dirty": true
+          }
+        },
+        {
+          "guard": "Discard opens the remembered doc and leaves the file alone",
+          "ok": true,
+          "evidence": {
+            "selected": "$LINKED"
+          }
+        }
+      ]
+    },
+    {
       "step": "the open doc is remembered with the last search",
       "guards": [
         {
