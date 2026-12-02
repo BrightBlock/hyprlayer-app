@@ -2,6 +2,7 @@
 //! header with the PR card, Commit and Ship, then Changes, Commits, Files and Memory. Stage, unstage
 //! and discard run only on a click, and discard asks first. A folder workstream shows Files and Memory.
 
+mod checks;
 mod commit;
 mod merge;
 pub mod ship;
@@ -263,6 +264,8 @@ pub struct ChangesPanel {
     review: Option<Read<String, ReviewView>>,
     /// Every session, ended ones too, which name the implement agent in the check.
     history: Option<Read<String, Vec<Session>>>,
+    /// Mounted under every aside view, so it lives apart from this panel's column.
+    pub checks: Entity<checks::Checks>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -331,13 +334,15 @@ pub fn panel(
         AsideView::Plan => plan_panel(nav, workstream, cx)?,
         _ => column(nav, cx)?.into_any_element(),
     };
+    let checks = (nav.changes.as_ref()).map(|c| c.read(cx).checks.clone());
     Some(
         div()
             .size_full()
             .flex()
             .flex_col()
             .children(switcher)
-            .child(div().flex_1().min_h_0().child(picked)),
+            .child(div().flex_1().min_h_0().child(picked))
+            .children(checks),
     )
 }
 
@@ -880,8 +885,9 @@ impl ChangesPanel {
             cx.observe(&sessions, |_, q, cx| release_commits(&q, cx)),
             cx.observe_global::<Commits>(|_, cx| cx.notify()),
             cx.observe_global::<ship::Shipping>(|_, cx| cx.notify()),
-            cx.observe_self(|_, cx| {
+            cx.observe_self(|this, cx| {
                 cx.default_global::<GateMoved>();
+                this.checks.update(cx, |_, cx| cx.notify());
             }),
         ];
         let pr = (!folder).then(|| {
@@ -937,6 +943,10 @@ impl ChangesPanel {
                     )),
                 )
             };
+        let checks = {
+            let panel = cx.weak_entity();
+            cx.new(|_| checks::Checks::new(panel))
+        };
         let mut this = Self {
             services,
             workstream,
@@ -971,6 +981,7 @@ impl ChangesPanel {
             pr,
             review: None,
             history,
+            checks,
             _subscriptions: subscriptions,
         };
         this.watch(cx);
@@ -978,6 +989,14 @@ impl ChangesPanel {
             this.open_dir(String::new(), cx);
         }
         this
+    }
+
+    /// `knownPr`: the PR, or the last one read before a failed lookup.
+    fn known(&self, cx: &App) -> Option<PrStatus> {
+        (self.pr.as_ref())
+            .and_then(|q| q.read(cx).last())
+            .and_then(PrLookup::known)
+            .cloned()
     }
 
     /// The server keeps one watch per connection, and a new connection starts with none.
@@ -1828,6 +1847,7 @@ impl ChangesPanel {
                 Committing::Rereading(_) => "rereading",
             }),
             "discarding": self.discarding,
+            "checks": self.checks.read(cx).dump(self.known(cx).as_ref()),
             "pr": self
                 .pr
                 .as_ref()

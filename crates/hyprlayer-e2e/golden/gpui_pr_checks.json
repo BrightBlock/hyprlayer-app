@@ -1,0 +1,207 @@
+{
+  "scenario": "gpui_pr_checks",
+  "steps": [
+    {
+      "step": "with no PR the aside shows no checks panel",
+      "guards": [
+        {
+          "guard": "no CI Checks header",
+          "ok": true,
+          "evidence": {
+            "checks": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "an open PR lists its checks under a header counting the failing and running ones",
+      "guards": [
+        {
+          "guard": "the header reads failing, 1 failing · 1 running; the rows follow the PR's order",
+          "ok": true,
+          "evidence": {
+            "checks": {
+              "state": "failing",
+              "count": "1 failing · 1 running",
+              "open": true,
+              "conflict": false,
+              "review": null,
+              "rows": [
+                {
+                  "name": "lint",
+                  "bucket": "fail",
+                  "url": null
+                },
+                {
+                  "name": "build",
+                  "bucket": "pass",
+                  "url": "https://ci.example/run/1"
+                },
+                {
+                  "name": "test",
+                  "bucket": "pending",
+                  "url": null
+                },
+                {
+                  "name": "docs",
+                  "bucket": "skipping",
+                  "url": null
+                },
+                {
+                  "name": "deploy",
+                  "bucket": "cancel",
+                  "url": null
+                }
+              ]
+            },
+            "core": [
+              "lint",
+              "build",
+              "test",
+              "docs",
+              "deploy"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a check with a link opens it in the browser; one without does nothing",
+      "guards": [
+        {
+          "guard": "only build's link opens",
+          "ok": true,
+          "evidence": {
+            "opened": [
+              "https://ci.example/run/1"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "the header folds the list and unfolds it",
+      "guards": [
+        {
+          "guard": "the rows hide and come back",
+          "ok": true,
+          "evidence": {
+            "folded": true,
+            "hidden": true,
+            "unfolded": true
+          }
+        }
+      ]
+    },
+    {
+      "step": "a merge conflict leads the list, turns the header failing, and links to the PR",
+      "guards": [
+        {
+          "guard": "Merge conflict shows, the header reads conflict, and the row opens the PR",
+          "ok": true,
+          "evidence": {
+            "checks": {
+              "state": "failing",
+              "count": "conflict",
+              "open": true,
+              "conflict": true,
+              "review": null,
+              "rows": [
+                {
+                  "name": "build",
+                  "bucket": "pass",
+                  "url": "https://ci.example/run/1"
+                }
+              ]
+            },
+            "opened": [
+              "https://ci.example/run/1",
+              "https://github.com/e2e/demo/pull/7"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "step": "a required review over passing checks shows its row, and the header waits on review",
+      "guards": [
+        {
+          "guard": "Review required, header pending, count review",
+          "ok": true,
+          "evidence": {
+            "checks": {
+              "state": "pending",
+              "count": "review",
+              "open": true,
+              "conflict": false,
+              "review": "Review required",
+              "rows": [
+                {
+                  "name": "build",
+                  "bucket": "pass",
+                  "url": "https://ci.example/run/1"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "requested changes name themselves",
+      "guards": [
+        {
+          "guard": "Changes requested",
+          "ok": true,
+          "evidence": {
+            "checks": {
+              "state": "pending",
+              "count": "review",
+              "open": true,
+              "conflict": false,
+              "review": "Changes requested",
+              "rows": [
+                {
+                  "name": "build",
+                  "bucket": "pass",
+                  "url": "https://ci.example/run/1"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "an open PR with no checks yet has a header that doesn't fold",
+      "guards": [
+        {
+          "guard": "none yet, state none, no rows, and the click changes nothing",
+          "ok": true,
+          "evidence": {
+            "checks": {
+              "state": "none",
+              "count": "none yet",
+              "open": false,
+              "conflict": false,
+              "review": null,
+              "rows": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "step": "a merged PR hides the panel",
+      "guards": [
+        {
+          "guard": "no CI Checks header",
+          "ok": true,
+          "evidence": {
+            "checks": null
+          }
+        }
+      ]
+    }
+  ]
+}
