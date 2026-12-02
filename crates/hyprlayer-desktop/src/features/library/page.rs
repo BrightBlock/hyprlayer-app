@@ -31,7 +31,9 @@ use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Query};
 
 use super::detail::{DetailEvent, DocDetail};
-use super::model::{doc_title, Filters, Memory, Search, LIST_MAX, LIST_MIN, LIST_W, NAV_W, PAGE};
+use super::model::{
+    doc_title, Filters, Memory, Search, LIST_MAX, LIST_MIN, LIST_W, NAV_W, PAGE, SIDE_PANEL_MIN,
+};
 use super::sync::ThoughtsSync;
 use super::Anchors;
 
@@ -834,22 +836,25 @@ impl LibraryPage {
 
     fn separator(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let edge = tokens(cx).edge;
-        div()
-            .id("library-separator")
-            .relative()
-            .flex_none()
-            .w(zpx(8.0))
-            .mx(zpx(-4.0))
-            .h_full()
-            .cursor_col_resize()
-            .hover(move |s| s.bg(edge.opacity(0.6)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
-                    this.drag = Some((e.position.x, this.list_width()));
-                    cx.stop_propagation();
-                }),
-            )
+        tracked(
+            "library-separator",
+            div()
+                .id("library-separator")
+                .relative()
+                .flex_none()
+                .w(zpx(8.0))
+                .mx(zpx(-4.0))
+                .h_full()
+                .cursor_col_resize()
+                .hover(move |s| s.bg(edge.opacity(0.6)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                        this.drag = Some((e.position.x, this.list_width()));
+                        cx.stop_propagation();
+                    }),
+                ),
+        )
     }
 
     /// The nav column, docked beside the list or, when narrow, inside the shell's drawer.
@@ -939,7 +944,12 @@ impl LibraryPage {
                 div()
                     .relative()
                     .flex_none()
-                    .w(zpx(self.list_width()))
+                    // `listWidth={narrow ? SIDE_PANEL_MIN : listWidth}`.
+                    .w(zpx(if overlay {
+                        SIDE_PANEL_MIN
+                    } else {
+                        self.list_width()
+                    }))
                     .h_full()
                     .flex()
                     .flex_col()
@@ -947,7 +957,8 @@ impl LibraryPage {
                     .border_color(t.edge)
                     .child(self.render_list(window, cx)),
             ))
-            .child(self.separator(cx))
+            // The overlay layout is the narrow one, where the list width is fixed.
+            .when(!overlay, |el| el.child(self.separator(cx)))
             .child(detail)
             .children(self.render_row_menu(cx))
             .into_any_element()

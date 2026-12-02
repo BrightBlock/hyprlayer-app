@@ -307,6 +307,14 @@
       "step": "a narrow window gives the Library's nav a drawer",
       "guards": [
         {
+          "guard": "narrow, the list sits at SIDE_PANEL_MIN with no separator to drag",
+          "ok": true,
+          "evidence": {
+            "listWidth": 220.0,
+            "separator": false
+          }
+        },
+        {
           "guard": "narrow, the page drops its nav column and the sidebar toggle opens it over the page",
           "ok": true,
           "evidence": {

@@ -541,6 +541,16 @@ fn gpui_library() {
     shell.resize(880.0, 1200.0);
     let (narrow, d) = shell.wait(SETTLE, |d| d["shell"]["narrow"] == json!(true));
     let docked = painted(&d, "library-nav");
+    // `listWidth={narrow ? SIDE_PANEL_MIN : listWidth}`, and no separator in the overlay layout.
+    let list_w = shell
+        .bounds_of("library-list")
+        .map(|b| f32::from(b.size.width) + 1.0);
+    let separator = painted(&d, "library-separator");
+    j.guard(
+        "narrow, the list sits at SIDE_PANEL_MIN with no separator to drag",
+        narrow && list_w == Some(220.0) && !separator,
+        json!({ "listWidth": list_w, "separator": separator }),
+    );
     shell.click("titlebar-sidebar");
     let (opened, d) = shell.wait(SETTLE, |d| d["shell"]["drawer"] == json!("library"));
     j.guard(
