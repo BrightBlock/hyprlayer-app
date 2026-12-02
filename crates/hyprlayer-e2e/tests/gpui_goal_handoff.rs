@@ -7,7 +7,8 @@
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::goal::{
-    Goal, GoalCheck, GoalDetail, GoalLimits, GoalSource, GoalSpec, GoalStatus, GoalStep,
+    Goal, GoalCheck, GoalDetail, GoalLimits, GoalPauseReason, GoalSource, GoalSpec, GoalStatus,
+    GoalStep,
 };
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, Stage};
@@ -496,6 +497,69 @@ fn gpui_goal_handoff() {
             "card": carded,
             "posted": titles(&quiet),
         }),
+    );
+
+    j.step("a goal paused by harness crashes opens from the sessions popover on its transcript, and a reply relaunches it");
+    control(&sandbox, "crash", "");
+    let crashing = io
+        .handle()
+        .block_on(start_checked(&mut j, &client, &ws, "false", "CRASHED"));
+    let paused = wait_goal(&io, &client, &crashing.id, |g| {
+        g.status != GoalStatus::Running
+    });
+    clear(&sandbox, "crash");
+    let state = io.handle().block_on(async {
+        (client
+            .list_sessions(ws.clone())
+            .await
+            .ok()
+            .into_iter()
+            .flatten())
+        .find(|s| s.id == crashing.session_id)
+        .map(|s| s.state.as_str().to_string())
+    });
+    let opened = open_session(&mut shell, &crashing.session_id);
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        let view = session(d, &crashing.session_id);
+        view["rows"].as_array().is_some_and(|r| !r.is_empty()) && painted(d, "composer:input")
+    });
+    j.guard(
+        "the crash-paused session's tab shows its transcript and composer, not a blank placeholder",
+        paused.as_ref().is_some_and(|d| {
+            d.goal.status == GoalStatus::Paused
+                && d.goal.pause_reason == Some(GoalPauseReason::HarnessCrashes)
+        }) && opened
+            && shown,
+        json!({
+            "pauseReason": paused.as_ref().and_then(|d| d.goal.pause_reason).map(GoalPauseReason::as_str),
+            "state": state,
+            "opened": opened,
+            "view": !session(&d, &crashing.session_id).is_null(),
+        }),
+    );
+    shell.click("composer:input");
+    shell.type_text("E2E_REPLY_AFTER_CRASH");
+    shell.key("enter");
+    let replied = io.handle().block_on(async {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let live = (client
+                .list_active_sessions()
+                .await
+                .ok()
+                .into_iter()
+                .flatten())
+            .any(|a| a.session.id == crashing.session_id);
+            if live || Instant::now() > deadline {
+                return live;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    j.guard(
+        "a reply from that composer relaunches the session",
+        replied,
+        json!({ "live": replied }),
     );
 
     j.step("the sessions end");

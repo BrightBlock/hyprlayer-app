@@ -146,6 +146,28 @@
       ]
     },
     {
+      "step": "a goal paused by harness crashes opens from the sessions popover on its transcript, and a reply relaunches it",
+      "guards": [
+        {
+          "guard": "the crash-paused session's tab shows its transcript and composer, not a blank placeholder",
+          "ok": true,
+          "evidence": {
+            "pauseReason": "harness_crashes",
+            "state": "crashed",
+            "opened": true,
+            "view": true
+          }
+        },
+        {
+          "guard": "a reply from that composer relaunches the session",
+          "ok": true,
+          "evidence": {
+            "live": true
+          }
+        }
+      ]
+    },
+    {
       "step": "the sessions end",
       "guards": [
         {
