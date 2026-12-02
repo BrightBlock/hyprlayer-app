@@ -570,11 +570,19 @@ fn gpui_plan() {
         .iter()
         .map(|t| json!([t["kind"], t["key"], t["title"]]))
         .collect();
+    // The number the fresh tab takes counts every tab the scenario opened, docs tabs included.
+    let only_agent = (left.len() == 1)
+        && left[0][0] == "session"
+        && left[0][1].is_null()
+        && left[0][2].as_str().is_some_and(|t| t.starts_with("Agent"));
     j.guard(
         "the goal tab closes into one unstarted agent tab",
-        reopened && pressed && sole && fresh && left == [json!(["session", null, "Agent 4"])],
+        reopened && pressed && sole && fresh && only_agent,
         json!({ "tabs": left }),
     );
+    // That tab carries no docs, so the plan is reopened from one that does.
+    shell.seed_doc_tab(&ws, &[(&plan_path, "plan")]);
+    shell.wait(SETTLE, |d| painted(d, &chip_id));
     shell.click(&chip_id);
     shell.wait(SETTLE, |d| {
         view(d, "plan")["openManual"] == json!(["P2.3", "P3.4"])

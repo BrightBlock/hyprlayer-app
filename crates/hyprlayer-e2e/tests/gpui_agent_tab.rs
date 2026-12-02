@@ -691,9 +691,15 @@ fn gpui_agent_tab() {
     shell.click(&project_row);
     let reopened = open(&mut shell, &docs_ws);
     // A view is built for the shown tab only, so the writer's tab is selected once to read it.
+    // Its write has to be read back before "no chip" can mean the dismissal and not an empty memo.
     let writer_tab = select_tab(&mut shell, |t| t["key"] == writer.as_str())
         && shell
-            .wait(START, |d| d["session"]["id"] == writer.as_str())
+            .wait(START, |d| {
+                d["session"]["id"] == writer.as_str()
+                    && d["session"]["kinds"]
+                        .as_array()
+                        .is_some_and(|k| k.iter().any(|k| k == "tool"))
+            })
             .0;
     // A tab's mode is its composer's and no part of the saved spec, so plan is picked again.
     let back =
