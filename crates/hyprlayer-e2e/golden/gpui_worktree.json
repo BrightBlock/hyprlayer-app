@@ -240,6 +240,35 @@
       ]
     },
     {
+      "step": "with the CLI default, Commit and Ship open a claude-code tab typing the stage's prompt, and a busy Commit is focused, not doubled",
+      "guards": [
+        {
+          "guard": "Commit opens one claude-code agent tab titled Commit, which receives the commit prompt",
+          "ok": true,
+          "evidence": {
+            "tabs": 1,
+            "typed": true
+          }
+        },
+        {
+          "guard": "a second Commit while the first is busy focuses its tab and opens no other",
+          "ok": true,
+          "evidence": {
+            "tabs": 1
+          }
+        },
+        {
+          "guard": "Ship opens a claude-code agent tab titled Ship with the ship prompt, and neither action started a chat session",
+          "ok": true,
+          "evidence": {
+            "tabs": 1,
+            "typed": true,
+            "nativeSessions": 0
+          }
+        }
+      ]
+    },
+    {
       "step": "a folder workstream's sidebar shows only Files, and ws.commit does nothing",
       "guards": [
         {

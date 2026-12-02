@@ -46,6 +46,9 @@ pub struct TabSpec {
     /// `docs`: the tab's own attached docs. A tab saved before this field carries none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub docs: Vec<AttachedDoc>,
+    /// `ptyAgent.action`: the app action an agent tab runs, which keeps one run of it at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Stage>,
 }
 
 /// Tauri's shell fields: what a tab picked, over its session's row and Settings.

@@ -11,11 +11,12 @@ use gpui::{
 use gpui::{AppContext as _, Focusable as _};
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::tabs::tree::{TabSpec, SESSION};
 use hyprlayer_e2e::agent_stub::{
     agent_env, env_var, install, set_engine, set_level, tool_failed, tool_text, update_settings,
     McpDriver, PTY_CLAUDE,
 };
-use hyprlayer_e2e::desktop::{painted, Shell};
+use hyprlayer_e2e::desktop::{notified, notified_since, painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{eventually, json, text, Journey, Sandbox, Server, Value};
@@ -493,6 +494,157 @@ fn gpui_lead_ask() {
     io.handle().block_on(update_settings(&mut j, &client, |s| {
         s.multiplexer.enabled = false;
     }));
+
+    j.step("an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip");
+    let child = serde_json::from_str::<Value>(&spawned)
+        .map(|v| text(&v, "/sessionId"))
+        .unwrap_or_default();
+    j.alias(&child, "$DRIVEN_SESSION");
+    let pair = |title: &str, body: &str| (title.to_string(), body.to_string());
+    let (mut lead_mcp, mut child_mcp, watched) = io.handle().block_on(async {
+        let has_token =
+            || !env_var(&agent_env(&sandbox, &child), "HYPRLAYER_AGENT_TOKEN").is_empty();
+        eventually(SETTLE, has_token).await;
+        let mut lead_mcp = McpDriver::start(&agent_env(&sandbox, &session), false);
+        lead_mcp.initialize("2025-06-18").await;
+        let mut child_mcp = McpDriver::start(&agent_env(&sandbox, &child), false);
+        child_mcp.initialize("2025-06-18").await;
+        let watched = lead_mcp
+            .call(
+                "spawn_agent",
+                json!({
+                    "prompt": "E2E_WATCHED",
+                    "title": "watched",
+                    "stage": "general",
+                    "harness": "claude",
+                    "workstream_id": ws,
+                }),
+            )
+            .await;
+        let watched = serde_json::from_str::<Value>(&tool_text(&watched))
+            .map(|v| text(&v, "/sessionId"))
+            .unwrap_or_default();
+        (lead_mcp, child_mcp, watched)
+    });
+    j.alias(&watched, "$WATCHED_SESSION");
+    let from = notified(&shell.dump()).len();
+    io.handle().block_on(async {
+        child_mcp
+            .call(
+                "notify_user",
+                json!({ "title": "Build finished", "body": "tests pass" }),
+            )
+            .await;
+        child_mcp
+            .call("request_attention", json!({ "reason": "pick a database" }))
+            .await;
+    });
+    let (both, d) = shell.wait(SETTLE, |d| notified(d).len() >= from + 2);
+    let posted = notified_since(&d, from);
+    j.guard(
+        "notify_user and request_attention each post once, titled with the workstream",
+        both && posted
+            == [
+                pair("Driven: Build finished", "tests pass"),
+                pair("Driven: An agent needs you", "pick a database"),
+            ],
+        json!({ "posted": posted }),
+    );
+
+    // An agent-spawned session's ask is announced to every desktop; none streams this one.
+    let from = notified(&shell.dump()).len();
+    goal_stub::control_for(&sandbox, &child, "ask", "");
+    let sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            child.clone(),
+            "E2E_ASK_UNSEEN".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
+    let posted = notified_since(&d, from);
+    j.guard(
+        "an ask from a session no tab streams posts its workstream's needs-you with its stage",
+        sent && told
+            && posted
+                == [pair(
+                    "Driven needs you",
+                    "Agent paused in general . Waiting for your input.",
+                )],
+        json!({ "posted": posted }),
+    );
+
+    let (ws_tab, watched_key) = (ws.clone(), watched.clone());
+    shell.nav(move |n, _, cx| {
+        n.open_tab(&ws_tab, TabSpec::keyed(SESSION, watched_key, "watched"), cx)
+    });
+    shell.set_active(true);
+    let (streaming, _) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == json!(watched) && d["session"]["state"].is_string()
+    });
+    let from = notified(&shell.dump()).len();
+    goal_stub::control_for(&sandbox, &watched, "ask", "");
+    let sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            watched.clone(),
+            "E2E_ASK_SEEN".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (asking, _) = shell.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
+    // The announcement trails the ask; give it the time the unstreamed one took.
+    let (posted_any, d) = shell.wait(Duration::from_secs(3), |d| notified(d).len() > from);
+    let quiet = notified_since(&d, from);
+    j.guard(
+        "an ask from the session the shown tab streams posts nothing",
+        streaming && sent && asking && !posted_any && quiet.is_empty(),
+        json!({ "posted": quiet }),
+    );
+
+    let from = notified(&shell.dump()).len();
+    io.handle().block_on(async {
+        lead_mcp
+            .call(
+                "notify_user",
+                json!({ "title": "Lead says", "body": "look here" }),
+            )
+            .await;
+    });
+    let (noted, d) = shell.wait(SETTLE, |d| {
+        lead(d)["note"] == json!({ "title": "Lead says", "body": "look here" })
+            && notified(d).len() > from
+    });
+    let posted = notified_since(&d, from);
+    // Tauri's leadNoteBridge and agentControlBridge both take it: strip note and notification.
+    j.guard(
+        "the Lead's own notify_user reaches the dock's strip and posts once",
+        noted
+            && matches!(posted.as_slice(), [(title, body)] if title.ends_with(": Lead says") && body == "look here"),
+        json!({ "note": lead(&d)["note"], "posted": posted }),
+    );
+    io.handle().block_on(async {
+        for id in [child, watched.clone()] {
+            let _ = client.kill_session(id).await;
+        }
+    });
+    let (settled, d) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == json!(watched)
+            && d["session"]["state"] == "killed"
+            && d["session"]["pendingPermission"].is_null()
+    });
+    j.guard(
+        "killed, the shown session's tab ends and drops its ask",
+        settled,
+        json!({ "state": d["session"]["state"], "ask": d["session"]["pendingPermission"] }),
+    );
 
     j.step("a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar");
     // A restart settles the idle Lead's row to idle with no harness behind it.

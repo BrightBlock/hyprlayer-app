@@ -241,6 +241,52 @@
       ]
     },
     {
+      "step": "an agent tab going blocked notifies only while the window is inactive",
+      "guards": [
+        {
+          "guard": "blocked with the window active posts nothing; inactive it posts the workstream's needs-you once",
+          "ok": true,
+          "evidence": {
+            "active": [],
+            "inactive": [
+              [
+                "Unhooked CLI needs you",
+                "Agent paused in Claude Code . Waiting for your input."
+              ]
+            ]
+          }
+        },
+        {
+          "guard": "a hooked agent's report of a block posts its workstream's needs-you once",
+          "ok": true,
+          "evidence": {
+            "posted": [
+              [
+                "Hooked CLI needs you",
+                "Agent paused in Claude Code . Waiting for your input."
+              ]
+            ]
+          }
+        },
+        {
+          "guard": "a hooked agent that blocks while the link is down posts its needs-you once it reconnects",
+          "ok": true,
+          "evidence": {
+            "prior": "Idle",
+            "lost": true,
+            "reported": true,
+            "posted": [
+              [
+                "Hooked CLI needs you",
+                "Agent paused in Claude Code . Waiting for your input."
+              ]
+            ],
+            "state": "connected"
+          }
+        }
+      ]
+    },
+    {
       "step": "a workstream with a running PTY agent attaches it, and does not launch another",
       "guards": [
         {
