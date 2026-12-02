@@ -426,10 +426,10 @@ fn gpui_session_controls() {
     let more = "status:model:more:claude";
     let unfolded = painted(&shell.dump(), more) && shell.click(more);
     let (overflows, _) = shell.wait(SETTLE, |d| !painted(d, "status:model:harnesses"));
-    // The probe fills the panel's padding box; its 1px border sits outside it.
-    let height = shell
-        .bounds_of("status:model:menu")
-        .map(|b| f32::from(b.size.height) + 2.);
+    // The probe fills the panel's padding box; its 1px border sits outside it. It scrolls with the
+    // rows, so the box is read here, unscrolled.
+    let panel = shell.bounds_of("status:model:menu");
+    let height = panel.map(|b| f32::from(b.size.height) + 2.);
     let cap = 620. * 0.6;
     let scrolled = shell.bounds_of("status:model:menu").is_some_and(|b| {
         shell.scroll(b.center(), -40.);
@@ -442,9 +442,8 @@ fn gpui_session_controls() {
     let (ended, _) = shell.wait(SETTLE, |d| {
         controls(d)["cursor"] == "status:model:harnesses"
     });
-    let menu = shell.bounds_of("status:model:menu");
     let last = shell.bounds_of("status:model:harnesses");
-    let inset = menu
+    let inset = panel
         .zip(last)
         .map(|(m, l)| f32::from(m.bottom() - l.bottom()));
     let row = last.map(|l| f32::from(l.size.width));
