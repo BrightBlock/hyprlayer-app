@@ -861,6 +861,22 @@
           }
         }
       ]
+    },
+    {
+      "step": "a list read from before a create keeps the new workstream open",
+      "guards": [
+        {
+          "guard": "the route stays on it until a later read lists it",
+          "ok": true,
+          "evidence": {
+            "route": {
+              "page": "workstream",
+              "project": "$SANDBOX/home/code/demo",
+              "workstream": "$WS"
+            }
+          }
+        }
+      ]
     }
   ]
 }

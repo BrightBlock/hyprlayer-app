@@ -247,6 +247,22 @@ impl ThoughtsIndex {
         Some(id)
     }
 
+    /// Indexes the docs already inside a directory that just appeared, which a watch added after
+    /// them never reports.
+    pub fn upsert_subtree(&self, root: &ThoughtsRoot, dir: &Path) -> Vec<String> {
+        WalkDir::new(dir)
+            .follow_links(true)
+            .max_depth(MAX_SCAN_DEPTH)
+            .into_iter()
+            .filter_entry(|e| {
+                e.depth() == 0 || !is_ignored_component(&e.file_name().to_string_lossy())
+            })
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_file())
+            .filter_map(|e| self.upsert_path(root, e.path()))
+            .collect()
+    }
+
     pub fn remove_path(&self, abs: &Path) -> Option<String> {
         let id = abs.to_string_lossy().into_owned();
         self.records

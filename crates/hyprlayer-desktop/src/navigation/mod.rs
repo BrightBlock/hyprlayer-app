@@ -285,6 +285,8 @@ pub struct Navigation {
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
     pub pending_stage: Option<(String, hyprlayer_models::Stage)>,
+    /// `workstreams.fetches()` when the route last moved to an item.
+    route_read: u64,
     /// Workstreams some client is archiving, from `WorkstreamArchiving`.
     pub archiving: std::collections::BTreeSet<String>,
     pub stage_write: Option<Task<()>>,
@@ -574,6 +576,7 @@ impl Navigation {
             toast: None,
             lost_at: None,
             pending_stage: None,
+            route_read: 0,
             archiving: Default::default(),
             stage_write: None,
             create_form: None,
@@ -619,12 +622,13 @@ impl Navigation {
             path,
         } = &self.route
         {
-            // A read that started before a create can land without it; only a settled list counts.
+            // A read that started before a create can land without it; only a later, settled list counts.
             let query = self.workstreams.read(cx);
-            if let Some(list) = query.current(cx).filter(|_| query.settled()) {
+            let trusted = query.settled() && query.value_read() > self.route_read;
+            if let Some(list) = query.current(cx).filter(|_| trusted) {
                 if !list.iter().any(|w| &w.item.id == id) {
                     let board = Route::project(path);
-                    self.set_route(board);
+                    self.set_route(board, cx);
                 }
             }
         }
@@ -725,8 +729,15 @@ impl Navigation {
     // Routing
 
     /// Every route write, so each one sets `refocus`.
-    fn set_route(&mut self, route: Route) -> Route {
+    fn set_route(&mut self, route: Route, cx: &mut Context<Self>) -> Route {
         self.refocus = true;
+        if let Some(id) = route.item().filter(|id| self.route.item() != Some(*id)) {
+            self.route_read = self.workstreams.read(cx).fetches();
+            // Only a read started from here on can say the item is gone.
+            if self.workstream(id, cx).is_none() {
+                self.workstreams.update(cx, |q, cx| q.invalidate(cx));
+            }
+        }
         std::mem::replace(&mut self.route, route)
     }
 
@@ -737,7 +748,7 @@ impl Navigation {
         if route == Route::Library {
             self.arrive_library(None, cx);
         }
-        let previous = self.set_route(route);
+        let previous = self.set_route(route, cx);
         self.back.push(previous);
         self.set_overlay(None);
         self.reviewing = None;
@@ -761,7 +772,7 @@ impl Navigation {
                     route = Route::project(path);
                 }
             }
-            self.set_route(route);
+            self.set_route(route, cx);
             let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
             self.set_drawer(kept);
             self.follow_project(cx);
