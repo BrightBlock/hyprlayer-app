@@ -249,12 +249,14 @@ fn gpui_discover() {
         json!({ "painted": offered }),
     );
     shell.click("firstrun:finish-setup");
-    let d = shell.dump();
+    let (wizard, d) = shell.wait(SETTLE, |d| d["setup"]["step"] == json!(1));
     j.guard(
-        "Finish setup reaches the onboarding seam",
-        toast(&d) == &json!("Onboarding isn't available yet."),
-        json!({ "toast": toast(&d) }),
+        "Finish setup opens setup at its first step",
+        wizard && painted(&d, "setup-exit"),
+        json!({ "step": d["setup"]["step"] }),
     );
+    shell.click("setup-exit");
+    shell.wait(SETTLE, |d| d["setup"].is_null() && painted(d, "firstrun"));
     shell.click("firstrun:clone");
     let (opened, d) = shell.wait(SETTLE, |d| add(d)["mode"] == json!("clone"));
     j.guard(

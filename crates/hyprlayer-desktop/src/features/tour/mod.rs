@@ -1,0 +1,584 @@
+//! The guided tour (`features/tour`): first run, what's new, the card that offers it, and the
+//! status bar's Resume. One entity, owned by the desktop and drawn over the shell.
+
+pub mod place;
+pub mod selection;
+pub mod steps;
+pub mod store;
+mod view;
+
+use std::path::Path;
+use std::time::Duration;
+
+use gpui::{App, Bounds, Context, Entity, FocusHandle, Pixels, Size, Subscription, Task, Window};
+use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
+use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
+use serde_json::{json, Value};
+
+use crate::connection::{Connection, Status as Link};
+use crate::io::Io;
+use crate::navigation::{NavEvent, Navigation, Route};
+use crate::query::Query;
+use selection::{card_content, launch_plan, path_steps, Launch};
+use steps::{Anchor, Need, Reveal, Signal, Step, TourPath};
+use store::{ActiveTour, Status, TourStore};
+
+/// The product version the tour compares against, as the webview's `getVersion()`.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Runs `f` on the shell's tour, as quick settings' Help links do.
+pub fn with(nav: &Navigation, cx: &mut App, f: impl FnOnce(&mut Tour, &mut Context<Tour>)) {
+    if let Some(tour) = nav.tour.as_ref().and_then(|t| t.upgrade()) {
+        tour.update(cx, f);
+    }
+}
+
+/// Help › Take the tour's meta: first run's length in this client.
+pub fn first_run_length() -> usize {
+    path_steps(TourPath::FirstRun).len()
+}
+
+/// How long a step waits for its anchor after a reveal before it shows unanchored.
+const ANCHOR_WAIT: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Search {
+    Searching,
+    Found(Bounds<Pixels>),
+    Missing,
+}
+
+/// The active step's moment-to-moment state, rebuilt when the step changes.
+struct Run {
+    key: (TourPath, &'static str),
+    /// Bumped by "Try again" and "Take me there": the reveal and the search run again.
+    attempt: u32,
+    revealed: Option<u32>,
+    /// What the anchor search is for: the attempt and the tracked id.
+    searching_for: Option<(u32, Option<String>)>,
+    anchor: Search,
+    seen_once: bool,
+    also: Option<Bounds<Pixels>>,
+    panel: Option<Size<Pixels>>,
+    started_on_board: Option<bool>,
+    clicked: bool,
+    sent: bool,
+    /// Once done, a step stays done.
+    done: bool,
+    _wait: Option<Task<()>>,
+}
+
+impl Run {
+    fn new(key: (TourPath, &'static str)) -> Self {
+        Self {
+            key,
+            attempt: 0,
+            revealed: None,
+            searching_for: None,
+            anchor: Search::Searching,
+            seen_once: false,
+            also: None,
+            panel: None,
+            started_on_board: None,
+            clicked: false,
+            sent: false,
+            done: false,
+            _wait: None,
+        }
+    }
+}
+
+pub struct Unmet {
+    pub need: Need,
+    pub notice: &'static str,
+}
+
+pub fn first_unmet(needs: &[Need], met: impl Fn(Need) -> bool) -> Option<Unmet> {
+    let need = needs.iter().copied().find(|n| !met(*n))?;
+    let notice = match need {
+        Need::Server => "The server isn’t answering. The tour waits here and picks up when it’s back.",
+        Need::Project => "This step needs a project, and none is open yet.",
+        Need::Lead => {
+            "This project has no Lead Engineer yet. Turn it on under Settings → Agent control."
+        }
+        Need::Engine => {
+            "The Lead spawns agents on your default engine, and none is installed on this server yet."
+        }
+        Need::LeadPanel => "This step points at the Lead panel, which you’ve hidden.",
+    };
+    Some(Unmet { need, notice })
+}
+
+/// An unknown list counts as installed, so the tour never blocks on a read still in flight.
+pub fn has_engine(binaries: Option<&[BinaryStatus]>) -> bool {
+    binaries.is_none_or(|list| {
+        list.iter().any(|b| {
+            matches!(
+                b.kind,
+                BinaryKind::Claude | BinaryKind::Codex | BinaryKind::OpenCode
+            ) && b.state == BinaryState::Ok
+        })
+    })
+}
+
+/// What the active step shows this frame, worked out from the shell's state.
+struct Frame {
+    tour: ActiveTour,
+    project: Option<String>,
+    unmet: Option<Unmet>,
+    target: Option<String>,
+    also_target: Option<String>,
+    done: bool,
+}
+
+pub struct Tour {
+    store: TourStore,
+    nav: Entity<Navigation>,
+    connection: Entity<Connection>,
+    bootstrap: Entity<Query<(), BootstrapResult>>,
+    run: Option<Run>,
+    /// `useTourLaunch` decides once per launch.
+    decided: bool,
+    /// While setup shows, the tour neither launches nor draws.
+    suspended: bool,
+    resume_open: bool,
+    card_focus: FocusHandle,
+    shown: Option<view::Shown>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Tour {
+    pub fn new(
+        config_dir: &Path,
+        io: &Io,
+        nav: Entity<Navigation>,
+        connection: Entity<Connection>,
+        bootstrap: Entity<Query<(), BootstrapResult>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.observe(&nav, |_, _, cx| cx.notify()),
+            cx.observe(&connection, |_, _, cx| cx.notify()),
+            cx.observe(&bootstrap, |this, _, cx| {
+                this.launch(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&nav, |this, _, event: &NavEvent, cx| this.on_nav(event, cx)),
+        ];
+        Self {
+            store: TourStore::load(config_dir, APP_VERSION, io),
+            nav,
+            connection,
+            bootstrap,
+            run: None,
+            decided: false,
+            suspended: false,
+            resume_open: false,
+            card_focus: cx.focus_handle(),
+            shown: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn set_suspended(&mut self, suspended: bool, cx: &mut Context<Self>) {
+        if self.suspended != suspended {
+            self.suspended = suspended;
+            self.launch(cx);
+            cx.notify();
+        }
+    }
+
+    /// After the first live read with the CLI configured: first run starts, or the card opens.
+    fn launch(&mut self, cx: &mut Context<Self>) {
+        if self.decided || self.suspended {
+            return;
+        }
+        let Some(bootstrap) = self.bootstrap.read(cx).current(cx) else {
+            return;
+        };
+        if !matches!(bootstrap.config, ConfigSummary::Ready { .. }) {
+            return;
+        }
+        self.decided = true;
+        let s = &self.store.state;
+        let plan = launch_plan(
+            self.store.stored_at_launch,
+            s.last_seen_version.as_deref(),
+            &s.seen,
+            !bootstrap.projects.is_empty(),
+            s.first_run.status,
+        );
+        let under_way = matches!(s.whats_new.status, Status::Active | Status::Paused);
+        match plan {
+            Some(Launch::FirstRun) => self.take_the_tour(cx),
+            Some(Launch::WhatsNew) if !under_way => self.store.open_card(),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub fn active_step(&self) -> bool {
+        !self.suspended && self.store.active().is_some()
+    }
+
+    /// Help › Take the tour: first run, always from step 1.
+    pub fn take_the_tour(&mut self, cx: &mut Context<Self>) {
+        self.update_store(cx, |s| {
+            s.start(TourPath::FirstRun, &path_steps(TourPath::FirstRun), None)
+        });
+    }
+
+    /// Help › What's new: the card, replaying the newest version's steps once nothing is new.
+    pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.update_store(cx, |s| s.open_card());
+    }
+
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        self.update_store(cx, |s| s.resume());
+    }
+
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        self.update_store(cx, |s| s.pause());
+    }
+
+    fn update_store(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TourStore)) {
+        f(&mut self.store);
+        self.resume_open = false;
+        cx.notify();
+    }
+
+    /// Help › What's new's meta: the version the card would open on.
+    pub fn whats_new_since(&self) -> Option<&'static str> {
+        self.card().steps.first().map(|s| s.since)
+    }
+
+    fn card(&self) -> selection::CardContent {
+        card_content(
+            self.store.state.last_seen_version.as_deref(),
+            &self.store.state.seen,
+        )
+    }
+
+    fn on_nav(&mut self, event: &NavEvent, cx: &mut Context<Self>) {
+        let Some(run) = self.run.as_mut() else {
+            return;
+        };
+        let project = tour_project(self.nav.read(cx), &self.store, cx);
+        match event {
+            NavEvent::ProjectClicked(path) if Some(path) == project.as_ref() => run.clicked = true,
+            NavEvent::LeadMessaged(path) if Some(path) == project.as_ref() => run.sent = true,
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// The anchor's bounds as the shell painted them this frame; a change redraws the step.
+    fn observe_anchor(
+        &mut self,
+        key: (TourPath, &'static str),
+        anchor: Option<Bounds<Pixels>>,
+        also: Option<Bounds<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(run) = self.run.as_mut().filter(|r| r.key == key) else {
+            return;
+        };
+        let next = match anchor {
+            _ if run.searching_for.is_none() => run.anchor,
+            Some(b) => {
+                run.seen_once = true;
+                Search::Found(b)
+            }
+            None if run.seen_once => Search::Missing,
+            None => run.anchor,
+        };
+        if next != run.anchor || also != run.also {
+            run.anchor = next;
+            run.also = also;
+            cx.notify();
+        }
+    }
+
+    /// The coach mark's measured size, which placing it needs.
+    fn observe_panel(
+        &mut self,
+        key: (TourPath, &'static str),
+        size: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(run) = self.run.as_mut().filter(|r| r.key == key) else {
+            return;
+        };
+        if run.panel != Some(size) {
+            run.panel = Some(size);
+            cx.notify();
+        }
+    }
+
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        if let Some(run) = self.run.as_mut() {
+            run.attempt += 1;
+        }
+        cx.notify();
+    }
+
+    /// Works out the active step against the shell, and starts its reveal and anchor search.
+    fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Frame> {
+        let tour = self.store.active().filter(|_| !self.suspended);
+        let Some(tour) = tour else {
+            self.run = None;
+            return None;
+        };
+        let key = (tour.path, tour.step.id);
+        if self.run.as_ref().is_none_or(|r| r.key != key) {
+            self.run = Some(Run::new(key));
+        }
+        let nav = self.nav.read(cx);
+        let project = tour_project(nav, &self.store, cx);
+        let on_board = project.is_some()
+            && nav.route.project_path() == project.as_deref()
+            && nav.route.item().is_none();
+        let server = matches!(self.connection.read(cx).status(), Link::Connected { .. });
+        let lead = project
+            .as_deref()
+            .is_some_and(|p| nav.lead_for(p, cx).is_some());
+        let engine = has_engine(self.bootstrap.read(cx).last().map(|b| &b.binaries[..]));
+        let lead_panel = !nav.state.lead_panel_hidden;
+        let unmet = first_unmet(tour.step.needs, |need| match need {
+            Need::Server => server,
+            Need::Project => project.is_some(),
+            Need::Lead => lead,
+            Need::Engine => engine,
+            Need::LeadPanel => lead_panel,
+        });
+        let target = tour
+            .step
+            .anchor
+            .and_then(|a| tracker_id(a, project.as_deref(), nav));
+        let also_target = tour
+            .step
+            .also
+            .as_ref()
+            .filter(|a| a.anchor.built().is_ok())
+            .and_then(|a| tracker_id(a.anchor, project.as_deref(), nav));
+        let blocked = unmet.is_some();
+        let run = self.run.as_mut().expect("set above");
+        let started_on_board = *run.started_on_board.get_or_insert(on_board);
+        run.done |= match tour.step.try_it.as_ref().map(|t| t.signal) {
+            Some(Signal::LeadOpened) => run.clicked || (!started_on_board && on_board),
+            Some(Signal::LeadMessageSent) => run.sent,
+            _ => false,
+        };
+        let done = run.done;
+        let reveal = !blocked && run.revealed != Some(run.attempt);
+        run.revealed = (!blocked).then_some(run.attempt);
+        if let (true, Reveal::ProjectBoard, Some(path), false) =
+            (reveal, tour.step.reveal, project.clone(), on_board)
+        {
+            let nav = self.nav.clone();
+            window.defer(cx, move |_, cx| {
+                nav.update(cx, |n, cx| n.go(Route::project(&path), cx))
+            });
+        }
+        let wanted =
+            (!blocked && tour.step.anchor.is_some()).then(|| (run.attempt, target.clone()));
+        if run.searching_for != wanted {
+            run.searching_for = wanted.clone();
+            run.seen_once = false;
+            run.anchor = wanted
+                .as_ref()
+                .map_or(Search::Missing, |_| Search::Searching);
+            run._wait = wanted.map(|_| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(ANCHOR_WAIT).await;
+                    let _ = this.update(cx, |this, cx| {
+                        let searching = this
+                            .run
+                            .as_mut()
+                            .filter(|r| r.key == key && r.anchor == Search::Searching);
+                        if let Some(run) = searching {
+                            run.anchor = Search::Missing;
+                            cx.notify();
+                        }
+                    });
+                })
+            });
+        }
+        Some(Frame {
+            tour,
+            project,
+            unmet,
+            target,
+            also_target,
+            done,
+        })
+    }
+
+    pub fn dump(&self, cx: &App) -> Value {
+        let progress = |p: &store::Progress| json!({ "status": status_name(p.status), "stepIds": p.step_ids, "index": p.index });
+        let summary = |t: &ActiveTour| json!({ "path": t.path, "step": t.step.id, "index": t.index, "total": t.steps.len() });
+        let s = &self.store.state;
+        let active = self.store.active().filter(|_| !self.suspended).map(|t| {
+            let run = self.run.as_ref().filter(|r| r.key == (t.path, t.step.id));
+            let nav = self.nav.read(cx);
+            let project = tour_project(nav, &self.store, cx);
+            let target = t
+                .step
+                .anchor
+                .and_then(|a| tracker_id(a, project.as_deref(), nav));
+            let anchor = run.map(|r| match r.anchor {
+                Search::Searching => "searching",
+                Search::Found(_) => "found",
+                Search::Missing => "missing",
+            });
+            let try_it = t.step.try_it.as_ref().map(|_| {
+                if run.is_some_and(|r| r.done) {
+                    "done"
+                } else {
+                    "waiting"
+                }
+            });
+            json!({
+                "path": t.path,
+                "step": t.step.id,
+                "index": t.index,
+                "total": t.steps.len(),
+                "project": project,
+                "anchor": t.step.anchor.map(Anchor::id),
+                "target": target,
+                "search": anchor,
+                "tryIt": try_it,
+                "attempt": run.map(|r| r.attempt),
+            })
+        });
+        let card = self.store.card_open.then(|| {
+            let c = self.card();
+            let first = c.steps.first().map(|s| s.since).unwrap_or_default();
+            json!({
+                "since": c.since,
+                "replay": c.replay,
+                "label": view::card_label(&c),
+                "title": steps::card_intro(first).map_or("New in this version", |i| i.title),
+                "rows": c.steps.iter().map(|s| json!({
+                    "id": s.id,
+                    "title": steps::card_title(s.id).unwrap_or(s.title),
+                    "line": steps::card_line(s.id),
+                })).collect::<Vec<_>>(),
+                "also": steps::also_new(first),
+            })
+        });
+        json!({
+            "firstRun": progress(&s.first_run),
+            "whatsNew": progress(&s.whats_new),
+            "lastSeenVersion": s.last_seen_version,
+            "seen": s.seen,
+            "projectPath": s.project_path,
+            "cardOpen": self.store.card_open,
+            "card": card,
+            "active": active,
+            "view": view::dump(self),
+            "paused": self.store.paused().map(|t| summary(&t)),
+            "resumeOpen": self.resume_open,
+            "skipped": steps::STEPS.iter().filter_map(|s| {
+                steps::skipped(s).map(|reason| json!({ "id": s.id, "reason": reason }))
+            }).collect::<Vec<_>>(),
+            "storedAtLaunch": self.store.stored_at_launch,
+            "decided": self.decided,
+            "suspended": self.suspended,
+        })
+    }
+}
+
+fn status_name(status: Status) -> &'static str {
+    match status {
+        Status::New => "new",
+        Status::Active => "active",
+        Status::Paused => "paused",
+        Status::Done => "done",
+        Status::Skipped => "skipped",
+    }
+}
+
+/// The project on screen, else the one the tour remembers, else the first.
+fn tour_project(nav: &Navigation, store: &TourStore, cx: &App) -> Option<String> {
+    let projects = nav.projects.read(cx).last()?;
+    let known = |p: Option<&str>| {
+        p.filter(|p| projects.iter().any(|x| x.path == *p))
+            .map(str::to_string)
+    };
+    known(nav.route.project_path())
+        .or_else(|| known(store.state.project_path.as_deref()))
+        .or_else(|| projects.first().map(|p| p.path.clone()))
+}
+
+/// The tracked element a step's anchor names, if this client draws it now.
+fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation) -> Option<String> {
+    match anchor {
+        Anchor::ProjectsAdd => Some("projects-add".into()),
+        Anchor::SidebarProject => project.map(|p| format!("projects:{p}")),
+        Anchor::LeadDock => Some("lead-dock".into()),
+        Anchor::LeadDockInput => Some("lead-dock-input".into()),
+        Anchor::LeadPanelQueue => Some("lead-panel".into()),
+        Anchor::StatusbarServer => Some("status".into()),
+        Anchor::AgentTab => {
+            let (_, tabs) = nav.current_tabs()?;
+            let pane = tabs.focused;
+            let tab = tabs.active_tab()?;
+            let agent = tab.spec.kind == crate::features::terminal::TERMINAL
+                && tab
+                    .spec
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("agent:"));
+            agent.then(|| format!("tab:{pane}:{}", tab.id))
+        }
+        Anchor::LeadDockHeader
+        | Anchor::LeadDockExpand
+        | Anchor::LeadDockRemote
+        | Anchor::LeadPanelRunning
+        | Anchor::LeadPanelHost
+        | Anchor::LeadPanelEdge => None,
+    }
+}
+
+/// The step's body text with each `{chord:<id>}` replaced, and the replaced ranges.
+fn chords(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    let parts = chord_parts(text, cfg!(target_os = "macos"));
+    let out = parts.iter().map(|(part, _)| part.as_str()).collect();
+    let ranges = parts
+        .iter()
+        .scan(0, |end, (part, chord)| {
+            let start = *end;
+            *end += part.len();
+            Some((start..*end, *chord))
+        })
+        .filter(|(range, chord)| *chord && !range.is_empty())
+        .map(|(range, _)| range)
+        .collect();
+    (out, ranges)
+}
+
+/// `text` as literal runs and replaced chords, in order; a marker with no `}` stays literal.
+fn chord_parts(text: &str, mac: bool) -> Vec<(String, bool)> {
+    let marker = text
+        .split_once("{chord:")
+        .and_then(|(before, after)| Some((before, after.split_once('}')?)));
+    match marker {
+        Some((before, (id, rest))) => [
+            (before.to_string(), false),
+            (crate::keymap::chord_text(id, mac), true),
+        ]
+        .into_iter()
+        .chain(chord_parts(rest, mac))
+        .collect(),
+        None => vec![(text.to_string(), false)],
+    }
+}
+
+fn step_body(step: &Step) -> Vec<(String, Vec<std::ops::Range<usize>>)> {
+    step.body
+        .split("\n\n")
+        .filter(|p| !p.is_empty())
+        .map(chords)
+        .collect()
+}

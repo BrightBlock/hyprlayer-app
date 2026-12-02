@@ -337,10 +337,16 @@ impl QuickSettings {
                 let bytes = archived.iter().filter_map(|a| a.info.size_bytes).sum();
                 Some(links::archived_meta(archived.len(), bytes))
             }
-            Destination::Tour
-            | Destination::WhatsNew
-            | Destination::Keyboard
-            | Destination::AllSettings => None,
+            Destination::Tour => Some(format!(
+                "{} steps",
+                crate::features::tour::first_run_length()
+            )),
+            Destination::WhatsNew => {
+                let nav = self.nav.upgrade()?;
+                let tour = nav.read(cx).tour.as_ref()?.upgrade()?;
+                tour.read(cx).whats_new_since().map(str::to_string)
+            }
+            Destination::Keyboard | Destination::AllSettings => None,
         }
     }
 
