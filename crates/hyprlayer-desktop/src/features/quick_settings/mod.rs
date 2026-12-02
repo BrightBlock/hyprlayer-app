@@ -189,7 +189,7 @@ impl QuickSettings {
         if let Some(nav) = self.nav.upgrade() {
             nav.update(cx, |n, cx| {
                 if matches!(n.overlay, Some(Overlay::Archive(_))) {
-                    n.overlay = None;
+                    n.set_overlay(None);
                     cx.notify();
                 }
             });

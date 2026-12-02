@@ -2,12 +2,14 @@
 //! one scrolled container, so a selection spans every mounted row (`markdown/tests.rs`). It follows
 //! the tail while the user hasn't scrolled up, and "Show earlier" grows the window by a page.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, px, relative, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity,
+    div, img, point, px, relative, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity,
     EventEmitter, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Subscription, Window,
@@ -81,8 +83,11 @@ pub struct Transcript {
     open: HashSet<String>,
     /// Each user item's time, kept off the rows: the log's and an echo's stamps differ.
     sent_at: HashMap<String, f64>,
-    /// After "Show earlier", the row that keeps its place on screen.
+    /// The row that should keep its place on screen: after "Show earlier", or after a jump.
     anchor: Option<String>,
+    /// The scroller child to bring to its top on the next prepaint. The rows sit in a column
+    /// inside the scroller, not among its own children, so `scroll_to_top_of_item` cannot see them.
+    jump: Rc<Cell<Option<usize>>>,
     /// Bumped per rebuild; `painted` is the one the last frame drew.
     built_at: u64,
     painted: u64,
@@ -123,6 +128,7 @@ impl Transcript {
             cwd,
             store: markdown::Store::default(),
             scroll: ScrollHandle::new(),
+            jump: Rc::new(Cell::new(None)),
             built: Built::default(),
             queued: Vec::new(),
             can_withdraw: true,
@@ -227,6 +233,44 @@ impl Transcript {
         self.stuck = true;
         self.away = None;
         cx.notify();
+    }
+
+    pub fn model(&self) -> &Entity<SessionModel> {
+        &self.model
+    }
+
+    /// `scrollToTool`: a panel beside the chat scrolls the transcript to the row a tool use sits
+    /// in, as `reveal` does, growing the window first when the row sits above it.
+    pub fn scroll_to_tool(&mut self, tool_use_id: &str, cx: &mut Context<Self>) {
+        let found = self.model.read(cx).entry().and_then(|entry| {
+            let items = &entry.view.items;
+            let id = items.iter().find_map(|it| match &it.kind {
+                ItemKind::Tool {
+                    tool_use_id: at, ..
+                } if at == tool_use_id => Some(it.id.clone()),
+                _ => None,
+            })?;
+            let above = items
+                .iter()
+                .filter(|it| rows::is_top_level(it))
+                .position(|it| it.id == id)
+                .is_some_and(|at| at < self.built.start);
+            Some((id, above))
+        });
+        let Some((id, above)) = found else {
+            return;
+        };
+        // Lets go of the tail, or the render scrolls back to the bottom over the anchor.
+        self.stuck = false;
+        self.away = Some((self.local_rev, self.divider_seq));
+        self.anchor = Some(id.clone());
+        match above {
+            true => {
+                self.built.first = Some(id);
+                self.rebuild(cx);
+            }
+            false => cx.notify(),
+        }
     }
 
     /// `newTurns`: another device's turns that landed since the user scrolled away.
@@ -2129,6 +2173,7 @@ impl Render for Transcript {
         let overflows = f32::from(self.scroll.max_offset().y) > 0.;
         let rows = std::mem::take(&mut self.built.rows);
         let mut children: Vec<AnyElement> = Vec::with_capacity(rows.len() + 4);
+        let mut anchored: Option<usize> = None;
         if older {
             children.push(
                 tracked(
@@ -2150,7 +2195,6 @@ impl Render for Transcript {
                 .into_any_element(),
             );
         }
-        let lead = children.len();
         let divider = self.divider.clone();
         let card = self.ready.read(cx).card().cloned();
         let workstream = self.ready.read(cx).workstream().clone();
@@ -2191,6 +2235,9 @@ impl Render for Transcript {
             }
             let element = self.row(row, cx);
             let tracker = format!("row:{}", row.id);
+            if self.anchor.as_deref() == Some(row.id.as_str()) {
+                anchored = Some(children.len());
+            }
             children.push(
                 tracked(
                     tracker,
@@ -2202,11 +2249,9 @@ impl Render for Transcript {
                 .into_any_element(),
             );
         }
-        if let Some(anchor) = self.anchor.take() {
-            if let Some(at) = rows.iter().position(|r| r.id == anchor) {
-                let divided = usize::from(divider.as_ref().is_some_and(|(d, _)| *d <= at));
-                self.scroll.scroll_to_top_of_item(lead + at + divided);
-            }
+        if let Some(at) = anchored {
+            self.anchor = None;
+            self.jump.set(Some(at));
         }
         if let Some(goal) = goal.filter(|_| goal_before.is_none()) {
             children.push(goal.into_any_element());
@@ -2233,6 +2278,32 @@ impl Render for Transcript {
         if self.stuck {
             self.scroll.scroll_to_bottom();
         }
+        let (jump, scroll) = (self.jump.clone(), self.scroll.clone());
+        let this = cx.entity().downgrade();
+        // Only for the one frame a jump waits on: the listener makes gpui measure every child.
+        let column = div()
+            .mx_auto()
+            .w(relative(0.9))
+            .children(children)
+            // `scroll_to_top_of_item` only reaches the scroller's own children, so the jump sets
+            // the offset from the column's measured ones instead.
+            .when(jump.get().is_some(), |el| {
+                el.on_children_prepainted(move |bounds, _, cx| {
+                    let Some(child) = jump.take().and_then(|at| bounds.get(at).copied()) else {
+                        return;
+                    };
+                    let offset = scroll.offset();
+                    scroll.set_offset(point(
+                        offset.x,
+                        offset.y + scroll.bounds().top() - child.top(),
+                    ));
+                    // The offset lands on the next frame, and `refresh` is a no-op mid-draw.
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                })
+            });
         let fresh = self.new_turns();
         let scroller = div()
             .id("transcript")
@@ -2245,7 +2316,7 @@ impl Render for Transcript {
             // WebKit's 8px scrollbar takes its width from the content while it shows.
             .when(overflows, |el| el.pr(zpx(28.)))
             .text_color(t.ink)
-            .child(div().mx_auto().w(relative(0.9)).children(children));
+            .child(column);
         // Tracked outside the scroller: its probe inside would add the padding to the content.
         tracked("transcript", div().relative().flex_1().min_h_0().w_full())
             .child(scroller)

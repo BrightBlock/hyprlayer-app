@@ -289,7 +289,7 @@ impl Navigation {
                                     n.go(Route::project(&p.path), cx);
                                     // Compact, the panel is a drawer, so the button opens that.
                                     if n.compact() {
-                                        n.drawer = Some(Drawer::Project);
+                                        n.set_drawer(Some(Drawer::Project));
                                     }
                                 }
                             }

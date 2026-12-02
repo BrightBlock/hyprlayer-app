@@ -731,6 +731,61 @@
       ]
     },
     {
+      "step": "an inline plan takes the aside's Plan segment, with no affordance that names a file",
+      "guards": [
+        {
+          "guard": "the aside opens on the plan the session presented and reads its phases, and the panel offers neither a file action nor a write",
+          "ok": true,
+          "evidence": {
+            "segments": [
+              "plan",
+              "changes"
+            ],
+            "title": "Hello plan",
+            "file": null,
+            "phases": 2,
+            "approve": null
+          }
+        }
+      ]
+    },
+    {
+      "step": "switching to a finished tab with an inline plan shows its plan at once",
+      "guards": [
+        {
+          "guard": "with the aside on Plan, the quiet session's plan is there a frame after the switch",
+          "ok": true,
+          "evidence": {
+            "switched": true,
+            "view": "plan",
+            "title": "Hello plan"
+          }
+        }
+      ]
+    },
+    {
+      "step": "the panel's Show in chat scrolls the transcript to the plan's card",
+      "guards": [
+        {
+          "guard": "the plan's row was off screen while the transcript followed the tail, and the press brings it into view and lets go",
+          "ok": true,
+          "evidence": {
+            "following": true,
+            "onScreenBefore": false,
+            "onScreenAfter": true,
+            "letGo": true
+          }
+        },
+        {
+          "guard": "picking Changes leaves the inline plan's panel",
+          "ok": true,
+          "evidence": {
+            "view": "changes"
+          }
+        }
+      ]
+    },
+    {
       "step": "an image pasted into the composer is saved and goes out with the next message",
       "guards": [
         {

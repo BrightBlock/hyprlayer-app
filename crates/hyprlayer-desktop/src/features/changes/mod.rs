@@ -55,7 +55,7 @@ use crate::features::library::DOC;
 use crate::features::plan;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tools::doc_title;
-use crate::features::session::transcript::harness_label;
+use crate::features::session::transcript::{harness_label, Transcript};
 use crate::features::session::{ready, rows};
 use crate::navigation::{Drawer, Navigation, Services};
 use crate::query::{fetch, Fetch, Query};
@@ -374,6 +374,15 @@ fn lead_tab(nav: &Navigation, cx: &App) -> Option<(String, LeadView)> {
     (SessionTab::of(&view)?.read(cx).session_id() == Some(session)).then_some((project, lead))
 }
 
+/// What a built Plan panel is for. An inline plan's key names no file, so the session whose
+/// transcript holds it is part of the panel's identity.
+#[derive(PartialEq, Eq)]
+pub struct PlanAsideKey {
+    workstream: String,
+    key: String,
+    session: Option<String>,
+}
+
 /// What `usePlanAside` watches on `asideSessionId`, the focused tab's session: its own plan file,
 /// its stage, whether it runs, and `hydrated` — a whole log read, so a missing plan means none.
 struct PlanSignal {
@@ -391,11 +400,8 @@ fn plan_signal(nav: &Navigation, cx: &App) -> Option<PlanSignal> {
     let entry = model.entry()?;
     Some(PlanSignal {
         session: entry.id.clone(),
-        // `usePlanKey`'s file: an inline plan lives in the transcript, and the panel reads a file,
-        // so it leaves the aside with no Plan segment.
-        plan: (ready::session_plan(&entry.view.items))
-            .map(|plan| plan.key)
-            .filter(|key| key != rows::INLINE_PLAN_KEY),
+        // `usePlanKey`: the inline key too, which the panel reads from the transcript.
+        plan: ready::session_plan(&entry.view.items).map(|plan| plan.key),
         stage: entry.stage,
         live: entry.live,
         hydrated: !entry.view.items.is_empty() && !entry.reloading,
@@ -456,7 +462,7 @@ fn shows_plan(nav: &Navigation) -> bool {
 fn open_plan(nav: &mut Navigation, cx: &mut Context<Navigation>) {
     nav.state.aside_view = AsideView::Plan;
     match nav.narrow() {
-        true => nav.drawer = Some(Drawer::Diff),
+        true => nav.set_drawer(Some(Drawer::Diff)),
         false => nav.state.changes_hidden = false,
     }
     nav.save();
@@ -485,7 +491,7 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         "plan": (view == AsideView::Plan)
             .then(|| (nav.plan_aside.as_ref()).zip(crate::tabs::kinds::get(plan::KIND, cx)))
             .flatten()
-            .map(|((_, _, panel), kind)| kind.dump(panel, cx)),
+            .map(|((_, panel), kind)| kind.dump(panel, cx)),
     })
 }
 
@@ -566,20 +572,35 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
     )
 }
 
+/// The focused session's transcript, which holds an inline plan's text and the card to jump to.
+fn focused_transcript(nav: &Navigation, cx: &App) -> Option<Entity<Transcript>> {
+    let view = nav.active_view()?;
+    SessionTab::of(&view)?.read(cx).transcript(cx)
+}
+
 /// The Plan panel, built once per plan and kept while it stays the focused session's.
 fn plan_panel(
     nav: &mut Navigation,
     workstream: &str,
     cx: &mut Context<Navigation>,
 ) -> Option<AnyElement> {
-    let path = plan_path(nav, cx)?;
+    let signal = plan_signal(nav, cx)?;
+    let path = signal.plan?;
+    let inline = (path == rows::INLINE_PLAN_KEY)
+        .then(|| focused_transcript(nav, cx))
+        .flatten();
+    let at = PlanAsideKey {
+        workstream: workstream.to_string(),
+        key: path.clone(),
+        session: inline.is_some().then_some(signal.session),
+    };
     let project = nav.workstream(workstream, cx)?.item.project_path;
-    if (nav.plan_aside.as_ref()).is_none_or(|(ws, at, _)| ws != workstream || *at != path) {
+    if (nav.plan_aside.as_ref()).is_none_or(|(keyed, _)| *keyed != at) {
         let services = nav.services();
-        let view = plan::aside(services, workstream, &project, &path, cx);
-        nav.plan_aside = Some((workstream.to_string(), path, view));
+        let view = plan::aside(services, workstream, &project, &path, inline, cx);
+        nav.plan_aside = Some((at, view));
     }
-    (nav.plan_aside.as_ref()).map(|(_, _, view)| view.clone().into_any_element())
+    (nav.plan_aside.as_ref()).map(|(_, view)| view.clone().into_any_element())
 }
 
 /// The resize handle's drag.

@@ -11,6 +11,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{painted, Shell};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::plans::PLAN;
 use hyprlayer_e2e::{json, text, Journey, Sandbox, Server, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -418,6 +419,73 @@ fn gpui_session_followups() {
         "the chord folds the panel to its header, saves the flag, and opens it again",
         toggled && folded && saved && unfolded,
         json!({ "toggled": toggled, "folded": folded, "collapsed": d["session"]["tasksCollapsed"], "saved": saved, "unfolded": unfolded }),
+    );
+
+    // `usePlanAside`'s second effect: a plan the session writes while it runs opens the aside
+    // only over a Plan panel, a hidden aside, or a Changes the person never picked. Each arm
+    // needs its own session, since the auto-open is spent once per session either way.
+    let later_plan = |shell: &mut Shell, j: &mut Journey, title: &str| -> (bool, Value) {
+        let view = io
+            .handle()
+            .block_on(create_workstream(j, &client, &project, title));
+        let (ws, worktree) = (text(&view, "/item/id"), text(&view, "/item/worktreePath"));
+        let plan = std::path::Path::new(&worktree)
+            .join("thoughts")
+            .join("shared")
+            .join("plans")
+            .join("later.md");
+        std::fs::create_dir_all(plan.parent().expect("a plans dir")).expect("make the plans dir");
+        std::fs::write(&plan, PLAN).expect("write the plan");
+        open(shell, &ws);
+        shell.wait(SETTLE, |d| painted(d, "composer:input"));
+        shell.type_text("E2E_NO_PLAN");
+        shell.key("enter");
+        // The whole log read with no plan is what makes the next one a creation.
+        let (_, d) = shell.wait(START, |d| idle(d, 1));
+        let session = d["session"]["id"].as_str().unwrap_or_default().to_string();
+        let wrote = [
+            tool(
+                "toolu-later",
+                "Write",
+                json!({ "file_path": plan.to_string_lossy(), "content": PLAN }),
+                None,
+            ),
+            result("toolu-later", "written", None),
+        ]
+        .join("\n");
+        goal_stub::control_for(&sandbox, &session, "script", &wrote);
+        shell.type_text("E2E_WRITES_PLAN");
+        shell.key("enter");
+        shell.wait(START, |d| {
+            idle(d, 2) && d["shell"]["aside"]["segments"] == json!(["plan", "changes"])
+        })
+    };
+
+    j.step("a plan written mid-turn opens the aside while the person is idle on Changes");
+    let (offered, _) = later_plan(&mut shell, &mut j, "Later plan");
+    let (opened, after) = shell.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "plan");
+    j.guard(
+        "the aside takes the plan it just wrote, and reads the file",
+        offered && opened && after["shell"]["aside"]["plan"]["file"] == "later.md",
+        json!({
+            "view": after["shell"]["aside"]["view"],
+            "file": after["shell"]["aside"]["plan"]["file"],
+        }),
+    );
+
+    j.step("once the person picks Changes, a later plan leaves the aside alone");
+    shell.wait(SETTLE, |d| painted(d, "aside-view:changes"));
+    let picked = shell.click("aside-view:changes");
+    let (chosen, _) = shell.wait(SETTLE, |d| d["shell"]["aside"]["view"] == "changes");
+    let (offered_again, left) = later_plan(&mut shell, &mut j, "Later plan again");
+    // Nothing more should move it, so burn the clock and read once.
+    shell.wait(Duration::from_millis(500), |_| false);
+    let view = shell.dump()["shell"]["aside"]["view"].clone();
+    j.guard(
+        "the segment is offered for the new plan, and the aside stays on the Changes it was \
+         left on",
+        picked && chosen && offered_again && view == json!("changes"),
+        json!({ "segments": left["shell"]["aside"]["segments"], "view": view }),
     );
 
     shell.quit();

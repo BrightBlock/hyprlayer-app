@@ -66,11 +66,12 @@ impl Navigation {
     pub(crate) fn follow_viewport(&mut self, window: &Window) {
         let width = viewport(window);
         let (narrow, compact) = (width < NARROW, width < COMPACT);
-        self.drawer = match self.drawer {
+        let kept = match self.drawer {
             Some(_) if !narrow => None,
             Some(Drawer::Project) if !compact => None,
             open => open,
         };
+        self.set_drawer(kept);
         self.viewport = (width, narrow, compact);
     }
 
@@ -101,7 +102,8 @@ impl Navigation {
     }
 
     pub fn toggle_drawer(&mut self, drawer: Drawer) {
-        self.drawer = (self.drawer != Some(drawer)).then_some(drawer);
+        let next = (self.drawer != Some(drawer)).then_some(drawer);
+        self.set_drawer(next);
     }
 
     /// The docked sidebar's width: `projectSidebarWidth`, none when it isn't docked.
@@ -164,7 +166,7 @@ impl Navigation {
         // A drawer with nothing to show draws no scrim and does not stay open: a lone scrim
         // would swallow the page, and a drawer no one can see would eat the next Escape.
         let Some(panel) = panel else {
-            self.drawer = None;
+            self.set_drawer(None);
             return Vec::new();
         };
         let scrim = tracked(
@@ -178,7 +180,7 @@ impl Navigation {
                 .left(zpx(left))
                 .occlude()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.drawer = None;
+                    this.set_drawer(None);
                     cx.notify();
                 })),
         )

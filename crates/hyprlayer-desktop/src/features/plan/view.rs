@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, relative, AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
@@ -46,6 +46,10 @@ use crate::features::goals::{
 };
 use crate::features::library::DOC;
 use crate::features::review::lifecycle::LifecycleSteps;
+use crate::features::session::model::SessionModel;
+use crate::features::session::ready;
+use crate::features::session::rows::{self, Plan};
+use crate::features::session::transcript::Transcript;
 use crate::query::{fetch, Query};
 use crate::services::Services;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
@@ -56,7 +60,8 @@ pub struct PlanKind(pub Services);
 impl TabKind for PlanKind {
     fn open(&self, place: &TabPlace, _: &mut Window, cx: &mut App) -> AnyView {
         let (services, place) = (self.0.clone(), place.clone());
-        cx.new(|cx| PlanView::new(services, place, cx)).into()
+        // A `plan` tab always opens a doc; only the aside has an inline plan to show.
+        cx.new(|cx| PlanView::new(services, place, None, cx)).into()
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
@@ -132,11 +137,36 @@ struct Until {
 type DocQuery = Entity<Query<String, Document>>;
 type GoalQuery = Entity<Query<String, GoalDetail>>;
 
+/// What `reparse` reads: a plan doc's query, or the session whose transcript holds the inline plan
+/// it presented, which no `get_doc` can fetch. Both handles are weak, since the aside outlives a
+/// closed tab.
+enum Source {
+    Doc(DocQuery),
+    Inline {
+        model: WeakEntity<SessionModel>,
+        transcript: WeakEntity<Transcript>,
+    },
+}
+
+impl Source {
+    fn doc(&self) -> Option<&DocQuery> {
+        match self {
+            Self::Doc(query) => Some(query),
+            Self::Inline { .. } => None,
+        }
+    }
+
+    fn inline(&self) -> bool {
+        matches!(self, Self::Inline { .. })
+    }
+}
+
 pub struct PlanView {
     services: Services,
     place: TabPlace,
+    /// A doc plan's path, and `""` for an inline plan, which `parsePlanDoc` takes as its path.
     path: String,
-    doc: DocQuery,
+    source: Source,
     goals: Entity<Query<String, Vec<Goal>>>,
     settings: Entity<Query<(), AppSettings>>,
     plan: Option<PlanDoc>,
@@ -291,14 +321,39 @@ async fn check_off(c: &RpcClient, path: &str, key: &str, title: &str) -> Result<
 }
 
 impl PlanView {
-    pub(super) fn new(services: Services, place: TabPlace, cx: &mut Context<Self>) -> Self {
-        let path = place.spec.key.clone().unwrap_or_default();
-        let doc = services.query(
-            path.clone(),
-            &[Topic::Docs],
-            fetch(|c: Arc<RpcClient>, path: String| async move { c.get_doc(path).await }),
-            cx,
-        );
+    pub(super) fn new(
+        services: Services,
+        place: TabPlace,
+        inline: Option<Entity<Transcript>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // An inline plan is parsed with no path, as `usePlan` parses it.
+        let path = match inline {
+            Some(_) => String::new(),
+            None => place.spec.key.clone().unwrap_or_default(),
+        };
+        // Reparse follows the session model, not its transcript, which notifies on every scroll.
+        let (source, reparse) = match inline {
+            Some(transcript) => {
+                let model = transcript.read(cx).model().clone();
+                let reparse = cx.observe(&model, |this, _, cx| this.reparse(cx));
+                let source = Source::Inline {
+                    model: model.downgrade(),
+                    transcript: transcript.downgrade(),
+                };
+                (source, reparse)
+            }
+            None => {
+                let doc = services.query(
+                    path.clone(),
+                    &[Topic::Docs],
+                    fetch(|c: Arc<RpcClient>, path: String| async move { c.get_doc(path).await }),
+                    cx,
+                );
+                let reparse = cx.observe(&doc, |this, _, cx| this.reparse(cx));
+                (Source::Doc(doc), reparse)
+            }
+        };
         let goals = services.query(
             place.workstream.clone(),
             &[Topic::Goals],
@@ -319,7 +374,7 @@ impl PlanView {
         };
         let subscriptions = vec![
             cx.observe(&lifecycle, |_, _, cx| cx.notify()),
-            cx.observe(&doc, |this, _, cx| this.reparse(cx)),
+            reparse,
             // Not from render: a plan tab behind another still follows its goal.
             cx.observe(&goals, |this, _, cx| {
                 this.follow_goal(cx);
@@ -329,11 +384,11 @@ impl PlanView {
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
             cx.observe(&services.sessions, |_, _, cx| cx.notify()),
         ];
-        Self {
+        let mut view = Self {
             services,
             place,
             path,
-            doc,
+            source,
             goals,
             settings,
             plan: None,
@@ -353,14 +408,31 @@ impl PlanView {
             error: None,
             lifecycle,
             _subscriptions: subscriptions,
-        }
+        };
+        // A quiet session's model may never notify again; `usePlan` parses at render.
+        view.reparse(cx);
+        view
+    }
+
+    /// The inline plan's newest revision, which carries both its text and the card to jump to.
+    fn inline_plan(&self, cx: &App) -> Option<Plan> {
+        let Source::Inline { model, .. } = &self.source else {
+            return None;
+        };
+        (model.upgrade()?.read(cx).entry())
+            .and_then(|e| ready::session_plan(&e.view.items))
+            .filter(|plan| plan.key == rows::INLINE_PLAN_KEY)
     }
 
     /// Once per distinct content, so a render never parses.
     fn reparse(&mut self, cx: &mut Context<Self>) {
-        let parsed = self.doc.read(cx).last().and_then(|d| {
-            let stamp = doc::stamp(&d.content);
-            (self.parsed != Some(stamp)).then(|| (stamp, doc::parse(&d.content, &self.path)))
+        let content = match &self.source {
+            Source::Doc(doc) => doc.read(cx).last().map(|d| d.content.clone()),
+            Source::Inline { .. } => self.inline_plan(cx).and_then(|plan| plan.text),
+        };
+        let parsed = content.and_then(|content| {
+            let stamp = doc::stamp(&content);
+            (self.parsed != Some(stamp)).then(|| (stamp, doc::parse(&content, &self.path)))
         });
         if let Some((stamp, plan)) = parsed {
             self.parsed = Some(stamp);
@@ -377,10 +449,16 @@ impl PlanView {
         cx.notify();
     }
 
+    /// The doc read's failure; an inline plan reads nothing, so it has none.
+    fn doc_error(&self, cx: &App) -> Option<String> {
+        (self.source.doc()?.read(cx).error()).map(|e| e.message.clone())
+    }
+
+    /// Only an indexed thoughts doc may be written; an inline plan is not ours to edit.
     fn indexed(&self, cx: &App) -> bool {
-        self.doc
-            .read(cx)
-            .last()
+        self.source
+            .doc()
+            .and_then(|doc| doc.read(cx).last())
             .is_some_and(|d| !d.meta.backend.is_empty())
     }
 
@@ -420,15 +498,19 @@ impl PlanView {
         self.approving || self.starting
     }
 
-    fn latched(&self, cx: &App) -> bool {
-        self.launched
-            .is_some_and(|at| self.doc.read(cx).last().is_some_and(|d| d.mtime_ms == at))
+    fn doc_mtime(&self, cx: &App) -> Option<f64> {
+        (self.source.doc()?.read(cx).last()).map(|d| d.mtime_ms)
     }
 
-    /// Hidden while latched, so no second click builds before the activation re-reads.
+    fn latched(&self, cx: &App) -> bool {
+        self.launched.is_some() && self.launched == self.doc_mtime(cx)
+    }
+
+    /// Hidden while latched, so no second click builds before the activation re-reads. An inline
+    /// plan's own approval, `approvalFor`'s message branch, is G7's.
     fn approve_state(&self, tracked: &Tracked, cx: &App) -> Approval {
         match tracked.mode {
-            Mode::Draft if !self.latched(cx) => {
+            Mode::Draft if !self.latched(cx) && !self.source.inline() => {
                 let status = self.plan.as_ref().and_then(|p| p.status.as_deref());
                 approval(self.indexed(cx), status, self.signal(cx))
             }
@@ -437,7 +519,7 @@ impl PlanView {
     }
 
     fn latch(&mut self, cx: &App) {
-        self.launched = self.doc.read(cx).last().map(|d| d.mtime_ms);
+        self.launched = self.doc_mtime(cx);
     }
 
     fn launch(&self, cx: &App) -> Launch {
@@ -485,7 +567,9 @@ impl PlanView {
     /// other file in a doc tab.
     fn open_doc(&self, window: &mut Window, cx: &mut App) {
         let indexed = self.indexed(cx);
-        let id = self.doc.read(cx).last().map(|d| d.meta.id.clone());
+        let id = (self.source.doc())
+            .and_then(|doc| doc.read(cx).last())
+            .map(|d| d.meta.id.clone());
         match id.filter(|_| indexed) {
             Some(id) => {
                 let from = self.services.workstreams.read(cx).last().and_then(|l| {
@@ -544,7 +628,20 @@ impl PlanView {
     }
 
     fn reread(&self, cx: &mut Context<Self>) {
-        self.doc.update(cx, |q, cx| q.invalidate(cx));
+        if let Some(doc) = self.source.doc().cloned() {
+            doc.update(cx, |q, cx| q.invalidate(cx));
+        }
+    }
+
+    /// `requestTranscriptJump`: the inline plan's card in the chat beside the aside.
+    fn show_in_chat(&self, cx: &mut App) {
+        let Source::Inline { transcript, .. } = &self.source else {
+            return;
+        };
+        let Some((transcript, plan)) = transcript.upgrade().zip(self.inline_plan(cx)) else {
+            return;
+        };
+        transcript.update(cx, |t, cx| t.scroll_to_tool(&plan.tool_use_id, cx));
     }
 
     /// `approvePlan` for a thoughts doc: starts the implement session with the plan attached,
@@ -1734,12 +1831,16 @@ impl PlanView {
     }
 
     pub fn dump(&self, cx: &App) -> Value {
-        let file = doc::basename(&self.path);
+        // An inline plan has no file, and so none of the affordances that name one.
+        let file = match self.source.inline() {
+            true => Value::Null,
+            false => json!(doc::basename(&self.path)),
+        };
         let Some(plan) = &self.plan else {
             return json!({
                 "file": file,
                 "mode": null,
-                "error": self.doc.read(cx).error().map(|e| e.message.clone()),
+                "error": self.doc_error(cx),
             });
         };
         let tracked = tracker::track(plan, self.signal(cx));
@@ -1888,6 +1989,15 @@ fn tracked_div<E: gpui::ParentElement + gpui::Styled>(id: &str, el: E) -> E {
 }
 
 fn header_button(id: &str, label: impl Into<SharedString>, cx: &App) -> gpui::Stateful<gpui::Div> {
+    header_icon_button(id, Key::Goal, label, cx)
+}
+
+fn header_icon_button(
+    id: &str,
+    key: Key,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
     let t = tokens(cx);
     div()
         .id(SharedString::from(id.to_string()))
@@ -1906,7 +2016,7 @@ fn header_button(id: &str, label: impl Into<SharedString>, cx: &App) -> gpui::St
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.ink_2)
         .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-        .child(icon(Key::Goal, Size::Xs))
+        .child(icon(key, Size::Xs))
         .child(label.into())
 }
 
@@ -1914,7 +2024,7 @@ impl Render for PlanView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let Some(tracked) = self.tracked(cx) else {
-            let error = self.doc.read(cx).error().cloned();
+            let error = self.doc_error(cx);
             return div()
                 .size_full()
                 .flex()
@@ -1927,7 +2037,7 @@ impl Render for PlanView {
                     Type::Ui
                 })
                 .text_color(t.ink_4)
-                .child(error.map_or("Loading the plan…".to_string(), |e| e.message))
+                .child(error.unwrap_or_else(|| "Loading the plan…".to_string()))
                 .into_any_element();
         };
         let epoch = (tracked.mode, tracked.current_phase);
@@ -1943,6 +2053,17 @@ impl Render for PlanView {
                 "plan-goal-action",
                 header_button("plan-goal-action", label, cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.open_tab(tab.clone(), cx))),
+            )
+        });
+        // `PlanAside`'s header action: an inline plan has no file to open, so it points at the
+        // card in the chat instead.
+        // The source alone, since a parsed plan is what got us past the early return: reading the
+        // revision here would walk the transcript again on every streaming delta.
+        let show_in_chat = self.source.inline().then(|| {
+            tracked_div(
+                "plan-show-in-chat",
+                header_icon_button("plan-show-in-chat", Key::Chat, "Show in chat", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_in_chat(cx))),
             )
         });
         let header = div()
@@ -1964,7 +2085,11 @@ impl Render for PlanView {
             )
             .child(div().flex_1())
             .children(goal_action)
-            .child(self.header_action(cx));
+            // `headerAction`: an inline plan's is "Show in chat", any other's opens the doc.
+            .map(|el| match show_in_chat {
+                Some(show) => el.child(show),
+                None => el.child(self.header_action(cx)),
+            });
         let error = self.error.as_ref().map(|e| {
             error_note(
                 "plan-error",
